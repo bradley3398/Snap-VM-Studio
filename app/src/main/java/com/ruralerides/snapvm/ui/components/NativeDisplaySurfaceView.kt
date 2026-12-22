@@ -159,6 +159,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
     init {
         captureController.install()
+        holder.setFormat(android.graphics.PixelFormat.RGBX_8888)
         holder.addCallback(this)
     }
 
@@ -462,8 +463,14 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
         synchronized(drawLock) {
             if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
-            val bmp = latestBitmap ?: return
-            if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return
+            var bmp = latestBitmap
+            if (bmp == null || bmp.isRecycled) {
+                bmp = attachedXServer?.latestNativeBitmap()
+                if (bmp != null && !bmp.isRecycled) {
+                    latestBitmap = bmp
+                }
+            }
+            if (bmp == null || bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return
             val surface = holder.surface
             if (surface == null || !surface.isValid) return
 

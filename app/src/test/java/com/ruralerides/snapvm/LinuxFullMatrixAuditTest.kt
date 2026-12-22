@@ -3,19 +3,23 @@ package com.ruralerides.snapvm
 import com.ruralerides.snapvm.engine.SnapAssetIntegrityEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
+import com.ruralerides.snapvm.engine.SnapLinuxContainerLogStore
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
 import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapLinuxWorkstationToolsEngine
+import com.ruralerides.snapvm.engine.SnapOciAndPackageEngine
 import com.ruralerides.snapvm.engine.SnapQemuHardeningEngine
 import com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine
 import com.ruralerides.snapvm.engine.WineContainerProcessManager
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
+import com.ruralerides.snapvm.engine.WineOleShortcutShim
 import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -1045,7 +1049,7 @@ class LinuxFullMatrixAuditTest {
             desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
         )
         assertShSyntaxOk("XFCE4 hardened session script", xfceScript)
-        assertTrue("XFCE4 script must poll _NET_SUPPORTING_WM_CHECK up to 6s (60 ticks)", xfceScript.contains("-lt 60"))
+        assertTrue("XFCE4 script must poll _NET_SUPPORTING_WM_CHECK up to 6s (24 x 0.25s ticks)", xfceScript.contains("-lt 24") && xfceScript.contains("sleep 0.25"))
         assertTrue("XFCE4 script must pre-start a single thunar --daemon", xfceScript.contains("thunar --daemon"))
     }
 
@@ -1501,7 +1505,8 @@ class LinuxFullMatrixAuditTest {
                 enableAvx = true,
                 filesDir = tmp
             )
-            assertEquals("libarm64ecfex.dll", env["HODLL"])
+            assertEquals("libarm64ecfex.dll", env["HODLL64"])
+            assertEquals("libwow64fex.dll", env["HODLL"])
             assertTrue("Active translator label should confirm FEXCore", probe.activeTranslatorLabel.contains("FEXCore"))
         } finally {
             tmp.deleteRecursively()
@@ -1918,14 +1923,15 @@ class LinuxFullMatrixAuditTest {
             assertTrue("Probe must detect libarm64ecfex.dll", probe.hasArm64EcFex)
             assertEquals("1", fexEnv["SNAPVM_ARM64EC_ACTIVE"])
             assertEquals("1", fexEnv["FEX_TSOENABLED"])
-            assertEquals("1", fexEnv["FEX_HALFBARRIERTSOENABLED"])
-            assertEquals("1", fexEnv["FEX_X87REDUCEDPRECISION"])
-            assertEquals("1", fexEnv["FEX_VOLATILEMETADATA"])
+            assertEquals("1", fexEnv["FEX_VECTORTSOENABLED"])
+            assertEquals("0", fexEnv["FEX_HALFBARRIERTSOENABLED"])
+            assertEquals("0", fexEnv["FEX_X87REDUCEDPRECISION"])
+            assertEquals("0", fexEnv["FEX_VOLATILEMETADATA"])
             assertEquals("Explicit user override FEX_MULTIBLOCK=0 must be preserved", "0", fexEnv["FEX_MULTIBLOCK"])
 
             val fex16kEnv = linkedMapOf(
                 "SNAPVM_ARM64EC_ACTIVE" to "1",
-                "HODLL" to "libarm64ecfex.dll",
+                "HODLL64" to "libarm64ecfex.dll",
                 "FEX_TSOENABLED" to "0",
                 "FEX_HALFBARRIERTSOENABLED" to "1"
             )
@@ -1992,6 +1998,236 @@ class LinuxFullMatrixAuditTest {
             assertTrue(sysRegText.contains("@=\"libarm64ecfex.dll\""))
             assertTrue(sysRegText.contains("[Software\\\\Microsoft\\\\Wow64\\\\x86]"))
             assertTrue(sysRegText.contains("@=\"libwow64fex.dll\""))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Log severity guard ignores benign dpkg package names while flagging real errors`() {
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.INFO,
+            SnapLinuxContainerLogStore.detectSeverity("Setting up libgpg-error-l10n (1.51-4) ...")
+        )
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.INFO,
+            SnapLinuxContainerLogStore.detectSeverity("Setting up fonts-droid-fallback (1:6.0.1r16-1.1) ...")
+        )
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.INFO,
+            SnapLinuxContainerLogStore.detectSeverity("Unpacking libgpg-error0:arm64 (1.51-4) ...")
+        )
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.ERROR,
+            SnapLinuxContainerLogStore.detectSeverity("dpkg: error processing package xfce4 (--configure):")
+        )
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.ERROR,
+            SnapLinuxContainerLogStore.detectSeverity("E: Unable to locate package broken-pkg")
+        )
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.ERROR,
+            SnapLinuxContainerLogStore.detectSeverity("[SnapLinux ERROR] Core XFCE4 Full Desktop install failed (exit=100).")
+        )
+    }
+
+    @Test
+    fun `Desktop session script suppresses PRoot-hostile screen lockers and passes sh syntax check`() {
+        val script = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            isAdrenoGpu = true,
+            dpi = 120,
+            scaleFactor = 1.0f,
+            displayNumber = 10
+        )
+        assertTrue(script.contains("light-locker.desktop"))
+        assertTrue(script.contains("xfce4-power-manager.desktop"))
+        assertTrue(script.contains("xscreensaver.desktop"))
+        assertTrue(script.contains("xiccd.desktop"))
+        assertTrue(script.contains("Hidden=true"))
+        assertTrue(script.contains("sleep 0.25"))
+
+        val tmpScript = File.createTempFile("snaplinux_session_check_", ".sh")
+        try {
+            tmpScript.writeText(script)
+            val proc = ProcessBuilder("/bin/sh", "-n", tmpScript.absolutePath).redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals("Desktop session script failed sh -n: $out", 0, proc.waitFor())
+        } finally {
+            tmpScript.delete()
+        }
+    }
+
+    @Test
+    fun `XFCE 4_20 desktop XML includes SnapOS-Desktop-v3 rgba1 image-show and is valid XML`() {
+        val xml = SnapLinuxPowerOsSuiteEngine.generateBorderlessXfdesktopXml()
+        assertTrue("XML must start at byte 0 with <?xml", xml.startsWith("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"))
+        assertTrue(xml.contains("SnapOS-Desktop-v3"))
+        assertTrue(xml.contains("monitorSnapVM-0"))
+        assertTrue(xml.contains("name=\"image-show\" type=\"bool\" value=\"true\""))
+        assertTrue(xml.contains("name=\"rgba1\" type=\"array\""))
+        assertTrue(
+            "Generated xfce4-desktop.xml must be well-formed XML",
+            SnapLinuxPowerOsSuiteEngine.validateXmlWellFormed(xml)
+        )
+    }
+
+    @Test
+    fun `WinlatorXServer resizeScreen immediately republishes non-null framebuffer and offline pkg installs are auto-yes`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 28
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = freeDisplay,
+            onLog = { _, _ -> }
+        )
+        assertTrue(srv.start())
+        try {
+            val resized = srv.resizeScreen(1024, 640)
+            assertTrue("Expected resizeScreen to report true", resized)
+            val liveBmp = srv.latestNativeBitmap()
+            assertTrue(
+                "resizeScreen must force-notify and never leave latestNativeBitmap null",
+                liveBmp != null && !liveBmp.isRecycled && liveBmp.width == 1024 && liveBmp.height == 640
+            )
+        } finally {
+            srv.stop()
+        }
+
+        val archCmd = SnapOciAndPackageEngine.buildOfflinePackageInstallCommand("/tmp/pkg.pkg.tar.zst", "arch")
+        assertTrue(archCmd.contains("--noconfirm"))
+        assertTrue(archCmd.contains("--ask=4"))
+        assertTrue(archCmd.contains("--overwrite '*'"))
+
+        val alpineCmd = SnapOciAndPackageEngine.buildOfflinePackageInstallCommand("/tmp/pkg.apk", "alpine")
+        assertTrue(alpineCmd.contains("--no-interactive"))
+
+        val debCmd = SnapOciAndPackageEngine.buildOfflinePackageInstallCommand("/tmp/pkg.deb", "debian")
+        assertTrue(debCmd.contains("DEBIAN_FRONTEND=noninteractive"))
+    }
+
+    @Test
+    fun `ARM64EC FEXCore installer guard enforces strict TSO and builtin ole32 shell32 CRT overrides for vc_redist`() {
+        val oleEnv = linkedMapOf("WINEDLLOVERRIDES" to "d3d11=n,b;ole32=n,b;shell32=n,b")
+        WineOleShortcutShim.applyDllOverrides(oleEnv)
+        assertTrue(oleEnv["WINEDLLOVERRIDES"].orEmpty().contains("ole32=b"))
+        assertTrue(oleEnv["WINEDLLOVERRIDES"].orEmpty().contains("shell32=b"))
+        assertFalse(oleEnv["WINEDLLOVERRIDES"].orEmpty().contains("ole32=n"))
+
+        val fexEnv = linkedMapOf(
+            "HODLL" to "libarm64ecfex.dll",
+            "SNAPVM_ARM64EC_ACTIVE" to "1",
+            "FEX_MULTIBLOCK" to "1",
+            "FEX_HALFBARRIERTSOENABLED" to "1",
+            "FEX_VOLATILEMETADATA" to "1",
+            "FEX_X87REDUCEDPRECISION" to "1",
+            "WINEDLLOVERRIDES" to "d3d11=n,b;ucrtbase=n,b;vcruntime140=n,b;ole32=n,b;shell32=n,b"
+        )
+        val logLine = WineContainerProcessManager.applyArm64EcInstallerGuard(
+            env = fexEnv,
+            commandArgs = listOf("wine", "explorer.exe", "/desktop=SnapVM,1280x720", "E:\\vc_redist.x64.exe")
+        )
+        assertTrue(logLine != null && logLine.contains("strictInstaller=true"))
+        assertEquals("libarm64ecfex.dll", fexEnv["HODLL64"])
+        assertNull("applyArm64EcInstallerGuard must strip 64-bit libarm64ecfex.dll out of 32-bit HODLL", fexEnv["HODLL"])
+        assertEquals("1", fexEnv["FEX_TSOENABLED"])
+        assertEquals("1", fexEnv["FEX_VECTORTSOENABLED"])
+        assertEquals("1", fexEnv["FEX_MEMCPYSETTSOENABLED"])
+        assertEquals("0", fexEnv["FEX_HALFBARRIERTSOENABLED"])
+        assertEquals("0", fexEnv["FEX_MULTIBLOCK"])
+        assertEquals("0", fexEnv["FEX_VOLATILEMETADATA"])
+        assertEquals("0", fexEnv["FEX_X87REDUCEDPRECISION"])
+        val overrides = fexEnv["WINEDLLOVERRIDES"].orEmpty()
+        assertTrue(overrides.contains("ole32=b"))
+        assertTrue(overrides.contains("shell32=b"))
+        assertTrue(overrides.contains("ucrtbase=b,n"))
+        assertTrue(overrides.contains("vcruntime140=b,n"))
+    }
+
+    @Test
+    fun `WinlatorXServer XID slot allocator stays within 29-bit X11 range across 600 client lifecycles`() {
+        val srv = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = 31,
+            onLog = { _, _ -> }
+        )
+        // Simulate 600 sequential connects & disconnects (far beyond the old 255-client overflow at 0x20000000)
+        val activeSlots = mutableListOf<Int>()
+        for (i in 1..600) {
+            val slot = srv.allocateClientXidSlot()
+            assertTrue("XID slot must stay in 1..255 (got $slot at client #$i)", slot in 1..255)
+            val xidBase = slot shl 21
+            assertTrue(
+                "XID base 0x${xidBase.toString(16)} must stay strictly inside 29-bit X11 limit (< 0x20000000)",
+                xidBase in 0x00200000..0x1FE00000
+            )
+            assertFalse("Active XID slot $slot must not collide while still connected", slot in activeSlots)
+            activeSlots.add(slot)
+            if (activeSlots.size >= 32) {
+                val released = activeSlots.removeAt(0)
+                srv.releaseClientXidSlot(released)
+            }
+        }
+        activeSlots.forEach { srv.releaseClientXidSlot(it) }
+
+        // Burst-allocate all 255 slots simultaneously and verify uniqueness
+        val all255 = (1..255).map { srv.allocateClientXidSlot() }
+        assertEquals("All 255 concurrent clients must receive distinct XID slots", 255, all255.toSet().size)
+        all255.forEach { srv.releaseClientXidSlot(it) }
+    }
+
+    @Test
+    fun `x86_64 Wine boot guard detects stale ARM64 PE binaries and wine-preloader self-alias`() {
+        val tmp = Files.createTempDirectory("snapvm_x86_64_guard_").toFile()
+        try {
+            val wineRoot = File(tmp, "bionic_proton_11_x86_64").apply { mkdirs() }
+            val binDir = File(wineRoot, "bin").apply { mkdirs() }
+            // Minimal valid 64-bit little-endian x86_64 ELF header (e_machine = 0x003E at offset 18)
+            val x86Elf = ByteArray(64).apply {
+                this[0] = 0x7F; this[1] = 'E'.code.toByte(); this[2] = 'L'.code.toByte(); this[3] = 'F'.code.toByte()
+                this[4] = 2; this[5] = 1
+                this[18] = 0x3E; this[19] = 0x00
+            }
+            val wineBin = File(binDir, "wine").apply { writeBytes(x86Elf) }
+            val preloaderAlias = File(binDir, "wine-preloader")
+            Files.createSymbolicLink(preloaderAlias.toPath(), wineBin.toPath())
+            val realPreloader = File(binDir, "wine-preloader-real").apply { writeBytes(x86Elf) }
+
+            assertTrue(
+                "Symlink wine-preloader -> wine must be detected as alias",
+                WineContainerProcessManager.isPreloaderAliasToWineBinary(preloaderAlias, wineBin)
+            )
+            assertFalse(
+                "Distinct preloader binary must not be flagged as alias",
+                WineContainerProcessManager.isPreloaderAliasToWineBinary(realPreloader, wineBin)
+            )
+
+            // Build minimal PE headers: e_lfanew = 0x40 at offset 0x3C, "PE\0\0" at 0x40, Machine at 0x44
+            fun makePe(machine: Int): ByteArray = ByteArray(128).apply {
+                this[0] = 'M'.code.toByte(); this[1] = 'Z'.code.toByte()
+                this[0x3C] = 0x40
+                this[0x40] = 'P'.code.toByte(); this[0x41] = 'E'.code.toByte()
+                this[0x44] = (machine and 0xFF).toByte()
+                this[0x45] = ((machine ushr 8) and 0xFF).toByte()
+            }
+
+            val prefixDir = File(tmp, "prefix").apply { mkdirs() }
+            val sys32 = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
+            File(sys32, "wineboot.exe").writeBytes(makePe(WineEngineFutureGuard.PE_MACHINE_AMD64))
+            assertFalse(
+                "Matching x86_64 wineboot.exe must not trigger mismatch purge",
+                WineContainerProcessManager.hasMismatchedArchPrefixPeBinaries(prefixDir, wineRoot)
+            )
+
+            File(sys32, "wineboot.exe").writeBytes(makePe(WineEngineFutureGuard.PE_MACHINE_ARM64))
+            assertTrue(
+                "Stale ARM64 wineboot.exe in prefix must trigger mismatch purge for x86_64 runtime",
+                WineContainerProcessManager.hasMismatchedArchPrefixPeBinaries(prefixDir, wineRoot)
+            )
         } finally {
             tmp.deleteRecursively()
         }

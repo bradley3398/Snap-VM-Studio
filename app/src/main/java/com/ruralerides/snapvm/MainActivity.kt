@@ -4024,13 +4024,15 @@ private fun WineWorkspaceHost(
             onDownloadSpecificVersion = { rel -> vmViewModel.downloadSpecificRuntimeVersion(rel) },
             onDownloadAsset = { id -> vmViewModel.downloadVmAsset(id) },
             onCancelAssetDownload = { id -> vmViewModel.cancelVmAssetDownload(id) },
-            onApplyGuidedSetup = { goal, chosenRel, autoDl, extraAssets ->
+            existingWineContainerName = focusedWineVm?.name,
+            onApplyGuidedSetup = { goal, chosenRel, autoDl, extraAssets, createNew ->
                 vmViewModel.applyGuidedDeviceSetup(
                     goal = goal,
                     chosenRelease = chosenRel,
-                    targetVm = focusedWineVm,
+                    targetVm = if (createNew) null else focusedWineVm,
                     autoDownloadMissing = autoDl,
-                    selectedExtraAssets = extraAssets
+                    selectedExtraAssets = extraAssets,
+                    createNewContainer = createNew
                 )
             },
             onDismiss = { showGuidedDeviceSetup = false }

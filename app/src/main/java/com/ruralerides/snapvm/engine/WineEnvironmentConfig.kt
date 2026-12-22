@@ -1496,7 +1496,9 @@ data class WineContainerConfig(
             "DISABLED_MAX_FPS", "NONE", "0" -> "0"
             else -> "1"
         }
-        env["FEX_HALFBARRIERTSOENABLED"] = if (fexTsoMode.equals("AUTO_UNALIGNED", true) || fexTsoMode.equals("FAST", true)) "1" else "0"
+        env["FEX_VECTORTSOENABLED"] = if (env["FEX_TSOENABLED"] == "1") "1" else "0"
+        env["FEX_HALFBARRIERTSOENABLED"] = if (fexTsoMode.equals("FAST", true)) "1" else "0"
+        env["FEX_VOLATILEMETADATA"] = "0"
         env["FEX_MULTIBLOCK"] = if (fexMultiblock) "1" else "0"
         env["FEX_MAXINST"] = fexMaxInst.coerceIn(500, 10000).toString()
         env["FEX_X87REDUCEDPRECISION"] = if (fexX87ReducedPrecision) "1" else "0"

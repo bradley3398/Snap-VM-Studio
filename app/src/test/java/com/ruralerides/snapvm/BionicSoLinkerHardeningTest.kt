@@ -10,6 +10,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -212,7 +213,8 @@ class BionicSoLinkerHardeningTest {
                 preferArm64Ec = true
             )
             assertTrue("Should discover libarm64ecfex.dll inside wine_fexcore_dlls/system32", probe.hasArm64EcFex)
-            assertEquals("libarm64ecfex.dll", probe.resolvedHodllEnv)
+            assertEquals("libarm64ecfex.dll", probe.resolvedHodll64Env)
+            assertNull("32-bit WoW64 HODLL must never be set to 64-bit libarm64ecfex.dll", probe.resolvedHodllEnv)
 
             val env = mutableMapOf<String, String>()
             WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
@@ -221,7 +223,8 @@ class BionicSoLinkerHardeningTest {
                 env = env,
                 preferArm64Ec = true
             )
-            assertEquals("libarm64ecfex.dll", env["HODLL"])
+            assertEquals("libarm64ecfex.dll", env["HODLL64"])
+            assertNull("HODLL must stay unset when only 64-bit libarm64ecfex.dll is installed", env["HODLL"])
 
             val sync = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDlls(
                 wineRoot = wineRoot,

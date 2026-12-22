@@ -55,7 +55,8 @@ object WineEngineFutureGuard {
         val hasWow64Fex: Boolean,
         val hasBox64Cpu: Boolean,
         val resolvedHodllEnv: String?,
-        val activeTranslatorLabel: String
+        val activeTranslatorLabel: String,
+        val resolvedHodll64Env: String? = null
     )
 
     data class FexWow64SyncResult(
@@ -192,6 +193,7 @@ object WineEngineFutureGuard {
         val wine64Bin = File(binDir, "wine64")
         if (!wineBin.exists() || !isValidElfMagic(wineBin)) return false
         runCatching { wineBin.setExecutable(true, false) }
+        var createdAny = false
         val wine64Path = wine64Bin.toPath()
         val isBrokenLink = runCatching {
             java.nio.file.Files.isSymbolicLink(wine64Path) && !wine64Bin.exists()
@@ -201,15 +203,38 @@ object WineEngineFutureGuard {
         }
         if (wine64Bin.exists() && isValidElfMagic(wine64Bin)) {
             runCatching { wine64Bin.setExecutable(true, false) }
-            return false
+        } else {
+            ContainerLockManager.unlinkBeforeWrite(wine64Bin)
+            VulkanLoaderManager.createRelativeSymlinkOrCopy(wine64Bin, "wine", binDir)
+            if (wine64Bin.exists()) {
+                runCatching { wine64Bin.setExecutable(true, false) }
+                createdAny = true
+            }
         }
-        ContainerLockManager.unlinkBeforeWrite(wine64Bin)
-        VulkanLoaderManager.createRelativeSymlinkOrCopy(wine64Bin, "wine", binDir)
-        if (wine64Bin.exists()) {
-            runCatching { wine64Bin.setExecutable(true, false) }
-            return true
+
+        // Also ensure bin/wine64-preloader exists whenever bin/wine-preloader is a valid ELF,
+        // so Unified WoW64 x86_64/ARM64 Proton builds never fail exec_wineloader() looking for wine64-preloader.
+        val preloader = File(binDir, "wine-preloader")
+        val preloader64 = File(binDir, "wine64-preloader")
+        if (preloader.exists() && isValidElfMagic(preloader)) {
+            runCatching { preloader.setExecutable(true, false) }
+            val p64Path = preloader64.toPath()
+            val p64Broken = runCatching {
+                java.nio.file.Files.isSymbolicLink(p64Path) && !preloader64.exists()
+            }.getOrDefault(false)
+            if (p64Broken) {
+                runCatching { java.nio.file.Files.deleteIfExists(p64Path) }
+            }
+            if (!preloader64.exists() || !isValidElfMagic(preloader64)) {
+                ContainerLockManager.unlinkBeforeWrite(preloader64)
+                VulkanLoaderManager.createRelativeSymlinkOrCopy(preloader64, "wine-preloader", binDir)
+                if (preloader64.exists()) {
+                    runCatching { preloader64.setExecutable(true, false) }
+                    createdAny = true
+                }
+            }
         }
-        return false
+        return createdAny
     }
 
     fun resolveWineBinary(wineRoot: File?): File? {
@@ -350,33 +375,43 @@ object WineEngineFutureGuard {
         val hasWow64Fex = present("libwow64fex.dll")
         val hasBox64Cpu = present("box64cpu.dll")
 
-        val resolved = when (selection) {
+        // CRITICAL Wine/Proton ARM64EC + Hangover ABI split:
+        // - HODLL   = 32-bit x86 WoW64 emulator DLL (libwow64fex.dll or box64cpu.dll). NEVER libarm64ecfex.dll!
+        //             Putting libarm64ecfex.dll in HODLL crashes every 32-bit PE (vc_redist, Firefox Win32)
+        //             with virtual_setup_exception stack overflow addr 0x0.
+        // - HODLL64 = 64-bit ARM64EC emulator DLL (libarm64ecfex.dll).
+        val resolvedWow64 = when (selection) {
             HodllSelection.BOX64 -> if (hasBox64Cpu) "box64cpu.dll" else null
-            HodllSelection.FEXCORE -> when {
-                preferArm64Ec && hasArm64Ec -> "libarm64ecfex.dll"
-                hasWow64Fex -> "libwow64fex.dll"
-                hasArm64Ec -> "libarm64ecfex.dll"
-                else -> null
-            }
+            HodllSelection.FEXCORE -> if (hasWow64Fex) "libwow64fex.dll" else null
             HodllSelection.AUTO -> when {
-                preferArm64Ec && hasArm64Ec -> "libarm64ecfex.dll"
                 hasWow64Fex -> "libwow64fex.dll"
-                hasArm64Ec -> "libarm64ecfex.dll"
                 hasBox64Cpu -> "box64cpu.dll"
                 else -> null
             }
         }
-        val label = when (resolved) {
-            "libwow64fex.dll", "libarm64ecfex.dll" -> "FEXCore ($resolved)"
-            "box64cpu.dll" -> "Box64 WoW64 (box64cpu.dll)"
+        val resolvedArm64Ec = when (selection) {
+            HodllSelection.BOX64 -> null
+            HodllSelection.FEXCORE, HodllSelection.AUTO ->
+                if (preferArm64Ec && hasArm64Ec) "libarm64ecfex.dll" else null
+        }
+        val label = when {
+            resolvedArm64Ec != null && resolvedWow64 != null ->
+                "FEXCore ($resolvedArm64Ec + $resolvedWow64)"
+            resolvedArm64Ec != null ->
+                "FEXCore ($resolvedArm64Ec)"
+            resolvedWow64 == "libwow64fex.dll" ->
+                "FEXCore ($resolvedWow64)"
+            resolvedWow64 == "box64cpu.dll" ->
+                "Box64 WoW64 (box64cpu.dll)"
             else -> if (preferArm64Ec) "ARM64EC Native (FEXCore DLL missing)" else "Box64 Dynarec"
         }
         return HodllProbeResult(
             hasArm64EcFex = hasArm64Ec,
             hasWow64Fex = hasWow64Fex,
             hasBox64Cpu = hasBox64Cpu,
-            resolvedHodllEnv = resolved,
-            activeTranslatorLabel = label
+            resolvedHodllEnv = resolvedWow64,
+            activeTranslatorLabel = label,
+            resolvedHodll64Env = resolvedArm64Ec
         )
     }
 
@@ -403,6 +438,11 @@ object WineEngineFutureGuard {
         } else {
             env.remove("HODLL")
         }
+        if (probe.resolvedHodll64Env != null) {
+            env["HODLL64"] = probe.resolvedHodll64Env
+        } else {
+            env.remove("HODLL64")
+        }
         if (probe.hasArm64EcFex || probe.hasWow64Fex || enableAvx) {
             env["WINE_ENABLE_ARM64_AVX_EMULATION"] = "1"
             if (effectiveArm64Ec && probe.hasArm64EcFex) {
@@ -412,10 +452,11 @@ object WineEngineFutureGuard {
             }
             if (probe.hasArm64EcFex || probe.hasWow64Fex) {
                 env.putIfAbsent("FEX_TSOENABLED", "1")
+                env.putIfAbsent("FEX_VECTORTSOENABLED", "1")
                 env.putIfAbsent("FEX_MULTIBLOCK", "1")
-                env.putIfAbsent("FEX_HALFBARRIERTSOENABLED", "1")
-                env.putIfAbsent("FEX_X87REDUCEDPRECISION", "1")
-                env.putIfAbsent("FEX_VOLATILEMETADATA", "1")
+                env.putIfAbsent("FEX_HALFBARRIERTSOENABLED", "0")
+                env.putIfAbsent("FEX_X87REDUCEDPRECISION", "0")
+                env.putIfAbsent("FEX_VOLATILEMETADATA", "0")
             }
             env.putIfAbsent("BOX64_AVX", "1")
         }

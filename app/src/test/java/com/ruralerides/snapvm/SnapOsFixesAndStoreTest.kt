@@ -295,12 +295,12 @@ class SnapOsFixesAndStoreTest {
             writeText("<channel name=\"xfce4-desktop\" version=\"1.0\"><property name=\"monitorSnapVM-0\" type=\"empty\"/></channel>")
         }
         assertTrue(
-            "Legacy xfce4-desktop.xml must upgrade to SnapOS-Desktop-v2",
+            "Legacy xfce4-desktop.xml must upgrade to SnapOS-Desktop-v3",
             SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(root)
         )
         val desktopXml = legacyDesktop.readText()
         assertTrue("Desktop icons must open on single tap", desktopXml.contains("<property name=\"single-click\" type=\"bool\" value=\"true\"/>"))
-        assertTrue(desktopXml.contains("SnapOS-Desktop-v2"))
+        assertTrue(desktopXml.contains("SnapOS-Desktop-v3"))
 
         SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(root)
         val settingsScript = File(root, "usr/local/bin/snapos-settings")

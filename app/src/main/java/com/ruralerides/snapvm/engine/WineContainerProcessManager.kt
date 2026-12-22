@@ -1207,11 +1207,13 @@ class WineContainerProcessManager(
                 wineRoot = readyWineRootfs
             )
             env.remove("HODLL")
+            env.remove("HODLL64")
             env.remove("SNAPVM_ARM64EC_ACTIVE")
             appendLog("SYSTEM", "[WINE-FEX] Box64/Vanilla active (e_machine=0x${readyWineMachine.toString(16)}) — cleared $cleanedFex stale FEX file(s)")
             WineEngineFutureGuard.FexWow64SyncResult(emptyList(), false, false, false)
         }
-        if (useFexArm64Ec && env["HODLL"].isNullOrBlank()) {
+        val hasAnyFexHodll = !env["HODLL"].isNullOrBlank() || !env["HODLL64"].isNullOrBlank()
+        if (useFexArm64Ec && !hasAnyFexHodll) {
             appendLog(
                 "SYSTEM",
                 "[WINE-FEX-AUTO] FEXCore ARM64EC / WoW64 DLL Pack missing for '${readyWineRootfs.name}' — downloading and wiring automatically..."
@@ -1258,9 +1260,9 @@ class WineContainerProcessManager(
         }
         appendLog(
             "SYSTEM",
-            "[WINE-FEX] translator=${hodllProbe.activeTranslatorLabel} hodll=${env["HODLL"] ?: "none"} regUpdated=${fexSync.registryUpdated} amd64=${fexSync.amd64Registered} x86=${fexSync.x86Registered}"
+            "[WINE-FEX] translator=${hodllProbe.activeTranslatorLabel} hodll=${env["HODLL"] ?: "none"} hodll64=${env["HODLL64"] ?: "none"} regUpdated=${fexSync.registryUpdated} amd64=${fexSync.amd64Registered} x86=${fexSync.x86Registered}"
         )
-        if (useFexArm64Ec && env["HODLL"].isNullOrBlank()) {
+        if (useFexArm64Ec && env["HODLL"].isNullOrBlank() && env["HODLL64"].isNullOrBlank()) {
             appendLog(
                 "STDERR",
                 "[WINE-FEX-MISSING] ARM64EC/WoW64 runtime '${readyWineRootfs.name}' has no libarm64ecfex.dll / libwow64fex.dll / box64cpu.dll — x86_64 Windows apps (e.g. vc_redist.x64.exe) will fail with c0000135 until the FEXCore ARM64EC / WoW64 DLL Pack is installed."
@@ -1360,6 +1362,7 @@ class WineContainerProcessManager(
             )
         }
 
+        val fexInstallerGuardSummary = applyArm64EcInstallerGuard(env, plan.commandArgs)
         val cmdString = plan.commandArgs.joinToString(" ")
         _activeWineCommandLine.value = cmdString
         if (recoveryAttemptCount == 0) {
@@ -1386,7 +1389,10 @@ class WineContainerProcessManager(
         appendLog("CMD", "[WINE] $cmdString")
         appendLog("CMD", "WINEVERPATH=${env["WINEVERPATH"]} | WINELOADER=${env["WINELOADER"]} | WINESERVER=${env["WINESERVER"]} | WINEDLLPATH=${env["WINEDLLPATH"]}")
         appendLog("CMD", "LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]}")
-        appendLog("CMD", "BOX64_LD_LIBRARY_PATH=${env["BOX64_LD_LIBRARY_PATH"]} | BOX64_PATH=${env["BOX64_PATH"]} | HODLL=${env["HODLL"]}")
+        appendLog("CMD", "BOX64_LD_LIBRARY_PATH=${env["BOX64_LD_LIBRARY_PATH"]} | BOX64_PATH=${env["BOX64_PATH"]} | BOX64_BOX64=${env["BOX64_BOX64"]} | HODLL=${env["HODLL"]} | HODLL64=${env["HODLL64"]}")
+        if (fexInstallerGuardSummary != null) {
+            appendLog("SYSTEM", fexInstallerGuardSummary)
+        }
         val fsSocketPath = xServer.filesystemUnixSocketPath() ?: "/tmp/.X11-unix/X${xServer.displayNumber}"
         val fsSocketExists = runCatching { File(fsSocketPath).exists() }.getOrDefault(false)
         appendLog(
@@ -2055,6 +2061,15 @@ class WineContainerProcessManager(
 
             runCatching {
                 val wineElfInit = WineEngineFutureGuard.resolveWineBinary(wineRootfs) ?: File(wineRootfs, "bin/wine")
+                val initWineMachine = WineEngineFutureGuard.getElfMachine(wineElfInit)
+                val isX86_64InitWine = initWineMachine == WineEngineFutureGuard.ELF_MACHINE_X86_64
+                if (hasMismatchedArchPrefixPeBinaries(prefixDir, wineRootfs)) {
+                    clearRuntimeSwitchStalePrefixPeBinariesAndTimestamp(prefixDir)
+                    appendLog(
+                        "SYSTEM",
+                        "[WINE-INIT-ARCH-CLEAN] Purged cross-architecture PE binaries in ${prefixDir.name}/drive_c/windows/system32 before ${wineRootfs.name} wineboot.exe --init"
+                    )
+                }
                 val diag = WineRuntimeElfValidator.classifyBox64WrappedBinaryInterpreter(wineElfInit)
                 bootInterpDiag = diag
                 appendLog("SYSTEM", "[WINE-INIT-ELF] ${diag.summary}")
@@ -2080,6 +2095,9 @@ class WineContainerProcessManager(
                 initEnv["WINEARCH"] = "win64"
                 initEnv["WINEPREFIX"] = prefixDir.absolutePath
                 initEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                if (isX86_64InitWine && translatorBin.isFile && translatorBin.name.contains("box64", ignoreCase = true)) {
+                    initEnv["BOX64_BOX64"] = translatorBin.absolutePath
+                }
                 initEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
                     initEnv["WINEDEBUG"],
                     includeX11Warnings = true,
@@ -2097,12 +2115,24 @@ class WineContainerProcessManager(
                 val wine64Preloader = File(wineRootfs, "bin/wine64-preloader")
                 val preloaderElf = WineEngineFutureGuard.isValidElfMagic(preloader)
                 val wine64PreloaderElf = WineEngineFutureGuard.isValidElfMagic(wine64Preloader)
-                val winebootValidPe = winebootExe.exists() && winebootExe.length() > 0L && WineEngineFutureGuard.inspectPeMachine(winebootExe) != null
+                val preloaderAliasesWine = isPreloaderAliasToWineBinary(preloader, wineElfInit)
+                if (isX86_64InitWine && preloaderAliasesWine) {
+                    // When wine-preloader is a symlink directly to bin/wine, exec_wineloader() passing
+                    // [wine-preloader, bin/wine, C:\windows\system32\wineboot.exe, --init] confuses Box64
+                    // and causes run_wineboot failed to start wineboot 1. Bypass preloader exec cleanly.
+                    initEnv["WINELOADERNOEXEC"] = "1"
+                }
+                val winebootPeMachine = if (winebootExe.exists() && winebootExe.length() > 0L) {
+                    WineEngineFutureGuard.inspectPeMachine(winebootExe)
+                } else {
+                    null
+                }
+                val winebootValidPe = winebootPeMachine != null
                 appendLog(
                     "SYSTEM",
-                    "[WINE-INIT-AUDIT] Runtime: ${wineRootfs.name} | wineboot.exe exists=${winebootExe.exists()} (size=${winebootExe.length()}B, validPe=$winebootValidPe) | wine-preloader elf=$preloaderElf (symlink=${java.nio.file.Files.isSymbolicLink(preloader.toPath())}) | wine64-preloader elf=$wine64PreloaderElf (symlink=${java.nio.file.Files.isSymbolicLink(wine64Preloader.toPath())})"
+                    "[WINE-INIT-AUDIT] Runtime: ${wineRootfs.name} | wineboot.exe exists=${winebootExe.exists()} (size=${winebootExe.length()}B, validPe=$winebootValidPe, peMachine=${winebootPeMachine?.let { "0x${it.toString(16)}" } ?: "none"}) | wine-preloader elf=$preloaderElf (symlink=${java.nio.file.Files.isSymbolicLink(preloader.toPath())}, aliasesWine=$preloaderAliasesWine) | wine64-preloader elf=$wine64PreloaderElf (symlink=${java.nio.file.Files.isSymbolicLink(wine64Preloader.toPath())})"
                 )
-                val keysToCheck = listOf("WINELOADER", "WINEESYNC", "WINEFSYNC", "LD_LIBRARY_PATH", "BOX64_LD_LIBRARY_PATH", "BOX64_DYNAREC_STRONGMEM", "BOX64_DYNAREC_GCPASSES", "PATHEXT")
+                val keysToCheck = listOf("WINELOADER", "WINELOADERNOEXEC", "BOX64_BOX64", "WINEESYNC", "WINEFSYNC", "LD_LIBRARY_PATH", "BOX64_LD_LIBRARY_PATH", "BOX64_DYNAREC_STRONGMEM", "PATHEXT")
                 val envSummary = keysToCheck.joinToString(" | ") { k -> "$k=${initEnv[k] ?: "missing"}" }
                 appendLog("SYSTEM", "[WINE-INIT-ENV-SUMMARY] $envSummary")
 
@@ -2113,10 +2143,10 @@ class WineContainerProcessManager(
                 val zValid = zSym.exists() && (zSym.isDirectory || java.nio.file.Files.isSymbolicLink(zSym.toPath()))
                 appendLog("SYSTEM", "[WINE-PREFIX-AUDIT] WINEPREFIX=${prefixDir.absolutePath} | dosdevices/c: valid=$cValid | dosdevices/z: valid=$zValid")
 
-                val bootArgs = buildArchRoutedWineCommand(translatorBin, wineElfInit, listOf("wineboot", "--init"))
+                val bootArgs = buildArchRoutedWineCommand(translatorBin, wineElfInit, listOf("wineboot.exe", "--init"))
                 appendLog(
                     "SYSTEM",
-                    "[WINE-INIT] Running wineboot --init (STRONGMEM=${initEnv["BOX64_DYNAREC_STRONGMEM"]} | WINEDLLPATH=${initEnv["WINEDLLPATH"]} | BOX64_LD=${initEnv["BOX64_LD_LIBRARY_PATH"] ?: "none"})..."
+                    "[WINE-INIT] Running wineboot.exe --init (STRONGMEM=${initEnv["BOX64_DYNAREC_STRONGMEM"]} | WINEDLLPATH=${initEnv["WINEDLLPATH"]} | BOX64_LD=${initEnv["BOX64_LD_LIBRARY_PATH"] ?: "none"})..."
                 )
                 val proc = ProcessBuilder(bootArgs).apply {
                     directory(prefixDir)
@@ -2251,6 +2281,14 @@ class WineContainerProcessManager(
                     diagEnv["WINEARCH"] = "win64"
                     diagEnv["WINEPREFIX"] = prefixDir.absolutePath
                     diagEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                    val isX86_64DiagWine = WineEngineFutureGuard.getElfMachine(wineElfDiag) == WineEngineFutureGuard.ELF_MACHINE_X86_64
+                    if (isX86_64DiagWine) {
+                        if (translatorBin.isFile && translatorBin.name.contains("box64", ignoreCase = true)) {
+                            diagEnv["BOX64_BOX64"] = translatorBin.absolutePath
+                        }
+                        // Retry without wine-preloader execv indirection so Box64 spawns wineboot.exe directly
+                        diagEnv["WINELOADERNOEXEC"] = "1"
+                    }
                     diagEnv["WINEDEBUG"] = diagDebugChannels
                     diagEnv["WINEDLLOVERRIDES"] = WineLaunchSpecBuilder.buildWineDllOverrides(
                         existingOverrides = null,
@@ -2260,13 +2298,13 @@ class WineContainerProcessManager(
                         filesDir = context.filesDir
                     )
                     diagEnv["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
-                    val diagArgs = buildArchRoutedWineCommand(translatorBin, wineElfDiag, listOf("wineboot", "--init"))
+                    val diagArgs = buildArchRoutedWineCommand(translatorBin, wineElfDiag, listOf("wineboot.exe", "--init"))
                     val hasPreloader = File(wineRootfs, "bin/wine-preloader").exists()
                     val hasWine = File(wineRootfs, "bin/wine").exists()
                     val hasWine64 = File(wineRootfs, "bin/wine64").exists()
                     appendLog(
                         "STDERR",
-                        "[WINE-INIT-DIAG] Capturing WINEDEBUG=$diagDebugChannels diagnostics | WINELOADER=${diagEnv["WINELOADER"]} | WINESERVER=${diagEnv["WINESERVER"]} | WINEDLLPATH=${diagEnv["WINEDLLPATH"]} | PATHEXT=${diagEnv["PATHEXT"]} | winePreloader=$hasPreloader (wine=$hasWine, wine64=$hasWine64) | BOX64_PATH=${diagEnv["BOX64_PATH"] ?: "none"} | BOX64_LD=${diagEnv["BOX64_LD_LIBRARY_PATH"] ?: "none"}"
+                        "[WINE-INIT-DIAG] Capturing WINEDEBUG=$diagDebugChannels diagnostics | WINELOADER=${diagEnv["WINELOADER"]} | WINELOADERNOEXEC=${diagEnv["WINELOADERNOEXEC"] ?: "unset"} | BOX64_BOX64=${diagEnv["BOX64_BOX64"] ?: "unset"} | WINESERVER=${diagEnv["WINESERVER"]} | WINEDLLPATH=${diagEnv["WINEDLLPATH"]} | PATHEXT=${diagEnv["PATHEXT"]} | winePreloader=$hasPreloader (wine=$hasWine, wine64=$hasWine64) | BOX64_PATH=${diagEnv["BOX64_PATH"] ?: "none"} | BOX64_LD=${diagEnv["BOX64_LD_LIBRARY_PATH"] ?: "none"}"
                     )
                     val diagProc = ProcessBuilder(diagArgs).apply {
                         directory(prefixDir)
@@ -2679,6 +2717,7 @@ class WineContainerProcessManager(
                 )
             } else {
                 builtEnv.remove("HODLL")
+                builtEnv.remove("HODLL64")
                 builtEnv.remove("SNAPVM_ARM64EC_ACTIVE")
             }
             VirtualAddressSpaceProber.applyProtonMemoryAndPacingEnvironment(builtEnv, readyWineRootfs, isProtonExec)
@@ -3550,7 +3589,8 @@ class WineContainerProcessManager(
             }
 
             val isFexActive = env["SNAPVM_ARM64EC_ACTIVE"] == "1" ||
-                env["HODLL"].orEmpty().contains("fex", ignoreCase = true)
+                env["HODLL"].orEmpty().contains("fex", ignoreCase = true) ||
+                env["HODLL64"].orEmpty().contains("fex", ignoreCase = true)
 
             // 2. 16KB page-size kernels require aligned atomics & disabled MAP_32BIT assumptions
             if (is16KbKernel) {
@@ -3609,6 +3649,95 @@ class WineContainerProcessManager(
                 else -> "Standard"
             }
             return HardwareSafeEnvReport(stageLabel = stageLabel, appliedGuards = guards)
+        }
+
+        private val ARM64EC_STRICT_INSTALLER_TOKENS = listOf(
+            "vc_redist",
+            "vcredist",
+            "directx",
+            "dxsetup",
+            "msiexec",
+            "dotnet",
+            "ndp4",
+            "setup.exe",
+            "install"
+        )
+
+        /**
+         * Hardens ARM64EC / FEXCore launches against `virtual_setup_exception stack overflow addr 0x0`:
+         * 1. Always enforces builtin `ole32=b;shell32=b` on ARM64EC so native COM/Shell overrides
+         *    cannot corrupt Wine's ARM64EC thunks.
+         * 2. Detects WiX Burn / MSVC / DirectX / MSI installers (such as `vc_redist.x64.exe`) and
+         *    switches FEXCore to Strict Installer Mode (`FEX_TSOENABLED=1`, `FEX_VECTORTSOENABLED=1`,
+         *    `FEX_MEMCPYSETTSOENABLED=1`, `FEX_HALFBARRIERTSOENABLED=0`, `FEX_MULTIBLOCK=0`,
+         *    `FEX_VOLATILEMETADATA=0`, `FEX_X87REDUCEDPRECISION=0`) with builtin-first CRT overrides
+         *    so the installer never faults on half-replaced native CRT DLLs during self-extraction.
+         */
+        internal fun applyArm64EcInstallerGuard(
+            env: MutableMap<String, String>,
+            commandArgs: List<String>
+        ): String? {
+            // Defense-in-depth: NEVER allow 64-bit libarm64ecfex.dll in 32-bit WoW64 HODLL
+            // (crashes 32-bit x86 installers/browsers with virtual_setup_exception stack overflow addr 0x0).
+            if (env["HODLL"].equals("libarm64ecfex.dll", ignoreCase = true)) {
+                env.putIfAbsent("HODLL64", "libarm64ecfex.dll")
+                env.remove("HODLL")
+            }
+            val isFexActive = env["SNAPVM_ARM64EC_ACTIVE"] == "1" ||
+                env["HODLL"].orEmpty().contains("fex", ignoreCase = true) ||
+                env["HODLL64"].orEmpty().contains("fex", ignoreCase = true)
+            if (!isFexActive) return null
+
+            env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                env["WINEDLLOVERRIDES"],
+                "ole32=b;shell32=b"
+            )
+            env.putIfAbsent("FEX_TSOENABLED", "1")
+            env.putIfAbsent("FEX_VECTORTSOENABLED", "1")
+            env.putIfAbsent("FEX_HALFBARRIERTSOENABLED", "0")
+            env.putIfAbsent("FEX_VOLATILEMETADATA", "0")
+
+            val joinedArgs = commandArgs.joinToString(" ").lowercase(Locale.ROOT)
+            val isInstaller = ARM64EC_STRICT_INSTALLER_TOKENS.any { joinedArgs.contains(it) }
+            if (isInstaller) {
+                env["FEX_TSOENABLED"] = "1"
+                env["FEX_VECTORTSOENABLED"] = "1"
+                env["FEX_MEMCPYSETTSOENABLED"] = "1"
+                env["FEX_HALFBARRIERTSOENABLED"] = "0"
+                env["FEX_MULTIBLOCK"] = "0"
+                env["FEX_VOLATILEMETADATA"] = "0"
+                env["FEX_X87REDUCEDPRECISION"] = "0"
+                env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                    env["WINEDLLOVERRIDES"],
+                    "ucrtbase=b,n;vcruntime140=b,n;vcruntime140_1=b,n;msvcp140=b,n;concrt140=b,n;vcomp140=b,n;ole32=b;shell32=b"
+                )
+            }
+            return "[WINE-FEX-ENV] strictInstaller=$isInstaller HODLL=${env["HODLL"] ?: "unset"} HODLL64=${env["HODLL64"] ?: "unset"} TSO=${env["FEX_TSOENABLED"]} vecTSO=${env["FEX_VECTORTSOENABLED"]} halfBarrier=${env["FEX_HALFBARRIERTSOENABLED"]} multiblock=${env["FEX_MULTIBLOCK"]} volatileMeta=${env["FEX_VOLATILEMETADATA"]} x87Reduced=${env["FEX_X87REDUCEDPRECISION"]}"
+        }
+
+        /**
+         * Returns true when `drive_c/windows/system32` holds ARM64 PE binaries (`0xAA64`) while
+         * booting an x86_64 Wine runtime (`bionic_proton_11_x86_64`), which otherwise causes
+         * `NtCreateUserProcess` to fail with `run_wineboot failed to start wineboot 1`.
+         */
+        internal fun hasMismatchedArchPrefixPeBinaries(prefixDir: File, wineRootfs: File): Boolean {
+            val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs) ?: return false
+            val wineMachine = WineEngineFutureGuard.getElfMachine(wineBin)
+            if (wineMachine != WineEngineFutureGuard.ELF_MACHINE_X86_64) return false
+            val sys32 = File(prefixDir, "drive_c/windows/system32")
+            if (!sys32.isDirectory) return false
+            return listOf("wineboot.exe", "ntdll.dll", "kernel32.dll").any { name ->
+                val f = File(sys32, name)
+                f.isFile && WineEngineFutureGuard.inspectPeMachine(f) == WineEngineFutureGuard.PE_MACHINE_ARM64
+            }
+        }
+
+        internal fun isPreloaderAliasToWineBinary(preloader: File, wineBin: File): Boolean {
+            if (!preloader.exists() || !wineBin.exists()) return false
+            return runCatching {
+                java.nio.file.Files.isSameFile(preloader.toPath(), wineBin.toPath()) ||
+                    preloader.canonicalFile == wineBin.canonicalFile
+            }.getOrDefault(false)
         }
 
         private val ORPHAN_WINE_PROC_TOKENS = listOf(

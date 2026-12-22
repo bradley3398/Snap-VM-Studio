@@ -93,7 +93,8 @@ fun GuidedDeviceSetupSheet(
     onDownloadSpecificVersion: (WineProtonReleaseOption) -> Unit,
     onDownloadAsset: (VmAssetId) -> Unit = {},
     onCancelAssetDownload: (VmAssetId) -> Unit = {},
-    onApplyGuidedSetup: (GuidedWorkloadGoal, WineProtonReleaseOption?, Boolean, Set<VmAssetId>) -> Unit,
+    existingWineContainerName: String? = null,
+    onApplyGuidedSetup: (GuidedWorkloadGoal, WineProtonReleaseOption?, Boolean, Set<VmAssetId>, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -104,6 +105,7 @@ fun GuidedDeviceSetupSheet(
     var selectedGoal by remember { mutableStateOf(GuidedWorkloadGoal.BALANCED_ALL_ROUND) }
     var selectedTrackFilter by remember { mutableStateOf<RuntimeTrack?>(null) }
     var chosenRelease by remember { mutableStateOf<WineProtonReleaseOption?>(null) }
+    var createNewContainer by remember { mutableStateOf(true) }
 
     val hwProfile = remember(hostSpecs) {
         UniversalCompatibilityMatrix.probeHostHardware(context)
@@ -787,10 +789,56 @@ fun GuidedDeviceSetupSheet(
                         onCancelAssetDownload = onCancelAssetDownload
                     )
 
+                    // Wine Container Setup Target
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = tokens.elevatedSurfaceColor,
+                        border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Wine Container Setup",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary
+                            )
+                            if (existingWineContainerName != null) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = createNewContainer,
+                                        onClick = { createNewContainer = true },
+                                        label = { Text("Create New Wine Container") },
+                                        modifier = Modifier.testTag("guided_setup_create_new_container_chip")
+                                    )
+                                    FilterChip(
+                                        selected = !createNewContainer,
+                                        onClick = { createNewContainer = false },
+                                        label = { Text("Update $existingWineContainerName", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.testTag("guided_setup_update_existing_container_chip")
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "Will create, wire, and initialize a ready-to-launch Wine container automatically.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                        }
+                    }
+
                     val selectedCount = selectedExtraAssets.size
+                    val effectiveCreateNew = existingWineContainerName == null || createNewContainer
                     Button(
                         onClick = {
-                            onApplyGuidedSetup(selectedGoal, chosenRelease, true, selectedExtraAssets)
+                            onApplyGuidedSetup(selectedGoal, chosenRelease, true, selectedExtraAssets, effectiveCreateNew)
                             onDismiss()
                         },
                         modifier = Modifier
@@ -802,15 +850,17 @@ fun GuidedDeviceSetupSheet(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             if (selectedCount > 0) {
-                                "Download Required + $selectedCount Selected & Apply"
+                                if (effectiveCreateNew) "Create Container & Download Required + $selectedCount"
+                                else "Update Container & Download Required + $selectedCount"
                             } else {
-                                "Download Required Files & Apply Setup"
+                                if (effectiveCreateNew) "Create Wine Container & Download Required"
+                                else "Update Wine Container & Download Required"
                             }
                         )
                     }
                     FilledTonalButton(
                         onClick = {
-                            onApplyGuidedSetup(selectedGoal, chosenRelease, true, emptySet())
+                            onApplyGuidedSetup(selectedGoal, chosenRelease, true, emptySet(), effectiveCreateNew)
                             onDismiss()
                         },
                         modifier = Modifier
@@ -818,11 +868,14 @@ fun GuidedDeviceSetupSheet(
                             .heightIn(min = 48.dp)
                             .testTag("guided_setup_download_required_only_btn")
                     ) {
-                        Text("Download Required Files Only & Apply")
+                        Text(
+                            if (effectiveCreateNew) "Create Container & Download Required Only"
+                            else "Update Container & Download Required Only"
+                        )
                     }
                     OutlinedButton(
                         onClick = {
-                            onApplyGuidedSetup(selectedGoal, chosenRelease, false, emptySet())
+                            onApplyGuidedSetup(selectedGoal, chosenRelease, false, emptySet(), effectiveCreateNew)
                             onDismiss()
                         },
                         modifier = Modifier
@@ -830,7 +883,10 @@ fun GuidedDeviceSetupSheet(
                             .heightIn(min = 48.dp)
                             .testTag("guided_setup_apply_config_only_btn")
                     ) {
-                        Text("Apply Container Tuning Only")
+                        Text(
+                            if (effectiveCreateNew) "Create & Configure Wine Container Now"
+                            else "Apply Container Tuning Now"
+                        )
                     }
                 }
             }

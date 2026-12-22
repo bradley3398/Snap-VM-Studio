@@ -133,6 +133,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlin.math.roundToInt
 import com.ruralerides.snapvm.engine.KeySymMap
 import com.ruralerides.snapvm.engine.PureFullscreenGestureEngine
 import com.ruralerides.snapvm.engine.SnapApiBridgeServer
@@ -493,28 +496,13 @@ fun SnapLinuxX11DesktopViewer(
         }
     }
 
-    // Subscribe to live SNAPVM-X11 framebuffer updates:
-    // Use zero-copy hardware SurfaceView by default; only copy ImageBitmaps for Compose shader modes.
-    val xServer = SnapLinuxDesktopSessionManager.activeXServer
-    val usesComposeShader = upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.CAS_SHARP ||
-        upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.RETRO_CRT_SCANLINES
-    DisposableEffect(xServer, session.phase, usesComposeShader, session.hasFirstMappedFrame) {
-        if (xServer == null) {
+    // Observe the active SNAPVM-X11 server reactively so the live framebuffer attaches immediately on boot.
+    val xServer = SnapLinuxDesktopSessionManager.activeXServerFlow.collectAsState().value
+    val mappedWindowList = xServer?.mappedWindows?.collectAsState()?.value.orEmpty()
+    DisposableEffect(xServer, session.hasFirstMappedFrame) {
+        if (xServer == null || session.hasFirstMappedFrame) {
             onDispose { }
-        } else if (usesComposeShader) {
-            runCatching { frameBitmap = xServer.copyCurrentFramebuffer() }
-            val listener = WinlatorXServer.FrameListener { bmp, _, _ ->
-                val copy = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
-                if (copy != null) {
-                    frameBitmap = copy
-                    frameTick++
-                }
-            }
-            xServer.addFrameListener(listener)
-            onDispose {
-                xServer.removeFrameListener(listener)
-            }
-        } else if (!session.hasFirstMappedFrame) {
+        } else {
             val nativeListener = WinlatorXServer.NativeFrameListener { _, _, _ ->
                 frameTick++
             }
@@ -525,16 +513,22 @@ fun SnapLinuxX11DesktopViewer(
             onDispose {
                 xServer.removeNativeFrameListener(nativeListener)
             }
-        } else {
-            onDispose { }
         }
     }
 
-    LaunchedEffect(session.clientCount, frameTick) {
+    LaunchedEffect(session.clientCount, frameTick, mappedWindowList.size, xServer) {
         if (session.clientCount > 0) {
             showLogsDrawer = false
-            if (frameTick > 1 && !session.hasFirstMappedFrame) {
-                SnapLinuxDesktopSessionManager.markFirstMappedFrameReceived()
+            if (!session.hasFirstMappedFrame) {
+                val hasMapped = (xServer?.hasMappedWindow() == true) || mappedWindowList.isNotEmpty()
+                if (hasMapped && frameTick >= 1) {
+                    SnapLinuxDesktopSessionManager.markFirstMappedFrameReceived()
+                } else if (frameTick > 1) {
+                    kotlinx.coroutines.delay(900L)
+                    if (!session.hasFirstMappedFrame) {
+                        SnapLinuxDesktopSessionManager.markFirstMappedFrameReceived()
+                    }
+                }
             }
         }
     }
@@ -1162,7 +1156,7 @@ fun SnapLinuxX11DesktopViewer(
                         }
                         .testTag("snaplinux_x11_framebuffer_canvas")
                 ) {
-                    if (xServer != null && !usesComposeShader) {
+                    if (xServer != null) {
                         val nativeScaling = if (session.autoFitOrientation ||
                             session.activeConfig?.resolutionPresetId == SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id
                         ) {
@@ -1170,126 +1164,21 @@ fun SnapLinuxX11DesktopViewer(
                         } else {
                             resolveNativeScaling(session.scalingMode)
                         }
-                        val nativeCursor = if (pointerMode == ViewerPointerMode.TRACKPAD || isDragLocked) {
-                            CursorInputMode.TRACKPAD_RELATIVE
-                        } else {
-                            CursorInputMode.DIRECT_TOUCH
-                        }
                         val liveButtonMask = activeClickFlashMask or (if (isDoubleTapDragging || isDragLocked) 1 else 0)
-                        val useLinearFilter = upscalerMode != SnapInputAndDisplayShaderEngine.UpscalerMode.INTEGER_PIXEL_PERFECT
-                        AndroidView(
-                            factory = { ctx ->
-                                NativeDisplaySurfaceView(ctx).apply {
-                                    attachXServer(xServer)
-                                    updateFilterQuality(useLinearFilter)
-                                    updateTargetRefreshRate(120, true)
-                                    captureController.setCaptureEnabled(capturePhysicalMouse)
-                                    captureController.setSensitivity(trackpadSensitivity)
-                                    captureController.callbacks = linuxCaptureCallbacks
-                                    captureController.syncCursor(trackpadCursorX, trackpadCursorY)
-                                    linuxSurfaceViewRef = this
-                                }
-                            },
-                            update = { surfaceView ->
-                                surfaceView.attachXServer(xServer)
-                                surfaceView.updateFilterQuality(useLinearFilter)
-                                surfaceView.updateTargetRefreshRate(120, true)
-                                surfaceView.captureController.setCaptureEnabled(capturePhysicalMouse)
-                                surfaceView.captureController.setSensitivity(trackpadSensitivity)
-                                surfaceView.captureController.callbacks = linuxCaptureCallbacks
-                                if (!isMouseCaptured) {
-                                    surfaceView.captureController.syncCursor(trackpadCursorX, trackpadCursorY)
-                                }
-                                linuxSurfaceViewRef = surfaceView
-                                surfaceView.updateOverlayState(
-                                    scaling = nativeScaling,
-                                    cursor = nativeCursor,
-                                    cursorX = trackpadCursorX,
-                                    cursorY = trackpadCursorY,
-                                    dragging = isDoubleTapDragging || isDragLocked,
-                                    buttonMask = liveButtonMask,
-                                    zoom = 1.0f,
-                                    panX = 0f,
-                                    panY = 0f,
-                                    precisionCrosshair = pointerMode == ViewerPointerMode.TRACKPAD || isDragLocked
-                                )
-                            },
-                            onRelease = { surfaceView ->
-                                surfaceView.releaseRenderer()
-                                if (linuxSurfaceViewRef === surfaceView) linuxSurfaceViewRef = null
-                            },
+                        SnapLinuxLiveFramebufferCanvas(
+                            xServer = xServer!!,
+                            scalingMode = nativeScaling,
+                            upscalerMode = upscalerMode,
+                            showPrecisionCursor = pointerMode == ViewerPointerMode.TRACKPAD || isDragLocked,
+                            cursorX = trackpadCursorX,
+                            cursorY = trackpadCursorY,
+                            isDragging = isDoubleTapDragging || isDragLocked,
+                            buttonMask = liveButtonMask,
+                            accentColor = accent,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("snaplinux_native_surface_view")
                         )
-                        if (!session.hasFirstMappedFrame && frameTick == 0 && xServer.latestNativeBitmap() == null) {
-                            Column(
-                                modifier = Modifier.fillMaxSize().padding(16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = "SNAPVM-X11 (DISPLAY=127.0.0.1:${session.displayNumber} • ${session.screenWidth}×${session.screenHeight})",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accent,
-                                    fontSize = 14.sp
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = session.statusMessage,
-                                    color = Color(0xFFCBD5E1),
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                    } else if (bmp != null) {
-                        val imgBmp = remember(bmp, frameTick) { bmp.asImageBitmap() }
-                        val liveFilterQuality = if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.INTEGER_PIXEL_PERFECT) {
-                            FilterQuality.None
-                        } else {
-                            FilterQuality.High
-                        }
-                        val liveColorFilter = remember(upscalerMode) {
-                            if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.CAS_SHARP) {
-                                ColorFilter.colorMatrix(
-                                    ColorMatrix(
-                                        floatArrayOf(
-                                            1.08f, 0f, 0f, 0f, -6f,
-                                            0f, 1.08f, 0f, 0f, -6f,
-                                            0f, 0f, 1.08f, 0f, -6f,
-                                            0f, 0f, 0f, 1f, 0f
-                                        )
-                                    )
-                                )
-                            } else null
-                        }
-                        Image(
-                            bitmap = imgBmp,
-                            contentDescription = "Live SnapLinux X11 Desktop",
-                            contentScale = when (session.scalingMode) {
-                                SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN -> ContentScale.FillBounds
-                                SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT -> ContentScale.Fit
-                                SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT -> ContentScale.Fit
-                            },
-                            filterQuality = liveFilterQuality,
-                            colorFilter = liveColorFilter,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.RETRO_CRT_SCANLINES) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                var y = 0f
-                                while (y < size.height) {
-                                    drawLine(
-                                        color = Color(0x33000000),
-                                        start = Offset(0f, y),
-                                        end = Offset(size.width, y),
-                                        strokeWidth = 1.5f
-                                    )
-                                    y += 4f
-                                }
-                            }
-                        }
                         PointerCaptureOverlayLayer(
                             captureEnabled = capturePhysicalMouse,
                             sensitivity = trackpadSensitivity,
@@ -1302,6 +1191,18 @@ fun SnapLinuxX11DesktopViewer(
                             },
                             modifier = Modifier.fillMaxSize(),
                             testTag = "snaplinux_pointer_capture_overlay"
+                        )
+                    } else if (bmp != null) {
+                        val imgBmp = remember(bmp, frameTick) { bmp.asImageBitmap() }
+                        Image(
+                            bitmap = imgBmp,
+                            contentDescription = "Live SnapLinux X11 Desktop",
+                            contentScale = when (session.scalingMode) {
+                                SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN -> ContentScale.FillBounds
+                                SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT -> ContentScale.Fit
+                                SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT -> ContentScale.Fit
+                            },
+                            modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         Column(
@@ -2420,6 +2321,202 @@ fun SnapLinuxX11DesktopViewer(
                     viewerToast = if (restartNow) "Restarting with updated config..." else "Saved config.json"
                 }
             )
+        }
+    }
+}
+
+/**
+ * Isolated HWUI-composited live X11 framebuffer renderer for SnapLinux.
+ *
+ * Renders straight inside Jetpack Compose's hardware-accelerated `Canvas` using a private
+ * double-buffered ARGB_8888 bitmap pair so:
+ * 1. It is 100% immune to Android 14–16 / Samsung OneUI `SurfaceView` hole-punching black screens
+ *    when hosted under Compose `AnimatedVisibility` boot splashes, opaque backgrounds, or
+ *    dynamic system-bar/cutout transitions.
+ * 2. Frame updates only invalidate this leaf `Canvas` (zero parent composable recomposition).
+ * 3. Initial framebuffer pixels (SnapOS wallpaper + mapped windows) render immediately on frame 0.
+ */
+@Composable
+private fun SnapLinuxLiveFramebufferCanvas(
+    xServer: WinlatorXServer,
+    scalingMode: ResolutionScalingMode,
+    upscalerMode: SnapInputAndDisplayShaderEngine.UpscalerMode,
+    showPrecisionCursor: Boolean,
+    cursorX: Float,
+    cursorY: Float,
+    isDragging: Boolean,
+    buttonMask: Int,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    var currentImage by remember(xServer) { mutableStateOf<ImageBitmap?>(null) }
+    var renderGeneration by remember(xServer) { mutableLongStateOf(0L) }
+
+    DisposableEffect(xServer) {
+        val copyLock = Any()
+        val slotBitmaps = arrayOfNulls<Bitmap>(2)
+        val slotCanvases = arrayOfNulls<android.graphics.Canvas>(2)
+        val slotImages = arrayOfNulls<ImageBitmap>(2)
+        var activeSlot = 0
+        val pendingImageRef = java.util.concurrent.atomic.AtomicReference<ImageBitmap?>(null)
+        val publishScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val disposed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun publishSnapshot(src: Bitmap) {
+            if (disposed.get() || src.isRecycled || src.width <= 0 || src.height <= 0) return
+            val nextImg: ImageBitmap? = synchronized(copyLock) {
+                if (disposed.get() || src.isRecycled || src.width <= 0 || src.height <= 0) return@synchronized null
+                val nextSlot = 1 - activeSlot
+                var dstBmp = slotBitmaps[nextSlot]
+                if (dstBmp == null || dstBmp.isRecycled || dstBmp.width != src.width || dstBmp.height != src.height) {
+                    dstBmp = runCatching {
+                        Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+                    }.getOrNull() ?: return@synchronized null
+                    slotBitmaps[nextSlot] = dstBmp
+                    slotCanvases[nextSlot] = android.graphics.Canvas(dstBmp)
+                    slotImages[nextSlot] = dstBmp.asImageBitmap()
+                }
+                val canvas = slotCanvases[nextSlot] ?: return@synchronized null
+                val ok = runCatching {
+                    if (!src.isRecycled) {
+                        canvas.drawBitmap(src, 0f, 0f, null)
+                        true
+                    } else false
+                }.getOrDefault(false)
+                if (!ok) return@synchronized null
+                activeSlot = nextSlot
+                slotImages[nextSlot]
+            }
+            if (nextImg != null) {
+                pendingImageRef.set(nextImg)
+                if (publishScheduled.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        publishScheduled.set(false)
+                        if (!disposed.get()) {
+                            pendingImageRef.get()?.let { latest ->
+                                currentImage = latest
+                                renderGeneration++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Seed immediately so frame 0 renders without waiting for the next X11 damage event.
+        runCatching { xServer.latestNativeBitmap() ?: xServer.copyCurrentFramebuffer() }
+            .getOrNull()
+            ?.let { seedBmp -> publishSnapshot(seedBmp) }
+
+        val nativeListener = WinlatorXServer.NativeFrameListener { bmp, _, _ ->
+            publishSnapshot(bmp)
+        }
+        xServer.addNativeFrameListener(nativeListener)
+
+        onDispose {
+            disposed.set(true)
+            xServer.removeNativeFrameListener(nativeListener)
+            synchronized(copyLock) {
+                for (i in slotBitmaps.indices) {
+                    slotBitmaps[i] = null
+                    slotCanvases[i] = null
+                    slotImages[i] = null
+                }
+            }
+        }
+    }
+
+    val liveFilterQuality = if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.INTEGER_PIXEL_PERFECT) {
+        FilterQuality.None
+    } else {
+        FilterQuality.High
+    }
+    val liveColorFilter = remember(upscalerMode) {
+        if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.CAS_SHARP) {
+            ColorFilter.colorMatrix(
+                ColorMatrix(
+                    floatArrayOf(
+                        1.08f, 0f, 0f, 0f, -6f,
+                        0f, 1.08f, 0f, 0f, -6f,
+                        0f, 0f, 1.08f, 0f, -6f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        } else null
+    }
+
+    Canvas(modifier = modifier) {
+        // Read renderGeneration inside DrawScope so only the draw pass invalidates on new frames.
+        val frameGen = renderGeneration
+        val img = currentImage
+        if (img != null && frameGen >= 0L && img.width > 0 && img.height > 0 && size.width > 0f && size.height > 0f) {
+            val vp = TouchInputCalibration.computeDisplayViewportRect(
+                canvasWidth = size.width,
+                canvasHeight = size.height,
+                fbWidth = img.width,
+                fbHeight = img.height,
+                scalingMode = scalingMode,
+                zoomScale = 1.0f,
+                panX = 0f,
+                panY = 0f
+            )
+            val dstLeft = vp.left.roundToInt()
+            val dstTop = vp.top.roundToInt()
+            val dstW = (vp.right - vp.left).roundToInt().coerceAtLeast(1)
+            val dstH = (vp.bottom - vp.top).roundToInt().coerceAtLeast(1)
+
+            drawImage(
+                image = img,
+                srcOffset = IntOffset.Zero,
+                srcSize = IntSize(img.width, img.height),
+                dstOffset = IntOffset(dstLeft, dstTop),
+                dstSize = IntSize(dstW, dstH),
+                filterQuality = liveFilterQuality,
+                colorFilter = liveColorFilter
+            )
+
+            if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.RETRO_CRT_SCANLINES) {
+                var y = vp.top
+                while (y < vp.bottom) {
+                    drawLine(
+                        color = Color(0x33000000),
+                        start = Offset(vp.left, y),
+                        end = Offset(vp.right, y),
+                        strokeWidth = 1.5f
+                    )
+                    y += 4f
+                }
+            }
+
+            if (showPrecisionCursor) {
+                val cx = vp.left + (cursorX / img.width.toFloat().coerceAtLeast(1f)) * (vp.right - vp.left)
+                val cy = vp.top + (cursorY / img.height.toFloat().coerceAtLeast(1f)) * (vp.bottom - vp.top)
+                val activeColor = when {
+                    isDragging || (buttonMask and 1) != 0 -> Color(0xFF22C55E)
+                    (buttonMask and 4) != 0 -> Color(0xFFF59E0B)
+                    else -> accentColor
+                }
+                val outerRadius = if (isDragging || buttonMask != 0) 14f else 11f
+                drawCircle(
+                    color = Color(0xA0000000),
+                    radius = outerRadius + 2f,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 3.5f)
+                )
+                drawCircle(
+                    color = activeColor,
+                    radius = outerRadius,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 2.2f)
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 3.2f,
+                    center = Offset(cx, cy)
+                )
+            }
         }
     }
 }

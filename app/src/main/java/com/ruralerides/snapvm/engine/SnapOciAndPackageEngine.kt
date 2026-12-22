@@ -726,10 +726,10 @@ object SnapOciAndPackageEngine {
         val safePath = guestAbsolutePath.replace("'", "'\"'\"'")
         val low = guestAbsolutePath.lowercase(Locale.ROOT)
         return when {
-            low.endsWith(".deb") -> "dpkg -i '$safePath' || apt-get install -f -y"
-            low.endsWith(".apk") || distroFamily.equals("alpine", true) -> "apk add --allow-untrusted '$safePath'"
+            low.endsWith(".deb") -> "dpkg -i '$safePath' || DEBIAN_FRONTEND=noninteractive apt-get install -f -y"
+            low.endsWith(".apk") || distroFamily.equals("alpine", true) -> "apk add --allow-untrusted --no-interactive '$safePath'"
             low.endsWith(".pkg.tar.zst") || low.endsWith(".pkg.tar.xz") || distroFamily.equals("arch", true) ->
-                "pacman -U --noconfirm '$safePath'"
+                "pacman -U --noconfirm --ask=4 --overwrite '*' '$safePath'"
             low.endsWith(".rpm") || distroFamily.equals("fedora", true) ->
                 "rpm -Uvh --nodeps '$safePath' || dnf install -y '$safePath'"
             else -> "dpkg -i '$safePath'"

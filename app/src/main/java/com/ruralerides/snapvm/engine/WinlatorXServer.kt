@@ -316,6 +316,37 @@ class WinlatorXServer(
 
     private val nextClientId = AtomicInteger(0)
     private val clients = CopyOnWriteArrayList<X11ClientSession>()
+    private val xidSlotLock = Any()
+    private val allocatedXidSlots = HashSet<Int>()
+    private var nextXidSlotCursor = 1
+
+    /**
+     * Allocates a strictly X11-compliant 29-bit client XID slot in 1..255
+     * (`resourceIdBase = slot shl 21`, range `0x00200000..0x1FE00000`, top 3 bits always 0).
+     * Recycles slots from disconnected clients so long-lived Wine/Linux sessions with >255
+     * cumulative connections never overflow bit 29 (`0x20000000`) or wrap to 0.
+     */
+    internal fun allocateClientXidSlot(): Int = synchronized(xidSlotLock) {
+        for (offset in 0 until 255) {
+            val candidate = ((nextXidSlotCursor - 1 + offset) % 255) + 1
+            if (allocatedXidSlots.add(candidate)) {
+                nextXidSlotCursor = (candidate % 255) + 1
+                return@synchronized candidate
+            }
+        }
+        // All 255 concurrent slots saturated; reuse cursor slot safely within 1..255 (never 0 or >=256).
+        val fallback = ((nextXidSlotCursor - 1) % 255) + 1
+        nextXidSlotCursor = (fallback % 255) + 1
+        fallback
+    }
+
+    internal fun releaseClientXidSlot(slot: Int) {
+        if (slot in 1..255) {
+            synchronized(xidSlotLock) {
+                allocatedXidSlots.remove(slot)
+            }
+        }
+    }
 
     // Core X11 Resource Tables
     private val windows = ConcurrentHashMap<Int, XWindow>()
@@ -721,7 +752,7 @@ class WinlatorXServer(
             shmBlits = xShmEngine.totalShmBlits(),
             shmActive = xShmEngine.totalShmBlits() > 0L || xShmEngine.activeSegmentCount() > 0
         )
-        recompositeVisibleWindows()
+        recompositeVisibleWindows(forceNotify = true)
         onLog("SYSTEM", "[SNAPVM-X11] Live RANDR screen resized to ${targetW}x${targetH}")
         return true
     }
@@ -971,6 +1002,10 @@ class WinlatorXServer(
 
                 clients.forEach { runCatching { it.close() } }
                 clients.clear()
+                synchronized(xidSlotLock) {
+                    allocatedXidSlots.clear()
+                    nextXidSlotCursor = 1
+                }
                 activeLocalClientSockets.forEach { runCatching { it.close() } }
                 activeLocalClientSockets.clear()
                 activeTcpClientSockets.forEach { runCatching { it.close() } }
@@ -2728,7 +2763,12 @@ class WinlatorXServer(
     private fun notifyFrameListeners(force: Boolean = false) {
         val hasLegacyListeners = frameListeners.isNotEmpty()
         val hasNativeListeners = nativeFrameListeners.isNotEmpty()
-        if (!hasLegacyListeners && !hasNativeListeners) return
+        if (!hasLegacyListeners && !hasNativeListeners) {
+            if (force) {
+                ensurePresentSnapshotLocked()
+            }
+            return
+        }
 
         val now = System.nanoTime()
         val minIntervalNs = resolveAdaptiveFrameIntervalNs(fpsCapOverride = targetFpsCap)
@@ -2814,14 +2854,14 @@ class WinlatorXServer(
         }
     }
 
-    private fun recompositeVisibleWindows() {
+    private fun recompositeVisibleWindows(forceNotify: Boolean = false) {
         synchronized(fbLock) {
             if (framebuffer.isRecycled) return
             renderInitialDesktopWallpaper()
             compositeWindowTree(ROOT_WINDOW_ID, 0, 0)
             drawAeroSnapPreviewOverlay()
         }
-        notifyFrameListeners()
+        notifyFrameListeners(force = forceNotify)
     }
 
     private fun drawAeroSnapPreviewOverlay() {
@@ -3781,9 +3821,12 @@ class WinlatorXServer(
             skipFully(dis, authNameLen + pad4(authNameLen))
             skipFully(dis, authDataLen + pad4(authDataLen))
 
-            // Client #0 must NEVER get resourceIdBase=0 (0 collides with None, Colormap 0x20, Visual 0x21, RootWindow 0x40!)
-            val resourceIdBase = ((client.clientId + 1) and 0x1FF) shl 21
+            // Client #0 must NEVER get resourceIdBase=0 (0 collides with None, Colormap 0x20, Visual 0x21, RootWindow 0x40),
+            // and X11 protocol forbids setting top 3 bits (bits 29..31 must be 0 -> slot MUST be 1..255, max 0x1FE00000).
+            val xidSlot = allocateClientXidSlot()
+            val resourceIdBase = xidSlot shl 21
             val resourceIdMask = 0x001FFFFF
+            client.xidSlot = xidSlot
             client.resourceIdBase = resourceIdBase
             client.resourceIdMask = resourceIdMask
             writeSetupSuccessReply(client, resourceIdBase, resourceIdMask)
@@ -3895,7 +3938,29 @@ class WinlatorXServer(
                         publishMappedWindowsSnapshot()
                     }
                 }
+                val clientBase = client.resourceIdBase
+                val clientMask = client.resourceIdMask
+                if (clientBase != 0) {
+                    val baseMask = clientMask.inv()
+                    val ownedPixIds = pixmaps.keys.filter { (it and baseMask) == clientBase }
+                    if (ownedPixIds.isNotEmpty()) {
+                        synchronized(fbLock) {
+                            for (pid in ownedPixIds) {
+                                val removedPix = pixmaps.remove(pid) ?: continue
+                                removedPix.cachedCanvas = null
+                                if (!removedPix.bitmap.isRecycled) {
+                                    removedPix.bitmap.recycle()
+                                }
+                            }
+                        }
+                    }
+                    gcs.keys.filter { (it and baseMask) == clientBase }.forEach { gid ->
+                        gcs.remove(gid)
+                    }
+                }
             }
+            releaseClientXidSlot(client.xidSlot)
+            client.xidSlot = 0
         }
     }
 
@@ -6836,6 +6901,20 @@ class WinlatorXServer(
                     if (cur != null && !cur.isRecycled) {
                         nextCanvas.drawBitmap(cur, 0f, 0f, null)
                         cur.recycle()
+                    } else if (win.backgroundPixmap > 1) {
+                        val bgBmp = pixmaps[win.backgroundPixmap]?.bitmap
+                        if (bgBmp != null && !bgBmp.isRecycled) {
+                            tileBitmapIntoRect(nextCanvas, bgBmp, 0, 0, win.width, win.height)
+                        }
+                    } else if (win.hasExplicitBackgroundPixel) {
+                        val bgColor = if (win.depth == 32) {
+                            win.backgroundPixel
+                        } else {
+                            win.backgroundPixel or (0xFF shl 24)
+                        }
+                        if (Color.alpha(bgColor) > 0) {
+                            nextCanvas.drawColor(bgColor)
+                        }
                     }
                     win.backingBitmap = nextBmp
                     win.cachedCanvas = nextCanvas
@@ -8238,6 +8317,7 @@ class WinlatorXServer(
         val localSocket: LocalSocket? = null
     ) {
         var byteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN
+        @Volatile var xidSlot: Int = 0
         @Volatile var resourceIdBase: Int = 0
         @Volatile var resourceIdMask: Int = 0x001FFFFF
         val closed = AtomicBoolean(false)

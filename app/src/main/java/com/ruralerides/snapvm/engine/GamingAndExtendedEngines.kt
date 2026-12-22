@@ -1100,9 +1100,11 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
         if (isWineBinArm64 || resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU) {
             env["FEX_ROOTFS"] = bionicSysrootDir.absolutePath
             env.putIfAbsent("FEX_TSOENABLED", "1")
+            env.putIfAbsent("FEX_VECTORTSOENABLED", "1")
             env.putIfAbsent("FEX_MULTIBLOCK", "1")
-            env.putIfAbsent("FEX_HALFBARRIERTSOENABLED", "1")
-            env.putIfAbsent("FEX_X87REDUCEDPRECISION", "1")
+            env.putIfAbsent("FEX_HALFBARRIERTSOENABLED", "0")
+            env.putIfAbsent("FEX_X87REDUCEDPRECISION", "0")
+            env.putIfAbsent("FEX_VOLATILEMETADATA", "0")
         }
 
         // Clean stale .wine-* Unix domain sockets left over from previous stopped or crashed runs
@@ -1150,9 +1152,13 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
             env["SNAPVM_WINE_TRANSLATOR_KIND"] = WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU.name
         } else {
             env.remove("HODLL")
+            env.remove("HODLL64")
             env.remove("SNAPVM_ARM64EC_ACTIVE")
             if (wineBinDir.exists()) {
                 env["BOX64_PATH"] = wineBinDir.absolutePath
+            }
+            if (activeTranslator.name.contains("box64", ignoreCase = true) && activeTranslator.isFile) {
+                env["BOX64_BOX64"] = activeTranslator.absolutePath
             }
             env["SNAPVM_WINE_TRANSLATOR_KIND"] = resolved.kind.name
         }

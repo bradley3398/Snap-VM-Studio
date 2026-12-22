@@ -509,19 +509,26 @@ class WineRuntimeManager(
             when (mode) {
                 WineTranslatorMode.WOWBOX64_32BIT_FALLBACK -> {
                     env["HODLL"] = runtime.wowBox64DllPath?.let { File(it).name } ?: "wowbox64.dll"
+                    runtime.fexArm64EcDllPath?.let { env["HODLL64"] = File(it).name }
                     env["WINE_WOW64_EMULATOR"] = "wowbox64"
                     runtime.wowBox64DllPath?.let { env["SNAPVM_WOWBOX64_DLL"] = it }
                     runtime.wowBox64UnixSoPath?.let { env["SNAPVM_WOWBOX64_UNIX_SO"] = it }
                 }
                 WineTranslatorMode.FEXCORE_WOW64 -> {
                     env["HODLL"] = "libwow64fex.dll"
+                    runtime.fexArm64EcDllPath?.let { env["HODLL64"] = File(it).name }
                     env["WINE_WOW64_EMULATOR"] = "fexcore"
                     runtime.fexWow64UnixSoPath?.let { env["SNAPVM_FEX_WOW64_UNIX_SO"] = it }
                     runtime.fexArm64EcDllPath?.let { env["SNAPVM_FEX_ARM64EC_DLL"] = it }
                     runtime.fexArm64EcUnixSoPath?.let { env["SNAPVM_FEX_ARM64EC_UNIX_SO"] = it }
                 }
                 WineTranslatorMode.FEXCORE_ARM64EC -> {
-                    env["HODLL"] = runtime.fexArm64EcDllPath?.let { File(it).name } ?: "libarm64ecfex.dll"
+                    env["HODLL64"] = runtime.fexArm64EcDllPath?.let { File(it).name } ?: "libarm64ecfex.dll"
+                    env["HODLL"] = if (cfg.preferWowBox64For32Bit && !runtime.wowBox64DllPath.isNullOrBlank()) {
+                        File(runtime.wowBox64DllPath).name
+                    } else {
+                        "libwow64fex.dll"
+                    }
                     env["WINE_ARM64EC_EMULATOR"] = "fexcore"
                     runtime.fexArm64EcDllPath?.let { env["SNAPVM_FEX_ARM64EC_DLL"] = it }
                     runtime.fexArm64EcUnixSoPath?.let { env["SNAPVM_FEX_ARM64EC_UNIX_SO"] = it }
@@ -529,10 +536,11 @@ class WineRuntimeManager(
                 }
             }
         } else {
+            env["HODLL64"] = "libarm64ecfex.dll"
             env["HODLL"] = if (is32BitWorkload && cfg.preferWowBox64For32Bit) {
                 "wowbox64.dll"
             } else {
-                "libarm64ecfex.dll"
+                "libwow64fex.dll"
             }
             env["SNAPVM_WINE_TRANSLATOR_MODE"] = if (is32BitWorkload && cfg.preferWowBox64For32Bit) {
                 WineTranslatorMode.WOWBOX64_32BIT_FALLBACK.id

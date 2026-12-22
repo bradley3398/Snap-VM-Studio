@@ -167,12 +167,24 @@ object WineV2SharpnessAndStorageEngine {
             var repaired = 0
 
             if ((!dst64.isFile || dst64.length() == 0L) && wineRoot != null) {
-                val src64 = listOf(
-                    File(wineRoot, "lib/wine/x86_64-windows/ucrtbase.dll"),
-                    File(wineRoot, "lib/wine/arm64ec-windows/ucrtbase.dll"),
-                    File(wineRoot, "lib/wine/aarch64-windows/ucrtbase.dll"),
-                    File(wineRoot, "lib64/wine/x86_64-windows/ucrtbase.dll")
-                ).firstOrNull { it.isFile && it.length() > 0L }
+                val isArm64Runtime = File(wineRoot, "lib/wine/aarch64-windows").isDirectory ||
+                    File(wineRoot, "lib/wine/arm64ec-windows").isDirectory
+                val candidates = if (isArm64Runtime) {
+                    listOf(
+                        File(wineRoot, "lib/wine/arm64ec-windows/ucrtbase.dll"),
+                        File(wineRoot, "lib/wine/aarch64-windows/ucrtbase.dll"),
+                        File(wineRoot, "lib/wine/x86_64-windows/ucrtbase.dll"),
+                        File(wineRoot, "lib64/wine/x86_64-windows/ucrtbase.dll")
+                    )
+                } else {
+                    listOf(
+                        File(wineRoot, "lib/wine/x86_64-windows/ucrtbase.dll"),
+                        File(wineRoot, "lib64/wine/x86_64-windows/ucrtbase.dll"),
+                        File(wineRoot, "lib/wine/arm64ec-windows/ucrtbase.dll"),
+                        File(wineRoot, "lib/wine/aarch64-windows/ucrtbase.dll")
+                    )
+                }
+                val src64 = candidates.firstOrNull { it.isFile && it.length() > 0L }
                 if (src64 != null) {
                     runCatching { src64.copyTo(dst64, overwrite = true); repaired++ }
                 }
@@ -246,15 +258,29 @@ object WineV2SharpnessAndStorageEngine {
         var repaired = 0
         val status = linkedMapOf<String, Boolean>()
 
+        val isArm64Runtime = wineRoot != null && (
+            File(wineRoot, "lib/wine/aarch64-windows").isDirectory ||
+                File(wineRoot, "lib/wine/arm64ec-windows").isDirectory
+            )
         for (dll in coreDlls) {
             val dst64 = File(sys32, dll)
             if ((!dst64.isFile || dst64.length() == 0L) && wineRoot != null) {
-                val src64 = listOf(
-                    File(wineRoot, "lib/wine/x86_64-windows/$dll"),
-                    File(wineRoot, "lib/wine/arm64ec-windows/$dll"),
-                    File(wineRoot, "lib/wine/aarch64-windows/$dll"),
-                    File(wineRoot, "lib64/wine/x86_64-windows/$dll")
-                ).firstOrNull { it.isFile && it.length() > 0L }
+                val candidates = if (isArm64Runtime) {
+                    listOf(
+                        File(wineRoot, "lib/wine/arm64ec-windows/$dll"),
+                        File(wineRoot, "lib/wine/aarch64-windows/$dll"),
+                        File(wineRoot, "lib/wine/x86_64-windows/$dll"),
+                        File(wineRoot, "lib64/wine/x86_64-windows/$dll")
+                    )
+                } else {
+                    listOf(
+                        File(wineRoot, "lib/wine/x86_64-windows/$dll"),
+                        File(wineRoot, "lib64/wine/x86_64-windows/$dll"),
+                        File(wineRoot, "lib/wine/arm64ec-windows/$dll"),
+                        File(wineRoot, "lib/wine/aarch64-windows/$dll")
+                    )
+                }
+                val src64 = candidates.firstOrNull { it.isFile && it.length() > 0L }
                 if (src64 != null && runCatching { src64.copyTo(dst64, overwrite = true); true }.getOrDefault(false)) {
                     repaired++
                 }

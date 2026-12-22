@@ -1097,16 +1097,16 @@ object SnapOsThemeAndBrandingEngine {
                   install)
                     [ -z "${'$'}*" ] && { echo "Usage: snap-store install <pkg...>"; exit 1; }
                     case "${'$'}PM" in
-                      apk) apk update && apk add "${'$'}@" ;;
+                      apk) apk update && apk add --no-interactive "${'$'}@" ;;
                       apt) apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "${'$'}@" ;;
-                      pacman) pacman -Sy --noconfirm --overwrite '*' "${'$'}@" ;;
+                      pacman) pacman -Sy --noconfirm --ask=4 --overwrite '*' "${'$'}@" ;;
                       dnf) dnf install -y "${'$'}@" ;;
                     esac ;;
                   update)
                     case "${'$'}PM" in
-                      apk) apk update && apk upgrade ;;
+                      apk) apk update && apk upgrade --no-interactive ;;
                       apt) apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y ;;
-                      pacman) pacman -Syu --noconfirm --overwrite '*' ;;
+                      pacman) pacman -Syu --noconfirm --ask=4 --overwrite '*' ;;
                       dnf) dnf upgrade -y ;;
                     esac ;;
                   catalog)

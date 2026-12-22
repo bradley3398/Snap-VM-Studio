@@ -9625,12 +9625,14 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         chosenRelease: com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption? = null,
         targetVm: VirtualMachineEntity? = null,
         autoDownloadMissing: Boolean = true,
-        selectedExtraAssets: Set<VmAssetId> = emptySet()
+        selectedExtraAssets: Set<VmAssetId> = emptySet(),
+        createNewContainer: Boolean = false
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val appCtx = getApplication<Application>()
             val specs = hostSpecs.value
             val hwProfile = com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.probeHostHardware(appCtx)
+            val deviceProfile = DeviceHardwareProfiler.getOrProbeProfile(appCtx)
             val plan = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.buildGuidedSetupPlan(
                 hostSpecs = specs,
                 hwProfile = hwProfile,
@@ -9640,53 +9642,136 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             Box64WineRootfsHelper.setSelectedBionicRuntime(appCtx, effectiveSlot, explicitUserChoice = true)
             _selectedBionicWineRuntime.value = effectiveSlot
 
-            // Tune existing Wine container or create a fresh hardware-matched container
-            val existingWineVm = targetVm?.takeIf { com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(it) }
-                ?: virtualMachines.value.firstOrNull { com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(it) }
-
-            val tunedVm = if (existingWineVm != null) {
-                val updated = existingWineVm.copy(
-                    ramLimitMb = plan.recommendedRamMb,
-                    cpuCores = plan.recommendedCpuCores,
-                    primaryImageName = chosenRelease?.versionLabel ?: effectiveSlot.label,
-                    gpuAccelMode = if (plan.recommendedDxWrapper == com.ruralerides.snapvm.engine.WineDxWrapperOption.WINED3D_OPENGL) "SW_OPENGL" else "TURNIP_ZINK_DXVK"
-                )
-                repository.updateVm(updated)
-                updated
+            val recommendedTranslator = if (effectiveSlot == BionicWineRuntimeOption.PROTON_11_ARM64EC) {
+                com.ruralerides.snapvm.engine.WineTranslatorOption.FEX_EMU
             } else {
-                val created = VirtualMachineEntity(
-                    name = "Wine • ${goal.title.substringBefore(',')}",
-                    osFamily = "Windows",
-                    engineType = VirtualizationEngineType.FEX_WINE_DXVK,
-                    architecture = QemuCommandBuilder.ARCH_AARCH64,
-                    bootloaderMode = "WINE_USER_SPACE",
-                    gpuAccelMode = if (plan.recommendedDxWrapper == com.ruralerides.snapvm.engine.WineDxWrapperOption.WINED3D_OPENGL) "SW_OPENGL" else "TURNIP_ZINK_DXVK",
-                    cpuCores = plan.recommendedCpuCores,
-                    ramLimitMb = plan.recommendedRamMb,
-                    primaryImageUri = "",
-                    primaryImageName = chosenRelease?.versionLabel ?: effectiveSlot.label,
-                    primaryImageFormat = "ROOTFS",
-                    primaryImageSizeBytes = 0L,
-                    vmFolderTag = "Wine Containers"
-                )
-                val id = repository.insertVm(created).toInt()
-                created.copy(id = id)
+                com.ruralerides.snapvm.engine.WineTranslatorOption.BOX64
             }
-
-            val baseCfg = WineContainerConfigStore.loadOrCreate(appCtx, tunedVm)
+            val recommendedGfxDriver = when {
+                plan.recommendedDxWrapper == com.ruralerides.snapvm.engine.WineDxWrapperOption.WINED3D_OPENGL ->
+                    com.ruralerides.snapvm.engine.WineGraphicsDriverOption.ZINK_VULKAN_GL
+                hwProfile.gpuRenderer.contains("Qualcomm", ignoreCase = true) ||
+                    hwProfile.gpuRenderer.contains("Adreno", ignoreCase = true) ||
+                    hwProfile.gpuTier.label.contains("Adreno", ignoreCase = true) ->
+                    com.ruralerides.snapvm.engine.WineGraphicsDriverOption.TURNIP_ADRENO
+                else -> com.ruralerides.snapvm.engine.WineGraphicsDriverOption.ZINK_VULKAN_GL
+            }
             val resolvedVersionLabel = chosenRelease?.versionLabel
                 ?: Box64WineRootfsHelper.getInstalledVersionLabel(appCtx, effectiveSlot)
                 ?: ""
-            val tunedCfg = baseCfg.copy(
+
+            // Create a fresh hardware-matched Wine container when requested or when none exist;
+            // otherwise update the targeted Wine container in place.
+            val existingWineVm = if (createNewContainer) {
+                null
+            } else {
+                targetVm?.takeIf { com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(it) }
+                    ?: virtualMachines.value.firstOrNull { com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(it) }
+            }
+
+            val createdFresh = existingWineVm == null
+            val runtimeShortTitle = when (effectiveSlot) {
+                BionicWineRuntimeOption.PROTON_11_ARM64EC -> "Proton 11 ARM64EC"
+                BionicWineRuntimeOption.PROTON_11_X64 -> "Proton 11 x86_64"
+                BionicWineRuntimeOption.PROTON_9_0 -> "Proton 9"
+                BionicWineRuntimeOption.VANILLA_WINE -> "Vanilla Wine"
+            }
+            val goalShortTitle = goal.title.substringBefore(',').trim()
+            val containerName = existingWineVm?.name ?: "$runtimeShortTitle • $goalShortTitle"
+
+            val initialConfig = if (existingWineVm != null) {
+                WineContainerConfigStore.loadOrCreate(appCtx, existingWineVm)
+            } else {
+                com.ruralerides.snapvm.engine.WineContainerConfig(
+                    containerId = 0,
+                    name = containerName
+                )
+            }
+            val tunedCfgBase = initialConfig.copy(
+                name = containerName,
                 dxWrapper = plan.recommendedDxWrapper,
+                graphicsDriver = recommendedGfxDriver,
+                translatorEngine = recommendedTranslator,
                 box64Preset = plan.recommendedBox64Preset,
                 screenSize = plan.recommendedResolution,
                 box64Mmap32 = if (plan.enable16KbPageSafety) false else plan.enable39BitVaGuard,
                 preferredBionicRuntime = effectiveSlot.id,
                 preferredRuntimeVersionLabel = resolvedVersionLabel
             )
+
+            val tunedVm = if (existingWineVm != null) {
+                val updated = WineContainerConfigStore.applyConfigToEntity(
+                    vm = existingWineVm.copy(
+                        ramLimitMb = plan.recommendedRamMb,
+                        cpuCores = plan.recommendedCpuCores,
+                        primaryImageName = chosenRelease?.versionLabel ?: effectiveSlot.label,
+                        gpuAccelMode = if (plan.recommendedDxWrapper == com.ruralerides.snapvm.engine.WineDxWrapperOption.WINED3D_OPENGL) "SW_OPENGL" else "TURNIP_ZINK_DXVK"
+                    ),
+                    config = tunedCfgBase
+                )
+                repository.updateVm(updated)
+                updated
+            } else {
+                val baseEntity = WineContainerConfigStore.applyConfigToEntity(
+                    vm = UniversalAutoConfigEngine.applyWineEnvironmentToVm(
+                        vm = VirtualMachineEntity(
+                            name = containerName,
+                            osFamily = "Windows",
+                            engineType = VirtualizationEngineType.FEX_WINE_DXVK,
+                            architecture = QemuCommandBuilder.ARCH_AARCH64,
+                            bootloaderMode = "WINE_USER_SPACE",
+                            gpuAccelMode = if (plan.recommendedDxWrapper == com.ruralerides.snapvm.engine.WineDxWrapperOption.WINED3D_OPENGL) "SW_OPENGL" else "TURNIP_ZINK_DXVK",
+                            cpuCores = plan.recommendedCpuCores,
+                            ramLimitMb = plan.recommendedRamMb,
+                            primaryImageUri = "",
+                            primaryImageName = chosenRelease?.versionLabel ?: effectiveSlot.label,
+                            primaryImageFormat = "ROOTFS",
+                            primaryImageSizeBytes = 0L,
+                            vmFolderTag = "Wine Containers"
+                        ),
+                        profile = deviceProfile,
+                        environmentType = tunedCfgBase.environmentType
+                    ),
+                    config = tunedCfgBase
+                )
+                val id = repository.insertVm(baseEntity).toInt()
+                baseEntity.copy(id = id)
+            }
+
+            val tunedCfg = tunedCfgBase.copy(containerId = tunedVm.id)
             WineContainerConfigStore.save(appCtx.filesDir, tunedCfg)
+
+            // Fully provision & wire the Wine container prefix right away (same pipeline as createWineEnvironment)
+            val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${tunedVm.id}").apply { mkdirs() }
+            runCatching {
+                WineContainerConfigStore.applyConfigToPrefix(
+                    filesDir = appCtx.filesDir,
+                    prefixDir = prefixDir,
+                    config = tunedCfg,
+                    context = appCtx
+                )
+                WineContainerConfigStore.ensureWineDosDevices(appCtx.filesDir, prefixDir, tunedCfg)
+                com.ruralerides.snapvm.engine.MicrodroidEl2RootfsBridge.provisionSnapVmWineThemeAndSoftware(
+                    filesDir = appCtx.filesDir,
+                    vm = tunedVm,
+                    rootfsOrPrefixBaseDir = prefixDir,
+                    context = appCtx,
+                    wineConfig = tunedCfg
+                )
+                val resolvedRuntime = Box64WineRootfsHelper.resolveRuntimeForContainer(appCtx, tunedCfg)
+                com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
+                    filesDir = appCtx.filesDir,
+                    nativeLibraryDir = appCtx.applicationInfo.nativeLibraryDir ?: "",
+                    prefixDir = prefixDir,
+                    config = tunedCfg,
+                    resolvedRuntime = resolvedRuntime
+                )
+                WineContainerConfigStore.syncCatalogToWinePrefix(appCtx.filesDir, tunedVm.id, prefixDir) { _, _ -> }
+            }
+            softwareManager.refreshVmSoftware(tunedVm.id)
             _selectedWineVmId.value = tunedVm.id
+            _workspaceMode.value = SnapVmWorkspaceMode.WINE_CONTAINERS
+            _wineTab.value = WineWorkspaceTab.CONTAINERS
 
             var startedDownloads = 0
             if (autoDownloadMissing) {
@@ -9696,6 +9781,22 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     assetDownloadManager.downloadRuntimeReleaseVersion(chosenRelease) { state ->
                         if (state.phase != AssetDownloadPhase.DOWNLOADING && _installingReleaseId.value == chosenRelease.id) {
                             _installingReleaseId.value = null
+                        }
+                        if (state.phase == AssetDownloadPhase.VERIFIED_READY) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    val refreshedRuntime = Box64WineRootfsHelper.resolveRuntimeForContainer(appCtx, tunedCfg)
+                                    com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
+                                        filesDir = appCtx.filesDir,
+                                        nativeLibraryDir = appCtx.applicationInfo.nativeLibraryDir ?: "",
+                                        prefixDir = prefixDir,
+                                        config = tunedCfg,
+                                        resolvedRuntime = refreshedRuntime
+                                    )
+                                }
+                                refreshPreFlight()
+                                refreshWineFileWiringReport(tunedVm)
+                            }
                         }
                     }
                     startedDownloads++
@@ -9721,8 +9822,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             refreshCompatibilityReport(tunedVm, com.ruralerides.snapvm.engine.EngineMode.WINE_CONTAINER)
             refreshWineFileWiringReport(tunedVm)
             withContext(Dispatchers.Main) {
-                val dlSuffix = if (startedDownloads > 0) " • downloading $startedDownloads pack(s) live" else " • all selected packs ready"
-                _statusBanner.value = "Guided Setup applied for ${plan.deviceTitle}: ${chosenRelease?.versionLabel ?: effectiveSlot.label} + ${plan.recommendedDxWrapper.label}$dlSuffix"
+                val actionPrefix = if (createdFresh) "Created & configured Wine container '${tunedVm.name}'" else "Updated & wired Wine container '${tunedVm.name}'"
+                val dlSuffix = if (startedDownloads > 0) " • downloading $startedDownloads pack(s) live" else " • ready to launch"
+                _statusBanner.value = "$actionPrefix (${chosenRelease?.versionLabel ?: effectiveSlot.label} + ${plan.recommendedDxWrapper.label})$dlSuffix"
             }
         }
     }

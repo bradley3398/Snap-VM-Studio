@@ -6,10 +6,10 @@ object WineOleShortcutShim {
 
     fun applyDllOverrides(envMap: MutableMap<String, String>) {
         val existing = envMap["WINEDLLOVERRIDES"] ?: ""
-        val needed = "ole32=native,builtin;shell32=native,builtin"
-        if (!existing.contains("ole32=")) {
-            envMap["WINEDLLOVERRIDES"] = if (existing.isBlank()) needed else "$existing;$needed"
-        }
+        envMap["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+            existing,
+            "ole32=b;shell32=b"
+        )
     }
 
     fun suppressOleErrorsInRegistry(prefixDir: File) {
@@ -26,8 +26,8 @@ object WineOleShortcutShim {
                         t.startsWith("[Software\\Wine\\DllOverrides]", ignoreCase = true)
                 }
                 val requiredEntries = linkedMapOf(
-                    "ole32" to "\"ole32\"=\"native,builtin\"",
-                    "shell32" to "\"shell32\"=\"native,builtin\""
+                    "ole32" to "\"ole32\"=\"builtin\"",
+                    "shell32" to "\"shell32\"=\"builtin\""
                 )
                 var changed = false
                 if (sectionIdx < 0) {

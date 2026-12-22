@@ -98,6 +98,7 @@ object VirtualAddressSpaceProber {
         }
         if (isX86_64Runtime) {
             env.remove("HODLL")
+            env.remove("HODLL64")
         }
 
         if (!is39BitKernel()) return
@@ -122,9 +123,13 @@ object VirtualAddressSpaceProber {
                 File(runtimeDir, "lib/wine/aarch64-windows/libwow64fex.dll"),
                 File(runtimeDir, "lib64/wine/aarch64-windows/libwow64fex.dll")
             )
-            when {
-                arm64EcCandidates.any { it.isFile } -> env["HODLL"] = "libarm64ecfex.dll"
-                wow64FexCandidates.any { it.isFile } -> env["HODLL"] = "libwow64fex.dll"
+            if (arm64EcCandidates.any { it.isFile }) {
+                env["HODLL64"] = "libarm64ecfex.dll"
+            }
+            if (wow64FexCandidates.any { it.isFile }) {
+                env["HODLL"] = "libwow64fex.dll"
+            } else if (env["HODLL"].equals("libarm64ecfex.dll", ignoreCase = true)) {
+                env.remove("HODLL")
             }
         }
     }

@@ -955,13 +955,21 @@ object WineLaunchSpecBuilder {
             if (isArm64Wine) {
                 env.remove("BOX64_PATH")
                 env.remove("BOX64_LD_LIBRARY_PATH")
+                env.remove("BOX64_BOX64")
             } else {
                 env.remove("SNAPVM_ARM64EC_ACTIVE")
                 env.remove("HODLL")
+                env.remove("HODLL64")
                 if (wineBinDir.exists()) {
                     env["BOX64_PATH"] = wineBinDir.absolutePath
                 } else {
                     env.remove("BOX64_PATH")
+                }
+                if (nativeLibraryDir.isNotBlank()) {
+                    val bundledBox64 = File(nativeLibraryDir, "libbox64.so")
+                    if (bundledBox64.isFile) {
+                        env.putIfAbsent("BOX64_BOX64", bundledBox64.absolutePath)
+                    }
                 }
             }
         }

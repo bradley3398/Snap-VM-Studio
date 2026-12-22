@@ -407,6 +407,7 @@ object ProtonRuntimeAuditor {
                 env["BOX64_PATH"] = wineBinDir.absolutePath
             }
             env.remove("HODLL")
+            env.remove("HODLL64")
             env.remove("SNAPVM_ARM64EC_ACTIVE")
         }
 

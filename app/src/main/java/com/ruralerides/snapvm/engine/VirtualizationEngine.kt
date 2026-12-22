@@ -1677,6 +1677,7 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         if (!isArm64WineBinary && effectiveTranslatorPref != WineTranslatorOption.FEX_EMU) {
             WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(context.filesDir, prefixDir, wineRootfs)
             env.remove("HODLL")
+            env.remove("HODLL64")
             env.remove("SNAPVM_ARM64EC_ACTIVE")
         }
 
@@ -1800,7 +1801,11 @@ class Box64FexTranslationEngine : VirtualizationEngine {
                 )
             } else {
                 env.remove("HODLL")
+                env.remove("HODLL64")
                 env.remove("SNAPVM_ARM64EC_ACTIVE")
+                if (binaryPath.contains("box64", ignoreCase = true) && File(binaryPath).isFile) {
+                    env["BOX64_BOX64"] = binaryPath
+                }
             }
             VulkanLoaderManager.wireVulkanEnvironment(
                 filesDir = context.filesDir,

@@ -1710,8 +1710,10 @@ class EngineAndAssistantLogicTest {
                 preferArm64Ec = true,
                 enableAvx = true
             )
-            assertEquals("libarm64ecfex.dll", probe.resolvedHodllEnv)
-            assertEquals("libarm64ecfex.dll", env["HODLL"])
+            assertEquals("libarm64ecfex.dll", probe.resolvedHodll64Env)
+            assertNull(probe.resolvedHodllEnv)
+            assertEquals("libarm64ecfex.dll", env["HODLL64"])
+            assertNull(env["HODLL"])
             assertEquals("1", env["SNAPVM_ARM64EC_ACTIVE"])
             assertEquals("1", env["WINE_ENABLE_ARM64_AVX_EMULATION"])
 

@@ -112,6 +112,9 @@ object SnapLinuxDesktopSessionManager {
     var activeXServer: WinlatorXServer? = null
         private set
 
+    private val _activeXServerFlow = MutableStateFlow<WinlatorXServer?>(null)
+    val activeXServerFlow: StateFlow<WinlatorXServer?> = _activeXServerFlow.asStateFlow()
+
     @Volatile
     var activeInstance: SnapLinuxContainerEngine.InstalledSnapLinuxInstance? = null
         private set
@@ -495,13 +498,13 @@ object SnapLinuxDesktopSessionManager {
                 append("    _wm_has_xprop=0\n")
                 append("    if command -v xprop >/dev/null 2>&1; then\n")
                 append("        _wm_has_xprop=1\n")
-                append("        while [ \"\$_wm_wait\" -lt 60 ]; do\n")
+                append("        while [ \"\$_wm_wait\" -lt 24 ]; do\n")
                 append("            if ! kill -0 \"\$WM_PID\" 2>/dev/null; then break; fi\n")
                 append("            if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then\n")
                 append("                _wm_registered=1\n")
                 append("                break\n")
                 append("            fi\n")
-                append("            sleep 0.1\n")
+                append("            sleep 0.25\n")
                 append("            _wm_wait=\$((_wm_wait + 1))\n")
                 append("        done\n")
                 append("    else\n")
@@ -762,6 +765,10 @@ object SnapLinuxDesktopSessionManager {
             append("chmod 0755 /root/Desktop/*.desktop /usr/share/applications/*.desktop /root/.config/xfce4/panel/launcher-*/*.desktop /root/.local/share/xfce4/helpers/*.desktop 2>/dev/null || true\n")
             append("for _p in org.freedesktop.portal.Documents org.freedesktop.portal.Desktop org.freedesktop.impl.portal.desktop.gtk org.a11y.Bus; do\n")
             append("    [ -f \"/usr/share/dbus-1/services/\${_p}.service\" ] && mv -f \"/usr/share/dbus-1/services/\${_p}.service\" \"/usr/share/dbus-1/services/\${_p}.service.snapvm-disabled\" 2>/dev/null || true\n")
+            append("done\n")
+            append("mkdir -p /root/.config/autostart 2>/dev/null || true\n")
+            append("for _auto in light-locker.desktop xfce4-power-manager.desktop xscreensaver.desktop xiccd.desktop; do\n")
+            append("    printf '[Desktop Entry]\\nHidden=true\\n' > \"/root/.config/autostart/\${_auto}\" 2>/dev/null || true\n")
             append("done\n\n")
             append("SESSION_DBUS_PID=\"\"\n")
             append("if [ \"\${1:-}\" != \"--in-dbus\" ] && command -v dbus-run-session >/dev/null 2>&1; then\n")
@@ -1122,14 +1129,30 @@ object SnapLinuxDesktopSessionManager {
                 }
                 val privateSocketTmp = candidateLease.privateSocketTmpDir
                     ?: SnapDisplayPortPool.linuxSocketDir(context.cacheDir, effectiveInstance.containerId)
+                val guestWallpaperFile = File(
+                    effectiveInstance.rootDir,
+                    SnapOsThemeAndBrandingEngine.LINUX_WALLPAPER_GUEST_PATH.trimStart('/')
+                ).takeIf { it.isFile && it.length() > 54L }
                 val candidateServer = WinlatorXServer(
                     screenWidth = effectiveConfig.screenWidth,
                     screenHeight = effectiveConfig.screenHeight,
                     displayNumber = candidateLease.displayNumber,
                     containerName = "${effectiveInstance.displayTitle} • SnapOS",
                     ownerName = AppBrandConfig.CREATOR_NAME,
+                    wallpaperBmpFile = guestWallpaperFile,
                     onLog = { level, msg ->
-                        if (level == "E" || level == "W" || level == "STDERR" || msg.contains("connected", ignoreCase = true) || msg.contains("listening", ignoreCase = true)) {
+                        if (level == "E" ||
+                            level == "W" ||
+                            level == "STDERR" ||
+                            msg.contains("connected", ignoreCase = true) ||
+                            msg.contains("listening", ignoreCase = true) ||
+                            msg.contains("Mapped window", ignoreCase = true) ||
+                            msg.contains("External WM", ignoreCase = true) ||
+                            msg.contains("First live", ignoreCase = true) ||
+                            msg.contains("First CopyArea", ignoreCase = true) ||
+                            msg.contains("First PolyFillRectangle", ignoreCase = true) ||
+                            msg.contains("Live RANDR", ignoreCase = true)
+                        ) {
                             appendLog(if (msg.startsWith("[SNAPVM-X11")) msg else "[SNAPVM-X11] $msg")
                         }
                     },
@@ -1174,6 +1197,7 @@ object SnapLinuxDesktopSessionManager {
                 return@launch
             }
             activeXServer = xServer
+            _activeXServerFlow.value = xServer
             activeDisplayLease = linuxLease
             SnapDisplayPortPool.registerActiveSession(
                 engine = SnapDisplayPortPool.EngineKind.LINUX,
@@ -2153,6 +2177,7 @@ object SnapLinuxDesktopSessionManager {
 
         val srv = activeXServer
         activeXServer = null
+        _activeXServerFlow.value = null
         if (srv != null) {
             runCatching { srv.stop() }
         }

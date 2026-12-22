@@ -202,6 +202,34 @@ object SnapLinuxContainerLogStore {
         ) {
             return LogSeverity.INFO
         }
+        val exitMatch = exitCodeRegex.find(trimmed)
+        if (exitMatch != null) {
+            val code = exitMatch.groupValues[1].toIntOrNull()
+            if (code != null && code != 0) return LogSeverity.ERROR
+        }
+        // Benign package-manager progress lines (e.g., "Setting up libgpg-error-l10n",
+        // "Setting up fonts-droid-fallback") contain words like "error" or "fallback" inside
+        // package names; classify them as INFO unless they actually report a failure.
+        val isBenignPkgProgress = (
+            low.startsWith("setting up ") ||
+                low.startsWith("unpacking ") ||
+                low.startsWith("preparing to unpack ") ||
+                low.startsWith("selecting previously unselected package ") ||
+                low.startsWith("processing triggers for ") ||
+                low.startsWith("reading package lists") ||
+                low.startsWith("building dependency tree") ||
+                low.startsWith("reading state information") ||
+                low.startsWith("get:") ||
+                low.startsWith("hit:") ||
+                low.startsWith("ign:") ||
+                low.startsWith("installing ") ||
+                low.startsWith("upgrading ")
+            ) && !low.contains("dpkg: error") &&
+            !low.contains("failed") &&
+            !low.contains("could not") &&
+            !low.contains("unable to") &&
+            !low.contains("exit=")
+        if (isBenignPkgProgress) return LogSeverity.INFO
         if (low.contains("gtk-warning") ||
             low.contains("gdk-warning") ||
             low.contains("glib-warning") ||
@@ -209,11 +237,6 @@ object SnapLinuxContainerLogStore {
             low.contains("gdkpixbuf-warning")
         ) {
             return LogSeverity.WARN
-        }
-        val exitMatch = exitCodeRegex.find(trimmed)
-        if (exitMatch != null) {
-            val code = exitMatch.groupValues[1].toIntOrNull()
-            if (code != null && code != 0) return LogSeverity.ERROR
         }
         if (errorLineRegex.containsMatchIn(trimmed)) return LogSeverity.ERROR
         if (warnLineRegex.containsMatchIn(trimmed)) return LogSeverity.WARN

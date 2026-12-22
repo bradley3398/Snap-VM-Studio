@@ -2379,13 +2379,19 @@ object SnapVmUserspaceContainerTuner {
             runtimeDir = null,
             isProton = true
         )
-        env["HODLL"] = resolveDynamicFexUnixLib(
+        val resolvedFex = resolveDynamicFexUnixLib(
             listOf(
                 File(filesDir, "proton11_bionic/lib/wine/aarch64-unix"),
                 File(filesDir, "proton11_shared_base/lib/wine/aarch64-unix"),
                 File(filesDir, "fex/lib")
             )
         )
+        if (resolvedFex.contains("arm64ec", ignoreCase = true)) {
+            env["HODLL64"] = resolvedFex
+            env["HODLL"] = "libwow64fex.dll"
+        } else {
+            env["HODLL"] = resolvedFex
+        }
         env["SNAPVM_USERSPACE_MODE"] = executionMode
         if (executionMode.contains("BIONIC", ignoreCase = true)) {
             env["SNAPVM_NATIVE_BIONIC_ZERO_PROOT"] = "1"

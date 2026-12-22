@@ -66,84 +66,67 @@ object SnapLinuxPowerOsSuiteEngine {
      */
     fun generateBorderlessXfdesktopXml(
         wallpaperPath: String = SnapOsThemeAndBrandingEngine.LINUX_WALLPAPER_GUEST_PATH
-    ): String = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!-- SnapOS-Desktop-v2 -->
-        <channel name="xfce4-desktop" version="1.0">
-          <property name="desktop-icons" type="empty">
-            <property name="style" type="int" value="2"/>
-            <property name="icon-size" type="uint" value="40"/>
-            <property name="single-click" type="bool" value="true"/>
-            <property name="use-custom-font-size" type="bool" value="true"/>
-            <property name="font-size" type="double" value="9.5"/>
-            <property name="show-tooltips" type="bool" value="true"/>
-            <property name="file-icons" type="empty">
-              <property name="show-home" type="bool" value="true"/>
-              <property name="show-filesystem" type="bool" value="false"/>
-              <property name="show-trash" type="bool" value="true"/>
-              <property name="show-removable" type="bool" value="false"/>
-            </property>
-          </property>
-          <property name="desktop-menu" type="empty">
-            <property name="show" type="bool" value="true"/>
-          </property>
-          <property name="backdrop" type="empty">
-            <property name="screen0" type="empty">
-              <property name="monitor0" type="empty">
-                <property name="workspace0" type="empty">
-                  <property name="color-style" type="int" value="0"/>
-                  <property name="image-style" type="int" value="5"/>
-                  <property name="last-image" type="string" value="$wallpaperPath"/>
-                </property>
-                <property name="workspace1" type="empty">
-                  <property name="color-style" type="int" value="0"/>
-                  <property name="image-style" type="int" value="5"/>
-                  <property name="last-image" type="string" value="$wallpaperPath"/>
-                </property>
-              </property>
-              <property name="monitorscreen" type="empty">
-                <property name="workspace0" type="empty">
-                  <property name="image-style" type="int" value="5"/>
-                  <property name="last-image" type="string" value="$wallpaperPath"/>
-                </property>
-              </property>
-              <property name="monitorVNC-0" type="empty">
-                <property name="workspace0" type="empty">
-                  <property name="color-style" type="int" value="0"/>
-                  <property name="image-style" type="int" value="5"/>
-                  <property name="last-image" type="string" value="$wallpaperPath"/>
-                </property>
-              </property>
-              <property name="monitorSnapVM-0" type="empty">
-                <property name="workspace0" type="empty">
-                  <property name="color-style" type="int" value="0"/>
-                  <property name="image-style" type="int" value="5"/>
-                  <property name="last-image" type="string" value="$wallpaperPath"/>
-                </property>
-                <property name="workspace1" type="empty">
-                  <property name="color-style" type="int" value="0"/>
-                  <property name="image-style" type="int" value="5"/>
-                  <property name="last-image" type="string" value="$wallpaperPath"/>
-                </property>
-              </property>
-              <property name="monitordefault" type="empty">
-                <property name="workspace0" type="empty">
-                  <property name="color-style" type="int" value="0"/>
-                  <property name="image-style" type="int" value="5"/>
-                  <property name="last-image" type="string" value="$wallpaperPath"/>
-                </property>
-              </property>
-              <property name="monitorVirtual-0" type="empty">
-                <property name="workspace0" type="empty">
-                  <property name="color-style" type="int" value="0"/>
-                  <property name="image-style" type="int" value="5"/>
-                  <property name="last-image" type="string" value="$wallpaperPath"/>
-                </property>
-              </property>
-            </property>
-          </property>
-        </channel>
-    """.trimIndent() + "\n"
+    ): String = buildString {
+        fun appendWorkspace(name: String) {
+            append("        <property name=\"").append(name).append("\" type=\"empty\">\n")
+            append("          <property name=\"color-style\" type=\"int\" value=\"0\"/>\n")
+            append("          <property name=\"image-show\" type=\"bool\" value=\"true\"/>\n")
+            append("          <property name=\"image-style\" type=\"int\" value=\"5\"/>\n")
+            append("          <property name=\"last-image\" type=\"string\" value=\"").append(wallpaperPath).append("\"/>\n")
+            append("          <property name=\"rgba1\" type=\"array\">\n")
+            append("            <value type=\"double\" value=\"0.06\"/>\n")
+            append("            <value type=\"double\" value=\"0.09\"/>\n")
+            append("            <value type=\"double\" value=\"0.16\"/>\n")
+            append("            <value type=\"double\" value=\"1.0\"/>\n")
+            append("          </property>\n")
+            append("        </property>\n")
+        }
+        append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+        append("<!-- SnapOS-Desktop-v3 -->\n")
+        append("<channel name=\"xfce4-desktop\" version=\"1.0\">\n")
+        append("  <property name=\"desktop-icons\" type=\"empty\">\n")
+        append("    <property name=\"style\" type=\"int\" value=\"2\"/>\n")
+        append("    <property name=\"icon-size\" type=\"uint\" value=\"40\"/>\n")
+        append("    <property name=\"single-click\" type=\"bool\" value=\"true\"/>\n")
+        append("    <property name=\"use-custom-font-size\" type=\"bool\" value=\"true\"/>\n")
+        append("    <property name=\"font-size\" type=\"double\" value=\"9.5\"/>\n")
+        append("    <property name=\"show-tooltips\" type=\"bool\" value=\"true\"/>\n")
+        append("    <property name=\"file-icons\" type=\"empty\">\n")
+        append("      <property name=\"show-home\" type=\"bool\" value=\"true\"/>\n")
+        append("      <property name=\"show-filesystem\" type=\"bool\" value=\"false\"/>\n")
+        append("      <property name=\"show-trash\" type=\"bool\" value=\"true\"/>\n")
+        append("      <property name=\"show-removable\" type=\"bool\" value=\"false\"/>\n")
+        append("    </property>\n")
+        append("  </property>\n")
+        append("  <property name=\"desktop-menu\" type=\"empty\">\n")
+        append("    <property name=\"show\" type=\"bool\" value=\"true\"/>\n")
+        append("  </property>\n")
+        append("  <property name=\"backdrop\" type=\"empty\">\n")
+        append("    <property name=\"screen0\" type=\"empty\">\n")
+        append("      <property name=\"monitor0\" type=\"empty\">\n")
+        appendWorkspace("workspace0")
+        appendWorkspace("workspace1")
+        append("      </property>\n")
+        append("      <property name=\"monitorscreen\" type=\"empty\">\n")
+        appendWorkspace("workspace0")
+        append("      </property>\n")
+        append("      <property name=\"monitorVNC-0\" type=\"empty\">\n")
+        appendWorkspace("workspace0")
+        append("      </property>\n")
+        append("      <property name=\"monitorSnapVM-0\" type=\"empty\">\n")
+        appendWorkspace("workspace0")
+        appendWorkspace("workspace1")
+        append("      </property>\n")
+        append("      <property name=\"monitordefault\" type=\"empty\">\n")
+        appendWorkspace("workspace0")
+        append("      </property>\n")
+        append("      <property name=\"monitorVirtual-0\" type=\"empty\">\n")
+        appendWorkspace("workspace0")
+        append("      </property>\n")
+        append("    </property>\n")
+        append("  </property>\n")
+        append("</channel>\n")
+    }
 
     /**
      * Generates `xfce4-panel.xml` matching the selected [SnapOsDesktopLayout] with SnapOS menu,
@@ -557,7 +540,7 @@ object SnapLinuxPowerOsSuiteEngine {
         } else ""
         val needsWrite = existing.isBlank() ||
             !existing.contains("monitorSnapVM-0") ||
-            !existing.contains("SnapOS-Desktop-v2") ||
+            !existing.contains("SnapOS-Desktop-v3") ||
             !validateXmlWellFormed(existing)
         if (!needsWrite) return false
         RootfsSafeIo.safeWriteRootfsText(

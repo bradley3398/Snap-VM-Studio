@@ -1949,7 +1949,8 @@ class WineRegressionGuardTest {
 
         val env = mutableMapOf<String, String>()
         com.ruralerides.snapvm.engine.WineOleShortcutShim.applyDllOverrides(env)
-        assertTrue(env["WINEDLLOVERRIDES"]!!.contains("ole32=native,builtin"))
+        assertTrue(env["WINEDLLOVERRIDES"]!!.contains("ole32=b"))
+        assertTrue(env["WINEDLLOVERRIDES"]!!.contains("shell32=b"))
 
         com.ruralerides.snapvm.engine.WineOleShortcutShim.suppressOleErrorsInRegistry(prefixDir)
         assertTrue(File(prefixDir, "user.reg").readText().contains("DllOverrides"))
