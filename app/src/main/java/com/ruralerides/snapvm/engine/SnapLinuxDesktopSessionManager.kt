@@ -1151,7 +1151,8 @@ object SnapLinuxDesktopSessionManager {
                             msg.contains("First live", ignoreCase = true) ||
                             msg.contains("First CopyArea", ignoreCase = true) ||
                             msg.contains("First PolyFillRectangle", ignoreCase = true) ||
-                            msg.contains("Live RANDR", ignoreCase = true)
+                            msg.contains("Live RANDR", ignoreCase = true) ||
+                            msg.contains("SNAPVM-X11-DIAG", ignoreCase = true)
                         ) {
                             appendLog(if (msg.startsWith("[SNAPVM-X11")) msg else "[SNAPVM-X11] $msg")
                         }

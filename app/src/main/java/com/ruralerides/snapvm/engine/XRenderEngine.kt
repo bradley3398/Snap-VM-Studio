@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -36,7 +37,8 @@ internal class XRenderEngine(
     private val isWindowMapped: (Int) -> Boolean,
     private val scheduleRecomposite: () -> Unit,
     private val trueColorVisualId: Int,
-    private val argbVisualId: Int
+    private val argbVisualId: Int,
+    private val isOpaqueDrawable: (Int) -> Boolean = { false }
 ) {
 
     enum class PictureKind {
@@ -394,10 +396,11 @@ internal class XRenderEngine(
         if (rects.isEmpty()) return
 
         renderOpsCounter.incrementAndGet()
+        val effectiveColor = normalizeColorForTarget(color, dstPic)
         val paint = scratchPaint.get()!!.apply {
             reset()
             style = Paint.Style.FILL
-            this.color = color
+            this.color = effectiveColor
             xfermode = cachedXfermode(renderOpToPorterDuff(op))
         }
         drawToDrawable(dstPic.drawableId) { canvas ->
@@ -440,10 +443,11 @@ internal class XRenderEngine(
 
         // Fast path: Solid fill without mask
         if (maskPic == null && srcPic.kind == PictureKind.SOLID_FILL) {
+            val effectiveColor = normalizeColorForTarget(srcPic.solidColor, dstPic)
             val paint = scratchPaint.get()!!.apply {
                 reset()
                 style = Paint.Style.FILL
-                color = srcPic.solidColor
+                color = effectiveColor
                 xfermode = xfer
             }
             drawToDrawable(dstPic.drawableId) { canvas ->
@@ -459,10 +463,11 @@ internal class XRenderEngine(
 
         // Fast path: Solid source + Mask picture (very common in GTK3 icons, rounded corners & text shadows)
         if (maskPic != null && srcPic.kind == PictureKind.SOLID_FILL) {
+            val effectiveSolid = normalizeColorForTarget(srcPic.solidColor, dstPic)
             if (maskPic.kind == PictureKind.SOLID_FILL) {
                 val maskAlpha = Color.alpha(maskPic.solidColor)
-                val srcAlpha = (Color.alpha(srcPic.solidColor) * maskAlpha) / 255
-                val modulated = Color.argb(srcAlpha, Color.red(srcPic.solidColor), Color.green(srcPic.solidColor), Color.blue(srcPic.solidColor))
+                val srcAlpha = (Color.alpha(effectiveSolid) * maskAlpha) / 255
+                val modulated = Color.argb(srcAlpha, Color.red(effectiveSolid), Color.green(effectiveSolid), Color.blue(effectiveSolid))
                 val paint = scratchPaint.get()!!.apply {
                     reset()
                     style = Paint.Style.FILL
@@ -484,7 +489,7 @@ internal class XRenderEngine(
                 val paint = scratchPaint.get()!!.apply {
                     reset()
                     isFilterBitmap = true
-                    colorFilter = PorterDuffColorFilter(srcPic.solidColor, PorterDuff.Mode.SRC_IN)
+                    colorFilter = PorterDuffColorFilter(effectiveSolid, PorterDuff.Mode.SRC_IN)
                     xfermode = xfer
                 }
                 drawToDrawable(dstPic.drawableId) { canvas ->
@@ -530,10 +535,16 @@ internal class XRenderEngine(
             if (srcBmp.isRecycled) return
             val maskBmp = if (maskPic?.kind == PictureKind.DRAWABLE) resolveDrawableBitmap(maskPic.drawableId) else null
             val maskSolidAlpha = if (maskPic?.kind == PictureKind.SOLID_FILL) Color.alpha(maskPic.solidColor) else 255
+            val srcIsOpaqueRgb24 = srcPic.formatId == PICTFORMAT_RGB24 || isOpaqueDrawable(srcPic.drawableId)
+            val forceDstOpaque = maskBmp == null && maskSolidAlpha == 255 &&
+                (srcIsOpaqueRgb24 || (porterDuff == PorterDuff.Mode.SRC && isOpaqueTargetPicture(dstPic)))
             val paint = scratchPaint.get()!!.apply {
                 reset()
                 isFilterBitmap = srcPic.filterName != "nearest"
                 alpha = maskSolidAlpha
+                if (forceDstOpaque) {
+                    colorFilter = OPAQUE_ALPHA_COLOR_FILTER
+                }
                 xfermode = xfer
             }
             drawToDrawable(dstPic.drawableId) { canvas ->
@@ -547,7 +558,9 @@ internal class XRenderEngine(
                         }
                         val layerSave = canvas.saveLayer(layerRect, paint)
                         try {
-                            val drawPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+                            val drawPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                                if (srcIsOpaqueRgb24) colorFilter = OPAQUE_ALPHA_COLOR_FILTER
+                            }
                             drawSourceBitmapWithRepeat(canvas, srcPic, srcBmp, srcX, srcY, dstX, dstY, w, h, drawPaint)
                             val maskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
                                 xfermode = cachedXfermode(PorterDuff.Mode.DST_IN)
@@ -641,7 +654,7 @@ internal class XRenderEngine(
         if (count == 0) return
 
         renderOpsCounter.incrementAndGet()
-        val paint = buildSourcePaint(srcPic, op, 0f, 0f) ?: return
+        val paint = buildSourcePaint(srcPic, op, 0f, 0f, dstPic) ?: return
         paint.isAntiAlias = true
         drawToDrawable(dstPic.drawableId) { canvas ->
             val save = applyPictureClip(canvas, dstPic)
@@ -680,7 +693,7 @@ internal class XRenderEngine(
         if (count == 0) return
 
         renderOpsCounter.incrementAndGet()
-        val paint = buildSourcePaint(srcPic, op, 0f, 0f) ?: return
+        val paint = buildSourcePaint(srcPic, op, 0f, 0f, dstPic) ?: return
         paint.isAntiAlias = true
         drawToDrawable(dstPic.drawableId) { canvas ->
             val save = applyPictureClip(canvas, dstPic)
@@ -790,16 +803,21 @@ internal class XRenderEngine(
         if (dstPic.kind != PictureKind.DRAWABLE) return
 
         val srcColor = when (srcPic.kind) {
-            PictureKind.SOLID_FILL -> srcPic.solidColor
+            PictureKind.SOLID_FILL -> normalizeColorForTarget(srcPic.solidColor, dstPic)
             PictureKind.DRAWABLE -> {
                 // Cairo/GTK3/Xft commonly passes a 1x1 repeated Pixmap picture as the text foreground color
                 val srcBmp = resolveDrawableBitmap(srcPic.drawableId)?.takeUnless { it.isRecycled }
-                if (srcBmp != null && srcBmp.width > 0 && srcBmp.height > 0) {
+                val sampled = if (srcBmp != null && srcBmp.width > 0 && srcBmp.height > 0) {
                     val sx = if (srcBmp.width == 1) 0 else srcX.coerceIn(0, srcBmp.width - 1)
                     val sy = if (srcBmp.height == 1) 0 else srcY.coerceIn(0, srcBmp.height - 1)
                     runCatching { srcBmp.getPixel(sx, sy) }.getOrDefault(Color.WHITE)
                 } else {
                     Color.WHITE
+                }
+                if (srcPic.formatId == PICTFORMAT_RGB24 || isOpaqueDrawable(srcPic.drawableId)) {
+                    sampled or (0xFF shl 24)
+                } else {
+                    sampled
                 }
             }
             PictureKind.LINEAR_GRADIENT, PictureKind.RADIAL_GRADIENT ->
@@ -883,12 +901,18 @@ internal class XRenderEngine(
         }
     }
 
-    private fun buildSourcePaint(srcPic: XPicture, op: Int, offX: Float, offY: Float): Paint? {
+    private fun isOpaqueTargetPicture(pic: XPicture): Boolean =
+        pic.formatId == PICTFORMAT_RGB24 || (pic.kind == PictureKind.DRAWABLE && isOpaqueDrawable(pic.drawableId))
+
+    private fun normalizeColorForTarget(color: Int, dstPic: XPicture): Int =
+        if (isOpaqueTargetPicture(dstPic)) (color or (0xFF shl 24)) else color
+
+    private fun buildSourcePaint(srcPic: XPicture, op: Int, offX: Float, offY: Float, dstPic: XPicture? = null): Paint? {
         val pd = renderOpToPorterDuff(op)
         return when (srcPic.kind) {
             PictureKind.SOLID_FILL -> Paint().apply {
                 style = Paint.Style.FILL
-                color = srcPic.solidColor
+                color = if (dstPic != null) normalizeColorForTarget(srcPic.solidColor, dstPic) else srcPic.solidColor
                 xfermode = PorterDuffXfermode(pd)
             }
             PictureKind.LINEAR_GRADIENT, PictureKind.RADIAL_GRADIENT -> {
@@ -905,6 +929,9 @@ internal class XRenderEngine(
                 Paint(Paint.FILTER_BITMAP_FLAG).apply {
                     style = Paint.Style.FILL
                     this.shader = shader
+                    if (srcPic.formatId == PICTFORMAT_RGB24 || isOpaqueDrawable(srcPic.drawableId)) {
+                        colorFilter = OPAQUE_ALPHA_COLOR_FILTER
+                    }
                     xfermode = PorterDuffXfermode(pd)
                 }
             }
@@ -1079,6 +1106,16 @@ internal class XRenderEngine(
         const val PICTFORMAT_RGB24 = 0x00000102
         const val PICTFORMAT_A8 = 0x00000103
         const val PICTFORMAT_A1 = 0x00000104
+
+        /** Forces alpha=255 in Skia/HWUI when drawing RGB24 (depth-24) sources onto ARGB_8888 bitmaps. */
+        val OPAQUE_ALPHA_COLOR_FILTER = ColorMatrixColorFilter(
+            floatArrayOf(
+                1f, 0f, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f, 0f,
+                0f, 0f, 1f, 0f, 0f,
+                0f, 0f, 0f, 0f, 255f
+            )
+        )
 
         fun fixedToFloat(fixed: Int): Float = fixed / 65536f
 

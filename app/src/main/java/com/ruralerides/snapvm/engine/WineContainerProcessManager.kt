@@ -577,7 +577,6 @@ class WineContainerProcessManager(
         if (resolvedContainerRuntime?.didFallback == true && !resolvedContainerRuntime.warningMessage.isNullOrBlank()) {
             val warn = "[RUNTIME-FALLBACK] ${resolvedContainerRuntime.warningMessage}"
             appendLog("SYSTEM", warn)
-            _wineErrorBanner.value = resolvedContainerRuntime.warningMessage
         } else if (resolvedContainerRuntime != null) {
             appendLog(
                 "SYSTEM",

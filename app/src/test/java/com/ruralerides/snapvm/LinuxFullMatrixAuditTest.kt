@@ -11,12 +11,14 @@ import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapLinuxWorkstationToolsEngine
 import com.ruralerides.snapvm.engine.SnapOciAndPackageEngine
 import com.ruralerides.snapvm.engine.SnapQemuHardeningEngine
+import com.ruralerides.snapvm.engine.VmAssetDownloadManager
 import com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine
 import com.ruralerides.snapvm.engine.WineContainerProcessManager
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
 import com.ruralerides.snapvm.engine.WineOleShortcutShim
 import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
 import com.ruralerides.snapvm.engine.WinlatorXServer
+import com.ruralerides.snapvm.engine.XRenderEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -2231,6 +2233,224 @@ class LinuxFullMatrixAuditTest {
         } finally {
             tmp.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `XRenderEngine forces opaque alpha on RGB24 targets and preserves ARGB32 translucency`() {
+        val rgb24Bmp = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val argb32Bmp = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+        val bitmaps = mapOf(100 to rgb24Bmp, 200 to argb32Bmp)
+        val engine = XRenderEngine(
+            resolveDrawableBitmap = { bitmaps[it] },
+            drawToDrawable = { id, block ->
+                bitmaps[id]?.let { block(android.graphics.Canvas(it)) }
+            },
+            isWindowMapped = { true },
+            scheduleRecomposite = {},
+            trueColorVisualId = 0x21,
+            argbVisualId = 0x22,
+            isOpaqueDrawable = { id -> id == 100 }
+        )
+
+        fun createPic(pid: Int, drawable: Int, fmt: Int) {
+            val body = java.nio.ByteBuffer.allocate(16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(pid).putInt(drawable).putInt(fmt).putInt(0).array()
+            engine.handleRequest(4, body, 1, java.nio.ByteOrder.LITTLE_ENDIAN)
+        }
+        fun fillRect(dstPic: Int, op: Int, r16: Int, g16: Int, b16: Int, a16: Int, w: Int, h: Int) {
+            val body = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put(op.toByte()).put(0).put(0).put(0)
+                .putInt(dstPic)
+                .putShort(r16.toShort()).putShort(g16.toShort()).putShort(b16.toShort()).putShort(a16.toShort())
+                .putShort(0).putShort(0).putShort(w.toShort()).putShort(h.toShort())
+                .array()
+            engine.handleRequest(26, body, 2, java.nio.ByteOrder.LITTLE_ENDIAN)
+        }
+
+        createPic(1, 100, XRenderEngine.PICTFORMAT_RGB24)
+        createPic(2, 200, XRenderEngine.PICTFORMAT_ARGB32)
+        // RGB24 fill with alpha=0 MUST still produce alpha=255 (never invisible)
+        fillRect(1, op = 1 /* SRC */, r16 = 0x2000, g16 = 0x4000, b16 = 0x8000, a16 = 0x0000, w = 16, h = 16)
+        assertEquals(0xFF, android.graphics.Color.alpha(rgb24Bmp.getPixel(4, 4)))
+
+        // ARGB32 fill with alpha=0 stays transparent
+        fillRect(2, op = 1 /* SRC */, r16 = 0x0000, g16 = 0x0000, b16 = 0x0000, a16 = 0x0000, w = 16, h = 16)
+        assertEquals(0x00, android.graphics.Color.alpha(argb32Bmp.getPixel(4, 4)))
+    }
+
+    @Test
+    fun `WinlatorXServer resizeScreen keeps wrapped bottom dock on-screen and full-width across rotations`() {
+        val srv = WinlatorXServer(
+            screenWidth = 930,
+            screenHeight = 1600,
+            displayNumber = 32,
+            onLog = { _, _ -> }
+        )
+        assertTrue(srv.start())
+        try {
+            val frameWin = WinlatorXServer.XWindow(
+                id = 0x600010,
+                parentId = WinlatorXServer.ROOT_WINDOW_ID,
+                x = 0,
+                y = 1558,
+                width = 930,
+                height = 42,
+                mapped = true
+            )
+            val panelWin = WinlatorXServer.XWindow(
+                id = 0x2600004,
+                parentId = frameWin.id,
+                x = 0,
+                y = 0,
+                width = 930,
+                height = 42,
+                mapped = true,
+                isDockWindow = true,
+                strutBottom = 42
+            )
+            srv.registerWindowForTest(frameWin)
+            srv.registerWindowForTest(panelWin)
+
+            assertTrue(srv.resizeScreen(1600, 768))
+            assertEquals("Wrapped dock must stay anchored at bottom in landscape", 768 - 42, frameWin.y)
+            assertEquals("Wrapped full-width dock must expand to landscape width", 1600, frameWin.width)
+            assertEquals("Inner dock window must expand to landscape width", 1600, panelWin.width)
+
+            assertTrue(srv.resizeScreen(768, 1600))
+            assertEquals("Wrapped dock must stay anchored at bottom in portrait", 1600 - 42, frameWin.y)
+            assertEquals("Wrapped full-width dock must fit portrait width", 768, frameWin.width)
+            assertEquals("Inner dock window must fit portrait width", 768, panelWin.width)
+
+            val diag = srv.buildWindowTreeDiagSummary()
+            assertTrue("Diagnostic summary must report fb and mapped windows: $diag", diag.contains("[SNAPVM-X11-DIAG]") && diag.contains("0x2600004"))
+        } finally {
+            srv.stop()
+        }
+    }
+
+    @Test
+    fun `ensureSnapMonitorXfdesktopXmlIfNeeded upgrades legacy color1 color2 keys to XFCE 4_20 rgba1`() {
+        val tmp = Files.createTempDirectory("snapvm_xfdesktop_mig_").toFile()
+        try {
+            val xmlFile = File(tmp, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml")
+            xmlFile.parentFile?.mkdirs()
+            xmlFile.writeText(
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!-- SnapOS-Desktop-v3 -->
+                <channel name="xfce4-desktop" version="1.0">
+                  <property name="backdrop" type="empty">
+                    <property name="screen0" type="empty">
+                      <property name="monitorSnapVM-0" type="empty">
+                        <property name="workspace0" type="empty">
+                          <property name="color1" type="array"><value type="uint" value="0"/></property>
+                        </property>
+                      </property>
+                    </property>
+                  </property>
+                </channel>
+                """.trimIndent()
+            )
+            assertTrue(
+                "Legacy color1 property must trigger XFCE 4.20 rewrite",
+                SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(tmp)
+            )
+            val updated = xmlFile.readText(Charsets.UTF_8)
+            assertFalse("Legacy color1 must be removed", updated.contains("name=\"color1\""))
+            assertTrue("Updated XML must include rgba1", updated.contains("name=\"rgba1\""))
+            assertTrue("Updated XML must be valid", SnapLinuxPowerOsSuiteEngine.validateXmlWellFormed(updated))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `isCompatibleBionicX64WineArchive rejects arm64ec aarch64 ambiguous wow64 and glibc`() {
+        // Must reject ARM64EC / ARM64 / aarch64 / ambiguous wow64 / glibc archives from x86_64 Vanilla Wine slot
+        assertFalse(
+            VmAssetDownloadManager.isCompatibleBionicX64WineArchive(
+                url = "https://github.com/example/wine-10.0-arm64ec.wcp.xz",
+                label = "Wine 10.0 arm64ec",
+                explicitType = "Wine",
+                requireProton = false
+            )
+        )
+        assertFalse(
+            VmAssetDownloadManager.isCompatibleBionicX64WineArchive(
+                url = "https://github.com/example/wine-10.0-wow64.wcp",
+                label = "Wine 10.0 wow64",
+                explicitType = "Wine",
+                requireProton = false
+            )
+        )
+        assertFalse(
+            VmAssetDownloadManager.isCompatibleBionicX64WineArchive(
+                url = "https://github.com/example/wine-10.0-aarch64.wcp.xz",
+                label = "Wine 10.0 aarch64",
+                explicitType = "Wine",
+                requireProton = false
+            )
+        )
+        assertFalse(
+            VmAssetDownloadManager.isCompatibleBionicX64WineArchive(
+                url = "https://github.com/example/wine-10.0-glibc-x86_64.tar.xz",
+                label = "Wine 10.0 glibc x86_64",
+                explicitType = "Wine",
+                requireProton = false
+            )
+        )
+        assertFalse(
+            VmAssetDownloadManager.isCompatibleBionicX64WineArchive(
+                url = "https://github.com/example/proton-10.0-x86_64.wcp.xz",
+                label = "Proton 10.0 x86_64",
+                explicitType = "Proton",
+                requireProton = false
+            )
+        )
+
+        // Must accept valid Vanilla Wine x86_64 / neutral Winlator .wcp archives
+        assertTrue(
+            VmAssetDownloadManager.isCompatibleBionicX64WineArchive(
+                url = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/wine-9.20.wcp",
+                label = "Wine 9.20",
+                explicitType = "Wine",
+                requireProton = false
+            )
+        )
+        assertTrue(
+            VmAssetDownloadManager.isCompatibleBionicX64WineArchive(
+                url = "https://github.com/example/wine-10.0-x86_64.wcp.xz",
+                label = "Wine 10.0 x86_64 bionic",
+                explicitType = "Wine",
+                requireProton = false
+            )
+        )
+        assertTrue(
+            VmAssetDownloadManager.isCompatibleBionicX64WineArchive(
+                url = "https://github.com/example/wine-10.0-amd64-wow64.wcp",
+                label = "Wine 10.0 amd64 wow64",
+                explicitType = "Wine",
+                requireProton = false
+            )
+        )
+
+        // Proton x86_64 slot must accept x86_64 Proton and reject ARM64EC Proton
+        assertTrue(
+            VmAssetDownloadManager.isCompatibleBionicX64WineArchive(
+                url = "https://github.com/GameNative/proton-wine/releases/download/v11/proton-wine-11.0-x86_64.wcp.xz",
+                label = "Proton 11.0 x86_64",
+                explicitType = "Proton",
+                requireProton = true
+            )
+        )
+        assertFalse(
+            VmAssetDownloadManager.isCompatibleBionicX64WineArchive(
+                url = "https://github.com/GameNative/proton-wine/releases/download/v11/proton-wine-11.0-arm64ec.wcp.xz",
+                label = "Proton 11.0 arm64ec",
+                explicitType = "Proton",
+                requireProton = true
+            )
+        )
     }
 }
 

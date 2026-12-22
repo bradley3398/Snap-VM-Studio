@@ -541,6 +541,8 @@ object SnapLinuxPowerOsSuiteEngine {
         val needsWrite = existing.isBlank() ||
             !existing.contains("monitorSnapVM-0") ||
             !existing.contains("SnapOS-Desktop-v3") ||
+            existing.contains("name=\"color1\"") ||
+            existing.contains("name=\"color2\"") ||
             !validateXmlWellFormed(existing)
         if (!needsWrite) return false
         RootfsSafeIo.safeWriteRootfsText(

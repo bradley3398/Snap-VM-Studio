@@ -1552,10 +1552,15 @@ class VmAssetDownloadManager(
                             )
                         )
                         val resolved = resolveVanillaWineBionicLiveUrls()
-                        if (resolved.isEmpty()) {
+                        val candidates = (resolved + listOfNotNull(assetId.defaultUrl))
+                            .map { it.trim() }
+                            .filter { it.startsWith("http://") || it.startsWith("https://") }
+                            .distinct()
+                            .take(6)
+                        if (candidates.isEmpty()) {
                             throw IOException("No live Android Bionic Vanilla Wine x86_64 .wcp release found in Winlator catalogs")
                         }
-                        resolved
+                        candidates
                     }
                     VmAssetId.WINE_BOX64_MINIMAL_ROOTFS -> {
                         updateState(
@@ -1771,7 +1776,12 @@ class VmAssetDownloadManager(
                             maxResults = 6
                         ) { name ->
                             val low = name.lowercase()
-                            low.contains("proton") && low.contains("x86_64") && (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz"))
+                            low.contains("proton") &&
+                                low.contains("x86_64") &&
+                                !low.contains("arm64ec") &&
+                                !low.contains("arm64") &&
+                                !low.contains("aarch64") &&
+                                (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz"))
                         }
                         (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
                             .filterNot { it.endsWith(".json", ignoreCase = true) }
@@ -2022,17 +2032,23 @@ class VmAssetDownloadManager(
 
                 var lastError: Throwable? = null
                 var downloadedOk = false
+                var extractionFailures = 0
+                val maxExtractionFailures = 2
+                var abortRetryLoop = false
 
                 for ((urlIdx, url) in urlsToTry.withIndex()) {
+                    val isMultiCandidate = urlsToTry.size > 1
+                    val assetLabel = url.substringAfterLast('/').substringBefore('?').ifBlank { assetId.fileName }
+                    val mirrorStatusLabel = if (isMultiCandidate) {
+                        "Downloading $assetLabel (${urlIdx + 1}/${urlsToTry.size})..."
+                    } else null
                     try {
-                        val isMultiCandidate = urlsToTry.size > 1
                         val canResume = resumeIfPossible && !isMultiCandidate
                         val existingBytes = if (canResume && partFile.exists()) partFile.length() else 0L
                         if (!canResume && partFile.exists()) {
                             partFile.delete()
                         }
                         if (isMultiCandidate) {
-                            val assetLabel = url.substringAfterLast('/').substringBefore('?').ifBlank { assetId.fileName }
                             updateState(
                                 assetId,
                                 current.copy(
@@ -2041,7 +2057,7 @@ class VmAssetDownloadManager(
                                     totalBytes = -1L,
                                     phase = AssetDownloadPhase.DOWNLOADING,
                                     errorMessage = null,
-                                    statusMessage = "Downloading $assetLabel (${urlIdx + 1}/${urlsToTry.size})..."
+                                    statusMessage = mirrorStatusLabel
                                 )
                             )
                         }
@@ -2127,7 +2143,7 @@ class VmAssetDownloadManager(
                                                         totalBytes = totalBytes,
                                                         phase = AssetDownloadPhase.DOWNLOADING,
                                                         errorMessage = null,
-                                                        statusMessage = null
+                                                        statusMessage = mirrorStatusLabel
                                                     )
                                                 )
                                             }
@@ -2189,7 +2205,39 @@ class VmAssetDownloadManager(
                                 return@use
                             }
 
-                            postProcessDownloadedAsset(assetId, targetFile)
+                            try {
+                                postProcessDownloadedAsset(assetId, targetFile)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (ex: Throwable) {
+                                runCatching { targetFile.delete() }
+                                extractionFailures++
+                                lastError = ex
+                                val msg = ex.message.orEmpty()
+                                runtimeLogCallback?.invoke(
+                                    "STDERR",
+                                    "[RUNTIME-CATALOG] REJECTED_MIRROR (${urlIdx + 1}/${urlsToTry.size}, $remoteName): $msg"
+                                )
+                                val isFatalDiskError = msg.contains("No space left", ignoreCase = true) ||
+                                    msg.contains("ENOSPC", ignoreCase = true) ||
+                                    msg.contains("already active", ignoreCase = true)
+                                if (isFatalDiskError || extractionFailures >= maxExtractionFailures || urlIdx >= urlsToTry.lastIndex) {
+                                    abortRetryLoop = true
+                                } else {
+                                    updateState(
+                                        assetId,
+                                        current.copy(
+                                            downloadUrl = url,
+                                            downloadedBytes = 0L,
+                                            totalBytes = -1L,
+                                            phase = AssetDownloadPhase.DOWNLOADING,
+                                            errorMessage = null,
+                                            statusMessage = "Mirror ${urlIdx + 1}/${urlsToTry.size} incompatible — trying next..."
+                                        )
+                                    )
+                                }
+                                return@use
+                            }
 
                             val finalPath = when (assetId) {
                                 VmAssetId.WINE_VANILLA_BIONIC_ROOTFS -> {
@@ -2241,7 +2289,7 @@ class VmAssetDownloadManager(
                             onComplete?.invoke(verified)
                             downloadedOk = true
                         }
-                        if (downloadedOk) break
+                        if (downloadedOk || abortRetryLoop) break
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Throwable) {
@@ -3477,8 +3525,8 @@ class VmAssetDownloadManager(
         }
         val versionScore = (major * 100) + minor + modernTierBonus
         val bionicScore = if (text.contains("bionic") || text.contains("cmod") || text.contains(".wcp")) 30 else 0
-        val wow64Score = if (text.contains("wow64") || text.contains("x86_64") || text.contains("arm64ec")) 15 else 0
-        return versionScore + bionicScore + wow64Score
+        val archScore = if (text.contains("x86_64") || text.contains("amd64")) 25 else if (text.contains("x64")) 15 else 0
+        return versionScore + bionicScore + archScore
     }
 
     private fun resolveProtonBionicLiveUrls(): List<String> {
@@ -3487,34 +3535,9 @@ class VmAssetDownloadManager(
 
         fun classifyAndAdd(url: String, label: String, explicitType: String = "") {
             val cleanUrl = url.trim()
-            if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return
+            if (!isCompatibleBionicX64WineArchive(cleanUrl, label, explicitType, requireProton = true)) return
             val lowerUrl = cleanUrl.lowercase()
-            val lowerLabel = label.lowercase()
-            val combined = "$lowerUrl $lowerLabel ${explicitType.lowercase()}"
-            if (lowerUrl.endsWith(".json") || lowerUrl.endsWith(".txt") || lowerUrl.endsWith(".md") || lowerUrl.endsWith(".sha256")) return
-            val isArchive = lowerUrl.endsWith(".wcp") ||
-                lowerUrl.endsWith(".wcp.xz") ||
-                lowerUrl.endsWith(".wcp.zst") ||
-                lowerUrl.endsWith(".tzst") ||
-                lowerUrl.endsWith(".tar.xz") ||
-                lowerUrl.endsWith(".tar.zst") ||
-                lowerUrl.endsWith(".tar.gz")
-            if (!isArchive) return
-            if (combined.contains("box64") || combined.contains("dxvk") || combined.contains("vkd3d") ||
-                combined.contains("turnip") || combined.contains("fexcore") || combined.contains("wowbox")
-            ) {
-                return
-            }
-            val looksProton = explicitType.contains("Proton", ignoreCase = true) ||
-                combined.contains("proton") ||
-                combined.contains("wine-ge") ||
-                combined.contains("ge-proton")
-            if (!looksProton) return
-            if (combined.contains("glibc") && !combined.contains("bionic")) return
-            val isArm64EcOrWow64 = combined.contains("arm64ec") || combined.contains("wow64")
-            val isX8664 = combined.contains("x86_64") || combined.contains("amd64") || combined.contains("x64") || isArm64EcOrWow64 || !combined.contains("aarch64")
-            if (!isX8664) return
-
+            val combined = "$lowerUrl ${label.lowercase()} ${explicitType.lowercase()}"
             val score = scoreWineOrProtonArchiveVersion(cleanUrl, label)
             val isBionic = combined.contains("bionic") || combined.contains("android") || combined.contains("cmod") ||
                 lowerUrl.endsWith(".wcp") || lowerUrl.endsWith(".wcp.xz") || lowerUrl.endsWith(".wcp.zst")
@@ -3608,42 +3631,15 @@ class VmAssetDownloadManager(
 
         fun classifyAndAdd(url: String, label: String, explicitType: String = "") {
             val cleanUrl = url.trim()
-            if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return
+            if (!isCompatibleBionicX64WineArchive(cleanUrl, label, explicitType, requireProton = false)) return
             val lowerUrl = cleanUrl.lowercase()
-            val lowerLabel = label.lowercase()
-            val combined = "$lowerUrl $lowerLabel ${explicitType.lowercase()}"
-            if (lowerUrl.endsWith(".json") || lowerUrl.endsWith(".txt") || lowerUrl.endsWith(".md") || lowerUrl.endsWith(".sha256")) return
-            val isArchive = lowerUrl.endsWith(".wcp") ||
-                lowerUrl.endsWith(".wcp.xz") ||
-                lowerUrl.endsWith(".wcp.zst") ||
-                lowerUrl.endsWith(".tzst") ||
-                lowerUrl.endsWith(".tar.xz") ||
-                lowerUrl.endsWith(".tar.zst") ||
-                lowerUrl.endsWith(".tar.gz")
-            if (!isArchive) return
-            if (combined.contains("box64") || combined.contains("dxvk") || combined.contains("vkd3d") ||
-                combined.contains("turnip") || combined.contains("fexcore") || combined.contains("wowbox")
-            ) {
-                return
-            }
-            val looksWine = explicitType.equals("Wine", ignoreCase = true) ||
-                combined.contains("wine") || combined.contains("ge")
-            if (!looksWine) return
-            if (combined.contains("glibc") && !combined.contains("bionic")) return
-
-            val isArm64EcOrWow64 = combined.contains("arm64ec") || combined.contains("wow64")
-            val isX8664 = combined.contains("x86_64") || combined.contains("amd64") || combined.contains("x64") || isArm64EcOrWow64 || !combined.contains("aarch64")
-            if (!isX8664) return
-            val isProton = combined.contains("proton")
-            val isBionic = combined.contains("bionic") || combined.contains("android") || combined.contains("cmod") || cleanUrl.endsWith(".wcp") || cleanUrl.endsWith(".wcp.xz") || cleanUrl.endsWith(".wcp.zst")
+            val combined = "$lowerUrl ${label.lowercase()} ${explicitType.lowercase()}"
+            val isBionic = combined.contains("bionic") || combined.contains("android") || combined.contains("cmod") ||
+                lowerUrl.endsWith(".wcp") || lowerUrl.endsWith(".wcp.xz") || lowerUrl.endsWith(".wcp.zst")
             val score = scoreWineOrProtonArchiveVersion(cleanUrl, label)
-            if (!isProton && isBionic) {
-                val prev = vanillaBionicPreferred[cleanUrl]
-                if (prev == null || score > prev) vanillaBionicPreferred[cleanUrl] = score
-            } else if (!isProton) {
-                val prev = bionicWineFallback[cleanUrl]
-                if (prev == null || score > prev) bionicWineFallback[cleanUrl] = score
-            }
+            val targetMap = if (isBionic) vanillaBionicPreferred else bionicWineFallback
+            val prev = targetMap[cleanUrl]
+            if (prev == null || score > prev) targetMap[cleanUrl] = score
         }
 
         val catalogUrls = listOf(
@@ -3770,6 +3766,60 @@ class VmAssetDownloadManager(
         private var sharedInstance: VmAssetDownloadManager? = null
 
         val activeExtractionSlots = java.util.Collections.synchronizedSet(mutableSetOf<BionicWineRuntimeOption>())
+
+        /**
+         * Strict URL/label classifier for Android Bionic x86_64 Wine & Proton runtime archives.
+         * Rejects ARM64/aarch64/ARM64EC builds, ambiguous wow64 packs without explicit x86_64/amd64,
+         * glibc-only builds, and non-Wine component packs so x86_64 slots never download incompatible
+         * binaries that fail extraction and cause retry loops.
+         */
+        internal fun isCompatibleBionicX64WineArchive(
+            url: String,
+            label: String,
+            explicitType: String = "",
+            requireProton: Boolean
+        ): Boolean {
+            val cleanUrl = url.trim()
+            if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return false
+            val lowerUrl = cleanUrl.lowercase()
+            if (lowerUrl.endsWith(".json") || lowerUrl.endsWith(".txt") || lowerUrl.endsWith(".md") || lowerUrl.endsWith(".sha256")) {
+                return false
+            }
+            val isArchive = lowerUrl.endsWith(".wcp") ||
+                lowerUrl.endsWith(".wcp.xz") ||
+                lowerUrl.endsWith(".wcp.zst") ||
+                lowerUrl.endsWith(".tzst") ||
+                lowerUrl.endsWith(".tar.xz") ||
+                lowerUrl.endsWith(".tar.zst") ||
+                lowerUrl.endsWith(".tar.gz")
+            if (!isArchive) return false
+
+            val combined = "$lowerUrl ${label.lowercase()} ${explicitType.lowercase()}"
+            if (combined.contains("box64") || combined.contains("dxvk") || combined.contains("vkd3d") ||
+                combined.contains("turnip") || combined.contains("fexcore") || combined.contains("wowbox")
+            ) {
+                return false
+            }
+            if (combined.contains("glibc") && !combined.contains("bionic")) return false
+
+            // Hard-reject ARM64 / ARM64EC binaries from x86_64 runtime slots
+            if (combined.contains("arm64ec") || combined.contains("arm64") || combined.contains("aarch64")) {
+                return false
+            }
+
+            val hasExplicitX64 = combined.contains("x86_64") || combined.contains("amd64") || combined.contains("x64")
+            // Reject ambiguous wow64 builds that don't explicitly state x86_64/amd64 (many are ARM64EC)
+            if (combined.contains("wow64") && !hasExplicitX64) return false
+
+            val isProton = combined.contains("proton") || explicitType.contains("Proton", ignoreCase = true)
+            return if (requireProton) {
+                isProton || combined.contains("wine-ge") || combined.contains("ge-proton")
+            } else {
+                val looksWine = explicitType.equals("Wine", ignoreCase = true) ||
+                    combined.contains("wine") || combined.contains("ge")
+                looksWine && !isProton
+            }
+        }
 
         /**
          * Strict filename matcher for FEXCore ARM64EC / WoW64 PE DLL archives (`.wcp`/`.tar.xz`/`.zip`).

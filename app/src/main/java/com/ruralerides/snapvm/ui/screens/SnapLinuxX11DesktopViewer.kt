@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -760,13 +759,6 @@ fun SnapLinuxX11DesktopViewer(
                     .weight(1f)
                     .fillMaxWidth()
                     .background(Color.Black)
-                    .then(
-                        if (isPureFs) {
-                            Modifier.windowInsetsPadding(WindowInsets.displayCutout)
-                        } else {
-                            Modifier
-                        }
-                    )
                     .onSizeChanged { viewportHostSize = it },
                 contentAlignment = Alignment.Center
             ) {
@@ -2363,6 +2355,9 @@ private fun SnapLinuxLiveFramebufferCanvas(
         val publishScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
         val disposed = java.util.concurrent.atomic.AtomicBoolean(false)
 
+        val srcBlitPaint = android.graphics.Paint().apply {
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC)
+        }
         fun publishSnapshot(src: Bitmap) {
             if (disposed.get() || src.isRecycled || src.width <= 0 || src.height <= 0) return
             val nextImg: ImageBitmap? = synchronized(copyLock) {
@@ -2380,7 +2375,7 @@ private fun SnapLinuxLiveFramebufferCanvas(
                 val canvas = slotCanvases[nextSlot] ?: return@synchronized null
                 val ok = runCatching {
                     if (!src.isRecycled) {
-                        canvas.drawBitmap(src, 0f, 0f, null)
+                        canvas.drawBitmap(src, 0f, 0f, srcBlitPaint)
                         true
                     } else false
                 }.getOrDefault(false)

@@ -204,6 +204,10 @@ class WinlatorXServer(
     private val reusableCopySrcPaint = Paint().apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC)
     }
+    private val reusableCopyOpaqueSrcPaint = Paint().apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC)
+        colorFilter = XRenderEngine.OPAQUE_ALPHA_COLOR_FILTER
+    }
     private val reusableStrokePaint = Paint().apply { style = Paint.Style.STROKE }
     private val reusableCopySrcRect = Rect()
     private val reusableCopyDstRect = Rect()
@@ -236,7 +240,8 @@ class WinlatorXServer(
         isWindowMapped = { wid -> windows[wid]?.let { isWindowTreeMapped(it) } == true },
         scheduleRecomposite = { scheduleCoalescedRecomposite() },
         trueColorVisualId = TRUE_COLOR_VISUAL_ID,
-        argbVisualId = ARGB_VISUAL_ID
+        argbVisualId = ARGB_VISUAL_ID,
+        isOpaqueDrawable = { drawableId -> isOpaqueDepthDrawable(drawableId) }
     )
 
     private val xShmEngine = XShmEngine(
@@ -445,6 +450,10 @@ class WinlatorXServer(
     private val firstPolyFillLogged = AtomicBoolean(false)
     private val putImageMismatchLogged = AtomicBoolean(false)
     private val loggedUnhandledOpcodes = ConcurrentHashMap.newKeySet<Int>()
+    private val copyAreaCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val putImageCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val polyFillCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val diagSummaryScheduled = AtomicBoolean(false)
 
     enum class SnapZone { NONE, LEFT, RIGHT, MAXIMIZE }
 
@@ -664,10 +673,14 @@ class WinlatorXServer(
             targetH = ((targetH * scale).toInt() and 1.inv()).coerceAtLeast(240)
         }
         var resized = false
+        var prevFbW = screenWidth
+        var prevFbH = screenHeight
         synchronized(fbLock) {
             if (!framebuffer.isRecycled && framebuffer.width == targetW && framebuffer.height == targetH) {
                 return false
             }
+            prevFbW = framebuffer.width
+            prevFbH = framebuffer.height
             val nextFb = safeCreateBitmap(targetW, targetH) ?: return false
             val oldFb = framebuffer
             framebuffer = nextFb
@@ -708,7 +721,7 @@ class WinlatorXServer(
                 val prevH = child.height
                 val prevX = child.x
                 val prevY = child.y
-                enforceShellWindowGeometryAndStacking(child)
+                enforceShellWindowGeometryAndStacking(child, prevFbW = prevFbW, prevFbH = prevFbH)
                 if (child.width != prevW || child.height != prevH || child.x != prevX || child.y != prevY) {
                     sendEventToWindow(
                         child,
@@ -720,6 +733,23 @@ class WinlatorXServer(
                     )
                     if (child.mapped && !child.inputOnly) {
                         sendEventToWindow(child, buildExposeEvent(child.id, 0, 0, child.width, child.height))
+                    }
+                    // Notify any wrapped shell child (e.g. xfce4-panel/xfdesktop reparented by xfwm4)
+                    for (grandId in child.children.toList()) {
+                        val grand = windows[grandId] ?: continue
+                        if (grand.isDockWindow || grand.isDesktopWindow) {
+                            sendEventToWindow(
+                                grand,
+                                buildConfigureNotifyEvent(
+                                    grand.id, grand.id, 0,
+                                    grand.x, grand.y, grand.width, grand.height,
+                                    grand.overrideRedirect
+                                )
+                            )
+                            if (grand.mapped && !grand.inputOnly) {
+                                sendEventToWindow(grand, buildExposeEvent(grand.id, 0, 0, grand.width, grand.height))
+                            }
+                        }
                     }
                 }
             }
@@ -4157,8 +4187,16 @@ class WinlatorXServer(
                     }
                     val mappedCount = windowsMappedLogged.incrementAndGet()
                     _mappedWindowCount.value = mappedCount
-                    if (mappedCount <= 5) {
-                        onLog("SYSTEM", "[SNAPVM-X11] Mapped window 0x${wid.toString(16)} (${win.width}x${win.height} @ ${win.x},${win.y}, desktop=${win.isDesktopWindow}, dock=${win.isDockWindow})")
+                    if (mappedCount <= 5 || win.isDesktopWindow || win.isDockWindow) {
+                        onLog("SYSTEM", "[SNAPVM-X11] Mapped window 0x${wid.toString(16)} (${win.width}x${win.height} @ ${win.x},${win.y}, d=${win.depth}, desktop=${win.isDesktopWindow}, dock=${win.isDockWindow}, parent=0x${win.parentId.toString(16)})")
+                    }
+                    if (diagSummaryScheduled.compareAndSet(false, true)) {
+                        serverScope?.launch {
+                            delay(5_000L)
+                            if (running.get()) {
+                                onLog("SYSTEM", buildWindowTreeDiagSummary())
+                            }
+                        }
                     }
                 }
                 // Send ConfigureNotify (22), MapNotify (19), FocusIn (9), and Expose (12)
@@ -5035,10 +5073,16 @@ class WinlatorXServer(
                 val srcBmp = resolveDrawableBitmap(srcId) ?: return
                 if (srcBmp.isRecycled) return
                 val gc = gcs[gcid]
+                copyAreaCounter.incrementAndGet()
                 if (firstCopyAreaLogged.compareAndSet(false, true)) {
                     onLog("SYSTEM", "[SNAPVM-X11] First CopyArea draw received (${w}x${h} -> 0x${dstId.toString(16)} @ ${dstX},${dstY})")
                 }
-                val copyPaint = if (gc == null || gc.function == 3) reusableCopySrcPaint else null
+                val isGxCopy = (gc == null || gc.function == 3)
+                val copyPaint = when {
+                    isGxCopy && isOpaqueDepthDrawable(srcId) -> reusableCopyOpaqueSrcPaint
+                    isGxCopy -> reusableCopySrcPaint
+                    else -> null
+                }
                 drawToDrawable(dstId) { canvas ->
                     if (!srcBmp.isRecycled) {
                         val save = applyGcClip(canvas, gc)
@@ -5148,6 +5192,7 @@ class WinlatorXServer(
                 val gcid = bb.int
                 val gc = gcs[gcid]
                 val fg = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                polyFillCounter.incrementAndGet()
                 if (firstPolyFillLogged.compareAndSet(false, true)) {
                     onLog("SYSTEM", "[SNAPVM-X11] First PolyFillRectangle draw received (drawable=0x${drawableId.toString(16)})")
                 }
@@ -5224,6 +5269,7 @@ class WinlatorXServer(
                             srcIdx += 4
                         }
                     }
+                    putImageCounter.incrementAndGet()
                     if (firstPutImageLogged.compareAndSet(false, true)) {
                         onLog("SYSTEM", "[SNAPVM-X11] First live Wine GUI frame blit received (${w}x${h} depth=$depth @ ${dstX},${dstY})")
                     }
@@ -6963,6 +7009,43 @@ class WinlatorXServer(
         }
     }
 
+    private fun isOpaqueDepthDrawable(drawableId: Int): Boolean {
+        if (drawableId == ROOT_WINDOW_ID) return true
+        pixmaps[drawableId]?.let { return it.depth != 32 && it.depth != 8 && it.depth != 1 }
+        windows[drawableId]?.let { return it.depth != 32 && it.depth != 8 && it.depth != 1 }
+        return false
+    }
+
+    internal fun buildWindowTreeDiagSummary(): String {
+        val mapped = ArrayList<String>()
+        for (win in windows.values) {
+            if (win.id == ROOT_WINDOW_ID || !win.mapped || win.inputOnly) continue
+            if (mapped.size >= 16) break
+            val pMapped = isWindowTreeMapped(win)
+            val bmp = win.backingBitmap
+            val hasBmp = bmp != null && !bmp.isRecycled
+            var opaqueSamples = 0
+            if (hasBmp && bmp.width > 0 && bmp.height > 0) {
+                val sx = (bmp.width / 4).coerceAtLeast(1)
+                val sy = (bmp.height / 4).coerceAtLeast(1)
+                var y = 0
+                while (y < bmp.height) {
+                    var x = 0
+                    while (x < bmp.width) {
+                        val px = runCatching { bmp.getPixel(x, y) }.getOrDefault(0)
+                        if (((px ushr 24) and 0xFF) > 0) opaqueSamples++
+                        x += sx
+                    }
+                    y += sy
+                }
+            }
+            mapped.add(
+                "0x${win.id.toString(16)}(p=0x${win.parentId.toString(16)},vis=$pMapped,${win.width}x${win.height}@${win.x},${win.y},d=${win.depth},desk=${win.isDesktopWindow},dock=${win.isDockWindow},bmp=$hasBmp,opPx=$opaqueSamples)"
+            )
+        }
+        return "[SNAPVM-X11-DIAG] fb=${framebuffer.width}x${framebuffer.height} extWm=$externalWmActive xRender=${xRenderEngine.totalRenderOps()} copyArea=${copyAreaCounter.get()} putImg=${putImageCounter.get()} polyFill=${polyFillCounter.get()} shm=${xShmEngine.totalShmBlits()} unhandled=${loggedUnhandledOpcodes.toList()} mapped=[${mapped.joinToString("; ")}]"
+    }
+
     private fun blitZPixmapDirectToDrawable(
         drawableId: Int,
         pixels: IntArray,
@@ -6976,17 +7059,21 @@ class WinlatorXServer(
         synchronized(fbLock) {
             val targetBmp: Bitmap?
             var mappedWin: Boolean = false
+            var targetOpaque = false
             if (drawableId == ROOT_WINDOW_ID) {
                 targetBmp = framebuffer.takeUnless { it.isRecycled }
                 shouldNotifyRoot = targetBmp != null
+                targetOpaque = true
             } else {
                 val pix = pixmaps[drawableId]
                 if (pix != null) {
                     targetBmp = pix.bitmap.takeUnless { it.isRecycled }
+                    targetOpaque = pix.depth != 32 && pix.depth != 8 && pix.depth != 1
                 } else {
                     val win = windows[drawableId]
                     targetBmp = if (win != null) resolveDrawableBitmap(drawableId) else null
                     mappedWin = win != null && isWindowTreeMapped(win)
+                    targetOpaque = win != null && win.depth != 32 && win.depth != 8 && win.depth != 1
                 }
             }
             if (targetBmp != null && !targetBmp.isRecycled) {
@@ -6999,6 +7086,14 @@ class WinlatorXServer(
                 if (clipW > 0 && clipH > 0) {
                     val srcOffsetX = clipDstX - dstX
                     val srcOffsetY = clipDstY - dstY
+                    if (targetOpaque) {
+                        for (row in 0 until clipH) {
+                            val rowStart = (srcOffsetY + row) * srcW + srcOffsetX
+                            for (col in 0 until clipW) {
+                                pixels[rowStart + col] = pixels[rowStart + col] or (0xFF shl 24)
+                            }
+                        }
+                    }
                     targetBmp.setPixels(
                         pixels,
                         srcOffsetY * srcW + srcOffsetX,
@@ -7839,36 +7934,71 @@ class WinlatorXServer(
         }
     }
 
-    internal fun enforceShellWindowGeometryAndStacking(win: XWindow) {
+    internal fun enforceShellWindowGeometryAndStacking(
+        win: XWindow,
+        prevFbW: Int = 0,
+        prevFbH: Int = 0
+    ) {
         if (win.id == ROOT_WINDOW_ID) return
         val fbW = framebuffer.width
         val fbH = framebuffer.height
-        if (win.isDesktopWindow) {
+        val wrappedDesktopChild = if (!win.isDesktopWindow && win.children.isNotEmpty()) {
+            win.children.firstNotNullOfOrNull { cid -> windows[cid]?.takeIf { it.isDesktopWindow } }
+        } else null
+        val wrappedDockChild = if (!win.isDockWindow && win.children.isNotEmpty()) {
+            win.children.firstNotNullOfOrNull { cid -> windows[cid]?.takeIf { it.isDockWindow } }
+        } else null
+        val effectiveDesktop = win.isDesktopWindow || wrappedDesktopChild != null
+        val effectiveDock = win.isDockWindow || wrappedDockChild != null
+        val dockSrc = wrappedDockChild ?: win
+        if (effectiveDesktop) {
             win.x = 0
             win.y = 0
             win.width = fbW
             win.height = fbH
             win.isMaximized = false
+            wrappedDesktopChild?.let { child ->
+                child.x = 0
+                child.y = 0
+                child.width = fbW
+                child.height = fbH
+                child.isMaximized = false
+            }
             windows[ROOT_WINDOW_ID]?.let { rootWin ->
                 reorderParentChildrenByLayer(rootWin)
             }
-        } else if (win.isDockWindow) {
-            if (win.width > fbW) win.width = fbW
-            if (win.height > fbH) win.height = fbH
+        } else if (effectiveDock) {
+            val wasFullWidth = prevFbW > 0 && (win.width >= prevFbW - 8 || dockSrc.width >= prevFbW - 8)
+            val wasFullHeight = prevFbH > 0 && (win.height >= prevFbH - 8 || dockSrc.height >= prevFbH - 8)
+            val wasAnchoredBottom = prevFbH > 0 && win.y + win.height >= prevFbH - 8
+            if ((dockSrc.strutTop > 0 || dockSrc.strutBottom > 0 || wasAnchoredBottom) && wasFullWidth) {
+                win.width = fbW
+                wrappedDockChild?.width = fbW
+            } else if (win.width > fbW) {
+                win.width = fbW
+                wrappedDockChild?.let { if (it.width > fbW) it.width = fbW }
+            }
+            if ((dockSrc.strutLeft > 0 || dockSrc.strutRight > 0) && wasFullHeight) {
+                win.height = fbH
+                wrappedDockChild?.height = fbH
+            } else if (win.height > fbH) {
+                win.height = fbH
+                wrappedDockChild?.let { if (it.height > fbH) it.height = fbH }
+            }
             when {
-                win.strutTop > 0 -> {
+                dockSrc.strutTop > 0 -> {
                     win.y = 0
                     if (win.width >= fbW - 4) win.x = 0
                 }
-                win.strutBottom > 0 -> {
+                dockSrc.strutBottom > 0 || wasAnchoredBottom -> {
                     win.y = (fbH - win.height).coerceAtLeast(0)
                     if (win.width >= fbW - 4) win.x = 0
                 }
-                win.strutLeft > 0 -> {
+                dockSrc.strutLeft > 0 -> {
                     win.x = 0
                     if (win.height >= fbH - 4) win.y = 0
                 }
-                win.strutRight > 0 -> {
+                dockSrc.strutRight > 0 -> {
                     win.x = (fbW - win.width).coerceAtLeast(0)
                     if (win.height >= fbH - 4) win.y = 0
                 }
