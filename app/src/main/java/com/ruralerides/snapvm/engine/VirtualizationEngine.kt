@@ -1583,6 +1583,7 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             val freedrenoIcd = File(nativeLibraryDir, "freedreno_icd.aarch64.json")
             if (freedrenoIcd.exists()) {
                 env["VK_ICD_FILENAMES"] = freedrenoIcd.absolutePath
+                env["VK_DRIVER_FILES"] = freedrenoIcd.absolutePath
             }
         } else {
             env.remove("TU_DEBUG")

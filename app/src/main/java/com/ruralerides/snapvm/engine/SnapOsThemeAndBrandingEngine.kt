@@ -403,9 +403,9 @@ object SnapOsThemeAndBrandingEngine {
             """.trimIndent() + "\n"
         )
 
-        // Crisp 24px-tall XPM window decorations (titlebar + close/maximize/hide/menu buttons)
-        val titleActiveXpm = solidXpm(width = 8, height = 26, hex = "#121821", borderHex = "#1E293B")
-        val titleInactiveXpm = solidXpm(width = 8, height = 26, hex = "#0B0F14", borderHex = "#1E293B")
+        // Crisp 28px-tall Obsidian titlebar XPMs with top cyan highlight + complete button icon states
+        val titleActiveXpm = titlebarXpm(width = 8, height = 28, topAccentHex = "#0EA5E9", bodyHex = "#141C27", borderHex = "#1E293B")
+        val titleInactiveXpm = titlebarXpm(width = 8, height = 28, topAccentHex = "#1E293B", bodyHex = "#0D121A", borderHex = "#1E293B")
         listOf(
             "title-1-active.xpm", "title-2-active.xpm", "title-3-active.xpm", "title-4-active.xpm", "title-5-active.xpm",
             "top-left-active.xpm", "top-right-active.xpm"
@@ -415,21 +415,67 @@ object SnapOsThemeAndBrandingEngine {
             "top-left-inactive.xpm", "top-right-inactive.xpm"
         ).forEach { RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/$it", titleInactiveXpm) }
 
-        val borderActiveXpm = solidXpm(width = 2, height = 2, hex = "#0EA5E9", borderHex = "#0EA5E9")
-        val borderInactiveXpm = solidXpm(width = 2, height = 2, hex = "#1E293B", borderHex = "#1E293B")
+        val borderActiveXpm = solidXpm(width = 3, height = 3, hex = "#0EA5E9", borderHex = "#0EA5E9")
+        val borderInactiveXpm = solidXpm(width = 3, height = 3, hex = "#1E293B", borderHex = "#1E293B")
         listOf("left-active.xpm", "right-active.xpm", "bottom-active.xpm", "bottom-left-active.xpm", "bottom-right-active.xpm")
             .forEach { RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/$it", borderActiveXpm) }
         listOf("left-inactive.xpm", "right-inactive.xpm", "bottom-inactive.xpm", "bottom-left-inactive.xpm", "bottom-right-inactive.xpm")
             .forEach { RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/$it", borderInactiveXpm) }
 
-        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-active.xpm", circleButtonXpm("#121821", "#EF4444"))
-        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-inactive.xpm", circleButtonXpm("#0B0F14", "#475569"))
-        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-active.xpm", circleButtonXpm("#121821", "#10B981"))
-        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-inactive.xpm", circleButtonXpm("#0B0F14", "#475569"))
-        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-active.xpm", circleButtonXpm("#121821", "#0EA5E9"))
-        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-inactive.xpm", circleButtonXpm("#0B0F14", "#475569"))
-        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-active.xpm", circleButtonXpm("#121821", "#0EA5E9"))
-        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-inactive.xpm", circleButtonXpm("#0B0F14", "#475569"))
+        val closeActive = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#EF4444", glyphHex = "#FFFFFF", kind = "close")
+        val closePressed = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#B91C1C", glyphHex = "#FFFFFF", kind = "close")
+        val closeInactive = glyphButtonXpm(bgHex = "#0D121A", badgeHex = "#334155", glyphHex = "#CBD5E1", kind = "close")
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-active.xpm", closeActive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-prelight.xpm", closeActive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-pressed.xpm", closePressed)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-inactive.xpm", closeInactive)
+
+        val maxActive = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#10B981", glyphHex = "#0B0F14", kind = "maximize")
+        val maxPressed = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#059669", glyphHex = "#0B0F14", kind = "maximize")
+        val maxInactive = glyphButtonXpm(bgHex = "#0D121A", badgeHex = "#334155", glyphHex = "#CBD5E1", kind = "maximize")
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-active.xpm", maxActive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-prelight.xpm", maxActive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-pressed.xpm", maxPressed)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-inactive.xpm", maxInactive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-toggled-active.xpm", maxActive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-toggled-prelight.xpm", maxActive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-toggled-pressed.xpm", maxPressed)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-toggled-inactive.xpm", maxInactive)
+
+        val hideActive = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#0EA5E9", glyphHex = "#0B0F14", kind = "hide")
+        val hidePressed = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#0284C7", glyphHex = "#0B0F14", kind = "hide")
+        val hideInactive = glyphButtonXpm(bgHex = "#0D121A", badgeHex = "#334155", glyphHex = "#CBD5E1", kind = "hide")
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-active.xpm", hideActive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-prelight.xpm", hideActive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-pressed.xpm", hidePressed)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-inactive.xpm", hideInactive)
+
+        val menuActive = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#1E293B", glyphHex = "#38BDF8", kind = "menu")
+        val menuPressed = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#0EA5E9", glyphHex = "#0B0F14", kind = "menu")
+        val menuInactive = glyphButtonXpm(bgHex = "#0D121A", badgeHex = "#1E293B", glyphHex = "#64748B", kind = "menu")
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-active.xpm", menuActive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-prelight.xpm", menuActive)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-pressed.xpm", menuPressed)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-inactive.xpm", menuInactive)
+    }
+
+    private fun titlebarXpm(width: Int, height: Int, topAccentHex: String, bodyHex: String, borderHex: String): String = buildString {
+        appendLine("/* XPM */")
+        appendLine("static char * title_xpm[] = {")
+        appendLine("\"$width $height 3 1\",")
+        appendLine("\"t c $topAccentHex\",")
+        appendLine("\"a c $bodyHex\",")
+        appendLine("\"b c $borderHex\",")
+        for (y in 0 until height) {
+            val ch = when {
+                y < 2 -> 't'
+                y == height - 1 -> 'b'
+                else -> 'a'
+            }
+            val row = ch.toString().repeat(width)
+            appendLine("\"$row\"${if (y == height - 1) "" else ","}")
+        }
+        appendLine("};")
     }
 
     private fun solidXpm(width: Int, height: Int, hex: String, borderHex: String): String = buildString {
@@ -446,30 +492,103 @@ object SnapOsThemeAndBrandingEngine {
         appendLine("};")
     }
 
-    private fun circleButtonXpm(bgHex: String, dotHex: String): String = buildString {
-        val rows = listOf(
-            "................",
-            "................",
-            ".....oooooo.....",
-            "....oooooooo....",
-            "...oooooooooo...",
-            "...oooooooooo...",
-            "...oooooooooo...",
-            "...oooooooooo...",
-            "...oooooooooo...",
-            "...oooooooooo...",
-            "....oooooooo....",
-            ".....oooooo.....",
-            "................",
-            "................",
-            "................",
-            "................"
-        )
+    private fun glyphButtonXpm(bgHex: String, badgeHex: String, glyphHex: String, kind: String): String = buildString {
+        val rows = when (kind) {
+            "close" -> listOf(
+                "....................",
+                "....................",
+                ".....oooooooooo.....",
+                "...oooooooooooooo...",
+                "..oooooooooooooooo..",
+                "..ooooXooooooXoooo..",
+                "..oooooXooooXooooo..",
+                "..ooooooXooXoooooo..",
+                "..oooooooXXooooooo..",
+                "..oooooooXXooooooo..",
+                "..ooooooXooXoooooo..",
+                "..oooooXooooXooooo..",
+                "..ooooXooooooXoooo..",
+                "..oooooooooooooooo..",
+                "...oooooooooooooo...",
+                ".....oooooooooo.....",
+                "....................",
+                "....................",
+                "....................",
+                "...................."
+            )
+            "maximize" -> listOf(
+                "....................",
+                "....................",
+                ".....oooooooooo.....",
+                "...oooooooooooooo...",
+                "..oooooooooooooooo..",
+                "..ooooXXXXXXXXoooo..",
+                "..ooooXXXXXXXXoooo..",
+                "..ooooXooooooXoooo..",
+                "..ooooXooooooXoooo..",
+                "..ooooXooooooXoooo..",
+                "..ooooXooooooXoooo..",
+                "..ooooXooooooXoooo..",
+                "..ooooXXXXXXXXoooo..",
+                "..oooooooooooooooo..",
+                "...oooooooooooooo...",
+                ".....oooooooooo.....",
+                "....................",
+                "....................",
+                "....................",
+                "...................."
+            )
+            "hide" -> listOf(
+                "....................",
+                "....................",
+                ".....oooooooooo.....",
+                "...oooooooooooooo...",
+                "..oooooooooooooooo..",
+                "..oooooooooooooooo..",
+                "..oooooooooooooooo..",
+                "..oooooooooooooooo..",
+                "..oooooooooooooooo..",
+                "..ooooXXXXXXXXoooo..",
+                "..ooooXXXXXXXXoooo..",
+                "..oooooooooooooooo..",
+                "..oooooooooooooooo..",
+                "..oooooooooooooooo..",
+                "...oooooooooooooo...",
+                ".....oooooooooo.....",
+                "....................",
+                "....................",
+                "....................",
+                "...................."
+            )
+            else -> listOf(
+                "....................",
+                "....................",
+                ".....oooooooooo.....",
+                "...oooooooooooooo...",
+                "..oooooooooooooooo..",
+                "..ooooXXXXXXXXoooo..",
+                "..oooooooooooooooo..",
+                "..oooooooooooooooo..",
+                "..ooooXXXXXXXXoooo..",
+                "..oooooooooooooooo..",
+                "..oooooooooooooooo..",
+                "..ooooXXXXXXXXoooo..",
+                "..oooooooooooooooo..",
+                "..oooooooooooooooo..",
+                "...oooooooooooooo...",
+                ".....oooooooooo.....",
+                "....................",
+                "....................",
+                "....................",
+                "...................."
+            )
+        }
         appendLine("/* XPM */")
         appendLine("static char * btn_xpm[] = {")
-        appendLine("\"16 16 2 1\",")
+        appendLine("\"20 20 3 1\",")
         appendLine("\". c $bgHex\",")
-        appendLine("\"o c $dotHex\",")
+        appendLine("\"o c $badgeHex\",")
+        appendLine("\"X c $glyphHex\",")
         rows.forEachIndexed { idx, r ->
             appendLine("\"$r\"${if (idx == rows.lastIndex) "" else ","}")
         }
@@ -478,8 +597,8 @@ object SnapOsThemeAndBrandingEngine {
 
     /**
      * Self-heals existing Warm-Boot containers that predate the SnapOS-Icons stock action SVGs
-     * (`document-new`, `document-open`, `document-save`, `go-previous`, `system-run`, etc.)
-     * or the widened desktop icon label CSS.
+     * (`document-new`, `document-open`, `document-save`, `go-previous`, `system-run`, etc.),
+     * the widened desktop icon label CSS, or the visible `xfwm4` titlebar/button XPM theme.
      */
     fun ensureSnapOsIconActionsAndCssUpToDate(
         distroRoot: File,
@@ -493,10 +612,24 @@ object SnapOsThemeAndBrandingEngine {
         val existingCss = runCatching {
             if (cssFile.isFile) cssFile.readText(Charsets.UTF_8) else ""
         }.getOrDefault("")
+        val xfwm4XmlFile = RootfsSafeIo.resolveInsideRootfs(
+            distroRoot,
+            "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+        )
+        val existingXfwm4Xml = runCatching {
+            if (xfwm4XmlFile.isFile) xfwm4XmlFile.readText(Charsets.UTF_8) else ""
+        }.getOrDefault("")
+        val closePressedXpm = RootfsSafeIo.resolveInsideRootfs(
+            distroRoot,
+            "usr/share/themes/$LINUX_THEME_NAME/xfwm4/close-pressed.xpm"
+        )
         val needsIcons = !sentinel.isFile
         val needsCss = !existingCss.contains("-XfdesktopIconView-cell-text-width-proportion: 3.6") ||
             !existingCss.contains(".xfce4-panel button")
-        if (!needsIcons && !needsCss) return false
+        val needsXfwm4 = !closePressedXpm.isFile ||
+            !existingXfwm4Xml.contains("name=\"titleless_maximize\"") ||
+            existingXfwm4Xml.contains("name=\"borderless_maximize\" type=\"bool\" value=\"true\"")
+        if (!needsIcons && !needsCss && !needsXfwm4) return false
         if (needsIcons) {
             writeSnapOsIconPack(distroRoot, theme)
         }
@@ -506,6 +639,14 @@ object SnapOsThemeAndBrandingEngine {
             RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/gtk-4.0/gtk.css", css)
             RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/themes/$LINUX_THEME_NAME/gtk-3.0/gtk.css", css)
             RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/themes/$LINUX_THEME_NAME/gtk-4.0/gtk.css", css)
+        }
+        if (needsXfwm4) {
+            writeObsidianRuralThemeFiles(distroRoot, theme)
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml",
+                buildXfwm4Xml()
+            )
         }
         return true
     }
@@ -794,23 +935,7 @@ object SnapOsThemeAndBrandingEngine {
         RootfsSafeIo.safeWriteRootfsText(
             distroRoot,
             "$xfconfRel/xfwm4.xml",
-            """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <channel name="xfwm4" version="1.0">
-              <property name="general" type="empty">
-                <property name="theme" type="string" value="$LINUX_THEME_NAME"/>
-                <property name="use_compositing" type="bool" value="false"/>
-                <property name="borderless_maximize" type="bool" value="true"/>
-                <property name="frame_opacity" type="int" value="100"/>
-                <property name="shadow_opacity" type="int" value="0"/>
-                <property name="workspace_count" type="int" value="2"/>
-                <property name="button_layout" type="string" value="O|HMC"/>
-                <property name="title_font" type="string" value="DejaVu Sans Bold 10"/>
-                <property name="tile_on_move" type="bool" value="true"/>
-                <property name="snap_to_border" type="bool" value="true"/>
-              </property>
-            </channel>
-            """.trimIndent() + "\n"
+            buildXfwm4Xml()
         )
 
         RootfsSafeIo.safeWriteRootfsText(
@@ -830,6 +955,30 @@ object SnapOsThemeAndBrandingEngine {
             )
         )
     }
+
+    internal fun buildXfwm4Xml(): String = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="theme" type="string" value="$LINUX_THEME_NAME"/>
+            <property name="use_compositing" type="bool" value="false"/>
+            <property name="borderless_maximize" type="bool" value="false"/>
+            <property name="titleless_maximize" type="bool" value="false"/>
+            <property name="show_frame_shadow" type="bool" value="false"/>
+            <property name="frame_opacity" type="int" value="100"/>
+            <property name="shadow_opacity" type="int" value="0"/>
+            <property name="workspace_count" type="int" value="2"/>
+            <property name="button_layout" type="string" value="O|HMC"/>
+            <property name="title_font" type="string" value="DejaVu Sans Bold 10"/>
+            <property name="placement_mode" type="string" value="center"/>
+            <property name="placement_ratio" type="int" value="20"/>
+            <property name="raise_on_click" type="bool" value="true"/>
+            <property name="click_to_focus" type="bool" value="true"/>
+            <property name="tile_on_move" type="bool" value="true"/>
+            <property name="snap_to_border" type="bool" value="true"/>
+          </property>
+        </channel>
+    """.trimIndent() + "\n"
 
     /**
      * Builds a hardened, PRoot-safe `/root/.config/lxqt/panel.conf`.

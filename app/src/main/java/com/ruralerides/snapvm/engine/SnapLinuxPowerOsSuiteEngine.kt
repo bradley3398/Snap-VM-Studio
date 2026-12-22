@@ -79,6 +79,12 @@ object SnapLinuxPowerOsSuiteEngine {
             append("            <value type=\"double\" value=\"0.16\"/>\n")
             append("            <value type=\"double\" value=\"1.0\"/>\n")
             append("          </property>\n")
+            append("          <property name=\"rgba2\" type=\"array\">\n")
+            append("            <value type=\"double\" value=\"0.04\"/>\n")
+            append("            <value type=\"double\" value=\"0.07\"/>\n")
+            append("            <value type=\"double\" value=\"0.12\"/>\n")
+            append("            <value type=\"double\" value=\"1.0\"/>\n")
+            append("          </property>\n")
             append("        </property>\n")
         }
         append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
@@ -541,6 +547,9 @@ object SnapLinuxPowerOsSuiteEngine {
         val needsWrite = existing.isBlank() ||
             !existing.contains("monitorSnapVM-0") ||
             !existing.contains("SnapOS-Desktop-v3") ||
+            !existing.contains("name=\"rgba1\"") ||
+            !existing.contains("name=\"rgba2\"") ||
+            existing.contains("name=\"monitor1\"") ||
             existing.contains("name=\"color1\"") ||
             existing.contains("name=\"color2\"") ||
             !validateXmlWellFormed(existing)
@@ -1064,12 +1073,48 @@ object SnapLinuxPowerOsSuiteEngine {
                 esac
             """.trimIndent(),
 
-            // PRoot-safe Firefox / Chromium wrapper (skips Ubuntu 24.04 snap stub & offers native .deb Mozilla PPA / ESR install)
+            // PRoot-safe Firefox / Chromium wrapper (disables PRoot-deadlocking sandboxes/forkserver/EGL, tunes low-process 2D WebRender, and skips Ubuntu snap stubs)
             "firefox" to """
                 #!/bin/sh
+                export MOZ_SHM_NO_SEALS=1
                 export MOZ_DISABLE_CONTENT_SANDBOX=1
+                export MOZ_DISABLE_GPU_SANDBOX=1
+                export MOZ_DISABLE_RDD_SANDBOX=1
+                export MOZ_DISABLE_GMP_SANDBOX=1
+                export MOZ_DISABLE_NPAPI_SANDBOX=1
+                export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1
+                export MOZ_DISABLE_UTILITY_SANDBOX=1
                 export MOZ_FAKE_NO_SANDBOX=1
                 export MOZ_ENABLE_WAYLAND=0
+                export MOZ_X11_EGL=0
+                export MOZ_WEBRENDER=0
+                export MOZ_ACCELERATED=0
+                export MOZ_DISABLE_GPU=1
+                export MOZ_CRASHREPORTER_DISABLE=1
+                export MOZ_USE_XINPUT2=0
+                export MOZ_GTK_TITLEBAR_DECORATION=system
+                export GTK_CSD=0
+                export GTK_USE_PORTAL=0
+                export NO_AT_BRIDGE=1
+                export GDK_DISABLE_SHM=1
+                export GDK_GL=disable
+                export LIBGL_ALWAYS_SOFTWARE=1
+                unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER TU_DEBUG
+                if [ -f /etc/firefox-esr/snapvm-proot.js ] && [ -d /root/.mozilla/firefox ]; then
+                  for _prof in /root/.mozilla/firefox/*; do
+                    if [ -d "${'$'}_prof" ]; then
+                      case "${'$'}(basename "${'$'}_prof")" in
+                        "Crash Reports"|"Pending Pings") continue ;;
+                      esac
+                      if [ -f "${'$'}_prof/prefs.js" ] || [ -f "${'$'}_prof/times.json" ] || [ -f "${'$'}_prof/user.js" ]; then
+                        sed 's/^pref(/user_pref(/g' /etc/firefox-esr/snapvm-proot.js > "${'$'}_prof/user.js" 2>/dev/null || true
+                        if ! pgrep -f 'firefox-esr|firefox-bin|/usr/lib/firefox' >/dev/null 2>&1; then
+                          rm -f "${'$'}_prof/.parentlock" "${'$'}_prof/lock" 2>/dev/null || true
+                        fi
+                      fi
+                    fi
+                  done
+                fi
                 is_snap_stub() {
                   [ ! -f "${'$'}1" ] && return 0
                   [ ! -x "${'$'}1" ] && return 0
@@ -1084,7 +1129,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 for BIN in /usr/bin/firefox-esr /usr/bin/firefox /usr/lib/firefox/firefox /usr/lib/firefox-esr/firefox-esr /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/falkon /usr/bin/midori /usr/bin/epiphany-browser /usr/bin/netsurf-gtk3; do
                   if [ -x "${'$'}BIN" ] && ! is_snap_stub "${'$'}BIN"; then
                     case "${'$'}BIN" in
-                      *chromium*) exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage "${'$'}@" ;;
+                      *chromium*) exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage --disable-gpu --disable-gpu-compositing "${'$'}@" ;;
                       *) exec "${'$'}BIN" "${'$'}@" ;;
                     esac
                   fi
@@ -1252,7 +1297,72 @@ object SnapLinuxPowerOsSuiteEngine {
                 fi
             """.trimIndent(),
 
-            // GameMode & Performance Launcher
+            // Verified GPU Launcher (probes real guest Glibc Vulkan ICDs + /dev/kgsl-3d0 before enabling Turnip+Zink)
+            "snap-gpu-run" to """
+                #!/bin/sh
+                _ICD=""
+                for _c in /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json /usr/share/vulkan/icd.d/freedreno_icd.json /etc/vulkan/icd.d/freedreno_icd.aarch64.json /etc/vulkan/icd.d/freedreno_icd.json; do
+                  if [ -f "${'$'}_c" ]; then _ICD="${'$'}_c"; break; fi
+                done
+                if [ -n "${'$'}_ICD" ] && [ -r /dev/kgsl-3d0 ]; then
+                  unset LIBGL_ALWAYS_SOFTWARE
+                  export VK_ICD_FILENAMES="${'$'}_ICD"
+                  export VK_DRIVER_FILES="${'$'}_ICD"
+                  export MESA_LOADER_DRIVER_OVERRIDE=zink
+                  export GALLIUM_DRIVER=zink
+                  export TU_DEBUG=noconform
+                  export MESA_VK_WSI_PRESENT_MODE=mailbox
+                  export ZINK_DESCRIPTORS=lazy
+                  export MESA_GL_VERSION_OVERRIDE=4.6
+                  export MESA_GLES_VERSION_OVERRIDE=3.2
+                else
+                  unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG
+                  export LIBGL_ALWAYS_SOFTWARE=1
+                  export GALLIUM_DRIVER=llvmpipe
+                  for _l in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json; do
+                    if [ -f "${'$'}_l" ]; then
+                      export VK_ICD_FILENAMES="${'$'}_l"
+                      export VK_DRIVER_FILES="${'$'}_l"
+                      break
+                    fi
+                  done
+                fi
+                mkdir -p /root/.cache/mesa_shader_cache 2>/dev/null || true
+                export MESA_SHADER_CACHE_DIR=/root/.cache/mesa_shader_cache
+                export MESA_SHADER_CACHE_DISABLE=0
+                if [ ${'$'}# -eq 0 ]; then
+                  echo "Usage: snap-gpu-run <command> [args...]"
+                  exit 0
+                fi
+                exec "${'$'}@"
+            """.trimIndent(),
+
+            // Live GPU / Vulkan ICD / Mesa diagnostic probe
+            "snap-gpu-check" to """
+                #!/bin/sh
+                echo "=== SnapLinux GPU & Vulkan ICD Diagnostics ==="
+                if [ -r /dev/kgsl-3d0 ]; then
+                  echo "KGSL Node     : /dev/kgsl-3d0 (readable)"
+                elif [ -e /dev/kgsl-3d0 ]; then
+                  echo "KGSL Node     : /dev/kgsl-3d0 (SELinux restricted — falling back to llvmpipe)"
+                else
+                  echo "KGSL Node     : absent (non-Adreno or restricted)"
+                fi
+                echo "VK_ICD_FILES  : ${'$'}{VK_ICD_FILENAMES:-unset}"
+                echo "VK_DRIVER     : ${'$'}{VK_DRIVER_FILES:-unset}"
+                echo "GALLIUM       : ${'$'}{GALLIUM_DRIVER:-auto}"
+                echo "MESA_OVERRIDE : ${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-auto}"
+                echo "Installed ICDs:"
+                ls -1 /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json 2>/dev/null || echo "  (none found)"
+                if command -v vulkaninfo >/dev/null 2>&1; then
+                  vulkaninfo --summary 2>/dev/null | head -n 24 || true
+                fi
+                if command -v glxinfo >/dev/null 2>&1; then
+                  glxinfo -B 2>/dev/null | grep -E "OpenGL vendor|OpenGL renderer|OpenGL version" || true
+                fi
+            """.trimIndent(),
+
+            // GameMode & Performance Launcher (delegates GPU ICD discovery to snap-gpu-run)
             "snap-gamemode" to """
                 #!/bin/sh
                 export BOX64_DYNAREC=1
@@ -1265,9 +1375,9 @@ object SnapLinuxPowerOsSuiteEngine {
                   exit 0
                 fi
                 if command -v mangohud >/dev/null 2>&1; then
-                  exec mangohud "${'$'}@"
+                  exec /usr/local/bin/snap-gpu-run mangohud "${'$'}@"
                 else
-                  exec "${'$'}@"
+                  exec /usr/local/bin/snap-gpu-run "${'$'}@"
                 fi
             """.trimIndent(),
 
@@ -1617,7 +1727,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 exec /usr/local/bin/firefox "${'$'}@"
             """.trimIndent(),
 
-            // PRoot-safe Chromium wrapper (skips Ubuntu Snap stub and forces --no-sandbox --disable-dev-shm-usage)
+            // PRoot-safe Chromium wrapper (skips Ubuntu Snap stub and forces --no-sandbox --disable-dev-shm-usage --disable-gpu-sandbox)
             "chromium" to """
                 #!/bin/sh
                 export ELECTRON_DISABLE_SANDBOX=1
@@ -1627,7 +1737,7 @@ object SnapLinuxPowerOsSuiteEngine {
                     if [ "${'$'}_sz" -lt 16384 ] && grep -qE 'requires the chromium snap|snap (install|run) chromium' "${'$'}BIN" 2>/dev/null; then
                       continue
                     fi
-                    exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage "${'$'}@"
+                    exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage --disable-gpu-sandbox "${'$'}@"
                   fi
                 done
                 exec /usr/local/bin/firefox "${'$'}@"
@@ -1636,6 +1746,30 @@ object SnapLinuxPowerOsSuiteEngine {
             "chromium-browser" to """
                 #!/bin/sh
                 exec /usr/local/bin/chromium "${'$'}@"
+            """.trimIndent(),
+
+            // PRoot-safe Electron & VS Code wrappers (prevent sandbox/shm/GPU process deadlocks under Android 16)
+            "electron" to """
+                #!/bin/sh
+                export ELECTRON_DISABLE_SANDBOX=1
+                for BIN in /usr/bin/electron /usr/lib/electron/electron; do
+                  if [ -x "${'$'}BIN" ]; then
+                    exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage --disable-gpu-sandbox "${'$'}@"
+                  fi
+                done
+                echo "[SnapLinux] Electron binary not installed in container." >&2
+                exit 1
+            """.trimIndent(),
+
+            "code" to """
+                #!/bin/sh
+                export ELECTRON_DISABLE_SANDBOX=1
+                for BIN in /usr/bin/code /usr/share/code/bin/code /usr/share/code/code; do
+                  if [ -x "${'$'}BIN" ]; then
+                    exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage --disable-gpu-sandbox --user-data-dir=/root/.config/Code "${'$'}@"
+                  fi
+                done
+                exec /usr/local/bin/snap-editor "${'$'}@"
             """.trimIndent(),
 
             "xdg-open" to """
@@ -1906,5 +2040,167 @@ object SnapLinuxPowerOsSuiteEngine {
                 executable = true
             )
         }
+        installProotSafeFirefoxPerformanceProfile(distroRoot)
+        disableIdleProotBackgroundDaemons(distroRoot)
+    }
+
+    /**
+     * Android 16 32-process Phantom Process Killer defense: disables idle background D-Bus hogs
+     * (`tumblerd` / `Thumbnailer1`, screen lockers, Tracker, Baloo, PackageKit notifiers) inside
+     * PRoot so user apps never hit Android's child-process ceiling.
+     */
+    fun disableIdleProotBackgroundDaemons(distroRoot: File) {
+        val maskedAutostarts = listOf(
+            "xfce4-screensaver.desktop",
+            "light-locker.desktop",
+            "xscreensaver.desktop",
+            "mate-screensaver.desktop",
+            "tracker-miner-fs-3.desktop",
+            "tracker-miner-rss-3.desktop",
+            "baloo_file.desktop",
+            "org.freedesktop.PackageKit.desktop",
+            "update-notifier.desktop",
+            "xfce4-power-manager.desktop"
+        )
+        val hiddenDesktopEntry = """
+            [Desktop Entry]
+            Type=Application
+            Name=Disabled in SnapLinux PRoot
+            Exec=/bin/true
+            Hidden=true
+            NoDisplay=true
+            X-GNOME-Autostart-enabled=false
+            X-XFCE-Autostart-Override=true
+        """.trimIndent() + "\n"
+        maskedAutostarts.forEach { fileName ->
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/autostart/$fileName", hiddenDesktopEntry)
+        }
+        // Mask D-Bus Thumbnailer1 (`tumblerd`) & PackageKit activation inside user D-Bus service dir
+        val maskedServices = listOf(
+            "org.freedesktop.thumbnails.Thumbnailer1.service" to "org.freedesktop.thumbnails.Thumbnailer1",
+            "org.freedesktop.thumbnails.Cache1.service" to "org.freedesktop.thumbnails.Cache1",
+            "org.freedesktop.thumbnails.Manager1.service" to "org.freedesktop.thumbnails.Manager1",
+            "org.freedesktop.PackageKit.service" to "org.freedesktop.PackageKit"
+        )
+        maskedServices.forEach { (svcFile, dbusName) ->
+            val body = "[D-BUS Service]\nName=$dbusName\nExec=/bin/true\n"
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.local/share/dbus-1/services/$svcFile", body)
+        }
+    }
+
+    /**
+     * Installs system-wide PRoot-safe Firefox / Firefox ESR preferences and Enterprise Policies so
+     * Firefox never deadlocks on Linux ForkServer/seccomp/EGL-Zink probes and stays fast & responsive
+     * under Android PRoot (pure 2D Software WebRender, low process count, RAM cache, 30 FPS paint cap).
+     */
+    fun installProotSafeFirefoxPerformanceProfile(distroRoot: File) {
+        val prefsJs = """
+            // SnapVM Studio — PRoot-safe Firefox Performance, Titlebar & Anti-Freeze Profile
+            pref("security.sandbox.content.level", 0);
+            pref("security.sandbox.gpu.level", 0);
+            pref("security.sandbox.rdd.level", 0);
+            pref("security.sandbox.socket.process.level", 0);
+            pref("security.sandbox.utility.level", 0);
+            pref("dom.ipc.forkserver.enable", false);
+            pref("dom.ipc.processPrelaunch.enabled", false);
+            pref("fission.autostart", false);
+            pref("dom.ipc.processCount", 1);
+            pref("dom.ipc.processCount.webIsolated", 1);
+            pref("layers.gpu-process.enabled", false);
+            pref("media.rdd-process.enabled", false);
+            pref("media.utility-process.enabled", false);
+            pref("network.process.enabled", false);
+            pref("gfx.webrender.software", true);
+            pref("gfx.webrender.software.opengl", false);
+            pref("gfx.webrender.all", false);
+            pref("gfx.webrender.compositor", false);
+            pref("gfx.x11-egl.force-disabled", true);
+            pref("gfx.canvas.accelerated", false);
+            pref("layers.acceleration.disabled", true);
+            pref("widget.dmabuf.force-enabled", false);
+            pref("widget.dmabuf.webgl.enabled", false);
+            pref("media.ffmpeg.vaapi.enabled", false);
+            pref("media.hardware-video-decoding.enabled", false);
+            pref("webgl.disabled", true);
+            pref("accessibility.force_disabled", 1);
+            pref("browser.tabs.inTitlebar", 0);
+            pref("browser.tabs.remote.warmup.enabled", false);
+            pref("toolkit.cosmeticAnimations.enabled", false);
+            pref("general.smoothScroll", false);
+            pref("layout.frame_rate", 30);
+            pref("network.dns.disableIPv6", true);
+            pref("network.http.http3.enabled", false);
+            pref("browser.cache.disk.enable", false);
+            pref("browser.cache.memory.enable", true);
+            pref("browser.sessionstore.interval", 60000);
+            pref("browser.startup.homepage_override.mstone", "ignore");
+            pref("datareporting.policy.firstRunURL", "");
+        """.trimIndent() + "\n"
+
+        // Use Status="user" so existing profiles already created before this update immediately apply
+        // anti-freeze PRoot settings and native xfwm4 titlebars on next launch!
+        val policiesJson = """
+            {
+              "policies": {
+                "DisableTelemetry": true,
+                "DisableFirefoxStudies": true,
+                "DisablePocket": true,
+                "DontCheckDefaultBrowser": true,
+                "OverrideFirstRunPage": "",
+                "HardwareAcceleration": false,
+                "Preferences": {
+                  "security.sandbox.content.level": { "Value": 0, "Status": "user" },
+                  "security.sandbox.gpu.level": { "Value": 0, "Status": "user" },
+                  "security.sandbox.rdd.level": { "Value": 0, "Status": "user" },
+                  "security.sandbox.socket.process.level": { "Value": 0, "Status": "user" },
+                  "security.sandbox.utility.level": { "Value": 0, "Status": "user" },
+                  "dom.ipc.forkserver.enable": { "Value": false, "Status": "user" },
+                  "dom.ipc.processPrelaunch.enabled": { "Value": false, "Status": "user" },
+                  "fission.autostart": { "Value": false, "Status": "user" },
+                  "dom.ipc.processCount": { "Value": 1, "Status": "user" },
+                  "dom.ipc.processCount.webIsolated": { "Value": 1, "Status": "user" },
+                  "layers.gpu-process.enabled": { "Value": false, "Status": "user" },
+                  "media.rdd-process.enabled": { "Value": false, "Status": "user" },
+                  "media.utility-process.enabled": { "Value": false, "Status": "user" },
+                  "network.process.enabled": { "Value": false, "Status": "user" },
+                  "gfx.webrender.software": { "Value": true, "Status": "user" },
+                  "gfx.webrender.software.opengl": { "Value": false, "Status": "user" },
+                  "gfx.webrender.all": { "Value": false, "Status": "user" },
+                  "gfx.webrender.compositor": { "Value": false, "Status": "user" },
+                  "gfx.x11-egl.force-disabled": { "Value": true, "Status": "user" },
+                  "gfx.canvas.accelerated": { "Value": false, "Status": "user" },
+                  "layers.acceleration.disabled": { "Value": true, "Status": "user" },
+                  "widget.dmabuf.force-enabled": { "Value": false, "Status": "user" },
+                  "widget.dmabuf.webgl.enabled": { "Value": false, "Status": "user" },
+                  "media.ffmpeg.vaapi.enabled": { "Value": false, "Status": "user" },
+                  "media.hardware-video-decoding.enabled": { "Value": false, "Status": "user" },
+                  "webgl.disabled": { "Value": true, "Status": "user" },
+                  "accessibility.force_disabled": { "Value": 1, "Status": "user" },
+                  "browser.tabs.inTitlebar": { "Value": 0, "Status": "user" },
+                  "browser.tabs.remote.warmup.enabled": { "Value": false, "Status": "user" },
+                  "toolkit.cosmeticAnimations.enabled": { "Value": false, "Status": "user" },
+                  "general.smoothScroll": { "Value": false, "Status": "user" },
+                  "layout.frame_rate": { "Value": 30, "Status": "user" },
+                  "network.dns.disableIPv6": { "Value": true, "Status": "user" },
+                  "network.http.http3.enabled": { "Value": false, "Status": "user" },
+                  "browser.cache.disk.enable": { "Value": false, "Status": "user" },
+                  "browser.cache.memory.enable": { "Value": true, "Status": "user" }
+                }
+              }
+            }
+        """.trimIndent() + "\n"
+
+        // Write to BOTH /etc/firefox-esr + /etc/firefox AND Debian/Ubuntu/Arch /usr/lib/firefox*/
+        // preference & distribution policy directories so Firefox ESR 128/140 always loads them.
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/firefox-esr/snapvm-proot.js", prefsJs)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/firefox-esr/firefox-esr.js", prefsJs)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/firefox/syspref.js", prefsJs)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/lib/firefox-esr/defaults/pref/snapvm-proot.js", prefsJs)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/lib/firefox-esr/browser/defaults/preferences/snapvm-proot.js", prefsJs)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/lib/firefox/defaults/pref/snapvm-proot.js", prefsJs)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/firefox/policies/policies.json", policiesJson)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/firefox-esr/policies/policies.json", policiesJson)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/lib/firefox-esr/distribution/policies.json", policiesJson)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/lib/firefox/distribution/policies.json", policiesJson)
     }
 }

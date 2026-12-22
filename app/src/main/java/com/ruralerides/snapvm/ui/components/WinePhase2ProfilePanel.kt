@@ -251,6 +251,34 @@ fun WinePhase2ProfilePanel(
                     Spacer(Modifier.width(6.dp))
                     Text("Prune LRU", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 }
+                FilledTonalButton(
+                    onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            val cleared = WineProfileEngine.clearAllTranslatorAndShaderCaches(filesDir)
+                            val updatedRt = runtimeManager.refresh()
+                            withContext(Dispatchers.Main) {
+                                fexCacheBytes = updatedRt.fexDiskCacheBytes
+                                val freedMb = String.format(Locale.US, "%.2f", cleared.bytesReclaimed / (1024.0 * 1024.0))
+                                onStatusMessage(
+                                    if (cleared.filesDeleted > 0) {
+                                        "Cleared ${cleared.filesDeleted} shader/JIT cache files ($freedMb MB reclaimed)."
+                                    } else {
+                                        "All DXVK, VKD3D, Mesa, FEX, and Box64 caches are already clean."
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    colors = snapVmTonalButtonColors(tokens),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("wine_clear_all_caches_btn")
+                ) {
+                    Icon(Icons.Default.CleaningServices, contentDescription = "Clear all shader and translator caches", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Clear All Caches", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
             }
 
             Phase2ToggleRow(
@@ -260,6 +288,40 @@ fun WinePhase2ProfilePanel(
                 testTag = "wine_wowbox64_fallback_switch",
                 onCheckedChange = { appProfile = appProfile.copy(preferWowBox64For32Bit = it) }
             )
+
+            HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
+
+            // 2b. Clean Safe / Balanced / Turbo Translator Presets (FEXCore + Box64 aligned)
+            Text(
+                text = "TRANSLATOR PROFILE PRESET (FEXCORE + BOX64)",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = tokens.primaryAccent
+            )
+            Text(
+                text = appProfile.translatorPerfTier.summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.textSecondary,
+                modifier = Modifier.testTag("wine_translator_preset_summary")
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                WineProfileEngine.TranslatorPerfTier.entries.forEach { tier ->
+                    FilterChip(
+                        selected = appProfile.translatorPerfTier == tier,
+                        onClick = {
+                            appProfile = WineProfileEngine.applyTranslatorPreset(appProfile, tier)
+                            onStatusMessage("Applied ${tier.label} translator preset: ${tier.summary}")
+                        },
+                        label = { Text(tier.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_translator_preset_${tier.id}")
+                    )
+                }
+            }
 
             HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
 

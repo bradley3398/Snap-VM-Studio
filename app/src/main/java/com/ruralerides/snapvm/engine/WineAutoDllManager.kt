@@ -590,7 +590,10 @@ object WineAutoDllManager {
         val logLine = buildString {
             append("[WINE-AUTO-DLL] cache=MISS stamp=${stampHash.take(10)} wrapper=${config.dxWrapper.id}")
             append(" sys32=${finalSys32List.size} syswow64=${finalWow64List.size}")
-            if (rejected.isNotEmpty()) append(" rejected=${rejected.size}")
+            if (rejected.isNotEmpty()) {
+                val sample = rejected.take(3).joinToString(",") { "${it.fileName}(${it.reason.take(28)})" }
+                append(" rejected=${rejected.size}[$sample]")
+            }
             if (restoredCount > 0) append(" restoredBuiltin=$restoredCount")
             append(" mono=$monoReady gecko=$geckoReady")
         }
@@ -697,6 +700,13 @@ object WineAutoDllManager {
         // 4. Optional GStreamer disabled guard when native libs are absent
         if (gstreamerMissing) {
             absorbRaw(WineEngineFutureGuard.GSTREAMER_DISABLED_OVERRIDES)
+        }
+
+        // 4b. When DXVK or VKD3D-Proton is active, protect Wine's PE/Unix Vulkan bridge (winevulkan / vulkan-1)
+        // from stale disabled overrides so DirectX -> Vulkan -> libvulkan.so.1 always connects cleanly.
+        if (!isWineD3d && (dxvkActive || vkd3dActive)) {
+            if (ordered["winevulkan"] == "d") ordered["winevulkan"] = "b"
+            if (ordered["vulkan-1"] == "d") ordered["vulkan-1"] = "b"
         }
 
         // 5. User custom overrides ALWAYS win

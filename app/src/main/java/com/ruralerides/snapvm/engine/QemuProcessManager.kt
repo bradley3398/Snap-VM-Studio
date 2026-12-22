@@ -815,12 +815,15 @@ class QemuProcessManager(
             val rawAudioBackend = if (disableAudioFallback) "none" else vm.audioBackend.trim().lowercase()
             val isSpiceDisplay = vm.displayBackend.equals(QemuCommandBuilder.DISPLAY_SPICE, ignoreCase = true)
             val usesSpiceAudio = hasSoundCard && rawAudioBackend == "spice" && isSpiceDisplay
-            // QEMU VMs NEVER connect to Wine PulseAudio — use native WAV/OpenSL AndroidAudioStreamBridge or SPICE.
-            val wantsLiveWavAudio = hasSoundCard && !rawAudioBackend.equals("none", ignoreCase = true) && !usesSpiceAudio
+            val usesPulseAudio = hasSoundCard && rawAudioBackend == "pa" &&
+                (!preFlight.capabilities.probeSucceeded || preFlight.capabilities.supportsPulseAudio) &&
+                runCatching { WineAudioBridgeServer.start(WineAudioBridgeServer.DEFAULT_PULSE_PORT) }.getOrDefault(false)
+            val wantsLiveWavAudio = hasSoundCard && !rawAudioBackend.equals("none", ignoreCase = true) && !usesSpiceAudio && !usesPulseAudio
             val baseEffectiveVm = when {
                 disableAudioFallback -> vm.copy(audioDevice = "none", audioBackend = "none")
                 !hasSoundCard || rawAudioBackend == "none" -> vm
                 usesSpiceAudio -> vm.copy(audioBackend = "spice")
+                usesPulseAudio -> vm.copy(audioBackend = "pa")
                 else -> vm.copy(audioBackend = "android_live")
             }.let { v ->
                 if (overrideRamLimitMb != null && overrideRamLimitMb < v.ramLimitMb) {

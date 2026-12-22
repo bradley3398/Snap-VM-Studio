@@ -241,6 +241,44 @@ object SnapLinuxContainerConfigStore {
         )
     }
 
+    const val CONFIG_SNAPSHOT_FILE_NAME = "config.snapshot.json"
+
+    /**
+     * Atomically captures a known-good snapshot of [config] to `containerDir/config.snapshot.json`
+     * so users can safely revert broken display/GPU/DE experiments with one tap.
+     */
+    fun saveConfigSnapshot(containerDir: File, config: SnapLinuxContainerConfig): File {
+        containerDir.mkdirs()
+        val dest = File(containerDir, CONFIG_SNAPSHOT_FILE_NAME)
+        return RootfsSafeIo.safeWriteFileAtomic(
+            target = dest,
+            content = serializeJson(config),
+            backupBak = false,
+            executable = false
+        )
+    }
+
+    fun hasConfigSnapshot(containerDir: File): Boolean {
+        val snap = File(containerDir, CONFIG_SNAPSHOT_FILE_NAME)
+        return snap.isFile && snap.length() > 2L
+    }
+
+    /**
+     * Atomically restores `containerDir/config.json` from `containerDir/config.snapshot.json`.
+     * Returns the restored [SnapLinuxContainerConfig] or null if no valid snapshot exists.
+     */
+    fun restoreConfigSnapshot(containerDir: File): SnapLinuxContainerConfig? {
+        val snap = File(containerDir, CONFIG_SNAPSHOT_FILE_NAME)
+        if (!snap.isFile || snap.length() <= 2L) return null
+        val text = runCatching { snap.readText(Charsets.UTF_8).trim() }.getOrNull() ?: return null
+        if (!text.startsWith("{") || !text.endsWith("}")) return null
+        val parsed = runCatching {
+            deserializeJson(text, fallbackContainerId = containerDir.name)
+        }.getOrNull() ?: return null
+        saveConfig(containerDir, parsed)
+        return parsed
+    }
+
     /**
      * Reads `containerDir/config.json`. If the primary file is truncated, 0-byte, or corrupt JSON,
      * automatically recovers from `config.json.bak` and logs a warning. Returns null only when

@@ -92,9 +92,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -175,7 +178,11 @@ import com.ruralerides.snapvm.ui.theme.snapVmPrimaryButtonColors
 import com.ruralerides.snapvm.ui.theme.snapVmSunkenPanel
 import com.ruralerides.snapvm.ui.theme.snapVmSwitchColors
 import com.ruralerides.snapvm.ui.theme.snapVmTonalButtonColors
+import com.ruralerides.snapvm.core.wine.WineProfileEngine
 import com.ruralerides.snapvm.ui.theme.themeTokensFor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -1799,6 +1806,30 @@ private fun ToolsSectionContent(
                         StorageMetricRow("Downloaded UEFI / VirtIO Assets", DiskImageParser.formatSize(storageBreakdown.assetsBytes))
                         StorageMetricRow("Temp Audio Streams & Screenshots", DiskImageParser.formatSize(storageBreakdown.tempAudioAndScreenshotsBytes))
 
+                        val cacheScope = rememberCoroutineScope()
+                        var shaderJitCacheBytes by remember { mutableLongStateOf(0L) }
+                        var cacheClearBanner by remember { mutableStateOf<String?>(null) }
+                        LaunchedEffect(storageBreakdown.totalManagedBytes) {
+                            shaderJitCacheBytes = withContext(Dispatchers.IO) {
+                                WineProfileEngine.measureAllTranslatorAndShaderCacheBytes(
+                                    filesDir = context.filesDir,
+                                    cacheDir = context.cacheDir
+                                )
+                            }
+                        }
+                        StorageMetricRow(
+                            "Shader & JIT Caches (DXVK/VKD3D/Mesa/FEX/Box64)",
+                            DiskImageParser.formatSize(shaderJitCacheBytes)
+                        )
+                        cacheClearBanner?.let { banner ->
+                            Text(
+                                text = banner,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.primaryAccent,
+                                modifier = Modifier.testTag("settings_shader_cache_clear_status")
+                            )
+                        }
+
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1807,29 +1838,69 @@ private fun ToolsSectionContent(
                             OutlinedButton(
                                 onClick = onCleanCacheAndSockets,
                                 shape = tokens.buttonShape(),
-                                modifier = Modifier.testTag("tool_clean_cache_sockets_button")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tool_clean_cache_sockets_button")
                             ) {
                                 Text("Clean Cache & Sockets", maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = onClearSafCache,
                                 shape = tokens.buttonShape(),
-                                modifier = Modifier.testTag("tool_clear_saf_cache_button")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tool_clear_saf_cache_button")
                             ) {
                                 Text("Clear SAF Cache", maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = onClearTempFiles,
                                 shape = tokens.buttonShape(),
-                                modifier = Modifier.testTag("tool_clear_temp_files_button")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tool_clear_temp_files_button")
                             ) {
                                 Text("Clean Audio/Shots", maxLines = 1, softWrap = false)
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    cacheScope.launch(Dispatchers.IO) {
+                                        val res = WineProfileEngine.clearAllTranslatorAndShaderCaches(
+                                            filesDir = context.filesDir,
+                                            cacheDir = context.cacheDir
+                                        )
+                                        val remaining = WineProfileEngine.measureAllTranslatorAndShaderCacheBytes(
+                                            filesDir = context.filesDir,
+                                            cacheDir = context.cacheDir
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            shaderJitCacheBytes = remaining
+                                            cacheClearBanner = if (res.filesDeleted > 0) {
+                                                "Cleared ${res.filesDeleted} shader/JIT files (${DiskImageParser.formatSize(res.bytesReclaimed)} reclaimed)."
+                                            } else {
+                                                "DXVK, VKD3D, Mesa, FEX, and Box64 caches are already clean."
+                                            }
+                                            onRefreshCheck()
+                                        }
+                                    }
+                                },
+                                colors = snapVmTonalButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_clear_shader_jit_caches_btn")
+                            ) {
+                                Icon(Icons.Default.CleaningServices, contentDescription = "Clear shader and JIT caches", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Clear Shader & JIT Caches", maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = onExportFullDiagnostic,
                                 colors = snapVmPrimaryButtonColors(tokens),
                                 shape = tokens.buttonShape(),
-                                modifier = Modifier.testTag("tool_export_diagnostic_button")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tool_export_diagnostic_button")
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))

@@ -12,8 +12,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Speed
@@ -22,6 +28,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -76,6 +83,7 @@ fun QemuPhase4HypervisorPanel(
 
     var profile by remember(vmKey) { mutableStateOf(QemuHypervisorOrchestrator.QemuHypervisorProfile(vmId = vmKey)) }
     var hostProbe by remember { mutableStateOf<QemuHypervisorOrchestrator.HypervisorHostProbe?>(null) }
+    var advisor by remember { mutableStateOf<QemuHypervisorOrchestrator.HypervisorAdvisorRecommendation?>(null) }
     var qcow2Info by remember { mutableStateOf<QemuLiveSnapshotManager.Qcow2HeaderInfo?>(null) }
     var snapshots by remember { mutableStateOf<List<QemuLiveSnapshotManager.VmSnapshotRecord>>(emptyList()) }
     var statusText by remember { mutableStateOf<String?>(null) }
@@ -84,10 +92,21 @@ fun QemuPhase4HypervisorPanel(
     LaunchedEffect(vmKey, vm.primaryImageUri, reloadTick) {
         withContext(Dispatchers.IO) {
             val loaded = orchestrator.loadProfile(vmKey)
+            val liveAvf = avfSupported || orchestrator.probeAndroidAvfSupport(context)
             val probe = orchestrator.probeHypervisorHost(
-                avfFeaturePresent = avfSupported,
+                avfFeaturePresent = liveAvf,
                 qemuCapabilities = qemuCapabilities,
                 isArm64Guest = vm.architecture.equals("aarch64", ignoreCase = true)
+            )
+            val memInfo = ActivityManager.MemoryInfo()
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.getMemoryInfo(memInfo)
+            val hostRamMb = ((memInfo.totalMem / (1024L * 1024L)).toInt()).coerceAtLeast(4096)
+            val rec = orchestrator.buildAdvisorRecommendation(
+                probe = probe,
+                availableHostRamMb = hostRamMb,
+                osFamily = vm.osFamily,
+                osHint = vm.name,
+                architecture = vm.architecture
             )
             val diskInfo = vm.primaryImageUri.takeIf { it.startsWith("/") }?.let { path ->
                 snapshotManager.inspectQcow2Header(File(path))
@@ -96,6 +115,7 @@ fun QemuPhase4HypervisorPanel(
             withContext(Dispatchers.Main) {
                 profile = loaded
                 hostProbe = probe
+                advisor = rec
                 qcow2Info = diskInfo
                 snapshots = savedSnaps
             }
@@ -133,10 +153,61 @@ fun QemuPhase4HypervisorPanel(
                     )
                     hostProbe?.let { probe ->
                         Text(
-                            text = "Auto Tier: ${probe.recommendedTier.label} • Host Page: ${probe.hostPageSizeBytes / 1024} KB",
+                            text = "${probe.recommendedTier.tierBadgeLabel} • Host Page: ${probe.hostPageSizeBytes / 1024} KB",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (probe.recommendedTier.isTierZeroHardware) tokens.secondaryAccent else tokens.textSecondary,
+                            modifier = Modifier.testTag("qemu_hypervisor_tier_badge")
+                        )
+                    }
+                }
+            }
+
+            advisor?.let { rec ->
+                Surface(
+                    shape = tokens.nestedPanelShape(),
+                    color = tokens.surfaceColor,
+                    border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("qemu_hardware_advisor_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${rec.tierBadge} • VM HARDWARE ADVISOR",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.primaryAccent
+                        )
+                        Text(
+                            text = rec.headline,
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.textSecondary
                         )
+                        Text(
+                            text = "Optimal: ${rec.recommendedStorage} + TRIM • ${rec.recommendedBigCoreSmp.toQemuSmpArg()} • TB=${rec.recommendedTbSizeMb} MiB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textPrimary
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("VirtIO-9P Mount", rec.virtio9pMountCmd))
+                                statusText = "Copied Linux /mnt/android VirtIO-9P mount command."
+                            },
+                            colors = snapVmTonalButtonColors(tokens),
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("qemu_copy_9p_mount_btn")
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy VirtIO-9P mount command", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy /mnt/android 9P Mount", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -284,6 +355,50 @@ fun QemuPhase4HypervisorPanel(
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.textSecondary
                     )
+                }
+            }
+
+            if (snapshots.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "WARM-RESUME SNAPSHOTS (${snapshots.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.primaryAccent
+                    )
+                    snapshots.take(3).forEach { snap ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "• ${snap.snapshotId} (${snap.label})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        val remaining = snapshotManager.deleteSnapshotRecord(vmKey, snap.snapshotId, deleteOverlayFile = true)
+                                        withContext(Dispatchers.Main) {
+                                            snapshots = remaining
+                                            statusText = "Deleted snapshot '${snap.snapshotId}'."
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("qemu_delete_snapshot_${snap.snapshotId}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete snapshot ${snap.snapshotId}",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

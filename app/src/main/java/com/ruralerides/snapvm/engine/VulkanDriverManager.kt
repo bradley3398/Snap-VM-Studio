@@ -504,10 +504,15 @@ object VulkanDriverManager {
     ): Map<String, String> {
         if (!useCustomTurnip) return emptyMap()
         val active = getActiveDriver(context) ?: return emptyMap()
+        if (!File(active.icdJsonPath).isFile) return emptyMap()
         val env = mutableMapOf<String, String>()
         env["VK_ICD_FILENAMES"] = active.icdJsonPath
+        env["VK_DRIVER_FILES"] = active.icdJsonPath
         env["LD_LIBRARY_PATH"] = "${active.directoryPath}:$nativeLibraryDir"
         env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+        env["GALLIUM_DRIVER"] = "zink"
+        env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+        env["ZINK_DESCRIPTORS"] = "lazy"
         if (isTuDebugSysmemEnabled(context)) {
             env["TU_DEBUG"] = "sysmem"
         }

@@ -183,6 +183,14 @@ class QemuLiveSnapshotManager(
         }.toString()
     }
 
+    fun buildQmpDeleteVmStateCommand(snapshotTag: String): String {
+        val safeTag = sanitizeSnapshotTag(snapshotTag)
+        return JSONObject().apply {
+            put("execute", "human-monitor-command")
+            put("arguments", JSONObject().put("command-line", "delvm $safeTag"))
+        }.toString()
+    }
+
     fun buildQmpBalloonTargetCommand(targetRamMb: Int): String {
         val clampedBytes = targetRamMb.coerceIn(256, 32768).toLong() * 1024L * 1024L
         return JSONObject().apply {

@@ -31,7 +31,217 @@ class WineProfileEngine(
         private const val PROFILES_ROOT_DIR = "wine_phase2_profiles"
         private const val CONTAINER_SETTINGS_FILE = "container_settings.json"
         private const val DEFAULT_NTSYNC_PATH = "/dev/ntsync"
+
+        /**
+         * Returns clean Box64 Dynarec environment variables for the requested [TranslatorPerfTier].
+         * Keeps FEXCore and Box64 cleanly aligned on Safe / Balanced / Turbo presets instead of
+         * dozens of cryptic, conflicting overrides.
+         */
+        fun buildBox64PresetEnv(tier: TranslatorPerfTier): Map<String, String> = when (tier) {
+            TranslatorPerfTier.SAFE -> linkedMapOf(
+                "BOX64_DYNAREC_STRONGMEM" to "2",
+                "BOX64_DYNAREC_BIGBLOCK" to "0",
+                "BOX64_DYNAREC_SAFEFLAGS" to "2",
+                "BOX64_DYNAREC_FASTNAN" to "0",
+                "BOX64_DYNAREC_FASTROUND" to "0"
+            )
+            TranslatorPerfTier.BALANCED -> linkedMapOf(
+                "BOX64_DYNAREC_STRONGMEM" to "1",
+                "BOX64_DYNAREC_BIGBLOCK" to "1",
+                "BOX64_DYNAREC_SAFEFLAGS" to "1",
+                "BOX64_DYNAREC_FASTNAN" to "1",
+                "BOX64_DYNAREC_FASTROUND" to "1"
+            )
+            TranslatorPerfTier.TURBO -> linkedMapOf(
+                "BOX64_DYNAREC_STRONGMEM" to "0",
+                "BOX64_DYNAREC_BIGBLOCK" to "3",
+                "BOX64_DYNAREC_SAFEFLAGS" to "0",
+                "BOX64_DYNAREC_FASTNAN" to "1",
+                "BOX64_DYNAREC_FASTROUND" to "1"
+            )
+        }
+
+        /**
+         * Applies a clean Safe / Balanced / Turbo preset onto a [PerAppWineFexProfile], updating
+         * FEXCore TSO / Multiblock / SMC flags and persisting the selected [TranslatorPerfTier].
+         */
+        fun applyTranslatorPreset(
+            profile: PerAppWineFexProfile,
+            tier: TranslatorPerfTier
+        ): PerAppWineFexProfile = when (tier) {
+            TranslatorPerfTier.SAFE -> profile.copy(
+                translatorPerfTier = TranslatorPerfTier.SAFE,
+                fexTsoEnabled = true,
+                fexVectorTsoEnabled = true,
+                fexMemcpySetTsoEnabled = true,
+                fexHalfBarrierTsoEnabled = false,
+                fexX87ReducedPrecision = false,
+                fexMultiblock = false,
+                fexSmcChecks = FexSmcChecksMode.FULL
+            )
+            TranslatorPerfTier.BALANCED -> profile.copy(
+                translatorPerfTier = TranslatorPerfTier.BALANCED,
+                fexTsoEnabled = true,
+                fexVectorTsoEnabled = false,
+                fexMemcpySetTsoEnabled = false,
+                fexHalfBarrierTsoEnabled = true,
+                fexX87ReducedPrecision = true,
+                fexMultiblock = true,
+                fexSmcChecks = FexSmcChecksMode.MTRACK
+            )
+            TranslatorPerfTier.TURBO -> profile.copy(
+                translatorPerfTier = TranslatorPerfTier.TURBO,
+                fexTsoEnabled = false,
+                fexVectorTsoEnabled = false,
+                fexMemcpySetTsoEnabled = false,
+                fexHalfBarrierTsoEnabled = true,
+                fexX87ReducedPrecision = true,
+                fexMultiblock = true,
+                fexSmcChecks = FexSmcChecksMode.NONE
+            )
+        }
+
+        /**
+         * Protects Wine's builtin `winevulkan` and `vulkan-1` bridge from accidentally being
+         * disabled (`=d`) or replaced by incompatible desktop native DLLs when Vulkan/DXVK is used.
+         */
+        fun ensureBuiltinVulkanOverrides(rawOverrides: String?): String {
+            val entries = linkedMapOf<String, String>()
+            rawOverrides.orEmpty().split(';').forEach { token ->
+                val trimmed = token.trim()
+                if (trimmed.isEmpty()) return@forEach
+                val eq = trimmed.indexOf('=')
+                if (eq > 0) {
+                    val key = trimmed.substring(0, eq).trim()
+                    val value = trimmed.substring(eq + 1).trim()
+                    if (key.isNotEmpty() && value.isNotEmpty()) {
+                        entries[key] = value
+                    }
+                }
+            }
+            listOf("winevulkan", "vulkan-1").forEach { vkKey ->
+                val existing = entries.entries.firstOrNull {
+                    it.key.equals(vkKey, ignoreCase = true) ||
+                        it.key.equals("$vkKey.dll", ignoreCase = true)
+                }
+                if (existing == null) {
+                    entries[vkKey] = "b"
+                } else if (existing.value.equals("d", ignoreCase = true) ||
+                    existing.value.equals("n", ignoreCase = true)
+                ) {
+                    entries[existing.key] = "b"
+                }
+            }
+            return entries.entries.joinToString(";") { "${it.key}=${it.value}" }
+        }
+
+        private fun collectManagedCacheDirs(filesDir: File, cacheDir: File? = null): List<File> {
+            val candidates = linkedSetOf<File>()
+            listOf(
+                File(filesDir, "mesa_shader_cache"),
+                File(filesDir, "shader_cache"),
+                File(filesDir, "shader_caches"),
+                File(filesDir, "ufs4_shader_cache"),
+                File(filesDir, "fex_disk_cache"),
+                File(filesDir, "box64_jit_cache")
+            ).forEach { candidates += it }
+            cacheDir?.let { candidates += File(it, "mesa_shader_cache") }
+
+            listOf("wine_containers", "wine_prefixes", "wine_phase2_prefixes").forEach { rootName ->
+                val root = File(filesDir, rootName)
+                if (root.isDirectory) {
+                    root.listFiles()?.filter { it.isDirectory }?.forEach { prefix ->
+                        listOf("shader_cache", ".shader_cache", "mesa_shader_cache").forEach { sub ->
+                            val subDir = File(prefix, sub)
+                            if (subDir.exists()) candidates += subDir
+                        }
+                    }
+                }
+            }
+            return candidates.toList()
+        }
+
+        fun measureAllTranslatorAndShaderCacheBytes(
+            filesDir: File,
+            cacheDir: File? = null
+        ): Long {
+            var total = 0L
+            collectManagedCacheDirs(filesDir, cacheDir).forEach { dir ->
+                if (!dir.exists()) return@forEach
+                dir.walkTopDown().forEach { f ->
+                    if (f.isFile) total += f.length()
+                }
+            }
+            return total
+        }
+
+        /**
+         * Deletes real cached shader & translator files across DXVK, VKD3D-Proton, Mesa,
+         * FEX DiskCache, and Box64 JIT cache directories on fast internal storage while keeping
+         * parent directories intact for immediate reuse.
+         */
+        fun clearAllTranslatorAndShaderCaches(
+            filesDir: File,
+            cacheDir: File? = null
+        ): TranslatorCacheClearResult {
+            var filesDeleted = 0
+            var bytesReclaimed = 0L
+            val clearedDirs = mutableListOf<String>()
+            collectManagedCacheDirs(filesDir, cacheDir).forEach { dir ->
+                if (!dir.exists()) return@forEach
+                var dirTouched = false
+                dir.walkBottomUp().forEach { entry ->
+                    if (entry == dir) return@forEach
+                    if (entry.isFile) {
+                        val sz = entry.length()
+                        if (entry.delete()) {
+                            filesDeleted++
+                            bytesReclaimed += sz
+                            dirTouched = true
+                        }
+                    } else if (entry.isDirectory) {
+                        entry.delete()
+                    }
+                }
+                if (dirTouched) {
+                    clearedDirs += dir.name
+                }
+            }
+            return TranslatorCacheClearResult(
+                filesDeleted = filesDeleted,
+                bytesReclaimed = bytesReclaimed,
+                directoriesCleared = clearedDirs
+            )
+        }
     }
+
+    enum class TranslatorPerfTier(
+        val id: String,
+        val label: String,
+        val summary: String
+    ) {
+        SAFE(
+            id = "safe",
+            label = "Safe",
+            summary = "Strict TSO + Full SMC + Box64 StrongMem=2 / BigBlock=0"
+        ),
+        BALANCED(
+            id = "balanced",
+            label = "Balanced",
+            summary = "Half-Barrier TSO + MTrack SMC + Box64 StrongMem=1 / BigBlock=1"
+        ),
+        TURBO(
+            id = "turbo",
+            label = "Turbo",
+            summary = "Relaxed TSO + MultiBlock + SMC=None + Box64 StrongMem=0 / BigBlock=3"
+        )
+    }
+
+    data class TranslatorCacheClearResult(
+        val filesDeleted: Int,
+        val bytesReclaimed: Long,
+        val directoriesCleared: List<String>
+    )
 
     enum class WineDisplayDriverMode(
         val id: String,
@@ -127,7 +337,8 @@ class WineProfileEngine(
         val dxvkStateCacheEnabled: Boolean = true,
         val dxvkGplAsyncCacheEnabled: Boolean = true,
         val vkd3dShaderCacheEnabled: Boolean = true,
-        val preferWowBox64For32Bit: Boolean = false
+        val preferWowBox64For32Bit: Boolean = false,
+        val translatorPerfTier: TranslatorPerfTier = TranslatorPerfTier.BALANCED
     )
 
     data class ResolvedProfileLaunchEnv(
@@ -434,6 +645,12 @@ class WineProfileEngine(
             env["FEX_HIDEHYPERVISORBIT"] = "1"
         }
 
+        // 4b. Clean Box64 Dynarec preset aligned with Safe / Balanced / Turbo tier
+        env.putAll(buildBox64PresetEnv(profile.translatorPerfTier))
+        env["SNAPVM_TRANSLATOR_TIER"] = profile.translatorPerfTier.id
+        // Protect builtin winevulkan & vulkan-1 bridge whenever Vulkan/DXVK is active
+        env["WINEDLLOVERRIDES"] = ensureBuiltinVulkanOverrides(env["WINEDLLOVERRIDES"])
+
         // 5. Sync Primitives (esync / fsync / ntsync with kernel probe) + WINE_FAST_YIELD
         var fellBack = false
         val resolvedSync = when (profile.syncMode) {
@@ -463,10 +680,14 @@ class WineProfileEngine(
         env["SNAPVM_CPU_AFFINITY_MASK"] = affinity.hexMask
         env["SNAPVM_CPU_AFFINITY_CORES"] = affinity.coreListSpec
 
-        // 7. Persistent Per-Prefix DXVK / VKD3D-Proton Shader & GPL Async Pipeline Caches
+        // 7. Persistent Per-Prefix DXVK / VKD3D-Proton / Mesa Shader & Translator JIT Caches
+        // Stored on fast internal app storage (`filesDir`) to avoid external/SAF I/O stalls.
         val shaderRoot = File(prefixDir, "shader_cache").apply { mkdirs() }
         val dxvkCacheDir = File(shaderRoot, "dxvk").apply { mkdirs() }
         val vkd3dCacheDir = File(shaderRoot, "vkd3d").apply { mkdirs() }
+        val mesaFallbackCacheDir = File(shaderRoot, "mesa").apply { mkdirs() }
+        val fexDiskCacheDir = File(filesDir, "fex_disk_cache").apply { mkdirs() }
+        val box64JitCacheDir = File(filesDir, "box64_jit_cache").apply { mkdirs() }
 
         val enableStateCache = settings.persistentShaderCacheEnabled && profile.dxvkStateCacheEnabled
         env["DXVK_STATE_CACHE"] = if (enableStateCache) "1" else "0"
@@ -482,6 +703,11 @@ class WineProfileEngine(
                 env["VKD3D_CONFIG"] = "pipeline_library_app_feature"
             }
         }
+        // Preserve per-driver isolated MESA_SHADER_CACHE_DIR set by GpuDriverManager if present
+        env.putIfAbsent("MESA_SHADER_CACHE_DIR", mesaFallbackCacheDir.absolutePath)
+        env["MESA_SHADER_CACHE_DISABLE"] = if (settings.persistentShaderCacheEnabled) "0" else "1"
+        env.putIfAbsent("FEX_DISKCACHE_PATH", fexDiskCacheDir.absolutePath)
+        env.putIfAbsent("BOX64_DYNAREC_CACHE_DIR", box64JitCacheDir.absolutePath)
 
         // 8. Thermal Governor Integration (shader compilation thread cap + optional thermal FPS cap)
         if (thermalState != null) {
@@ -526,6 +752,7 @@ class WineProfileEngine(
         put("dxvkGplAsyncCacheEnabled", p.dxvkGplAsyncCacheEnabled)
         put("vkd3dShaderCacheEnabled", p.vkd3dShaderCacheEnabled)
         put("preferWowBox64For32Bit", p.preferWowBox64For32Bit)
+        put("translatorPerfTier", p.translatorPerfTier.name)
     }.toString(2)
 
     private fun parseProfile(raw: String): PerAppWineFexProfile {
@@ -559,7 +786,10 @@ class WineProfileEngine(
             dxvkStateCacheEnabled = o.optBoolean("dxvkStateCacheEnabled", true),
             dxvkGplAsyncCacheEnabled = o.optBoolean("dxvkGplAsyncCacheEnabled", true),
             vkd3dShaderCacheEnabled = o.optBoolean("vkd3dShaderCacheEnabled", true),
-            preferWowBox64For32Bit = o.optBoolean("preferWowBox64For32Bit", false)
+            preferWowBox64For32Bit = o.optBoolean("preferWowBox64For32Bit", false),
+            translatorPerfTier = runCatching {
+                TranslatorPerfTier.valueOf(o.optString("translatorPerfTier", TranslatorPerfTier.BALANCED.name))
+            }.getOrDefault(TranslatorPerfTier.BALANCED)
         )
     }
 

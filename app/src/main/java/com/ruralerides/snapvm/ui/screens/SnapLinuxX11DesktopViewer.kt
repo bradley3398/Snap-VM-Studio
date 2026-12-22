@@ -414,9 +414,11 @@ fun SnapLinuxX11DesktopViewer(
         }
     }
 
-    // True Edge-to-Edge Pure Fullscreen Window (supports both Portrait & Landscape when Auto-Fit is ON,
-    // or locks Sensor Landscape when Auto-Fit is OFF, cleanly restoring bars + cutout + orientation on exit).
-    DisposableEffect(isPureFullscreen, session.autoFitOrientation) {
+    var orientationLocked by remember { mutableStateOf(false) }
+
+    // True Edge-to-Edge Pure Fullscreen Window (supports Orientation Lock, Portrait & Landscape Auto-Fit,
+    // or Sensor Landscape when Auto-Fit is OFF, cleanly restoring bars + cutout + orientation on exit).
+    DisposableEffect(isPureFullscreen, session.autoFitOrientation, orientationLocked) {
         val activity = context.findActivity()
         val window = activity?.window
         val prevCutoutMode = if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -438,14 +440,18 @@ fun SnapLinuxX11DesktopViewer(
             }
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
-            activity.requestedOrientation = if (session.autoFitOrientation) {
-                ActivityInfo.SCREEN_ORIENTATION_FULL_USER
-            } else {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            activity.requestedOrientation = when {
+                orientationLocked -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                session.autoFitOrientation -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
         } else if (controller != null) {
             controller.show(WindowInsetsCompat.Type.systemBars())
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.requestedOrientation = if (orientationLocked) {
+                ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
         }
         onDispose {
             if (isPureFullscreen && activity != null && window != null) {
@@ -460,15 +466,16 @@ fun SnapLinuxX11DesktopViewer(
         }
     }
 
-    // Live Auto-Fit Portrait & Landscape Resolution Engine (zero black bars, zero container restart!)
-    LaunchedEffect(viewportHostSize, session.autoFitOrientation, session.phase) {
+    // Live Auto-Fit Portrait & Landscape Resolution Engine (300ms RANDR settle debounce, zero restart!)
+    LaunchedEffect(viewportHostSize, session.autoFitOrientation, orientationLocked, session.phase) {
         if (session.autoFitOrientation &&
+            !orientationLocked &&
             viewportHostSize.width >= 320 &&
             viewportHostSize.height >= 320 &&
             (session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.RUNNING ||
                 session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.LAUNCHING_SESSION)
         ) {
-            delay(220L)
+            delay(300L)
             SnapLinuxDesktopSessionManager.applyAutoFitResolution(
                 viewportWidthPx = viewportHostSize.width,
                 viewportHeightPx = viewportHostSize.height
@@ -1579,6 +1586,15 @@ fun SnapLinuxX11DesktopViewer(
                                     }
                                     OutlinedButton(
                                         onClick = {
+                                            orientationLocked = !orientationLocked
+                                            viewerToast = if (orientationLocked) "Orientation Locked" else "Orientation Unlocked"
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_orientation_lock_btn")
+                                    ) {
+                                        Text(if (orientationLocked) "Lock Rotate: ON" else "Lock Rotate: OFF", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
                                             SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
                                             captureScreenshot()
                                         },
@@ -1943,7 +1959,8 @@ fun SnapLinuxX11DesktopViewer(
                                     SnapLinuxContainerConfigStore.ResolutionPreset.HD_PLUS_900P,
                                     SnapLinuxContainerConfigStore.ResolutionPreset.FHD_1080P,
                                     SnapLinuxContainerConfigStore.ResolutionPreset.ULTRAWIDE_1080P,
-                                    SnapLinuxContainerConfigStore.ResolutionPreset.QHD_1440P
+                                    SnapLinuxContainerConfigStore.ResolutionPreset.QHD_1440P,
+                                    SnapLinuxContainerConfigStore.ResolutionPreset.UWQHD_1440P
                                 )
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     quickPresets.forEach { preset ->
@@ -1953,6 +1970,7 @@ fun SnapLinuxX11DesktopViewer(
                                             selected = active,
                                             onClick = {
                                                 val cfg = session.activeConfig ?: return@FilterChip
+                                                SnapLinuxDesktopSessionManager.setAutoFitOrientation(false)
                                                 SnapLinuxDesktopSessionManager.applyLiveConfigUpdate(
                                                     context = context,
                                                     updatedConfig = cfg.copy(
@@ -1962,9 +1980,17 @@ fun SnapLinuxX11DesktopViewer(
                                                     ),
                                                     restartNow = false
                                                 )
-                                                viewerToast = "Saved ${preset.width}×${preset.height} — tap Apply & Restart for full X11 resize."
+                                                xServer?.scheduleDebouncedResizeScreen(preset.width, preset.height, settleWindowMs = 300L)
+                                                viewerToast = "Applied ${preset.width}×${preset.height} live via RANDR (DPI preserved)."
                                             },
-                                            label = { Text("${preset.width}×${preset.height}", fontSize = 11.sp) },
+                                            label = {
+                                                val tagLabel = when (preset) {
+                                                    SnapLinuxContainerConfigStore.ResolutionPreset.FHD_1080P -> "16:9 1080p"
+                                                    SnapLinuxContainerConfigStore.ResolutionPreset.UWQHD_1440P -> "21:9 3440×1440"
+                                                    else -> "${preset.width}×${preset.height}"
+                                                }
+                                                Text(tagLabel, fontSize = 11.sp)
+                                            },
                                             modifier = Modifier.heightIn(min = 48.dp).testTag("viewer_res_${preset.id}")
                                         )
                                     }

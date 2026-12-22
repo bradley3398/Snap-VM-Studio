@@ -129,18 +129,28 @@ fun SnapQemuVmViewer(
     val scope = rememberCoroutineScope()
     val haptics = remember(context) { TactileHapticsEngine(context) }
     var freezeState by remember(vmId) { mutableStateOf(SnapEndgameSuiteEngine.ViewerFreezeState()) }
+    var autoPauseOnBackground by remember(vmId) { mutableStateOf(true) }
     val qmpClient = remember { QmpClient() }
 
-    DisposableEffect(lifecycleOwner, vmId) {
-        val qmpSocket = File(context.filesDir, "vm_sockets/$vmId.qmp").absolutePath
+    DisposableEffect(lifecycleOwner, vmId, autoPauseOnBackground) {
+        fun resolveActiveQmpSocketPath(): String? {
+            val candidates = listOf(
+                File(context.filesDir, "vm_runtime/qmp_vm_${vmId}.sock"),
+                File(context.filesDir, "sockets/qemu_vm_${vmId}/qmp.sock"),
+                File(context.filesDir, "vm_sockets/${vmId}.qmp")
+            )
+            return candidates.firstOrNull { it.exists() }?.absolutePath
+        }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
-                    freezeState = freezeState.onEnterBackground(System.currentTimeMillis())
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            runCatching {
-                                if (File(qmpSocket).exists()) qmpClient.pauseVm(qmpSocket)
+                    if (autoPauseOnBackground) {
+                        freezeState = freezeState.onEnterBackground(System.currentTimeMillis())
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    resolveActiveQmpSocketPath()?.let { qmpClient.pauseVm(it) }
+                                }
                             }
                         }
                     }
@@ -150,7 +160,7 @@ fun SnapQemuVmViewer(
                         scope.launch {
                             val pulseOk = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    if (File(qmpSocket).exists()) qmpClient.resumeVm(qmpSocket)
+                                    resolveActiveQmpSocketPath()?.let { qmpClient.resumeVm(it) }
                                 }
                                 SnapEndgameSuiteEngine.isPulseAudioReachable()
                             }
@@ -414,6 +424,17 @@ fun SnapQemuVmViewer(
                                 )
                             },
                             modifier = Modifier.heightIn(min = 48.dp).testTag("qemu_capture_physical_mouse_chip")
+                        )
+                        FilterChip(
+                            selected = autoPauseOnBackground,
+                            onClick = { autoPauseOnBackground = !autoPauseOnBackground },
+                            label = {
+                                Text(
+                                    if (autoPauseOnBackground) "Auto-Pause BG: ON" else "Auto-Pause BG: OFF",
+                                    fontSize = 11.sp
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("qemu_auto_pause_bg_chip")
                         )
                     }
 

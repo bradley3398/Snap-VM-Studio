@@ -180,6 +180,82 @@ object QemuCommandBuilder {
     }
 
     /**
+     * Dynamically scales QEMU's MTTCG JIT Translation Block cache (`tb-size`) to host device RAM
+     * so 8–12 GB+ phones stop thrashing JIT blocks during OS boot/desktop use (256–512 MiB)
+     * while lower-RAM devices stay safely at 128 MiB without triggering Android's LMKD.
+     */
+    fun computeDynamicTcgTbSizeMb(availableHostRamMb: Int): Int = when {
+        availableHostRamMb >= 10_240 -> 512
+        availableHostRamMb >= 7_168 -> 384
+        availableHostRamMb >= 5_120 -> 256
+        else -> 128
+    }
+
+    data class QemuSmpTopology(
+        val cores: Int,
+        val sockets: Int = 1,
+        val threads: Int = 1
+    ) {
+        fun toQemuSmpArg(): String = "cores=$cores,threads=$threads,sockets=$sockets"
+    }
+
+    /**
+     * Prevents oversubscribing guest vCPUs onto slow efficiency cores on Android big.LITTLE /
+     * tri-cluster SoCs. Caps default auto-SMP to detected performance/prime cores (1..8).
+     */
+    fun computeBigCoreSmpCap(
+        hostTotalCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+        detectedPerformanceCores: Int? = null
+    ): QemuSmpTopology {
+        val perfCap = when {
+            detectedPerformanceCores != null && detectedPerformanceCores > 0 ->
+                detectedPerformanceCores.coerceIn(1, hostTotalCores.coerceAtLeast(1))
+            hostTotalCores >= 8 -> (hostTotalCores / 2).coerceIn(4, 6)
+            hostTotalCores >= 6 -> 4
+            hostTotalCores >= 4 -> 3
+            else -> hostTotalCores.coerceAtLeast(1)
+        }.coerceIn(1, 8)
+        return QemuSmpTopology(cores = perfCap, sockets = 1, threads = 1)
+    }
+
+    /**
+     * Recommends the fastest, safest storage controller by guest OS profile:
+     * - Legacy OSes (WinXP/7/95/98/DOS/older BSDs): strict IDE/AHCI compatibility
+     * - Windows 11 ARM64 installer: NVMe (`stornvme.sys` inbox)
+     * - Modern Linux & Windows 10/11 x86_64: `virtio-scsi` (`virtio-scsi-pci` + `scsi-hd` + TRIM/unmap)
+     */
+    fun recommendModernStorageController(
+        osFamily: String,
+        osHint: String = "",
+        architecture: String = ARCH_X86_64,
+        isLegacyOs: Boolean = false
+    ): String {
+        val hintLow = "$osFamily $osHint".lowercase()
+        val legacyDetected = isLegacyOs || listOf(
+            "xp", "win95", "win98", "windows 95", "windows 98", "win7", "windows 7",
+            "vista", "dos", "freedos", "ms-dos", "win2000", "windows 2000", "nt4", "netbsd", "openbsd"
+        ).any { hintLow.contains(it) }
+        return when {
+            legacyDetected -> if (hintLow.contains("win7") || hintLow.contains("windows 7") || hintLow.contains("vista")) "ahci" else "ide"
+            architecture.equals(ARCH_AARCH64, ignoreCase = true) && osFamily.equals("Windows", ignoreCase = true) -> "nvme"
+            else -> "virtio-scsi"
+        }
+    }
+
+    /**
+     * Guest mount helper exposing the host's `virtio-9p-pci` (`security_model=mapped-xattr`)
+     * shared folder inside Linux VMs at `/mnt/android`.
+     */
+    fun buildVirtio9pGuestMountCommand(
+        mountTag: String = "hostshare",
+        guestMountPoint: String = "/mnt/android"
+    ): String {
+        val safeTag = mountTag.replace(Regex("[^A-Za-z0-9._-]"), "").ifBlank { "hostshare" }
+        val safeMount = guestMountPoint.ifBlank { "/mnt/android" }
+        return "mkdir -p $safeMount && mount -t 9p -o trans=virtio,version=9p2000.L $safeTag $safeMount"
+    }
+
+    /**
      * Strips any custom `-accel gunyah` or `-accel kvm` flags from user custom CLI flags
      * when the QEMU binary does not support that accelerator or the device node is unreadable,
      * preventing fatal startup crashes and preserving the safe TCG fallback.
@@ -2156,10 +2232,12 @@ object QemuCommandBuilder {
             )
         val isMaxPerfMinimal = vm.performancePreset.equals("MAX_PERF_MINIMAL", ignoreCase = true)
 
+        val autoDynamicTb = computeDynamicTcgTbSizeMb(availableHostRamMb ?: 6144)
         val requestedTbMb = when {
+            vm.tcgTbSizeMb <= 0 -> autoDynamicTb
             (isWindowsArm64 || (isX86Family && vm.osFamily.equals("Windows", ignoreCase = true))) && vm.nativeSpeedMode ->
                 vm.tcgTbSizeMb.coerceAtLeast(if (effectiveMaxTb >= 1024) 1024 else 768)
-            vm.nativeSpeedMode -> vm.tcgTbSizeMb.coerceAtLeast(384)
+            vm.nativeSpeedMode -> vm.tcgTbSizeMb.coerceAtLeast(maxOf(384, autoDynamicTb))
             else -> vm.tcgTbSizeMb
         }
         val tbSize = requestedTbMb.coerceIn(128, effectiveMaxTb)

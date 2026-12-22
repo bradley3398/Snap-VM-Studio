@@ -10,12 +10,15 @@ import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapLinuxWorkstationToolsEngine
 import com.ruralerides.snapvm.engine.SnapOciAndPackageEngine
+import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import com.ruralerides.snapvm.engine.SnapQemuHardeningEngine
 import com.ruralerides.snapvm.engine.VmAssetDownloadManager
 import com.ruralerides.snapvm.engine.WineAppCompatShims
+import com.ruralerides.snapvm.engine.WineAutoDllManager
 import com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineContainerProcessManager
+import com.ruralerides.snapvm.engine.WineDxWrapperOption
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
 import com.ruralerides.snapvm.engine.WineLaunchSpecBuilder
 import com.ruralerides.snapvm.engine.WineOleShortcutShim
@@ -24,6 +27,7 @@ import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.engine.XRenderEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -3039,7 +3043,746 @@ class LinuxFullMatrixAuditTest {
         assertTrue("Script must auto-retry exited xfdesktop with software GTK2D", script.contains("xfdesktop exited early; retrying with software GTK2D"))
         assertTrue("Script watchdog must respawn stopped panel/desktop components", script.contains("xfce4-panel stopped — respawning") && script.contains("xfdesktop stopped — respawning"))
     }
+
+    @Test
+    fun `X11 reparented dock panel stays at 0,0 inside WM frame without double-offset across Map, Strut, Configure, and resizeScreen`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 28
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 930,
+            screenHeight = 1600,
+            displayNumber = freeDisplay,
+            enableHostWindowDecorations = false,
+            onLog = { _, _ -> }
+        )
+        assertTrue(srv.start())
+        try {
+            val wmSock = Socket("127.0.0.1", srv.tcpPort)
+            val panelSock = Socket("127.0.0.1", srv.tcpPort)
+            try {
+                wmSock.soTimeout = 3000
+                panelSock.soTimeout = 3000
+                val wmOut = wmSock.getOutputStream()
+                val wmDis = DataInputStream(wmSock.getInputStream())
+                val panelOut = panelSock.getOutputStream()
+                val panelDis = DataInputStream(panelSock.getInputStream())
+
+                fun handshake(out: java.io.OutputStream, dis: DataInputStream): Int {
+                    out.write(byteArrayOf(0x6C, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                    out.flush()
+                    assertEquals(1, dis.readUnsignedByte())
+                    dis.skipBytes(5)
+                    val addLenWords = dis.readUnsignedByte() or (dis.readUnsignedByte() shl 8)
+                    val body = ByteArray(addLenWords * 4)
+                    dis.readFully(body)
+                    return ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
+                }
+
+                val wmBase = handshake(wmOut, wmDis)
+                val panelBase = handshake(panelOut, panelDis)
+                val frameWid = wmBase or 0x101
+                val panelWid = panelBase or 0x201
+
+                fun createWin(out: java.io.OutputStream, wid: Int, parent: Int, x: Int, y: Int, w: Int, h: Int) {
+                    val cw = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+                    cw.put(1); cw.put(24); cw.putShort(8)
+                    cw.putInt(wid); cw.putInt(parent)
+                    cw.putShort(x.toShort()); cw.putShort(y.toShort())
+                    cw.putShort(w.toShort()); cw.putShort(h.toShort())
+                    cw.putShort(0); cw.putShort(1)
+                    cw.putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID)
+                    cw.putInt(0)
+                    out.write(cw.array())
+                }
+
+                fun changePropCardinals(out: java.io.OutputStream, wid: Int, propAtom: Int, typeAtom: Int, values: IntArray) {
+                    val total = 24 + values.size * 4
+                    val bb = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
+                    bb.put(18); bb.put(0); bb.putShort((total / 4).toShort())
+                    bb.putInt(wid); bb.putInt(propAtom); bb.putInt(typeAtom)
+                    bb.put(32); bb.put(0); bb.put(0); bb.put(0)
+                    bb.putInt(values.size)
+                    for (v in values) bb.putInt(v)
+                    out.write(bb.array())
+                }
+
+                fun queryGeom(out: java.io.OutputStream, dis: DataInputStream, wid: Int): IntArray {
+                    val req = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                    req.put(14); req.put(0); req.putShort(2); req.putInt(wid)
+                    out.write(req.array()); out.flush()
+                    val head = ByteArray(32)
+                    while (true) {
+                        dis.readFully(head)
+                        if ((head[0].toInt() and 0xFF) == 1) {
+                            val bb = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+                            return intArrayOf(
+                                bb.getShort(12).toInt(),
+                                bb.getShort(14).toInt(),
+                                bb.getShort(16).toInt() and 0xFFFF,
+                                bb.getShort(18).toInt() and 0xFFFF
+                            )
+                        }
+                    }
+                }
+
+                val netWmType = srv.atomIdForName("_NET_WM_WINDOW_TYPE")!!
+                val dockType = srv.atomIdForName("_NET_WM_WINDOW_TYPE_DOCK")!!
+                val strutPartial = srv.atomIdForName("_NET_WM_STRUT_PARTIAL")!!
+                val atomType = srv.atomIdForName("ATOM") ?: 4
+                val cardinalType = srv.atomIdForName("CARDINAL") ?: 6
+
+                // 1. Panel creates dock window and sets type + bottom strut=42
+                createWin(panelOut, panelWid, WinlatorXServer.ROOT_WINDOW_ID, 0, 1558, 930, 42)
+                changePropCardinals(panelOut, panelWid, netWmType, atomType, intArrayOf(dockType))
+                changePropCardinals(panelOut, panelWid, strutPartial, cardinalType, intArrayOf(0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 929))
+                panelOut.flush()
+                queryGeom(panelOut, panelDis, panelWid)
+
+                // 2. WM creates wrapper frame at (0, 1558), reparents panel at (0, 0), maps frame & panel
+                createWin(wmOut, frameWid, WinlatorXServer.ROOT_WINDOW_ID, 0, 1558, 930, 42)
+                val rep = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                rep.put(7); rep.put(0); rep.putShort(4)
+                rep.putInt(panelWid); rep.putInt(frameWid)
+                rep.putShort(0); rep.putShort(0)
+                wmOut.write(rep.array())
+                val mapFrame = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                mapFrame.put(8); mapFrame.put(0); mapFrame.putShort(2); mapFrame.putInt(frameWid)
+                wmOut.write(mapFrame.array())
+                val mapPanel = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                mapPanel.put(8); mapPanel.put(0); mapPanel.putShort(2); mapPanel.putInt(panelWid)
+                wmOut.write(mapPanel.array())
+                wmOut.flush()
+                queryGeom(wmOut, wmDis, frameWid)
+
+                // 3. Live portrait resize 930x1600 -> 738x1600, then panel re-asserts strut + ConfigureWindow
+                srv.resizeScreen(738, 1600)
+                changePropCardinals(panelOut, panelWid, strutPartial, cardinalType, intArrayOf(0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 737))
+                val cfg = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                cfg.put(12); cfg.put(0); cfg.putShort(5)
+                cfg.putInt(panelWid)
+                cfg.putShort(0x0C) // CWWidth | CWHeight
+                cfg.putShort(0)
+                cfg.putInt(738); cfg.putInt(42)
+                panelOut.write(cfg.array())
+                panelOut.flush()
+
+                val frameGeom = queryGeom(wmOut, wmDis, frameWid)
+                val panelGeom = queryGeom(panelOut, panelDis, panelWid)
+                assertEquals("WM frame X must be 0", 0, frameGeom[0])
+                assertEquals("WM frame Y must be 1558 (bottom anchored)", 1558, frameGeom[1])
+                assertEquals("WM frame width must track 738", 738, frameGeom[2])
+                assertEquals("WM frame height must be 42", 42, frameGeom[3])
+
+                assertEquals("Reparented panel relative X must stay 0", 0, panelGeom[0])
+                assertEquals("Reparented panel relative Y must stay 0 (NEVER double-offset to 1558!)", 0, panelGeom[1])
+                assertEquals("Reparented panel width must match frame (738)", 738, panelGeom[2])
+                assertEquals("Reparented panel height must match frame (42)", 42, panelGeom[3])
+
+                val diag = srv.buildWindowTreeDiagSummary()
+                assertTrue(
+                    "Diag must report panel at abs=0,1558 (on-screen), got: $diag",
+                    diag.contains("0x${panelWid.toString(16)}(") && diag.contains("738x42@0,0,abs=0,1558")
+                )
+            } finally {
+                runCatching { wmSock.close() }
+                runCatching { panelSock.close() }
+            }
+        } finally {
+            srv.stop()
+        }
+    }
+
+    @Test
+    fun `X11 client disconnect emits UnmapNotify and DestroyNotify to parent WM frame preventing orphan ghost frames`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 29
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 1024,
+            screenHeight = 768,
+            displayNumber = freeDisplay,
+            enableHostWindowDecorations = false,
+            onLog = { _, _ -> }
+        )
+        assertTrue(srv.start())
+        try {
+            val wmSock = Socket("127.0.0.1", srv.tcpPort)
+            val appSock = Socket("127.0.0.1", srv.tcpPort)
+            try {
+                wmSock.soTimeout = 2500
+                appSock.soTimeout = 2500
+                val wmOut = wmSock.getOutputStream()
+                val wmDis = DataInputStream(wmSock.getInputStream())
+                val appOut = appSock.getOutputStream()
+                val appDis = DataInputStream(appSock.getInputStream())
+
+                fun handshake(out: java.io.OutputStream, dis: DataInputStream): Int {
+                    out.write(byteArrayOf(0x6C, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                    out.flush()
+                    assertEquals(1, dis.readUnsignedByte())
+                    dis.skipBytes(5)
+                    val addLenWords = dis.readUnsignedByte() or (dis.readUnsignedByte() shl 8)
+                    val body = ByteArray(addLenWords * 4)
+                    dis.readFully(body)
+                    return ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
+                }
+
+                val wmBase = handshake(wmOut, wmDis)
+                val appBase = handshake(appOut, appDis)
+                val frameWid = wmBase or 0x301
+                val appWid = appBase or 0x401
+
+                fun createWin(out: java.io.OutputStream, wid: Int, parent: Int, eventMask: Int) {
+                    val hasMask = eventMask != 0
+                    val cw = ByteBuffer.allocate(if (hasMask) 36 else 32).order(ByteOrder.LITTLE_ENDIAN)
+                    cw.put(1); cw.put(24); cw.putShort(if (hasMask) 9 else 8)
+                    cw.putInt(wid); cw.putInt(parent)
+                    cw.putShort(0); cw.putShort(0)
+                    cw.putShort(400); cw.putShort(300)
+                    cw.putShort(0); cw.putShort(1)
+                    cw.putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID)
+                    cw.putInt(if (hasMask) 0x00000800 else 0)
+                    if (hasMask) cw.putInt(eventMask)
+                    out.write(cw.array())
+                }
+
+                // App creates window
+                createWin(appOut, appWid, WinlatorXServer.ROOT_WINDOW_ID, 0)
+                appOut.flush()
+                // Sync via GetGeometry
+                val syncApp = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                syncApp.put(14); syncApp.put(0); syncApp.putShort(2); syncApp.putInt(appWid)
+                appOut.write(syncApp.array()); appOut.flush()
+                appDis.readFully(ByteArray(32))
+
+                // WM creates frame with SUBSTRUCTURE_NOTIFY_MASK (0x00080000), reparents appWid, maps both
+                createWin(wmOut, frameWid, WinlatorXServer.ROOT_WINDOW_ID, 0x00080000)
+                val rep = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                rep.put(7); rep.put(0); rep.putShort(4)
+                rep.putInt(appWid); rep.putInt(frameWid)
+                rep.putShort(0); rep.putShort(0)
+                wmOut.write(rep.array())
+                val mf = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                mf.put(8); mf.put(0); mf.putShort(2); mf.putInt(frameWid)
+                wmOut.write(mf.array())
+                val ma = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                ma.put(8); ma.put(0); ma.putShort(2); ma.putInt(appWid)
+                wmOut.write(ma.array())
+                // Sync WM so all map events are processed before app disconnects
+                val syncWm = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                syncWm.put(14); syncWm.put(0); syncWm.putShort(2); syncWm.putInt(frameWid)
+                wmOut.write(syncWm.array()); wmOut.flush()
+                val tmp = ByteArray(32)
+                while (true) {
+                    wmDis.readFully(tmp)
+                    if ((tmp[0].toInt() and 0xFF) == 1) break
+                }
+
+                // Abruptly disconnect app client (simulating client exit/crash)
+                appSock.close()
+
+                // WM MUST receive both UnmapNotify (18) and DestroyNotify (17) for appWid on frameWid!
+                var sawUnmap = false
+                var sawDestroy = false
+                val deadline = System.currentTimeMillis() + 2000L
+                val ev = ByteArray(32)
+                while ((!sawUnmap || !sawDestroy) && System.currentTimeMillis() < deadline) {
+                    wmDis.readFully(ev)
+                    val code = ev[0].toInt() and 0x7F
+                    val bb = ByteBuffer.wrap(ev).order(ByteOrder.LITTLE_ENDIAN)
+                    val eventWin = bb.getInt(4)
+                    val targetWin = bb.getInt(8)
+                    if (code == 18 && eventWin == frameWid && targetWin == appWid) sawUnmap = true
+                    if (code == 17 && eventWin == frameWid && targetWin == appWid) sawDestroy = true
+                }
+                assertTrue("WM frame must receive UnmapNotify when framed client disconnects", sawUnmap)
+                assertTrue("WM frame must receive DestroyNotify when framed client disconnects", sawDestroy)
+            } finally {
+                runCatching { wmSock.close() }
+                runCatching { appSock.close() }
+            }
+        } finally {
+            srv.stop()
+        }
+    }
+
+    @Test
+    fun `PRoot Firefox wrapper and system prefs disable all PRoot-deadlocking sandboxes, forkserver, Fission bloat, and EGL hangs`() {
+        val root = Files.createTempDirectory("snap_ff_proot_").toFile()
+        try {
+            SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(root, 18923, "test-token")
+            val wrapper = File(root, "usr/local/bin/firefox").readText()
+            assertShSyntaxOk("PRoot-safe /usr/local/bin/firefox wrapper", wrapper)
+            listOf(
+                "MOZ_DISABLE_CONTENT_SANDBOX=1",
+                "MOZ_DISABLE_GPU_SANDBOX=1",
+                "MOZ_DISABLE_RDD_SANDBOX=1",
+                "MOZ_DISABLE_GMP_SANDBOX=1",
+                "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1",
+                "MOZ_DISABLE_UTILITY_SANDBOX=1",
+                "MOZ_X11_EGL=0",
+                "MOZ_WEBRENDER=0",
+                "MOZ_ACCELERATED=0",
+                "MOZ_USE_XINPUT2=0",
+                "GDK_GL=disable",
+                "unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER TU_DEBUG"
+            ).forEach { expected ->
+                assertTrue("Firefox wrapper must contain '$expected'", wrapper.contains(expected))
+            }
+
+            val prefs = File(root, "etc/firefox-esr/snapvm-proot.js").readText()
+            listOf(
+                "pref(\"security.sandbox.content.level\", 0);",
+                "pref(\"dom.ipc.forkserver.enable\", false);",
+                "pref(\"fission.autostart\", false);",
+                "pref(\"dom.ipc.processCount\", 1);",
+                "pref(\"gfx.webrender.software\", true);",
+                "pref(\"gfx.x11-egl.force-disabled\", true);",
+                "pref(\"browser.cache.disk.enable\", false);",
+                "pref(\"layout.frame_rate\", 30);"
+            ).forEach { expected ->
+                assertTrue("Firefox PRoot prefs must contain '$expected'", prefs.contains(expected))
+            }
+
+            val policies = File(root, "etc/firefox/policies/policies.json").readText()
+            assertTrue("Enterprise policies must disable hardware acceleration", policies.contains("\"HardwareAcceleration\": false"))
+            assertTrue("Enterprise policies must disable forkserver", policies.contains("\"dom.ipc.forkserver.enable\""))
+            assertTrue("Firefox ESR policies mirror must exist", File(root, "etc/firefox-esr/policies/policies.json").isFile)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `WinlatorXServer SYNC 3_1 CreateCounter, SetCounter, ChangeCounter, and QueryCounter track 64-bit values`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 30
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = freeDisplay,
+            enableHostWindowDecorations = false,
+            onLog = { _, _ -> }
+        )
+        assertTrue(srv.start())
+        try {
+            Socket("127.0.0.1", srv.tcpPort).use { sock ->
+                sock.soTimeout = 2500
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(sock.getInputStream())
+                out.write(byteArrayOf(0x6C, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                out.flush()
+                assertEquals(1, dis.readUnsignedByte())
+                dis.skipBytes(5)
+                val addLenWords = dis.readUnsignedByte() or (dis.readUnsignedByte() shl 8)
+                dis.skipBytes(addLenWords * 4)
+
+                val counterId = 0x00200099
+                // CreateCounter (minor=2): initial = 10
+                val create = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                create.put(WinlatorXServer.SYNC_OPCODE.toByte()); create.put(2); create.putShort(4)
+                create.putInt(counterId); create.putInt(0); create.putInt(10)
+                out.write(create.array())
+
+                // ChangeCounter (minor=4): delta = +5 -> 15
+                val change = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                change.put(WinlatorXServer.SYNC_OPCODE.toByte()); change.put(4); change.putShort(4)
+                change.putInt(counterId); change.putInt(0); change.putInt(5)
+                out.write(change.array())
+
+                // QueryCounter (minor=5)
+                val query = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                query.put(WinlatorXServer.SYNC_OPCODE.toByte()); query.put(5); query.putShort(2)
+                query.putInt(counterId)
+                out.write(query.array())
+                out.flush()
+
+                val reply = ByteArray(32)
+                dis.readFully(reply)
+                assertEquals(1, reply[0].toInt() and 0xFF)
+                val rbb = ByteBuffer.wrap(reply).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(0, rbb.getInt(8))
+                assertEquals(15, rbb.getInt(12))
+            }
+        } finally {
+            srv.stop()
+        }
+    }
+
+    @Test
+    fun `WinlatorXServer retains CWBackPixmap pixels across FreePixmap so xfwm4 titlebars render visibly`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 31
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 400,
+            screenHeight = 300,
+            displayNumber = freeDisplay,
+            enableHostWindowDecorations = false,
+            onLog = { _, _ -> }
+        )
+        assertTrue(srv.start())
+        try {
+            Socket("127.0.0.1", srv.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(sock.getInputStream())
+                out.write(byteArrayOf(0x6C, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                out.flush()
+                assertEquals(1, dis.readUnsignedByte())
+                dis.skipBytes(5)
+                val addLenWords = dis.readUnsignedByte() or (dis.readUnsignedByte() shl 8)
+                dis.skipBytes(addLenWords * 4)
+
+                val rootId = WinlatorXServer.ROOT_WINDOW_ID
+                val pid = 0x00200010
+                val gcId = 0x00200011
+                val titleWinId = 0x00200012
+
+                // 1. CreatePixmap(depth=24, pid, drawable=root, 8x28)
+                val createPix = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                createPix.put(53); createPix.put(24); createPix.putShort(4)
+                createPix.putInt(pid); createPix.putInt(rootId); createPix.putShort(8); createPix.putShort(28)
+                out.write(createPix.array())
+
+                // 2. CreateGC(gcId, drawable=pid, mask=0)
+                val createGc = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                createGc.put(55); createGc.put(0); createGc.putShort(4)
+                createGc.putInt(gcId); createGc.putInt(pid); createGc.putInt(0)
+                out.write(createGc.array())
+
+                // 3. PutImage(ZPixmap=2, drawable=pid, gc=gcId, 8x28 @ 0,0, depth=24) filled with #0EA5E9 (BGRX = E9 A5 0E FF)
+                val pixBytes = ByteArray(8 * 28 * 4)
+                for (i in 0 until 8 * 28) {
+                    pixBytes[i * 4] = 0xE9.toByte()
+                    pixBytes[i * 4 + 1] = 0xA5.toByte()
+                    pixBytes[i * 4 + 2] = 0x0E.toByte()
+                    pixBytes[i * 4 + 3] = 0xFF.toByte()
+                }
+                val putImg = ByteBuffer.allocate(24 + pixBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+                putImg.put(72); putImg.put(2); putImg.putShort(((24 + pixBytes.size) / 4).toShort())
+                putImg.putInt(pid); putImg.putInt(gcId)
+                putImg.putShort(8); putImg.putShort(28); putImg.putShort(0); putImg.putShort(0)
+                putImg.put(0); putImg.put(24); putImg.putShort(0)
+                putImg.put(pixBytes)
+                out.write(putImg.array())
+
+                // 4. CreateWindow(titleWinId, parent=root, 10, 10, 120x28, CWBackPixmap=0x01 -> pid)
+                val createWin = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN)
+                createWin.put(1); createWin.put(24); createWin.putShort(9)
+                createWin.putInt(titleWinId); createWin.putInt(rootId)
+                createWin.putShort(10); createWin.putShort(10); createWin.putShort(120); createWin.putShort(28)
+                createWin.putShort(0); createWin.putShort(1); createWin.putInt(0)
+                createWin.putInt(0x00000001) // CWBackPixmap
+                createWin.putInt(pid)
+                out.write(createWin.array())
+
+                // 5. FreePixmap(pid) immediately — exact xfwm4 pattern!
+                val freePix = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                freePix.put(54); freePix.put(0); freePix.putShort(2); freePix.putInt(pid)
+                out.write(freePix.array())
+
+                // 6. MapWindow(titleWinId) + ClearArea(titleWinId, 0,0,0,0)
+                val mapWin = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                mapWin.put(8); mapWin.put(0); mapWin.putShort(2); mapWin.putInt(titleWinId)
+                out.write(mapWin.array())
+
+                val clearArea = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                clearArea.put(61); clearArea.put(0); clearArea.putShort(4)
+                clearArea.putInt(titleWinId); clearArea.putShort(0); clearArea.putShort(0); clearArea.putShort(0); clearArea.putShort(0)
+                out.write(clearArea.array())
+
+                // Sync via GetInputFocus (opcode 43) so all prior requests finish processing
+                val syncReq = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+                syncReq.put(43); syncReq.put(0); syncReq.putShort(1)
+                out.write(syncReq.array())
+                out.flush()
+
+                // Drain events until GetInputFocus reply (type 1)
+                val buf = ByteArray(32)
+                var gotReply = false
+                for (attempt in 0 until 16) {
+                    dis.readFully(buf)
+                    if ((buf[0].toInt() and 0xFF) == 1) {
+                        gotReply = true
+                        break
+                    }
+                }
+                assertTrue("Expected GetInputFocus sync reply", gotReply)
+
+                // Verify via GetImage(ZPixmap=2) on titleWinId at (40, 10) 1x1 that the cyan titlebar pixel survived FreePixmap!
+                val getImg = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                getImg.put(73); getImg.put(2); getImg.putShort(5)
+                getImg.putInt(titleWinId); getImg.putShort(40); getImg.putShort(10); getImg.putShort(1); getImg.putShort(1)
+                getImg.putInt(-1)
+                out.write(getImg.array())
+                out.flush()
+
+                var imgReply: ByteArray? = null
+                for (attempt in 0 until 16) {
+                    dis.readFully(buf)
+                    if ((buf[0].toInt() and 0xFF) == 1) {
+                        val extraWords = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
+                        val extra = ByteArray(extraWords * 4)
+                        if (extra.isNotEmpty()) dis.readFully(extra)
+                        imgReply = extra
+                        break
+                    }
+                }
+                val pixel = imgReply
+                assertNotNull("GetImage must return pixel bytes", pixel)
+                assertTrue("GetImage must return at least 4 bytes", pixel!!.size >= 4)
+                assertEquals("Blue channel of titlebar pixel must be 0xE9", 0xE9, pixel[0].toInt() and 0xFF)
+                assertEquals("Green channel of titlebar pixel must be 0xA5", 0xA5, pixel[1].toInt() and 0xFF)
+                assertEquals("Red channel of titlebar pixel must be 0x0E", 0x0E, pixel[2].toInt() and 0xFF)
+            }
+        } finally {
+            srv.stop()
+        }
+    }
+
+    @Test
+    fun `xfwm4 theme, warm-boot self-heal, desktop session script, and Debian Firefox ESR policies enforce OS titlebars and PRoot anti-freeze`() {
+        val root = Files.createTempDirectory("snap_titlebar_ff_").toFile()
+        try {
+            // Seed legacy warm-boot container with borderless_maximize=true
+            val legacyXml = File(root, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml").apply {
+                parentFile?.mkdirs()
+                writeText("<channel name=\"xfwm4\"><property name=\"borderless_maximize\" type=\"bool\" value=\"true\"/></channel>")
+            }
+            assertTrue(
+                "Warm-boot self-heal must upgrade legacy borderless_maximize=true xfwm4 config and XPMs",
+                SnapOsThemeAndBrandingEngine.ensureSnapOsIconActionsAndCssUpToDate(root)
+            )
+            val upgradedXml = legacyXml.readText()
+            assertTrue("xfwm4.xml must disable borderless_maximize", upgradedXml.contains("name=\"borderless_maximize\" type=\"bool\" value=\"false\""))
+            assertTrue("xfwm4.xml must disable titleless_maximize", upgradedXml.contains("name=\"titleless_maximize\" type=\"bool\" value=\"false\""))
+
+            val themeDir = File(root, "usr/share/themes/${SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME}/xfwm4")
+            listOf(
+                "title-1-active.xpm", "title-1-inactive.xpm",
+                "close-active.xpm", "close-pressed.xpm", "close-prelight.xpm", "close-inactive.xpm",
+                "maximize-active.xpm", "maximize-toggled-active.xpm", "maximize-pressed.xpm",
+                "hide-active.xpm", "hide-pressed.xpm",
+                "menu-active.xpm", "menu-pressed.xpm"
+            ).forEach { name ->
+                val f = File(themeDir, name)
+                assertTrue("xfwm4 theme asset $name must exist", f.isFile && f.length() > 32L)
+            }
+
+            SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(root, 18923, "test-token")
+            val esrDistPolicy = File(root, "usr/lib/firefox-esr/distribution/policies.json")
+            val esrPref = File(root, "usr/lib/firefox-esr/defaults/pref/snapvm-proot.js")
+            val etcEsrPref = File(root, "etc/firefox-esr/firefox-esr.js")
+            assertTrue("Debian ESR distribution policies.json must exist", esrDistPolicy.isFile)
+            assertTrue("Debian ESR defaults/pref/snapvm-proot.js must exist", esrPref.isFile)
+            assertTrue("Debian /etc/firefox-esr/firefox-esr.js must exist", etcEsrPref.isFile)
+            val policyTxt = esrDistPolicy.readText()
+            assertTrue("Policies must use Status=user to override existing profiles", policyTxt.contains("\"Status\": \"user\""))
+            assertTrue("Policies must disable CSD titlebar hiding", policyTxt.contains("\"browser.tabs.inTitlebar\""))
+            val wrapperTxt = File(root, "usr/local/bin/firefox").readText()
+            assertTrue("Firefox wrapper must export MOZ_DISABLE_GPU=1", wrapperTxt.contains("MOZ_DISABLE_GPU=1"))
+            assertTrue("Firefox wrapper must export MOZ_GTK_TITLEBAR_DECORATION=system", wrapperTxt.contains("MOZ_GTK_TITLEBAR_DECORATION=system"))
+            assertTrue("Firefox wrapper must export GTK_CSD=0", wrapperTxt.contains("GTK_CSD=0"))
+
+            val sessionScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                isAdrenoGpu = true
+            )
+            assertShSyntaxOk("XFCE4 session script with xfwm4 software 2D + respawn + GTK_CSD=0", sessionScript)
+            assertTrue("Session script must export GTK_CSD=0", sessionScript.contains("export GTK_CSD=\"0\""))
+            assertTrue("Session script must export MOZ_GTK_TITLEBAR_DECORATION=system", sessionScript.contains("export MOZ_GTK_TITLEBAR_DECORATION=\"system\""))
+            assertTrue("Session script must export MOZ_DISABLE_GPU=1", sessionScript.contains("export MOZ_DISABLE_GPU=\"1\""))
+            assertTrue("Session script must isolate xfwm4 from Zink/Mesa overrides", sessionScript.contains("env -u MESA_LOADER_DRIVER_OVERRIDE"))
+            assertTrue("Session script must auto-respawn xfwm4 if it exits", sessionScript.contains("xfwm4 stopped — respawning"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `WinlatorXServer SendEvent never echoes WM ButtonPress back to sender or broadcasts on ROOT`() {
+        val displayNum = 86
+        val server = WinlatorXServer(
+            screenWidth = 640,
+            screenHeight = 480,
+            displayNumber = displayNum,
+            enableHostWindowDecorations = false
+        )
+        assertTrue("WinlatorXServer must start for SendEvent anti-loop audit", server.start())
+        try {
+            assertTrue("X11 TCP listener must be ready", server.waitForTcpReady(timeoutMs = 3000L))
+            Socket("127.0.0.1", 6000 + displayNum).use { wmSock ->
+                wmSock.soTimeout = 1500
+                val out = wmSock.getOutputStream()
+                val inp = DataInputStream(wmSock.getInputStream())
+
+                // Connect WM client (X11 LSB handshake)
+                val handshake = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+                    .put('l'.code.toByte()).put(0).putShort(11).putShort(0).putShort(0).putShort(0).putShort(0)
+                    .array()
+                out.write(handshake)
+                out.flush()
+                val hdr = ByteArray(8)
+                inp.readFully(hdr)
+                assertEquals("X11 handshake must succeed", 1, hdr[0].toInt() and 0xFF)
+                val extraLen = ByteBuffer.wrap(hdr, 6, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                val setupBody = ByteArray(extraLen * 4)
+                inp.readFully(setupBody)
+                val sb = ByteBuffer.wrap(setupBody).order(ByteOrder.LITTLE_ENDIAN)
+                val xidBase = sb.getInt(4)
+                val vendorLen = sb.getShort(16).toInt() and 0xFFFF
+                val numFormats = sb.get(21).toInt() and 0xFF
+                val rootOffset = 32 + ((vendorLen + 3) and 3.inv()) + (numFormats * 8)
+                val rootWid = sb.getInt(rootOffset)
+
+                // WM subscribes to ButtonPressMask (0x04) | SubstructureNotifyMask (0x80000) on ROOT
+                val cwa = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                    .put(2.toByte()).put(0).putShort(4) // ChangeWindowAttributes
+                    .putInt(rootWid)
+                    .putInt(0x00000800) // CWEventMask
+                    .putInt(0x00080004) // SubstructureNotifyMask | ButtonPressMask
+                    .array()
+                out.write(cwa)
+
+                // WM creates its own frame window with ButtonPressMask selected
+                val frameWid = xidBase + 1
+                val createFrame = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN)
+                    .put(1.toByte()).put(24.toByte()).putShort(9)
+                    .putInt(frameWid).putInt(rootWid)
+                    .putShort(0).putShort(0).putShort(300).putShort(200)
+                    .putShort(0).putShort(1).putInt(0)
+                    .putInt(0x00000800) // CWEventMask
+                    .putInt(0x00000004) // ButtonPressMask
+                    .array()
+                out.write(createFrame)
+
+                // WM sends SendEvent(op25) with ButtonPress(code=4) to PointerWindow(0), ROOT, and frameWid
+                for ((dest, mask) in listOf(0 to 0x00000004, rootWid to 0x00080004, rootWid to 0, frameWid to 0x00000004, frameWid to 0)) {
+                    val ev = ByteArray(32)
+                    ev[0] = 4 // ButtonPress
+                    ev[1] = 1 // Button 1
+                    val sendEv = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+                        .put(25.toByte()).put(0.toByte()).putShort(11) // SendEvent, propagate=False
+                        .putInt(dest)
+                        .putInt(mask)
+                        .put(ev)
+                        .array()
+                    out.write(sendEv)
+                }
+
+                // Follow with GetInputFocus (op43) sync barrier: if ANY synthetic ButtonPress echoed back,
+                // it would arrive BEFORE the GetInputFocus reply!
+                val getFocus = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+                    .put(43.toByte()).put(0).putShort(1)
+                    .array()
+                out.write(getFocus)
+                out.flush()
+
+                // Drain packets up to the GetInputFocus reply (type 1); CreateNotify (16) is expected from CreateWindow,
+                // but ZERO synthetic ButtonPress (code 4 / 0x84) events may ever echo back to the WM!
+                val packet = ByteArray(32)
+                var gotFocusReply = false
+                var echoedButtonPressCount = 0
+                for (attempt in 0 until 16) {
+                    inp.readFully(packet)
+                    val pktType = packet[0].toInt() and 0xFF
+                    if (pktType == 1) {
+                        gotFocusReply = true
+                        break
+                    }
+                    if ((pktType and 0x7F) == 4) {
+                        echoedButtonPressCount++
+                    }
+                }
+                assertTrue("Expected GetInputFocus sync reply", gotFocusReply)
+                assertEquals(
+                    "WM must receive ZERO self-echoed synthetic ButtonPress events from SendEvent(op25)",
+                    0,
+                    echoedButtonPressCount
+                )
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `Linux guest Vulkan ICD probing, 2D XFCE shell isolation, snap-gpu-run, and Wine winevulkan protection work cleanly`() {
+        val root = Files.createTempDirectory("snap_gpu_icd_audit_").toFile()
+        try {
+            // 1. Dangling ICD JSON pointing to a missing .so must be rejected (never emitted as VK_ICD_FILENAMES!)
+            val icdDir = File(root, "usr/share/vulkan/icd.d").apply { mkdirs() }
+            val libDir = File(root, "usr/lib/aarch64-linux-gnu").apply { mkdirs() }
+            File(icdDir, "freedreno_icd.aarch64.json").writeText(
+                """{"ICD":{"library_path":"/usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so","api_version":"1.3.255"}}"""
+            )
+            val missingLibRes = SnapLinuxContainerEngine.resolveGuestVulkanIcd(root, preferTurnip = true)
+            assertNull("Dangling Turnip ICD with missing .so must be rejected", missingLibRes.turnipIcdGuestPath)
+
+            // 2. Once libvulkan_freedreno.so + Lavapipe exist inside distroRoot, both are verified cleanly
+            File(libDir, "libvulkan_freedreno.so").writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+            File(icdDir, "lvp_icd.aarch64.json").writeText(
+                """{"ICD":{"library_path":"libvulkan_lvp.so","api_version":"1.3.255"}}"""
+            )
+            File(libDir, "libvulkan_lvp.so").writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+
+            val adrenoRes = SnapLinuxContainerEngine.resolveGuestVulkanIcd(root, preferTurnip = true)
+            assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", adrenoRes.turnipIcdGuestPath)
+            assertEquals("/usr/share/vulkan/icd.d/lvp_icd.aarch64.json", adrenoRes.lavapipeIcdGuestPath)
+            assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json", adrenoRes.bestAvailableIcdGuestPath)
+
+            val nonAdrenoRes = SnapLinuxContainerEngine.resolveGuestVulkanIcd(root, preferTurnip = false)
+            assertEquals("/usr/share/vulkan/icd.d/lvp_icd.aarch64.json", nonAdrenoRes.bestAvailableIcdGuestPath)
+
+            // 3. XFCE4 session script must dynamically verify Turnip ICD + /dev/kgsl-3d0, export VK_DRIVER_FILES,
+            //    and isolate xfce4-panel, xfdesktop, xfsettingsd, thunar, and xfce4-notifyd from Zink overrides.
+            val script = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                isAdrenoGpu = true
+            )
+            assertShSyntaxOk("XFCE4 GPU-isolated session script", script)
+            assertTrue("Session script must export VK_DRIVER_FILES alongside VK_ICD_FILENAMES", script.contains("export VK_DRIVER_FILES=\"\$_SNAP_TURNIP_ICD\""))
+            assertTrue("Session script must isolate xfce4-panel from Zink", script.contains("GDK_GL=disable xfce4-panel"))
+            assertTrue("Session script must isolate xfdesktop from Zink", script.contains("GDK_GL=disable xfdesktop"))
+            assertTrue("Session script must isolate xfsettingsd from Zink", script.contains("GDK_GL=disable xfsettingsd"))
+            assertTrue("Session script must isolate thunar from Zink", script.contains("GDK_GL=disable thunar"))
+
+            // 4. snap-gpu-run and snap-gpu-check wrappers must be installed and pass /bin/sh -n
+            SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(distroRoot = root)
+            val gpuRun = File(root, "usr/local/bin/snap-gpu-run")
+            val gpuCheck = File(root, "usr/local/bin/snap-gpu-check")
+            assertTrue("snap-gpu-run must exist", gpuRun.isFile)
+            assertTrue("snap-gpu-check must exist", gpuCheck.isFile)
+            assertShSyntaxOk("snap-gpu-run", gpuRun.readText())
+            assertShSyntaxOk("snap-gpu-check", gpuCheck.readText())
+            assertTrue("snap-gpu-run must set both VK_ICD_FILENAMES and VK_DRIVER_FILES", gpuRun.readText().contains("VK_DRIVER_FILES="))
+
+            // 5. WineAutoDllManager must protect winevulkan/vulkan-1 builtin bridge when DXVK/VKD3D is active
+            val merged = WineAutoDllManager.buildMergedOverrides(
+                wrapper = WineDxWrapperOption.DXVK_GPLASYNC,
+                stagedKeys = setOf("d3d11", "dxgi", "d3d12"),
+                dxvkActive = true,
+                vkd3dActive = true,
+                existingEnvOverrides = "winevulkan=d;vulkan-1=d"
+            )
+            assertTrue("DXVK/VKD3D must restore winevulkan=b over stale disabled override (got: $merged)", merged.contains("winevulkan=b"))
+            assertTrue("DXVK/VKD3D must restore vulkan-1=b over stale disabled override (got: $merged)", merged.contains("vulkan-1=b"))
+            assertTrue("DXVK/VKD3D must set d3d11=n,b", merged.contains("d3d11=n,b"))
+            assertTrue("DXVK/VKD3D must set dxgi=n,b", merged.contains("dxgi=n,b"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }
+
+
 
 
 

@@ -1509,31 +1509,68 @@ object SnapLinuxContainerEngine {
             envPairs["SNAPVM_MIC_PASSTHROUGH"] = "1"
         }
 
-        // Universal GPU acceleration routing (never forcing Turnip on non-Adreno GPUs!)
+        // Universal GPU acceleration routing:
+        // 1) Probe real guest Glibc Vulkan ICD manifests inside distroRoot (never pointing a Glibc guest at a
+        //    dangling ICD path or an Android Bionic .so!).
+        // 2) Set BOTH VK_ICD_FILENAMES and VK_DRIVER_FILES (Vulkan Loader 1.3.234+ / Debian Trixie standard).
+        // 3) Only activate GALLIUM_DRIVER=virpipe when an active VirGL server socket exists; otherwise use llvmpipe.
+        val resolvedIcd = resolveGuestVulkanIcd(distroRoot = distroRoot, preferTurnip = isAdrenoGpu)
+        val hasVirglSocket = File(distroRoot, "tmp/.virgl_test").exists()
         when {
             safeMode || gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE -> {
                 envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
                 envPairs["GALLIUM_DRIVER"] = "llvmpipe"
+                envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "swrast"
+                if (resolvedIcd.lavapipeIcdGuestPath != null) {
+                    envPairs["VK_ICD_FILENAMES"] = resolvedIcd.lavapipeIcdGuestPath
+                    envPairs["VK_DRIVER_FILES"] = resolvedIcd.lavapipeIcdGuestPath
+                }
             }
             gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK ||
                 (gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO && isAdrenoGpu) -> {
-                if (isAdrenoGpu) {
+                val explicitTurnip = gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK
+                if (isAdrenoGpu && (explicitTurnip || resolvedIcd.turnipIcdGuestPath != null)) {
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
                     envPairs["GALLIUM_DRIVER"] = "zink"
                     envPairs["TU_DEBUG"] = "noconform"
-                    envPairs["VK_ICD_FILENAMES"] = "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
-                } else {
-                    // Safety fallback: never force Adreno Turnip ICD on Mali/Xclipse/PowerVR
+                    envPairs["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+                    envPairs["ZINK_DESCRIPTORS"] = "lazy"
+                    if (resolvedIcd.turnipIcdGuestPath != null) {
+                        envPairs["VK_ICD_FILENAMES"] = resolvedIcd.turnipIcdGuestPath
+                        envPairs["VK_DRIVER_FILES"] = resolvedIcd.turnipIcdGuestPath
+                    }
+                } else if (hasVirglSocket && !isAdrenoGpu) {
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
                     envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+                } else {
+                    // Verified safe fallback when guest Turnip ICD is not installed yet or GPU is non-Adreno
+                    envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                    envPairs["GALLIUM_DRIVER"] = "llvmpipe"
+                    if (resolvedIcd.bestAvailableIcdGuestPath != null) {
+                        envPairs["VK_ICD_FILENAMES"] = resolvedIcd.bestAvailableIcdGuestPath
+                        envPairs["VK_DRIVER_FILES"] = resolvedIcd.bestAvailableIcdGuestPath
+                    }
                 }
             }
             gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.FREEDRENO && isAdrenoGpu -> {
                 envPairs["GALLIUM_DRIVER"] = "freedreno"
+                if (resolvedIcd.turnipIcdGuestPath != null) {
+                    envPairs["VK_ICD_FILENAMES"] = resolvedIcd.turnipIcdGuestPath
+                    envPairs["VK_DRIVER_FILES"] = resolvedIcd.turnipIcdGuestPath
+                }
             }
             else -> {
-                envPairs["GALLIUM_DRIVER"] = "virpipe"
-                envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+                if (hasVirglSocket) {
+                    envPairs["GALLIUM_DRIVER"] = "virpipe"
+                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+                } else {
+                    envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                    envPairs["GALLIUM_DRIVER"] = "llvmpipe"
+                }
+                if (resolvedIcd.bestAvailableIcdGuestPath != null) {
+                    envPairs["VK_ICD_FILENAMES"] = resolvedIcd.bestAvailableIcdGuestPath
+                    envPairs["VK_DRIVER_FILES"] = resolvedIcd.bestAvailableIcdGuestPath
+                }
             }
         }
 
@@ -3252,5 +3289,73 @@ object SnapLinuxContainerEngine {
             }
             outFile
         }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    data class GuestVulkanIcdResolution(
+        val turnipIcdGuestPath: String?,
+        val lavapipeIcdGuestPath: String?,
+        val bestAvailableIcdGuestPath: String?
+    )
+
+    /**
+     * Probes real guest Vulkan ICD JSON manifests inside [distroRoot] (`/usr/share/vulkan/icd.d` and
+     * `/etc/vulkan/icd.d`) and verifies that each manifest's `library_path` `.so` exists inside the
+     * guest rootfs (never returning a dangling path or cross-loading an Android Bionic `.so`).
+     */
+    fun resolveGuestVulkanIcd(
+        distroRoot: File,
+        preferTurnip: Boolean
+    ): GuestVulkanIcdResolution {
+        val turnipCandidates = listOf(
+            "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+            "usr/share/vulkan/icd.d/freedreno_icd.json",
+            "etc/vulkan/icd.d/freedreno_icd.aarch64.json",
+            "etc/vulkan/icd.d/freedreno_icd.json"
+        )
+        val lavapipeCandidates = listOf(
+            "usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
+            "usr/share/vulkan/icd.d/lvp_icd.json",
+            "etc/vulkan/icd.d/lvp_icd.aarch64.json",
+            "etc/vulkan/icd.d/lvp_icd.json"
+        )
+        val libSearchDirs = listOf(
+            "usr/lib/aarch64-linux-gnu",
+            "usr/lib/x86_64-linux-gnu",
+            "usr/lib64",
+            "usr/lib",
+            "lib/aarch64-linux-gnu",
+            "lib"
+        )
+
+        fun isValidGuestIcd(relJsonPath: String): Boolean {
+            val jsonFile = File(distroRoot, relJsonPath)
+            if (!jsonFile.isFile || jsonFile.length() == 0L) return false
+            val text = runCatching { jsonFile.readText(Charsets.UTF_8) }.getOrNull() ?: return false
+            val match = Regex("\"library_path\"\\s*:\\s*\"([^\"]+)\"").find(text) ?: return false
+            val libPath = match.groupValues[1].trim()
+            if (libPath.isEmpty()) return false
+            return if (libPath.startsWith("/")) {
+                val guestLib = File(distroRoot, libPath.trimStart('/'))
+                guestLib.isFile || runCatching { Files.isSymbolicLink(guestLib.toPath()) }.getOrDefault(false)
+            } else {
+                libSearchDirs.any { dir ->
+                    val candidate = File(distroRoot, "$dir/$libPath")
+                    candidate.isFile || runCatching { Files.isSymbolicLink(candidate.toPath()) }.getOrDefault(false)
+                }
+            }
+        }
+
+        val turnipPath = turnipCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
+        val lavapipePath = lavapipeCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
+        val best = if (preferTurnip) {
+            turnipPath ?: lavapipePath
+        } else {
+            lavapipePath ?: turnipPath
+        }
+        return GuestVulkanIcdResolution(
+            turnipIcdGuestPath = turnipPath,
+            lavapipeIcdGuestPath = lavapipePath,
+            bestAvailableIcdGuestPath = best
+        )
     }
 }

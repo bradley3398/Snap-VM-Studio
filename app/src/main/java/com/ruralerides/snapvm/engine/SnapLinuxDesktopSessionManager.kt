@@ -435,17 +435,44 @@ object SnapLinuxDesktopSessionManager {
                     append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
                     append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
                     append("export MESA_LOADER_DRIVER_OVERRIDE=\"swrast\"\n")
+                    append("for _icd in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json /etc/vulkan/icd.d/lvp_icd.json; do\n")
+                    append("    if [ -f \"\$_icd\" ]; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
+                    append("done\n")
                 }
-                SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK -> {
+                SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK,
+                SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO -> {
                     if (isAdrenoGpu) {
-                        append("export MESA_LOADER_DRIVER_OVERRIDE=\"zink\"\n")
-                        append("export TU_DEBUG=\"noconform\"\n")
-                        append("export MESA_GL_VERSION_OVERRIDE=\"4.6\"\n")
-                        append("export MESA_GLES_VERSION_OVERRIDE=\"3.2\"\n")
-                        append("export GALLIUM_DRIVER=\"zink\"\n")
+                        append("_SNAP_TURNIP_ICD=\"\"\n")
+                        append("for _icd in /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json /usr/share/vulkan/icd.d/freedreno_icd.json /etc/vulkan/icd.d/freedreno_icd.aarch64.json /etc/vulkan/icd.d/freedreno_icd.json; do\n")
+                        append("    if [ -f \"\$_icd\" ]; then _SNAP_TURNIP_ICD=\"\$_icd\"; break; fi\n")
+                        append("done\n")
+                        append("if [ -n \"\$_SNAP_TURNIP_ICD\" ] && [ -r /dev/kgsl-3d0 ]; then\n")
+                        append("    export VK_ICD_FILENAMES=\"\$_SNAP_TURNIP_ICD\"\n")
+                        append("    export VK_DRIVER_FILES=\"\$_SNAP_TURNIP_ICD\"\n")
+                        append("    export MESA_LOADER_DRIVER_OVERRIDE=\"zink\"\n")
+                        append("    export GALLIUM_DRIVER=\"zink\"\n")
+                        append("    export TU_DEBUG=\"noconform\"\n")
+                        append("    export MESA_VK_WSI_PRESENT_MODE=\"mailbox\"\n")
+                        append("    export ZINK_DESCRIPTORS=\"lazy\"\n")
+                        if (effectiveGpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK) {
+                            append("    export MESA_GL_VERSION_OVERRIDE=\"4.6\"\n")
+                            append("    export MESA_GLES_VERSION_OVERRIDE=\"3.2\"\n")
+                        }
+                        append("else\n")
+                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
+                        append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                        append("    for _icd in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json; do\n")
+                        append("        if [ -f \"\$_icd\" ]; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
+                        append("    done\n")
+                        append("fi\n")
                     } else {
+                        append("unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
                         append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
                         append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                        append("for _icd in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json; do\n")
+                        append("    if [ -f \"\$_icd\" ]; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
+                        append("done\n")
                     }
                 }
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.FREEDRENO -> {
@@ -458,17 +485,14 @@ object SnapLinuxDesktopSessionManager {
                     }
                 }
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL -> {
-                    append("export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
-                    append("export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
-                }
-                SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO -> {
-                    if (isAdrenoGpu) {
-                        append("export MESA_LOADER_DRIVER_OVERRIDE=\"zink\"\n")
-                        append("export TU_DEBUG=\"noconform\"\n")
-                    } else {
-                        append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
-                        append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
-                    }
+                    append("if [ -S /tmp/.virgl_test ]; then\n")
+                    append("    export GALLIUM_DRIVER=\"virpipe\"\n")
+                    append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
+                    append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
+                    append("else\n")
+                    append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                    append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                    append("fi\n")
                 }
             }
             if (config?.enableMangoHud == true) {
@@ -487,6 +511,8 @@ object SnapLinuxDesktopSessionManager {
                 append("fi\n")
                 append("_ensure_xfconfd() {\n")
                 append("    if [ -n \"\${XFCONFD_PID:-}\" ] && kill -0 \"\$XFCONFD_PID\" 2>/dev/null; then return 0; fi\n")
+                append("    if command -v xfconf-query >/dev/null 2>&1 && xfconf-query -l >/dev/null 2>&1; then return 0; fi\n")
+                append("    if command -v pgrep >/dev/null 2>&1 && pgrep -x xfconfd >/dev/null 2>&1; then return 0; fi\n")
                 append("    if [ -n \"\$XFCONFD_BIN\" ] && [ -x \"\$XFCONFD_BIN\" ]; then\n")
                 append("        \"\$XFCONFD_BIN\" >/tmp/xfconfd.log 2>&1 &\n")
                 append("        XFCONFD_PID=\$!\n")
@@ -507,7 +533,7 @@ object SnapLinuxDesktopSessionManager {
                 append("_ensure_xfconfd\n\n")
                 append("if command -v xfwm4 >/dev/null 2>&1; then\n")
                 append("    echo \"[SnapLinux] Starting XFCE4 components foreground-attached on DISPLAY=\$DISPLAY\"\n")
-                append("    xfwm4 --compositor=off --replace >/tmp/xfwm4.log 2>&1 &\n")
+                append("    env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfwm4 --compositor=off --replace >/tmp/xfwm4.log 2>&1 &\n")
                 append("    WM_PID=\$!\n")
                 append("    _wm_wait=0\n")
                 append("    _wm_registered=0\n")
@@ -540,26 +566,26 @@ object SnapLinuxDesktopSessionManager {
                 append("        cat /tmp/xfwm4.log 2>/dev/null | head -n 20 || true\n")
                 append("    fi\n")
                 append("    if command -v xfsettingsd >/dev/null 2>&1; then\n")
-                append("        xfsettingsd --sm-client-disable >/tmp/xfsettingsd.log 2>&1 &\n")
+                append("        env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfsettingsd --sm-client-disable >/tmp/xfsettingsd.log 2>&1 &\n")
                 append("        sleep 0.25\n")
                 append("    fi\n")
                 append("    if command -v thunar >/dev/null 2>&1; then\n")
-                append("        thunar --daemon >/dev/null 2>&1 &\n")
+                append("        env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable thunar --daemon >/dev/null 2>&1 &\n")
                 append("        sleep 0.15\n")
                 append("    fi\n")
                 append("    _ensure_xfconfd\n")
                 append("    PANEL_PID=\"\"\n")
                 append("    if command -v xfce4-panel >/dev/null 2>&1; then\n")
-                append("        xfce4-panel --disable-wm-check --sm-client-disable >/tmp/xfce4-panel.log 2>&1 &\n")
+                append("        env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfce4-panel --disable-wm-check --sm-client-disable >/tmp/xfce4-panel.log 2>&1 &\n")
                 append("        PANEL_PID=\$!\n")
                 append("    fi\n")
                 append("    DESKTOP_PID=\"\"\n")
                 append("    if command -v xfdesktop >/dev/null 2>&1; then\n")
-                append("        xfdesktop --disable-wm-check --sm-client-disable >/tmp/xfdesktop.log 2>&1 &\n")
+                append("        env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfdesktop --disable-wm-check --sm-client-disable >/tmp/xfdesktop.log 2>&1 &\n")
                 append("        DESKTOP_PID=\$!\n")
                 append("    fi\n")
                 append("    if command -v xfce4-notifyd >/dev/null 2>&1; then\n")
-                append("        xfce4-notifyd >/dev/null 2>&1 &\n")
+                append("        env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfce4-notifyd >/dev/null 2>&1 &\n")
                 append("    fi\n")
                 if (enableConkyHud) {
                     append("    if command -v conky >/dev/null 2>&1 && [ -f /root/.config/conky/conky.conf ]; then\n")
@@ -589,22 +615,33 @@ object SnapLinuxDesktopSessionManager {
                 append("        echo \"[SnapLinux ERROR] XFCE components failed to stay attached to \$DISPLAY\"\n")
                 append("        exit 1\n")
                 append("    fi\n")
-                append("    # Keep session alive in foreground while WM or Panel remains running (auto-recover shell components)\n")
+                append("    # Keep session alive in foreground with crash-loop-capped auto-respawn (max 5 restarts, 1s cooldown, clean stop on exit)\n")
+                append("    _SNAP_STOPPING=0\n")
+                append("    trap '_SNAP_STOPPING=1; kill \"\$WM_PID\" \"\$PANEL_PID\" \"\$DESKTOP_PID\" \"\$XFCONFD_PID\" 2>/dev/null || true; exit 0' INT TERM HUP\n")
+                append("    _wm_respawns=0\n")
                 append("    _panel_respawns=0\n")
                 append("    _desktop_respawns=0\n")
-                append("    while kill -0 \"\$WM_PID\" 2>/dev/null || { [ -n \"\$PANEL_PID\" ] && kill -0 \"\$PANEL_PID\" 2>/dev/null; }; do\n")
-                append("        sleep 2\n")
+                append("    while [ \"\$_SNAP_STOPPING\" -eq 0 ] && { kill -0 \"\$WM_PID\" 2>/dev/null || { [ -n \"\$PANEL_PID\" ] && kill -0 \"\$PANEL_PID\" 2>/dev/null; }; }; do\n")
+                append("        sleep 1\n")
+                append("        [ \"\$_SNAP_STOPPING\" -ne 0 ] && break\n")
+                append("        if ! kill -0 \"\$WM_PID\" 2>/dev/null && [ -n \"\$PANEL_PID\" ] && kill -0 \"\$PANEL_PID\" 2>/dev/null && [ \"\$_wm_respawns\" -lt 5 ]; then\n")
+                append("            _wm_respawns=\$((_wm_respawns + 1))\n")
+                append("            echo \"[SnapLinux WARN] xfwm4 stopped — respawning (#\$_wm_respawns/5)\"\n")
+                append("            _ensure_xfconfd\n")
+                append("            env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfwm4 --compositor=off --replace >>/tmp/xfwm4.log 2>&1 &\n")
+                append("            WM_PID=\$!\n")
+                append("        fi\n")
                 append("        if kill -0 \"\$WM_PID\" 2>/dev/null; then\n")
-                append("            if [ -n \"\$PANEL_PID\" ] && ! kill -0 \"\$PANEL_PID\" 2>/dev/null && [ \"\$_panel_respawns\" -lt 2 ]; then\n")
+                append("            if [ -n \"\$PANEL_PID\" ] && ! kill -0 \"\$PANEL_PID\" 2>/dev/null && [ \"\$_panel_respawns\" -lt 5 ]; then\n")
                 append("                _panel_respawns=\$((_panel_respawns + 1))\n")
-                append("                echo \"[SnapLinux WARN] xfce4-panel stopped — respawning (#\$_panel_respawns)\"\n")
+                append("                echo \"[SnapLinux WARN] xfce4-panel stopped — respawning (#\$_panel_respawns/5)\"\n")
                 append("                _ensure_xfconfd\n")
                 append("                LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfce4-panel --disable-wm-check --sm-client-disable >>/tmp/xfce4-panel.log 2>&1 &\n")
                 append("                PANEL_PID=\$!\n")
                 append("            fi\n")
-                append("            if [ -n \"\$DESKTOP_PID\" ] && ! kill -0 \"\$DESKTOP_PID\" 2>/dev/null && [ \"\$_desktop_respawns\" -lt 2 ]; then\n")
+                append("            if [ -n \"\$DESKTOP_PID\" ] && ! kill -0 \"\$DESKTOP_PID\" 2>/dev/null && [ \"\$_desktop_respawns\" -lt 5 ]; then\n")
                 append("                _desktop_respawns=\$((_desktop_respawns + 1))\n")
-                append("                echo \"[SnapLinux WARN] xfdesktop stopped — respawning (#\$_desktop_respawns)\"\n")
+                append("                echo \"[SnapLinux WARN] xfdesktop stopped — respawning (#\$_desktop_respawns/5)\"\n")
                 append("                _ensure_xfconfd\n")
                 append("                LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfdesktop --disable-wm-check --sm-client-disable >>/tmp/xfdesktop.log 2>&1 &\n")
                 append("                DESKTOP_PID=\$!\n")
@@ -771,6 +808,7 @@ object SnapLinuxDesktopSessionManager {
             append("export PORTAL_FUSE_DISABLED=\"1\"\n")
             append("export XDG_CURRENT_DESKTOP=\"$xdgDesktop\"\n")
             append("export GTK_THEME=\"${SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME}\"\n")
+            append("export GTK_CSD=\"0\"\n")
             append("export GDK_BACKEND=\"x11\"\n")
             append("export GDK_CORE_DEVICE_EVENTS=\"1\"\n")
             append("export GDK_SCALE=\"$intScale\"\n")
@@ -785,8 +823,22 @@ object SnapLinuxDesktopSessionManager {
             append("export QT_XCB_NO_XI2=\"1\"\n")
             append("export SDL_VIDEODRIVER=\"x11\"\n")
             append("export MOZ_ENABLE_WAYLAND=\"0\"\n")
+            append("export MOZ_SHM_NO_SEALS=\"1\"\n")
             append("export MOZ_DISABLE_CONTENT_SANDBOX=\"1\"\n")
+            append("export MOZ_DISABLE_GPU_SANDBOX=\"1\"\n")
+            append("export MOZ_DISABLE_RDD_SANDBOX=\"1\"\n")
+            append("export MOZ_DISABLE_GMP_SANDBOX=\"1\"\n")
+            append("export MOZ_DISABLE_NPAPI_SANDBOX=\"1\"\n")
+            append("export MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=\"1\"\n")
+            append("export MOZ_DISABLE_UTILITY_SANDBOX=\"1\"\n")
             append("export MOZ_FAKE_NO_SANDBOX=\"1\"\n")
+            append("export MOZ_X11_EGL=\"0\"\n")
+            append("export MOZ_WEBRENDER=\"0\"\n")
+            append("export MOZ_ACCELERATED=\"0\"\n")
+            append("export MOZ_DISABLE_GPU=\"1\"\n")
+            append("export MOZ_CRASHREPORTER_DISABLE=\"1\"\n")
+            append("export MOZ_USE_XINPUT2=\"0\"\n")
+            append("export MOZ_GTK_TITLEBAR_DECORATION=\"system\"\n")
             append("export ELECTRON_DISABLE_SANDBOX=\"1\"\n")
             append("export XCURSOR_THEME=\"SnapOS-Cursor\"\n")
             append("export XCURSOR_SIZE=\"$cursorSize\"\n")
@@ -1137,13 +1189,23 @@ object SnapLinuxDesktopSessionManager {
             } else {
                 appendLog("[SNAPVM-AUDIO] PulseAudio disabled in container config.")
             }
-            // 1a. Write PRoot-safe /etc/pulse/client.conf, /root/.config/pulse/client.conf, and hardened LXQt panel.conf
+            // 1a. Write PRoot-safe /etc/pulse/client.conf, /etc/asound.conf, /root/.config/pulse/client.conf, and hardened LXQt panel.conf
             val activePulseEndpoint = WineAudioBridgeServer.currentServerEndpoint()
             WineAudioBridgeServer.writeGuestPulseClientConf(
                 distroRoot = effectiveInstance.rootDir,
                 pulseServerEndpoint = activePulseEndpoint,
                 audioEnabled = effectiveConfig.pulseAudioEnabled
             )
+            WineAudioBridgeServer.writeGuestAlsaConfig(
+                distroRoot = effectiveInstance.rootDir,
+                pulseServerEndpoint = activePulseEndpoint,
+                audioEnabled = effectiveConfig.pulseAudioEnabled
+            )
+            if (effectiveConfig.pulseAudioEnabled) {
+                WineAudioBridgeServer.registerAudioRouteCallback(context)
+            }
+            // Start live Wi-Fi <-> 5G DNS hot-sync refreshing guest /etc/resolv.conf atomically
+            startLiveLinuxDnsHotSync(context, effectiveInstance.rootDir)
             RootfsSafeIo.safeWriteRootfsText(
                 effectiveInstance.rootDir,
                 "root/.config/lxqt/panel.conf",
@@ -1578,6 +1640,7 @@ object SnapLinuxDesktopSessionManager {
                 "XDG_CONFIG_DIRS" to "/etc/xdg",
                 "XDG_CACHE_HOME" to "/root/.cache",
                 "GTK_THEME" to SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME,
+                "GTK_CSD" to "0",
                 "GDK_BACKEND" to "x11",
                 "GDK_CORE_DEVICE_EVENTS" to "1",
                 "NO_AT_BRIDGE" to "1",
@@ -1590,8 +1653,22 @@ object SnapLinuxDesktopSessionManager {
                 "QT_XCB_NO_XI2" to "1",
                 "SDL_VIDEODRIVER" to "x11",
                 "MOZ_ENABLE_WAYLAND" to "0",
+                "MOZ_SHM_NO_SEALS" to "1",
                 "MOZ_DISABLE_CONTENT_SANDBOX" to "1",
+                "MOZ_DISABLE_GPU_SANDBOX" to "1",
+                "MOZ_DISABLE_RDD_SANDBOX" to "1",
+                "MOZ_DISABLE_GMP_SANDBOX" to "1",
+                "MOZ_DISABLE_NPAPI_SANDBOX" to "1",
+                "MOZ_DISABLE_SOCKET_PROCESS_SANDBOX" to "1",
+                "MOZ_DISABLE_UTILITY_SANDBOX" to "1",
                 "MOZ_FAKE_NO_SANDBOX" to "1",
+                "MOZ_X11_EGL" to "0",
+                "MOZ_WEBRENDER" to "0",
+                "MOZ_ACCELERATED" to "0",
+                "MOZ_DISABLE_GPU" to "1",
+                "MOZ_CRASHREPORTER_DISABLE" to "1",
+                "MOZ_USE_XINPUT2" to "0",
+                "MOZ_GTK_TITLEBAR_DECORATION" to "system",
                 "ELECTRON_DISABLE_SANDBOX" to "1",
                 "DBUS_FATAL_WARNINGS" to "0",
                 "DBUS_VERBOSE" to "0",
@@ -2251,5 +2328,39 @@ object SnapLinuxDesktopSessionManager {
         if (clearLogs) {
             _state.value = DesktopSessionState()
         }
+        stopLiveLinuxDnsHotSync()
+        WineAudioBridgeServer.unregisterAudioRouteCallback()
+    }
+
+    @Volatile
+    private var liveLinuxDnsSync: AndroidHostDnsSync? = null
+
+    /**
+     * Registers a live Android [ConnectivityManager.NetworkCallback] that atomically refreshes
+     * `<distroRoot>/etc/resolv.conf` whenever Wi-Fi / 5G / VPN networks switch while a container runs.
+     */
+    fun startLiveLinuxDnsHotSync(context: Context, distroRoot: File) {
+        stopLiveLinuxDnsHotSync()
+        val sync = AndroidHostDnsSync(context.applicationContext)
+        liveLinuxDnsSync = sync
+        runCatching {
+            val initial = sync.syncNow()
+            writeGuestResolvConfAtomic(distroRoot, initial.activeDnsServers)
+            sync.startLiveMonitoring { result ->
+                writeGuestResolvConfAtomic(distroRoot, result.activeDnsServers)
+                appendLog("[SNAPVM-DNS] Hot-synced /etc/resolv.conf (${result.activeDnsServers.joinToString(",")})")
+            }
+        }
+    }
+
+    fun stopLiveLinuxDnsHotSync() {
+        val prev = liveLinuxDnsSync
+        liveLinuxDnsSync = null
+        runCatching { prev?.stopLiveMonitoring() }
+    }
+
+    fun writeGuestResolvConfAtomic(distroRoot: File, dnsServers: List<String>) {
+        val content = AndroidHostDnsSync.buildResolvConfContent(dnsServers)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/resolv.conf", content)
     }
 }
