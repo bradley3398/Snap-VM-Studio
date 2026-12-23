@@ -2453,10 +2453,13 @@ object WineContainerConfigStore {
             fallbackSharedDownloads.absolutePath
         }
 
+        val sharedFabricDir = SnapCrossEngineFabric.ensureSharedFabricDir(filesDir)
         ensureSymlink(File(dosDevices, "c:"), "../drive_c")
         ensureSymlink(File(dosDevices, "e:"), "../drive_c/SnapVM_Apps")
         ensureSymlink(File(dosDevices, "d:"), resolvedDPath)
+        ensureSymlink(File(dosDevices, "s:"), sharedFabricDir.absolutePath)
         ensureSymlink(File(dosDevices, "z:"), "/")
+        ensureSymlink(File(driveCDir, "SnapVM_Apps/SnapShared"), sharedFabricDir.absolutePath)
 
         // Preserve any custom user drives (F:..Y:) without clobbering core c:/d:/e:/z:
         config?.drives?.forEach { mapping ->
@@ -3801,6 +3804,7 @@ object WineContainerConfigStore {
             snap.disabledX11Overrides.any { it.startsWith("sys:") } ||
             (cleanDisabledVulkan && snap.disabledVulkanOverrides.any { it.startsWith("sys:") })
         val needsVideoKeysRepair = !hadControlVideo ||
+            (!snap.hasCurrentControlVideo && !snap.hasCurrentControlSetSymlink) ||
             !hadHardwareProfileVideo ||
             !hadGraphicsDriversCfg ||
             !hadGraphicsDriversConn ||

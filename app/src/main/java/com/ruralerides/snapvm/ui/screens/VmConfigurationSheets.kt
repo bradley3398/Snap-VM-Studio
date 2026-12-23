@@ -730,7 +730,7 @@ fun CreateVmBottomSheet(
                                 onClick = {
                                     tabScope.launch { tabListState.animateScrollBy(-240f) }
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.ChevronLeft,
@@ -776,7 +776,7 @@ fun CreateVmBottomSheet(
                                 onClick = {
                                     tabScope.launch { tabListState.animateScrollBy(240f) }
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.ChevronRight,

@@ -68,6 +68,85 @@ object WinePerformanceManager {
         }
     }
 
+    enum class TranslatorTunePreset(val id: String, val label: String) {
+        SAFE("safe", "Safe (Installers / Anti-Crash)"),
+        BALANCED("balanced", "Balanced (Workstation / Default)"),
+        TURBO("turbo", "Turbo (Maximum FPS)")
+    }
+
+    fun applyTranslatorAndCacheTuning(
+        envMap: MutableMap<String, String>,
+        preset: TranslatorTunePreset,
+        prefixDir: File,
+        isArm64EcFex: Boolean = false
+    ) {
+        val cacheRoot = File(prefixDir, ".snapvm_caches").apply { mkdirs() }
+        val dxvkCache = File(cacheRoot, "dxvk").apply { mkdirs() }
+        val vkd3dCache = File(cacheRoot, "vkd3d").apply { mkdirs() }
+        val mesaCache = File(cacheRoot, "mesa").apply { mkdirs() }
+        val jitCache = File(cacheRoot, if (isArm64EcFex) "fex_jit" else "box64_jit").apply { mkdirs() }
+
+        envMap.putIfAbsent("DXVK_STATE_CACHE", "1")
+        envMap.putIfAbsent("DXVK_STATE_CACHE_PATH", dxvkCache.absolutePath)
+        envMap.putIfAbsent("VKD3D_SHADER_CACHE_PATH", vkd3dCache.absolutePath)
+        envMap.putIfAbsent("MESA_SHADER_CACHE_DIR", mesaCache.absolutePath)
+        envMap.putIfAbsent("MESA_SHADER_CACHE_DISABLE", "false")
+        if (isArm64EcFex) {
+            envMap.putIfAbsent("FEX_CACHE_DIR", jitCache.absolutePath)
+            when (preset) {
+                TranslatorTunePreset.SAFE -> {
+                    envMap["FEX_TSOENABLED"] = "1"
+                    envMap["FEX_HALFBARRIERTSO"] = "0"
+                    envMap["FEX_MULTIBLOCK"] = "0"
+                    envMap["FEX_X87REDUCEDPRECISION"] = "0"
+                }
+                TranslatorTunePreset.BALANCED -> {
+                    envMap.putIfAbsent("FEX_TSOENABLED", "1")
+                    envMap.putIfAbsent("FEX_HALFBARRIERTSO", "1")
+                    envMap.putIfAbsent("FEX_MULTIBLOCK", "1")
+                    envMap.putIfAbsent("FEX_X87REDUCEDPRECISION", "0")
+                }
+                TranslatorTunePreset.TURBO -> {
+                    envMap["FEX_TSOENABLED"] = "0"
+                    envMap["FEX_HALFBARRIERTSO"] = "1"
+                    envMap["FEX_MULTIBLOCK"] = "1"
+                    envMap["FEX_X87REDUCEDPRECISION"] = "1"
+                }
+            }
+        } else {
+            envMap.putIfAbsent("BOX64_DYNAREC_CACHE", jitCache.absolutePath)
+            when (preset) {
+                TranslatorTunePreset.SAFE -> {
+                    envMap["BOX64_DYNAREC_BIGBLOCK"] = "0"
+                    envMap["BOX64_DYNAREC_CALLRET"] = "0"
+                    envMap["BOX64_DYNAREC_STRONGMEM"] = "2"
+                    envMap["BOX64_DYNAREC_FASTROUND"] = "0"
+                    envMap["BOX64_DYNAREC_FASTNAN"] = "0"
+                    envMap["BOX64_DYNAREC_NATIVEFLAGS"] = "0"
+                    envMap["BOX64_DYNAREC_WAIT"] = "1"
+                }
+                TranslatorTunePreset.BALANCED -> {
+                    envMap.putIfAbsent("BOX64_DYNAREC_BIGBLOCK", "1")
+                    envMap.putIfAbsent("BOX64_DYNAREC_CALLRET", "1")
+                    envMap.putIfAbsent("BOX64_DYNAREC_STRONGMEM", "1")
+                    envMap.putIfAbsent("BOX64_DYNAREC_FASTROUND", "1")
+                    envMap.putIfAbsent("BOX64_DYNAREC_FASTNAN", "1")
+                    envMap.putIfAbsent("BOX64_DYNAREC_NATIVEFLAGS", "1")
+                    envMap.putIfAbsent("BOX64_DYNAREC_WAIT", "1")
+                }
+                TranslatorTunePreset.TURBO -> {
+                    envMap["BOX64_DYNAREC_BIGBLOCK"] = "3"
+                    envMap["BOX64_DYNAREC_CALLRET"] = "1"
+                    envMap["BOX64_DYNAREC_STRONGMEM"] = "0"
+                    envMap["BOX64_DYNAREC_FASTROUND"] = "1"
+                    envMap["BOX64_DYNAREC_FASTNAN"] = "1"
+                    envMap["BOX64_DYNAREC_NATIVEFLAGS"] = "1"
+                    envMap["BOX64_DYNAREC_WAIT"] = "0"
+                }
+            }
+        }
+    }
+
     fun applyRuntimeSpeedups(
         envMap: MutableMap<String, String>,
         pacerMode: SnapVmFramePacer.PacerMode = SnapVmFramePacer.PacerMode.ADAPTIVE,

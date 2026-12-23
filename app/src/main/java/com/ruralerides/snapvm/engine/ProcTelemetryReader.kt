@@ -654,7 +654,7 @@ class ProcTelemetryReader(private val context: Context) {
             val maxFreq = freqs.maxOf { it.second }
             val thresholdKhz = (maxFreq * 0.65).toLong()
             val selected = if (maxFreq > minFreq) {
-                freqs.filter { (_, f) -> f >= 2_400_000L || f >= thresholdKhz || f > minFreq }
+                freqs.filter { (_, f) -> f >= WineSyncAndTopologyEngine.EFFICIENCY_CLUSTER_MAX_KHZ || f >= thresholdKhz || f > minFreq }
                     .map { it.first }
                     .toMutableSet()
             } else {
@@ -681,12 +681,12 @@ class ProcTelemetryReader(private val context: Context) {
 
         /**
          * Returns the optimal vCPU count for software MTTCG on ARM64 SoCs:
-         * matching physical Performance/Prime cores (clamped 2..6) avoids lock-holder preemption
+         * matching physical Performance/Prime cores (clamped 2..7) avoids lock-holder preemption
          * while letting flagship Oryon / Cortex-X + A7xx cores run Windows & Linux smoothly.
          */
         fun recommendedTcgCores(): Int {
             val (fastCores, _) = readPerformanceCpuMask()
-            return fastCores.size.coerceIn(2, 6)
+            return fastCores.size.coerceIn(2, 7)
         }
 
         /**

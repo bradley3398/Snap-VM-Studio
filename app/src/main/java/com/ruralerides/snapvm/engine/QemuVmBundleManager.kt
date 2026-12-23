@@ -24,6 +24,7 @@ object QemuVmBundleManager {
     const val MANIFEST_FILE_NAME = "manifest.json"
     const val MANIFEST_BACKUP_NAME = "manifest.json.bak"
     const val NVRAM_VARS_FILE_NAME = "ovmf_vars.fd"
+    const val SANDBOX_OVERLAY_FILE_NAME = "sandbox_overlay.qcow2"
     const val SESSION_LOG_FILE_NAME = "qemu-session.log"
     const val MAX_SESSION_LOG_BYTES = 2L * 1024L * 1024L // 2 MB rotation cap
 
@@ -374,6 +375,60 @@ object QemuVmBundleManager {
     }
 
     /**
+     * Resolves the per-VM Copy-on-Write (CoW) sandbox overlay path inside `vms/vm_<id>/disks/`.
+     */
+    fun sandboxOverlayFile(filesDir: File, vmId: Int): File =
+        File(resolveLayout(filesDir, vmId).disksDir, SANDBOX_OVERLAY_FILE_NAME)
+
+    fun hasSandboxOverlay(filesDir: File, vmId: Int): Boolean {
+        val f = sandboxOverlayFile(filesDir, vmId)
+        return f.isFile && f.length() > 0L
+    }
+
+    fun sandboxOverlaySizeBytes(filesDir: File, vmId: Int): Long {
+        val f = sandboxOverlayFile(filesDir, vmId)
+        return if (f.isFile) f.length() else 0L
+    }
+
+    /**
+     * Builds exact `qemu-img create -f qcow2 -F <backingFormat> -b <baseDiskPath> <overlayPath>`
+     * arguments for One-Tap CoW Sandbox Mode so guest writes never touch the primary image until committed.
+     */
+    fun buildCreateCowOverlayArgs(
+        qemuImgBinaryPath: String,
+        baseDiskPath: String,
+        overlayPath: String,
+        backingFormat: String = "qcow2"
+    ): List<String> {
+        val safeFmt = backingFormat.trim().lowercase().ifBlank { "qcow2" }
+        return listOf(
+            qemuImgBinaryPath,
+            "create",
+            "-f", "qcow2",
+            "-F", safeFmt,
+            "-b", baseDiskPath,
+            overlayPath
+        )
+    }
+
+    /**
+     * Builds exact `qemu-img commit <overlayPath>` arguments to merge sandbox overlay changes
+     * permanently back into its base backing image.
+     */
+    fun buildCommitCowOverlayArgs(
+        qemuImgBinaryPath: String,
+        overlayPath: String
+    ): List<String> = listOf(qemuImgBinaryPath, "commit", overlayPath)
+
+    /**
+     * Discards a VM's CoW sandbox overlay file cleanly without modifying the base disk.
+     */
+    fun discardSandboxOverlay(filesDir: File, vmId: Int): Boolean {
+        val overlay = sandboxOverlayFile(filesDir, vmId)
+        return if (overlay.exists()) overlay.delete() else true
+    }
+
+    /**
      * Runs pre-boot bundle preflight: ensures directory structure, migrates legacy NVRAM,
      * scrubs stale sockets/locks, validates/heals `manifest.json`, and returns a live health report.
      */
@@ -458,6 +513,15 @@ object QemuVmBundleManager {
                     message = "Attached disk file not found on storage: ${diskFile.name}"
                 )
             }
+        }
+
+        if (hasSandboxOverlay(filesDir, vm.id)) {
+            val ovMb = (sandboxOverlaySizeBytes(filesDir, vm.id) / (1024L * 1024L)).coerceAtLeast(1L)
+            findings += BundleHealthFinding(
+                code = "COW_SANDBOX_OVERLAY_ACTIVE",
+                severity = "WARN",
+                message = "CoW Sandbox overlay present (${SANDBOX_OVERLAY_FILE_NAME}, ${ovMb} MB) — Commit or Discard when ready"
+            )
         }
 
         val logBytes = if (layout.sessionLogFile.isFile) layout.sessionLogFile.length() else 0L

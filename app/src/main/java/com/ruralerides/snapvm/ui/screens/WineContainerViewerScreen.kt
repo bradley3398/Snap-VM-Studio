@@ -1378,7 +1378,7 @@ fun WineContainerViewerScreen(
                                             IconButton(
                                                 onClick = { showFullscreenTaskbar = !showFullscreenTaskbar },
                                                 modifier = Modifier
-                                                    .size(32.dp)
+                                                    .size(48.dp)
                                                     .testTag("wine_viewer_toggle_taskbar_btn")
                                             ) {
                                                 Icon(
@@ -1392,7 +1392,7 @@ fun WineContainerViewerScreen(
                                                 IconButton(
                                                     onClick = { showFullscreenMoreMenu = true },
                                                     modifier = Modifier
-                                                        .size(32.dp)
+                                                        .size(48.dp)
                                                         .testTag("wine_viewer_fullscreen_menu_btn")
                                                 ) {
                                                     Icon(
@@ -1479,7 +1479,7 @@ fun WineContainerViewerScreen(
                                             }
                                             IconButton(
                                                 onClick = { fullscreenPillCollapsed = true },
-                                                modifier = Modifier.size(28.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.Close,
@@ -5606,7 +5606,7 @@ private fun WineDesktopStartMenuPopup(
                                     IconButton(
                                         onClick = { onRunInSandbox(installer.guestCommand) },
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .size(48.dp)
                                             .testTag("wine_start_installer_sandbox_${installer.title.lowercase(Locale.ROOT).replace(' ', '_')}")
                                     ) {
                                         Icon(
@@ -5618,7 +5618,7 @@ private fun WineDesktopStartMenuPopup(
                                     }
                                     IconButton(
                                         onClick = { onPinShortcut(installer.title, installer.guestCommand) },
-                                        modifier = Modifier.size(32.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.PushPin,
@@ -5738,7 +5738,7 @@ private fun WineDesktopStartMenuPopup(
                                     }
                                     IconButton(
                                         onClick = { onPinShortcut(app.title, app.guestCommand) },
-                                        modifier = Modifier.size(32.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.PushPin,

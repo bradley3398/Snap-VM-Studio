@@ -1349,6 +1349,7 @@ object WineEngineFutureGuard {
         // vulkan_system/libvulkan.so.1, prefer Khronos Bionic loader + verified OEM vendor ICD JSON
         // (if present), otherwise cleanly step down to WINED3D_OPENGL so Wine never spams
         // "Failed to load libvulkan.so.1".
+        stripTurnipPathsFromLdLibraryPath(env)
         env.remove("VK_ICD_FILENAMES")
         env.remove("VK_DRIVER_FILES")
         val sysLib = VulkanLoaderManager.ensureSystemLoader(filesDir, systemVulkanPath)
@@ -1736,6 +1737,35 @@ object WineEngineFutureGuard {
         ELF_MACHINE_AARCH64 -> "ARM64"
         ELF_MACHINE_X86_64 -> "x86_64"
         else -> "UNKNOWN (0x${Integer.toHexString(machine)})"
+    }
+
+    /**
+     * Strictly strips Turnip / AdrenoTools library paths from `LD_LIBRARY_PATH`, `BOX64_LD_LIBRARY_PATH`,
+     * and `SNAPVM_GPU_DRIVER_EXTRA_LD_PATH` so non-Adreno GPUs (Mali / Immortalis / Xclipse / PowerVR)
+     * never load Adreno Vulkan/Turnip `.so` files.
+     */
+    fun stripTurnipPathsFromLdLibraryPath(env: MutableMap<String, String>) {
+        fun cleanPathList(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val kept = raw.split(':')
+                .map { it.trim() }
+                .filter { segment ->
+                    segment.isNotEmpty() &&
+                        !segment.contains("turnip", ignoreCase = true) &&
+                        !segment.contains("adrenotools", ignoreCase = true)
+                }
+            return kept.takeIf { it.isNotEmpty() }?.joinToString(":")
+        }
+
+        listOf("LD_LIBRARY_PATH", "BOX64_LD_LIBRARY_PATH", "SNAPVM_GPU_DRIVER_EXTRA_LD_PATH").forEach { key ->
+            val current = env[key] ?: return@forEach
+            val cleaned = cleanPathList(current)
+            if (cleaned == null) {
+                env.remove(key)
+            } else {
+                env[key] = cleaned
+            }
+        }
     }
 }
 

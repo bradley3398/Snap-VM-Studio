@@ -2478,6 +2478,26 @@ object SnapLinuxHardeningAndProvisionEngine {
         OrphanScrubReport(parts, zeroBytes, locks, freed)
     }
 
+    /**
+     * Generates a safe PRoot container pre-warming script to populate `ldconfig`,
+     * `gio-querymodules`, `fc-cache -f`, and `gdk-pixbuf-query-loaders` caches before first launch.
+     */
+    fun buildProotPreWarmScript(): String = """
+        #!/bin/sh
+        set -eu
+        export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        command -v ldconfig >/dev/null 2>&1 && ldconfig || true
+        if command -v gio-querymodules >/dev/null 2>&1; then
+            for d in /usr/lib/*/gio/modules /usr/lib/gio/modules; do
+                [ -d "${'$'}d" ] && gio-querymodules "${'$'}d" || true
+            done
+        fi
+        command -v fc-cache >/dev/null 2>&1 && fc-cache -f || true
+        if command -v gdk-pixbuf-query-loaders >/dev/null 2>&1; then
+            gdk-pixbuf-query-loaders --update-cache 2>/dev/null || gdk-pixbuf-query-loaders >/dev/null 2>&1 || true
+        fi
+    """.trimIndent() + "\n"
+
     internal fun writeUnixFile(target: File, content: String, executable: Boolean = false) {
         RootfsSafeIo.safeWriteFileAtomic(
             target = target,

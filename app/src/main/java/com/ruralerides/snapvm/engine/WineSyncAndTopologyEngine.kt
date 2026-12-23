@@ -12,6 +12,11 @@ import java.util.Locale
 object WineSyncAndTopologyEngine {
 
     const val MIN_ESYNC_NOFILE = 524_288L
+    /**
+     * Practical ESync floor after raising Android's soft `RLIMIT_NOFILE` up to `rlim_max`
+     * via `setrlimit(RLIMIT_NOFILE)` (`nativeRaiseNoFileLimit`).
+     */
+    const val MIN_ESYNC_RAISED_NOFILE = 16_384L
 
     enum class ActiveSyncMode(val id: String, val label: String) {
         NTSYNC("ntsync", "NTSync (/dev/ntsync)"),
@@ -28,9 +33,32 @@ object WineSyncAndTopologyEngine {
         val reason: String
     )
 
+    /**
+     * ARM64 MIDR_EL1 CPU part IDs for genuinely low-power in-order LITTLE cores
+     * (Cortex-A32/A35/A53/A55/A510/A520). Used alongside max clock and cpu_capacity
+     * so modern all-big-core SoCs (e.g., Snapdragon 8 Elite 2+6 Oryon @ 4.32/3.53 GHz)
+     * are NEVER misclassified as 2 Performance + 6 weak Efficiency cores.
+     */
+    private val KNOWN_LITTLE_CPU_PARTS: Set<String> = setOf(
+        "0xd01", // Cortex-A32
+        "0xd03", // Cortex-A53
+        "0xd04", // Cortex-A35
+        "0xd05", // Cortex-A55
+        "0xd46", // Cortex-A510
+        "0xd80"  // Cortex-A520
+    )
+
+    /**
+     * Clock ceiling below which a slower cluster on a heterogeneous SoC is treated as
+     * low-power LITTLE/Efficiency when no contradicting MIDR_EL1/capacity data exists.
+     */
+    const val EFFICIENCY_CLUSTER_MAX_KHZ = 2_200_000L
+
     data class CpuCoreInfo(
         val cpuIndex: Int,
-        val maxFreqKhz: Long
+        val maxFreqKhz: Long,
+        val capacity: Int? = null,
+        val cpuPartHex: String? = null
     )
 
     data class CpuTopologyResult(
@@ -48,22 +76,30 @@ object WineSyncAndTopologyEngine {
         preferredOption: WineSyncPrimitiveOption = WineSyncPrimitiveOption.AUTO,
         ntsyncDeviceFile: File = File("/dev/ntsync"),
         procVersionText: String? = null,
-        rlimitNoFileOverride: Long? = null
+        rlimitNoFileOverride: Long? = null,
+        futexWaitvSyscallOverride: Boolean? = null
     ): SyncProbeResult {
         val hasNtsync = ntsyncDeviceFile.exists() && ntsyncDeviceFile.canRead() && ntsyncDeviceFile.canWrite()
         val kernelVer = procVersionText ?: readProcVersion()
-        val hasFutexWaitv = parseKernelSupportsFutexWaitv(kernelVer)
+        val liveSyscallProbe = futexWaitvSyscallOverride
+            ?: if (procVersionText == null) {
+                com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.probeFutexWaitvOrNull()
+            } else {
+                null
+            }
+        val hasFutexWaitv = liveSyscallProbe ?: parseKernelSupportsFutexWaitv(kernelVer)
         val nofile = rlimitNoFileOverride ?: probeRlimitNoFile()
+        val esyncEligible = nofile >= MIN_ESYNC_RAISED_NOFILE
 
         val selected = when (preferredOption) {
             WineSyncPrimitiveOption.SERVER -> ActiveSyncMode.SERVER
             WineSyncPrimitiveOption.ESYNC -> {
-                if (nofile >= MIN_ESYNC_NOFILE) ActiveSyncMode.ESYNC else ActiveSyncMode.SERVER
+                if (esyncEligible) ActiveSyncMode.ESYNC else ActiveSyncMode.SERVER
             }
             WineSyncPrimitiveOption.FSYNC -> {
                 when {
                     hasFutexWaitv -> ActiveSyncMode.FSYNC
-                    nofile >= MIN_ESYNC_NOFILE -> ActiveSyncMode.ESYNC
+                    esyncEligible -> ActiveSyncMode.ESYNC
                     else -> ActiveSyncMode.SERVER
                 }
             }
@@ -71,7 +107,7 @@ object WineSyncAndTopologyEngine {
                 when {
                     hasNtsync -> ActiveSyncMode.NTSYNC
                     hasFutexWaitv -> ActiveSyncMode.FSYNC
-                    nofile >= MIN_ESYNC_NOFILE -> ActiveSyncMode.ESYNC
+                    esyncEligible -> ActiveSyncMode.ESYNC
                     else -> ActiveSyncMode.SERVER
                 }
             }
@@ -79,17 +115,18 @@ object WineSyncAndTopologyEngine {
                 when {
                     hasNtsync -> ActiveSyncMode.NTSYNC
                     hasFutexWaitv -> ActiveSyncMode.FSYNC
-                    nofile >= MIN_ESYNC_NOFILE -> ActiveSyncMode.ESYNC
+                    esyncEligible -> ActiveSyncMode.ESYNC
                     else -> ActiveSyncMode.SERVER
                 }
             }
         }
 
+        val probeMethod = if (liveSyscallProbe != null) "syscall(__NR_futex_waitv)" else "kernel ${extractKernelVersionTag(kernelVer)}"
         val reason = when (selected) {
             ActiveSyncMode.NTSYNC -> "/dev/ntsync present on Android kernel"
-            ActiveSyncMode.FSYNC -> "Kernel supports futex_waitv (${extractKernelVersionTag(kernelVer)})"
-            ActiveSyncMode.ESYNC -> "RLIMIT_NOFILE=$nofile >= $MIN_ESYNC_NOFILE"
-            ActiveSyncMode.SERVER -> "Kernel lacks ntsync/futex_waitv and NOFILE=$nofile < $MIN_ESYNC_NOFILE; forcing ESYNC=0"
+            ActiveSyncMode.FSYNC -> "Live kernel verified futex_waitv ($probeMethod)"
+            ActiveSyncMode.ESYNC -> "RLIMIT_NOFILE=$nofile >= $MIN_ESYNC_RAISED_NOFILE (eventfd active)"
+            ActiveSyncMode.SERVER -> "Kernel lacks ntsync/futex_waitv and NOFILE=$nofile < $MIN_ESYNC_RAISED_NOFILE; forcing ESYNC=0"
         }
 
         return SyncProbeResult(
@@ -127,7 +164,7 @@ object WineSyncAndTopologyEngine {
             }
             ActiveSyncMode.FSYNC -> {
                 env["WINEFSYNC"] = "1"
-                env["WINEESYNC"] = if (probe.rlimitNoFile >= MIN_ESYNC_NOFILE) "1" else "0"
+                env["WINEESYNC"] = if (probe.rlimitNoFile >= MIN_ESYNC_RAISED_NOFILE) "1" else "0"
                 env["WINE_NTSYNC"] = "0"
                 env["WINENTSYNC"] = "0"
                 env["PROTON_NO_NTSYNC"] = "1"
@@ -177,29 +214,55 @@ object WineSyncAndTopologyEngine {
     }
 
     fun probeCpuTopology(
-        freqOverridesKhz: Map<Int, Long>? = null
+        freqOverridesKhz: Map<Int, Long>? = null,
+        capacityOverrides: Map<Int, Int>? = null,
+        cpuPartOverrides: Map<Int, String>? = null
     ): CpuTopologyResult {
         val coreMap = freqOverridesKhz ?: readSysfsCpuMaxFreqs()
         if (coreMap.isEmpty()) {
             val count = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
             val all = (0 until count).map { CpuCoreInfo(it, 2_000_000L) }
             val ids = all.map { it.cpuIndex }
+            val recommended = if (ids.size >= 8) ids.drop(1) else ids
             return CpuTopologyResult(
                 allCores = all,
                 efficiencyCores = emptyList(),
                 performanceCores = ids,
                 primeCores = emptyList(),
-                recommendedCores = ids,
-                wineCpuTopology = "${ids.size}:${ids.joinToString(",")}",
-                affinityMask = buildBitmask(ids),
-                summary = "Uniform ${ids.size}-core topology"
+                recommendedCores = recommended,
+                wineCpuTopology = "${recommended.size}:${recommended.joinToString(",")}",
+                affinityMask = buildBitmask(recommended),
+                summary = "Uniform ${ids.size}-core topology -> pinning ${recommended.size}:${recommended.joinToString(",")}"
             )
         }
 
+        val capMap = capacityOverrides ?: if (freqOverridesKhz == null) readSysfsCpuCapacities() else emptyMap()
+        val partMap = cpuPartOverrides ?: if (freqOverridesKhz == null) readProcCpuInfoParts() else emptyMap()
+
         val sorted = coreMap.entries
             .sortedBy { it.key }
-            .map { CpuCoreInfo(it.key, it.value) }
+            .map { (idx, freq) ->
+                CpuCoreInfo(
+                    cpuIndex = idx,
+                    maxFreqKhz = freq,
+                    capacity = capMap[idx],
+                    cpuPartHex = partMap[idx]?.lowercase(Locale.ROOT)
+                )
+            }
         val distinctFreqs = sorted.map { it.maxFreqKhz }.distinct().sorted()
+        val maxCap = sorted.mapNotNull { it.capacity }.maxOrNull() ?: 0
+
+        fun isGenuineLittleCore(core: CpuCoreInfo, minClusterFreq: Long, fasterClusterCount: Int): Boolean {
+            val part = core.cpuPartHex
+            if (part != null && part in KNOWN_LITTLE_CPU_PARTS) return true
+            val cap = core.capacity
+            if (cap != null && maxCap >= 900 && cap < 512) return true
+            if (core.maxFreqKhz > minClusterFreq) return false
+            // If a cluster is >= 2.2 GHz and NOT identified as a LITTLE part or low-capacity core,
+            // it is an all-big-core Performance cluster (e.g. Snapdragon 8 Elite Oryon 3.53 GHz), NOT LITTLE!
+            if (core.maxFreqKhz >= EFFICIENCY_CLUSTER_MAX_KHZ) return false
+            return fasterClusterCount >= 2 || distinctFreqs.size >= 2
+        }
 
         val efficiency = mutableListOf<Int>()
         val performance = mutableListOf<Int>()
@@ -209,31 +272,63 @@ object WineSyncAndTopologyEngine {
             distinctFreqs.size >= 3 -> {
                 val minFreq = distinctFreqs.first()
                 val maxFreq = distinctFreqs.last()
+                val fasterCount = sorted.count { it.maxFreqKhz > minFreq }
                 sorted.forEach { core ->
-                    when (core.maxFreqKhz) {
-                        minFreq -> efficiency += core.cpuIndex
-                        maxFreq -> prime += core.cpuIndex
+                    when {
+                        core.maxFreqKhz == maxFreq -> prime += core.cpuIndex
+                        isGenuineLittleCore(core, minFreq, fasterCount) -> efficiency += core.cpuIndex
                         else -> performance += core.cpuIndex
                     }
                 }
             }
             distinctFreqs.size == 2 -> {
                 val minFreq = distinctFreqs.first()
+                val maxFreq = distinctFreqs.last()
+                val fasterCount = sorted.count { it.maxFreqKhz > minFreq }
+                val allBigTwoCluster = sorted.none { isGenuineLittleCore(it, minFreq, fasterCount) }
                 sorted.forEach { core ->
-                    if (core.maxFreqKhz == minFreq) {
+                    if (allBigTwoCluster) {
+                        if (core.maxFreqKhz == maxFreq) {
+                            prime += core.cpuIndex
+                        } else {
+                            performance += core.cpuIndex
+                        }
+                    } else {
+                        if (isGenuineLittleCore(core, minFreq, fasterCount)) {
+                            efficiency += core.cpuIndex
+                        } else {
+                            performance += core.cpuIndex
+                        }
+                    }
+                }
+            }
+            else -> {
+                sorted.forEach { core ->
+                    val part = core.cpuPartHex
+                    val cap = core.capacity
+                    if ((part != null && part in KNOWN_LITTLE_CPU_PARTS) ||
+                        (cap != null && maxCap >= 900 && cap < 512)
+                    ) {
                         efficiency += core.cpuIndex
                     } else {
                         performance += core.cpuIndex
                     }
                 }
             }
-            else -> {
-                sorted.forEach { performance += it.cpuIndex }
-            }
         }
 
         val fastCores = (performance + prime).sorted()
-        val recommended = if (fastCores.size >= 2) fastCores else sorted.map { it.cpuIndex }
+        val recommended = when {
+            // All-big-core 8+ core flagship (e.g. Snapdragon 8 Elite 2P+6Perf, Dimensity 9400):
+            // Give Wine/Box64/FEX/QEMU all Prime + Performance cores, reserving 1 lowest-indexed
+            // non-Prime core for Android UI, X11 compositing, and audio bridge so UI stays silky smooth.
+            sorted.size >= 8 && fastCores.size == sorted.size -> {
+                val reservedCore = performance.minOrNull() ?: fastCores.first()
+                fastCores.filter { it != reservedCore }
+            }
+            fastCores.size >= 2 -> fastCores
+            else -> sorted.map { it.cpuIndex }
+        }
         val topo = "${recommended.size}:${recommended.joinToString(",")}"
         val summary = buildString {
             append("${sorted.size} cores (")
@@ -277,6 +372,7 @@ object WineSyncAndTopologyEngine {
             val idx = match.groupValues[1].toIntOrNull() ?: return@forEach
             val maxFreqFile = File(dir, "cpufreq/cpuinfo_max_freq")
             val freq = runCatching { maxFreqFile.readText().trim().toLong() }.getOrNull()
+                ?: runCatching { File(dir, "cpufreq/scaling_max_freq").readText().trim().toLong() }.getOrNull()
             if (freq != null && freq > 0L) {
                 result[idx] = freq
             }
@@ -284,7 +380,59 @@ object WineSyncAndTopologyEngine {
         return result
     }
 
+    fun readSysfsCpuCapacities(): Map<Int, Int> {
+        val cpuRoot = File("/sys/devices/system/cpu")
+        if (!cpuRoot.isDirectory) return emptyMap()
+        val result = linkedMapOf<Int, Int>()
+        val cpuRegex = Regex("^cpu(\\d+)$")
+        cpuRoot.listFiles()?.forEach { dir ->
+            val match = cpuRegex.matchEntire(dir.name) ?: return@forEach
+            val idx = match.groupValues[1].toIntOrNull() ?: return@forEach
+            val capFile = File(dir, "cpu_capacity")
+            val cap = runCatching { capFile.takeIf { it.isFile && it.canRead() }?.readText()?.trim()?.toInt() }.getOrNull()
+            if (cap != null && cap > 0) {
+                result[idx] = cap
+            }
+        }
+        return result
+    }
+
+    fun readProcCpuInfoParts(procCpuInfo: File = File("/proc/cpuinfo")): Map<Int, String> {
+        if (!procCpuInfo.isFile || !procCpuInfo.canRead()) return emptyMap()
+        return parseProcCpuInfoParts(runCatching { procCpuInfo.readText() }.getOrDefault(""))
+    }
+
+    fun parseProcCpuInfoParts(cpuInfoText: String): Map<Int, String> {
+        if (cpuInfoText.isBlank()) return emptyMap()
+        val result = linkedMapOf<Int, String>()
+        var currentCpu: Int? = null
+        cpuInfoText.lineSequence().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty()) {
+                currentCpu = null
+                return@forEach
+            }
+            val colon = line.indexOf(':')
+            if (colon <= 0) return@forEach
+            val key = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+            val value = line.substring(colon + 1).trim().lowercase(Locale.ROOT)
+            when (key) {
+                "processor" -> currentCpu = value.toIntOrNull()
+                "cpu part" -> {
+                    val idx = currentCpu
+                    if (idx != null && value.startsWith("0x")) {
+                        result[idx] = value
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     fun probeRlimitNoFile(): Long {
+        com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.raiseNoFileLimitOrNull()?.let { raised ->
+            if (raised > 0L) return raised
+        }
         val limitsFile = File("/proc/self/limits")
         if (limitsFile.isFile) {
             runCatching {
@@ -300,6 +448,72 @@ object WineSyncAndTopologyEngine {
             val sc = Os.sysconf(OsConstants._SC_OPEN_MAX)
             if (sc > 0L) sc else 4096L
         }.getOrDefault(4096L)
+    }
+
+    /**
+     * Ships a tiny executable POSIX `/system/bin/sh` `lscpu` shim inside `filesDir/snap_bin/lscpu`
+     * that reads real `/proc/cpuinfo` and `/sys/devices/system/cpu` so Box64 / Wine child probes
+     * NEVER spam `sh: lscpu: inaccessible or not found`.
+     */
+    fun ensurePosixLscpuShim(filesDir: File): File {
+        val binDir = File(filesDir, "snap_bin").apply { mkdirs() }
+        val shim = File(binDir, "lscpu")
+        val script = """
+            #!/system/bin/sh
+            CORES=${'$'}(ls -d /sys/devices/system/cpu/cpu[0-9]* 2>/dev/null | wc -l | tr -d ' ')
+            [ -z "${'$'}CORES" ] || [ "${'$'}CORES" = "0" ] && CORES=4
+            ARCH=${'$'}(uname -m 2>/dev/null || echo aarch64)
+            MODEL=${'$'}(grep -m1 -E '^(Hardware|Model name|model name)' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^ *//')
+            [ -z "${'$'}MODEL" ] && MODEL="ARM64 Processor"
+            echo "Architecture:        ${'$'}ARCH"
+            echo "Byte Order:          Little Endian"
+            echo "CPU(s):              ${'$'}CORES"
+            echo "On-line CPU(s) list: 0-${'$'}((CORES - 1))"
+            echo "Thread(s) per core:  1"
+            echo "Core(s) per socket:  ${'$'}CORES"
+            echo "Socket(s):           1"
+            echo "Model name:          ${'$'}MODEL"
+            exit 0
+        """.trimIndent() + "\n"
+        if (!shim.isFile || runCatching { shim.readText() }.getOrNull() != script) {
+            ContainerLockManager.atomicWriteText(shim, script, Charsets.UTF_8)
+        }
+        shim.setExecutable(true, false)
+        shim.setReadable(true, false)
+        return binDir
+    }
+
+    /**
+     * Seeds idempotent clean-room WinSxS Common Controls v6.0 activation-context manifests
+     * (`comctl32.dll` for x86 + amd64) inside `drive_c/windows/winsxs/manifests` to prevent
+     * `commdlg` / `SXS` activation-context error `14001` on modern Windows installers and dialogs.
+     */
+    fun ensureWinSxSComctl32Manifest(prefixDir: File): Int {
+        val manifestsDir = File(prefixDir, "drive_c/windows/winsxs/manifests").apply { mkdirs() }
+        val x86Manifest = File(
+            manifestsDir,
+            "x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef.manifest"
+        )
+        val amd64Manifest = File(
+            manifestsDir,
+            "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef.manifest"
+        )
+        var written = 0
+        fun writeIfMissing(target: File, arch: String) {
+            if (target.isFile && target.length() > 64L) return
+            val xml = """
+                <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+                  <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.2600.2982" processorArchitecture="$arch" publicKeyToken="6595b64144ccf1df"/>
+                  <file name="comctl32.dll"/>
+                </assembly>
+            """.trimIndent() + "\n"
+            ContainerLockManager.atomicWriteText(target, xml, Charsets.UTF_8)
+            written++
+        }
+        writeIfMissing(x86Manifest, "x86")
+        writeIfMissing(amd64Manifest, "amd64")
+        return written
     }
 
     fun parseKernelSupportsFutexWaitv(procVersion: String): Boolean {

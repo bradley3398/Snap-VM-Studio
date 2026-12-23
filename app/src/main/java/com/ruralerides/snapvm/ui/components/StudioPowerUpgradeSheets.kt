@@ -643,6 +643,9 @@ fun VmDeepInspectorDialog(
     onRepairBundle: () -> Unit = {},
     onRepairDiskLeaks: () -> Unit = {},
     onResetNvram: () -> Unit = {},
+    onLaunchCowSandbox: () -> Unit = {},
+    onCommitCowOverlay: () -> Unit = {},
+    onDiscardCowOverlay: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -794,6 +797,46 @@ fun VmDeepInspectorDialog(
                                     if (showSessionLogPreview) "Hide Session Log" else "Session Log",
                                     style = MaterialTheme.typography.labelSmall
                                 )
+                            }
+                            if (vm.primaryImageUri.startsWith("/") && !vm.primaryImageUri.endsWith(".iso", ignoreCase = true)) {
+                                val hasOverlay = remember(vm.id, bundleRefreshTick) {
+                                    com.ruralerides.snapvm.engine.QemuVmBundleManager.hasSandboxOverlay(context.filesDir, vm.id)
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        onLaunchCowSandbox()
+                                        onDismiss()
+                                    },
+                                    shape = tokens.buttonShape(),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("vm_inspector_cow_sandbox_launch_btn")
+                                ) {
+                                    Text(
+                                        if (hasOverlay) "Resume CoW Sandbox" else "Launch CoW Sandbox",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                if (hasOverlay) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onCommitCowOverlay()
+                                            bundleRefreshTick++
+                                            actionNote = "Committing CoW sandbox overlay into base disk..."
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("vm_inspector_cow_commit_btn")
+                                    ) {
+                                        Text("Commit Overlay", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            onDiscardCowOverlay()
+                                            bundleRefreshTick++
+                                            actionNote = "Discarded CoW sandbox overlay (base disk untouched)."
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("vm_inspector_cow_discard_btn")
+                                    ) {
+                                        Text("Discard Overlay", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
                             }
                         }
                         if (showSessionLogPreview) {

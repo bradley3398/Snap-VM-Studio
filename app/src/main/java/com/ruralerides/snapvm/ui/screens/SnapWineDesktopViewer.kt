@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,11 +93,16 @@ fun SnapWineDesktopViewer(
     onCleanShutdown: () -> Unit,
     onAskSnapAi: (String) -> Unit = {},
     onSelectSession: (SnapDisplayPortPool.ActiveSessionEntry) -> Unit = {},
+    onInjectKeySym: (Int, Boolean) -> Unit = { _, _ -> },
+    onInjectMouseButton: (Int, Boolean) -> Unit = { _, _ -> },
     onMinimize: () -> Unit,
     content: @Composable () -> Unit
 ) {
     var quickMenuOpen by remember { mutableStateOf(false) }
     var showAdvancedLogs by remember { mutableStateOf(false) }
+    var showProTelemetryHud by remember { mutableStateOf(false) }
+    var showCustomTouchOverlay by remember { mutableStateOf(false) }
+    val externalDisplayState by com.ruralerides.snapvm.engine.SnapExternalDisplayManager.state.collectAsState()
     val tcpPort = SnapDisplayPortPool.X11_TCP_BASE + displayNumber
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -144,6 +150,37 @@ fun SnapWineDesktopViewer(
             .testTag("snap_wine_desktop_viewer")
     ) {
         content()
+
+        if (showProTelemetryHud) {
+            val activeSync = remember(prefixId) {
+                com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine.probeKernelSync().activeMode.label
+            }
+            com.ruralerides.snapvm.ui.components.LiveProTelemetryHud(
+                engineLabel = "WINE",
+                gpuBackendLabel = "",
+                syncModeLabel = activeSync,
+                displayTransportLabel = "X11 :$displayNumber (Unix+TCP $tcpPort)",
+                onDismiss = { showProTelemetryHud = false },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 36.dp, start = 12.dp)
+            )
+        }
+
+        // Per-container customizable Touch Controller Overlay (auto-collapses when HDMI/USB-C monitor is attached)
+        com.ruralerides.snapvm.ui.components.SnapTouchControllerOverlay(
+            containerId = "wine_$prefixId",
+            visible = showCustomTouchOverlay && !externalDisplayState.touchOverlayAutoCollapsed,
+            onKeyPress = { binding, pressed ->
+                com.ruralerides.snapvm.ui.components.SnapTouchLayoutStore.dispatchBindingToX11(
+                    binding = binding,
+                    pressed = pressed,
+                    sendKeySym = onInjectKeySym,
+                    sendMouseButton = onInjectMouseButton
+                )
+            },
+            onDismiss = { showCustomTouchOverlay = false }
+        )
 
         AnimatedVisibility(
             visible = quickMenuOpen,
@@ -213,10 +250,41 @@ fun SnapWineDesktopViewer(
                             Spacer(Modifier.width(4.dp))
                             Text("Keyboard", fontSize = 12.sp)
                         }
-                        OutlinedButton(onClick = { quickMenuOpen = false; onToggleFpsHud() }, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Icon(Icons.Default.Speed, contentDescription = "Toggle DXVK/VKD3D FPS HUD", modifier = Modifier.size(16.dp))
+                        OutlinedButton(
+                            onClick = {
+                                showCustomTouchOverlay = !showCustomTouchOverlay
+                                quickMenuOpen = false
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.SportsEsports, contentDescription = "Custom Touch Overlay", modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("FPS HUD", fontSize = 12.sp)
+                            Text(if (showCustomTouchOverlay) "Touch Pad: ON" else "Touch Pad", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                com.ruralerides.snapvm.engine.SnapExternalDisplayManager.setPhysicalShortcutCapture(
+                                    !externalDisplayState.capturePhysicalShortcuts
+                                )
+                                quickMenuOpen = false
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Keyboard, contentDescription = "Capture Physical Keyboard Shortcuts", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (externalDisplayState.capturePhysicalShortcuts) "Shortcuts: ON" else "Shortcuts", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showProTelemetryHud = !showProTelemetryHud
+                                quickMenuOpen = false
+                                onToggleFpsHud()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Speed, contentDescription = "Toggle Live Pro Telemetry & FPS HUD", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (showProTelemetryHud) "Pro HUD: ON" else "Pro HUD", fontSize = 12.sp)
                         }
                         OutlinedButton(onClick = { quickMenuOpen = false; onOpenConfigure() }, modifier = Modifier.heightIn(min = 48.dp)) {
                             Icon(Icons.Default.Tune, contentDescription = "Configure Prefix", modifier = Modifier.size(16.dp))

@@ -692,8 +692,7 @@ private fun PlayStoreAppRow(
                             IconButton(
                                 onClick = onCancelClick,
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(28.dp)
+                                    .size(48.dp)
                                     .testTag("cancel_${pkg.name.lowercase()}")
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "Cancel", modifier = Modifier.size(15.dp))

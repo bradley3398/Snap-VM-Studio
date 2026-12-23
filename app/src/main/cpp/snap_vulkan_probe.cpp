@@ -156,6 +156,10 @@ Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeProbeVulkanJson(JNI
                         name == "VK_KHR_push_descriptor" ||
                         name == "VK_EXT_robustness2" ||
                         name == "VK_EXT_map_memory_placed" ||
+                        name == "VK_EXT_mutable_descriptor_type" ||
+                        name == "VK_EXT_descriptor_indexing" ||
+                        name == "VK_KHR_dynamic_rendering" ||
+                        name == "VK_EXT_extended_dynamic_state" ||
                         name == "VK_ANDROID_external_memory_android_hardware_buffer") {
                         matchedExts.push_back(name);
                     }

@@ -186,8 +186,12 @@ object UniversalDeviceProfiler {
                     val highest = distinctFreqs.last()
                     val lowest = distinctFreqs.first()
                     val highCount = maxFreqKhzByCore.values.count { it >= highest }
-                    val isAllBigPrimePerf = (highest >= 3_400_000L && lowest >= 2_400_000L) ||
-                        (highCount <= 2 && highest >= 3_000_000L)
+                    val lowHasLittleCap = capacityByCore.isNotEmpty() &&
+                        sortedCores.any { c -> (maxFreqKhzByCore[c] ?: 0L) <= lowest && (capacityByCore[c] ?: 1024) < 512 }
+                    val isAllBigPrimePerf = !lowHasLittleCap && (
+                        (lowest >= WineSyncAndTopologyEngine.EFFICIENCY_CLUSTER_MAX_KHZ) ||
+                        (highCount <= 2 && highest >= 3_000_000L && lowest >= 2_000_000L)
+                    )
                     if (isAllBigPrimePerf) {
                         if (freq >= highest) CpuCoreTier.PRIME else CpuCoreTier.PERFORMANCE
                     } else {

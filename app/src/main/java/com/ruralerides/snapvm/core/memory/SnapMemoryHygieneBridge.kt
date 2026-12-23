@@ -40,6 +40,32 @@ object SnapMemoryHygieneBridge {
     @JvmStatic
     external fun nativeFreeReusableBuffer(bufferHandle: Long)
 
+    /**
+     * Executes a real Linux `syscall(__NR_futex_waitv, nullptr, 0, 0, nullptr, 0)` probe:
+     * returns `true` iff the kernel returns `-1` with `errno == EINVAL` (syscall present and
+     * permitted by seccomp), and `false` on `ENOSYS` or seccomp denial.
+     */
+    @JvmStatic
+    external fun nativeProbeFutexWaitv(): Boolean
+
+    /**
+     * Calls `getrlimit(RLIMIT_NOFILE)` + `setrlimit(RLIMIT_NOFILE)` to raise the current process
+     * soft FD limit up to `rlim_max` (clamped at 1,048,576) so Wine ESync / eventfd can run
+     * safely on Android kernels lacking `futex_waitv` or `/dev/ntsync`.
+     */
+    @JvmStatic
+    external fun nativeRaiseNoFileLimit(): Long
+
+    fun probeFutexWaitvOrNull(): Boolean? {
+        if (!isNativeLoaded) return null
+        return runCatching { nativeProbeFutexWaitv() }.getOrNull()
+    }
+
+    fun raiseNoFileLimitOrNull(): Long? {
+        if (!isNativeLoaded) return null
+        return runCatching { nativeRaiseNoFileLimit() }.getOrNull()?.takeIf { it > 0L }
+    }
+
     fun runtimePageSizeBytes(): Int {
         if (isNativeLoaded) {
             val nativePs = runCatching { nativeGetRuntimePageSize() }.getOrDefault(0)

@@ -3,8 +3,10 @@ package com.ruralerides.snapvm.engine
 import android.app.Activity
 import android.app.GameManager
 import android.app.GameState
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.PerformanceHintManager
@@ -41,6 +43,30 @@ object SnapResourceFocusEngine {
         UNKNOWN("Monitoring", 1, false)
     }
 
+    enum class MemoryPressureLevel(val label: String, val isWarning: Boolean) {
+        HEALTHY("Healthy", false),
+        MODERATE("Moderate", false),
+        HIGH("High — Trimming Caches", true),
+        CRITICAL("Critical — Save Work (Pre-LMKD)", true)
+    }
+
+    data class HostMemoryHeadroom(
+        val memAvailableMb: Int,
+        val memTotalMb: Int
+    ) {
+        val availablePercent: Int
+            get() = if (memTotalMb > 0) ((memAvailableMb * 100L) / memTotalMb).toInt().coerceIn(0, 100) else 100
+    }
+
+    data class OomShieldEvaluation(
+        val pressure: MemoryPressureLevel,
+        val memAvailableMb: Int,
+        val memTotalMb: Int,
+        val shouldPurgeCaches: Boolean,
+        val shouldShrinkQemuBalloon: Boolean,
+        val warningMessage: String?
+    )
+
     data class ResourceFocusState(
         val isBoostActive: Boolean = false,
         val adpfSessionActive: Boolean = false,
@@ -50,11 +76,24 @@ object SnapResourceFocusEngine {
         val thermalHeadroom: Float = Float.NaN,
         val lastReclaimedBytes: Long = 0L,
         val idleEnginesPaused: Int = 0,
+        val memAvailableMb: Int = 0,
+        val memTotalMb: Int = 0,
+        val memoryPressureLevel: MemoryPressureLevel = MemoryPressureLevel.HEALTHY,
+        val oomShieldWarning: String? = null,
+        val qmpBalloonReclaimCount: Int = 0,
+        val autoPauseOnScreenOffEnabled: Boolean = true,
+        val isScreenOffPaused: Boolean = false,
+        val thermalWarningPill: String? = null,
         val statusSummary: String = "Idle — tap Resource Focus to boost active VM/Linux/Wine threads",
         val lastUpdatedMs: Long = 0L
     ) {
         val recommendedPollingDelayMs: Long
-            get() = 1000L * thermalLevel.pollIntervalMultiplier.coerceAtLeast(1)
+            get() = when {
+                isScreenOffPaused -> 6000L
+                thermalHeadroom.isFinite() && thermalHeadroom >= 0.95f -> 5000L
+                thermalHeadroom.isFinite() && thermalHeadroom >= 0.85f -> 3000L
+                else -> 1000L * thermalLevel.pollIntervalMultiplier.coerceAtLeast(1)
+            }
     }
 
     data class FocusChecklistItem(
@@ -65,12 +104,267 @@ object SnapResourceFocusEngine {
         val settingsAction: String
     )
 
+    private const val PREFS_NAME = "snap_resource_focus_prefs"
+    private const val KEY_AUTO_PAUSE_SCREEN_OFF = "auto_pause_on_screen_off"
+
     private val _state = MutableStateFlow(ResourceFocusState())
     val state: StateFlow<ResourceFocusState> = _state.asStateFlow()
 
     private var activeAdpfSession: PerformanceHintManager.Session? = null
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private var registeredPowerManager: PowerManager? = null
+    private var screenStateReceiver: BroadcastReceiver? = null
+    @Volatile
+    private var qmpBalloonReclaimCallback: ((memAvailableMb: Int) -> Boolean)? = null
+    @Volatile
+    private var qemuPauseCallback: (() -> Boolean)? = null
+    @Volatile
+    private var qemuResumeCallback: (() -> Boolean)? = null
+
+    /**
+     * Registers an active QEMU QMP balloon reclaim callback invoked automatically by
+     * SnapGovernor's Predictive OOM Shield when host `MemAvailable` or `onTrimMemory` drops low.
+     */
+    fun registerQmpBalloonReclaimCallback(callback: ((memAvailableMb: Int) -> Boolean)?) {
+        qmpBalloonReclaimCallback = callback
+    }
+
+    /**
+     * Registers active QEMU QMP `stop`/`cont` callbacks invoked by Screen-Off Auto-Pause.
+     */
+    fun registerQemuPauseResumeCallbacks(
+        onPause: (() -> Boolean)?,
+        onResume: (() -> Boolean)?
+    ) {
+        qemuPauseCallback = onPause
+        qemuResumeCallback = onResume
+    }
+
+    fun setAutoPauseOnScreenOff(context: Context?, enabled: Boolean) {
+        context?.applicationContext
+            ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putBoolean(KEY_AUTO_PAUSE_SCREEN_OFF, enabled)
+            ?.apply()
+        _state.value = _state.value.copy(autoPauseOnScreenOffEnabled = enabled)
+        if (!enabled && _state.value.isScreenOffPaused) {
+            onScreenOffStateChanged(screenOff = false)
+        }
+    }
+
+    /**
+     * Registers a process-wide `ACTION_SCREEN_OFF` / `ACTION_USER_PRESENT` receiver so
+     * pocketed phones cleanly pause QEMU via QMP `stop` and throttle X11 present loops.
+     */
+    fun installScreenOffLifecycleGuard(context: Context) {
+        val appContext = context.applicationContext ?: context
+        val savedEnabled = runCatching {
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_PAUSE_SCREEN_OFF, true)
+        }.getOrDefault(true)
+        _state.value = _state.value.copy(autoPauseOnScreenOffEnabled = savedEnabled)
+        if (screenStateReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> onScreenOffStateChanged(screenOff = true)
+                    Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> onScreenOffStateChanged(screenOff = false)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appContext.registerReceiver(receiver, filter)
+            }
+            screenStateReceiver = receiver
+        }
+    }
+
+    /**
+     * Deterministic Screen-Off / Resume handler (also directly unit-testable on JVM).
+     */
+    fun onScreenOffStateChanged(screenOff: Boolean): Boolean {
+        val cur = _state.value
+        if (screenOff) {
+            if (!cur.autoPauseOnScreenOffEnabled) return false
+            if (cur.isScreenOffPaused) return true
+            GlobalFrameTelemetryRegistry.setGlobalScreenOffPaused(true)
+            runCatching { qemuPauseCallback?.invoke() }
+            _state.value = cur.copy(
+                isScreenOffPaused = true,
+                statusSummary = "Screen Off — Auto-Paused VM & throttled X11 to prevent overheating",
+                lastUpdatedMs = System.currentTimeMillis()
+            )
+            return true
+        } else {
+            if (!cur.isScreenOffPaused) return false
+            GlobalFrameTelemetryRegistry.setGlobalScreenOffPaused(false)
+            runCatching { qemuResumeCallback?.invoke() }
+            _state.value = cur.copy(
+                isScreenOffPaused = false,
+                statusSummary = "Resumed active display & VM clocks",
+                lastUpdatedMs = System.currentTimeMillis()
+            )
+            return true
+        }
+    }
+
+    /**
+     * Evaluates `PowerManager.getThermalHeadroom()` thresholds and produces a non-intrusive
+     * thermal warning pill before Android's thermal daemon slashes CPU clocks.
+     */
+    fun evaluateThermalHeadroomPill(headroom: Float, level: ThermalLevel): String? {
+        if (headroom.isFinite()) {
+            val pct = (headroom * 100f).toInt().coerceIn(0, 200)
+            return when {
+                headroom >= 0.95f -> "Thermal Shield (${pct}%) — Stepping Down UI"
+                headroom >= 0.85f -> "Warm (${pct}%) — Conserving Clocks"
+                else -> null
+            }
+        }
+        return when (level) {
+            ThermalLevel.CRITICAL -> "Critical Temp — Cooling Down"
+            ThermalLevel.SEVERE -> "Thermal Throttling — Saving Power"
+            ThermalLevel.MODERATE -> "Warm — Reduced Telemetry Poll"
+            else -> null
+        }
+    }
+
+    fun readHostMemoryHeadroom(procMemInfo: java.io.File = java.io.File("/proc/meminfo")): HostMemoryHeadroom {
+        var totalKb = 0L
+        var availKb = 0L
+        var freeKb = 0L
+        var cachedKb = 0L
+        runCatching {
+            if (procMemInfo.isFile && procMemInfo.canRead()) {
+                procMemInfo.forEachLine { line ->
+                    val colon = line.indexOf(':')
+                    if (colon <= 0) return@forEachLine
+                    val key = line.substring(0, colon).trim()
+                    val num = line.substring(colon + 1).trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull() ?: return@forEachLine
+                    when (key) {
+                        "MemTotal" -> totalKb = num
+                        "MemAvailable" -> availKb = num
+                        "MemFree" -> freeKb = num
+                        "Cached" -> cachedKb = num
+                    }
+                }
+            }
+        }
+        val resolvedAvailKb = if (availKb > 0L) availKb else (freeKb + cachedKb)
+        return HostMemoryHeadroom(
+            memAvailableMb = (resolvedAvailKb / 1024L).toInt().coerceAtLeast(0),
+            memTotalMb = (totalKb / 1024L).toInt().coerceAtLeast(0)
+        )
+    }
+
+    fun evaluateOomShield(
+        memAvailableMb: Int,
+        memTotalMb: Int,
+        trimMemoryLevel: Int = 0
+    ): OomShieldEvaluation {
+        val pct = if (memTotalMb > 0) ((memAvailableMb * 100L) / memTotalMb).toInt() else 100
+        val isCriticalTrim = trimMemoryLevel >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        val isLowTrim = trimMemoryLevel >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        val pressure = when {
+            isCriticalTrim || (memTotalMb > 0 && (memAvailableMb < 384 || pct < 7)) ->
+                MemoryPressureLevel.CRITICAL
+            isLowTrim || (memTotalMb > 0 && (memAvailableMb < 768 || pct < 12)) ->
+                MemoryPressureLevel.HIGH
+            memTotalMb > 0 && (memAvailableMb < 1280 || pct < 20) ->
+                MemoryPressureLevel.MODERATE
+            else -> MemoryPressureLevel.HEALTHY
+        }
+        val warning = when (pressure) {
+            MemoryPressureLevel.CRITICAL ->
+                "Low RAM (${memAvailableMb} MB free) — save your work now; Android LMKD may reclaim memory."
+            MemoryPressureLevel.HIGH ->
+                "Memory pressure high (${memAvailableMb} MB free) — SnapGovernor trimmed caches & signaled balloon."
+            else -> null
+        }
+        return OomShieldEvaluation(
+            pressure = pressure,
+            memAvailableMb = memAvailableMb,
+            memTotalMb = memTotalMb,
+            shouldPurgeCaches = pressure == MemoryPressureLevel.HIGH || pressure == MemoryPressureLevel.CRITICAL,
+            shouldShrinkQemuBalloon = pressure == MemoryPressureLevel.HIGH || pressure == MemoryPressureLevel.CRITICAL,
+            warningMessage = warning
+        )
+    }
+
+    /**
+     * Live `ComponentCallbacks2.onTrimMemory` & periodic `/proc/meminfo` OOM Shield entry point.
+     * Proactively purges Scudo allocator pages + temp caches, triggers optional QEMU QMP balloon
+     * reclaim, and emits a pre-LMKD warning before Android kills an active container/VM.
+     */
+    fun onHostTrimMemoryOrSample(
+        context: Context? = null,
+        trimMemoryLevel: Int = 0,
+        memHeadroomOverride: HostMemoryHeadroom? = null
+    ): OomShieldEvaluation {
+        val headroom = memHeadroomOverride ?: readHostMemoryHeadroom()
+        val eval = evaluateOomShield(headroom.memAvailableMb, headroom.memTotalMb, trimMemoryLevel)
+        var reclaimed = 0L
+        var balloonTriggered = false
+
+        if (eval.shouldPurgeCaches) {
+            runCatching {
+                com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.onTrimMemory(
+                    if (trimMemoryLevel > 0) trimMemoryLevel else android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                )
+            }
+            if (context != null) {
+                runCatching {
+                    val cacheDir = (context.applicationContext ?: context).cacheDir
+                    cacheDir?.listFiles()?.filter { it.isFile && (it.name.endsWith(".tmp") || it.name.endsWith(".part")) }?.forEach { f ->
+                        val sz = f.length()
+                        if (f.delete()) reclaimed += sz
+                    }
+                }
+            }
+        }
+        if (eval.shouldShrinkQemuBalloon) {
+            balloonTriggered = runCatching {
+                qmpBalloonReclaimCallback?.invoke(headroom.memAvailableMb) == true
+            }.getOrDefault(false)
+        }
+
+        val current = _state.value
+        var sampledHeadroom = current.thermalHeadroom
+        var sampledThermal = current.thermalLevel
+        if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val pm = runCatching {
+                (context.applicationContext ?: context).getSystemService(Context.POWER_SERVICE) as? PowerManager
+            }.getOrNull()
+            if (pm != null) {
+                sampledThermal = runCatching { mapThermalStatus(pm.currentThermalStatus) }.getOrDefault(sampledThermal)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    sampledHeadroom = runCatching { pm.getThermalHeadroom(10) }.getOrDefault(sampledHeadroom)
+                }
+            }
+        }
+        val pill = evaluateThermalHeadroomPill(sampledHeadroom, sampledThermal)
+        _state.value = current.copy(
+            memAvailableMb = headroom.memAvailableMb,
+            memTotalMb = headroom.memTotalMb,
+            memoryPressureLevel = eval.pressure,
+            oomShieldWarning = eval.warningMessage,
+            thermalLevel = sampledThermal,
+            thermalHeadroom = sampledHeadroom,
+            thermalWarningPill = pill,
+            lastReclaimedBytes = current.lastReclaimedBytes + reclaimed,
+            qmpBalloonReclaimCount = current.qmpBalloonReclaimCount + if (balloonTriggered) 1 else 0,
+            lastUpdatedMs = System.currentTimeMillis()
+        )
+        return eval
+    }
 
     /**
      * Pure API-level capability snapshot useful for both diagnostics and unit testing.

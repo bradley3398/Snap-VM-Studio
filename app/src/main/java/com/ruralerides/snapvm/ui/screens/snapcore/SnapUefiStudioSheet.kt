@@ -300,7 +300,7 @@ fun SnapUefiStudioSheet(
                     IconButton(
                         onClick = { viewModel.snapCoreX86Runtime.toggleTurboFastLoop() },
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
                             .testTag("toolbar_turbo_toggle_button")
                     ) {
                         Icon(
@@ -319,7 +319,7 @@ fun SnapUefiStudioSheet(
                             viewModel.setSnapCoreDisplayShader(next)
                         },
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
                             .testTag("toolbar_shader_cycle_button")
                     ) {
                         Icon(
@@ -335,7 +335,7 @@ fun SnapUefiStudioSheet(
                         IconButton(
                             onClick = { viewModel.toggleSnapGpuAeroGlass() },
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(48.dp)
                                 .testTag("toolbar_aero_toggle_button")
                         ) {
                             Icon(
@@ -351,7 +351,7 @@ fun SnapUefiStudioSheet(
                     IconButton(
                         onClick = { viewModel.toggleSnapCoreSpeakerMute() },
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
                             .testTag("toolbar_speaker_mute_button")
                     ) {
                         Icon(

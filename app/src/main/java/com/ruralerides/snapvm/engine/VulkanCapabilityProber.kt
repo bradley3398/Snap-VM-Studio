@@ -123,10 +123,76 @@ object VulkanCapabilityProber {
         }
     }
 
+    const val VENDOR_ID_QUALCOMM = 0x5143
+    const val VENDOR_ID_ARM = 0x13B5
+    const val VENDOR_ID_SAMSUNG = 0x144D
+    const val VENDOR_ID_AMD = 0x1002
+    const val VENDOR_ID_IMAGINATION = 0x1010
+
+    data class NativeVulkanProbeSnapshot(
+        val available: Boolean,
+        val deviceName: String,
+        val vendorId: Int?,
+        val apiMajor: Int,
+        val apiMinor: Int,
+        val extensions: Set<String>
+    )
+
     private val ADRENO_8XX_REGEX = Regex("""\badreno\s*(?:\(tm\))?\s*(?:8\d\d|8xx)\b""")
     private val ADRENO_7XX_REGEX = Regex("""\badreno\s*(?:\(tm\))?\s*(?:7\d\d|7xx)\b""")
     private val ADRENO_8XX_PLATFORM_REGEX = Regex("""\b(sm8750|qcs8750|sun|pakala)\b""")
     private val ADRENO_7XX_PLATFORM_REGEX = Regex("""\b(sm8650|sm8550|sm8450|kalama|pineapple)\b""")
+
+    fun parseNativeVulkanProbeJson(json: String?): NativeVulkanProbeSnapshot? {
+        if (json.isNullOrBlank()) return null
+        val available = Regex(""""available"\s*:\s*(true|false)""").find(json)?.groupValues?.get(1) == "true"
+        if (!available) return null
+        val deviceName = Regex(""""deviceName"\s*:\s*"((?:\\.|[^"\\])*)"""").find(json)
+            ?.groupValues?.get(1)
+            ?.replace("\\\"", "\"")
+            ?.replace("\\\\", "\\")
+            .orEmpty()
+        val vendorId = Regex(""""vendorId"\s*:\s*(\d+)""").find(json)?.groupValues?.get(1)?.toIntOrNull()
+        val apiMatch = Regex(""""apiVersion"\s*:\s*"(\d+)\.(\d+)""").find(json)
+        val apiMajor = apiMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        val apiMinor = apiMatch?.groupValues?.get(2)?.toIntOrNull() ?: 1
+        val extArray = Regex(""""extensions"\s*:\s*\[([^\]]*)]""").find(json)?.groupValues?.get(1).orEmpty()
+        val exts = Regex(""""([^"]+)"""").findAll(extArray).map { it.groupValues[1] }.toSet()
+        return NativeVulkanProbeSnapshot(
+            available = true,
+            deviceName = deviceName,
+            vendorId = vendorId,
+            apiMajor = apiMajor,
+            apiMinor = apiMinor,
+            extensions = exts
+        )
+    }
+
+    /**
+     * Classifies the host GPU with exact Khronos/PCI `vendorID` authority first
+     * (`0x5143` Qualcomm Adreno, `0x13B5` ARM Mali/Immortalis, `0x144D`/`0x1002` Samsung Xclipse/AMD,
+     * `0x1010` PowerVR), then falls back to `GL_RENDERER` / SoC platform strings and `/dev/kgsl-3d0`.
+     */
+    fun classifyGpuFamilyFromVendorAndName(
+        vendorId: Int?,
+        rendererOrHardware: String,
+        hasKgsl3d0: Boolean = false
+    ): GpuFamily {
+        val byName = classifyGpuFamily(rendererOrHardware)
+        return when (vendorId) {
+            VENDOR_ID_QUALCOMM -> {
+                if (byName.isAdreno) byName else GpuFamily.ADRENO_7XX
+            }
+            VENDOR_ID_ARM -> GpuFamily.MALI_IMMORTALIS
+            VENDOR_ID_SAMSUNG, VENDOR_ID_AMD -> GpuFamily.XCLIPSE_RDNA
+            VENDOR_ID_IMAGINATION -> GpuFamily.POWERVR
+            else -> {
+                if (byName != GpuFamily.UNKNOWN) byName
+                else if (hasKgsl3d0) GpuFamily.ADRENO_7XX
+                else GpuFamily.UNKNOWN
+            }
+        }
+    }
 
     fun classifyGpuFamily(rendererOrHardware: String): GpuFamily {
         val low = rendererOrHardware.lowercase(Locale.ROOT)
@@ -160,45 +226,91 @@ object VulkanCapabilityProber {
 
     fun probeHostCapabilities(
         context: Context? = null,
-        rendererOverride: String? = null
+        rendererOverride: String? = null,
+        nativeVulkanJsonOverride: String? = null
     ): VulkanCapabilities {
-        val renderer = rendererOverride ?: detectHostGpuString()
-        val family = classifyGpuFamily(renderer)
+        val nativeProbe = parseNativeVulkanProbeJson(
+            nativeVulkanJsonOverride
+                ?: if (rendererOverride == null) {
+                    runCatching { com.ruralerides.snapvm.core.gpu.GpuVulkanJniProbe.probeRawJsonOrNull() }.getOrNull()
+                } else {
+                    null
+                }
+        )
+        val hasKgsl3d0 = rendererOverride == null && runCatching { File("/dev/kgsl-3d0").exists() }.getOrDefault(false)
+        val nativeName = nativeProbe?.deviceName
+        val renderer = when {
+            rendererOverride != null -> rendererOverride
+            !nativeName.isNullOrBlank() -> "$nativeName ${detectHostGpuString()}".trim()
+            else -> detectHostGpuString()
+        }
+        val family = classifyGpuFamilyFromVendorAndName(
+            vendorId = nativeProbe?.vendorId,
+            rendererOrHardware = renderer,
+            hasKgsl3d0 = hasKgsl3d0
+        )
         val pageSize = WineEngineFutureGuard.probeHostPageSizeBytes()
 
-        var vkMajor = 1
-        var vkMinor = 1
-        if (context != null) {
-            val pm = context.packageManager
-            val hasVk14 = Build.VERSION.SDK_INT >= 35 &&
-                pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00404000)
-            val hasVk13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00403000)
-            val hasVk11 = pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00401000)
-            vkMinor = when {
-                hasVk14 -> 4
-                hasVk13 -> 3
-                hasVk11 -> 1
-                else -> 0
-            }
-        } else {
-            vkMinor = when (family) {
-                GpuFamily.ADRENO_8XX -> 4
-                GpuFamily.ADRENO_7XX, GpuFamily.XCLIPSE_RDNA -> 3
-                else -> 1
+        var vkMajor = nativeProbe?.apiMajor ?: 1
+        var vkMinor = nativeProbe?.apiMinor ?: 1
+        if (nativeProbe == null) {
+            if (context != null) {
+                val pm = context.packageManager
+                val hasVk14 = Build.VERSION.SDK_INT >= 35 &&
+                    pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00404000)
+                val hasVk13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00403000)
+                val hasVk11 = pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00401000)
+                vkMinor = when {
+                    hasVk14 -> 4
+                    hasVk13 -> 3
+                    hasVk11 -> 1
+                    else -> 0
+                }
+            } else {
+                vkMinor = when (family) {
+                    GpuFamily.ADRENO_8XX -> 4
+                    GpuFamily.ADRENO_7XX, GpuFamily.XCLIPSE_RDNA -> 3
+                    else -> 1
+                }
             }
         }
 
         val isVk13 = vkMajor > 1 || (vkMajor == 1 && vkMinor >= 3)
-        val hasGpl = isVk13 && (family.isAdreno || family == GpuFamily.XCLIPSE_RDNA || family == GpuFamily.MALI_IMMORTALIS)
-        val hasRobust2 = isVk13 && (family.isAdreno || family == GpuFamily.XCLIPSE_RDNA)
-        val hasPushDesc = isVk13
-        val hasMapPlaced = isVk13 && (family == GpuFamily.ADRENO_8XX || family == GpuFamily.ADRENO_7XX)
-        val hasMutableDesc = isVk13 && family.isAdreno
-        val hasUpdateAfterBind = isVk13
+        val exts = nativeProbe?.extensions.orEmpty()
+        val hasGpl = if (nativeProbe != null && exts.isNotEmpty()) {
+            "VK_EXT_graphics_pipeline_library" in exts
+        } else {
+            isVk13 && (family.isAdreno || family == GpuFamily.XCLIPSE_RDNA || family == GpuFamily.MALI_IMMORTALIS)
+        }
+        val hasRobust2 = if (nativeProbe != null && exts.isNotEmpty()) {
+            "VK_EXT_robustness2" in exts
+        } else {
+            isVk13 && (family.isAdreno || family == GpuFamily.XCLIPSE_RDNA)
+        }
+        val hasPushDesc = if (nativeProbe != null && exts.isNotEmpty()) {
+            "VK_KHR_push_descriptor" in exts || isVk13
+        } else {
+            isVk13
+        }
+        val hasMapPlaced = if (nativeProbe != null && exts.isNotEmpty()) {
+            "VK_EXT_map_memory_placed" in exts
+        } else {
+            isVk13 && (family == GpuFamily.ADRENO_8XX || family == GpuFamily.ADRENO_7XX)
+        }
+        val hasMutableDesc = if (nativeProbe != null && exts.isNotEmpty()) {
+            "VK_EXT_mutable_descriptor_type" in exts
+        } else {
+            isVk13 && family.isAdreno
+        }
+        val hasUpdateAfterBind = if (nativeProbe != null && exts.isNotEmpty()) {
+            "VK_EXT_descriptor_indexing" in exts || isVk13
+        } else {
+            isVk13
+        }
 
         return VulkanCapabilities(
-            gpuRendererName = renderer,
+            gpuRendererName = nativeProbe?.deviceName?.takeIf { it.isNotBlank() } ?: renderer,
             gpuFamily = family,
             vulkanApiMajor = vkMajor,
             vulkanApiMinor = vkMinor,

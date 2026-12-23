@@ -9,7 +9,10 @@ data class QemuCapabilities(
     val supportedDisplayBackends: Set<String> = emptySet(),
     val supportedAudioBackends: Set<String> = emptySet(),
     val supportedAccelerators: Set<String> = emptySet(),
+    val supportedDevices: Set<String> = emptySet(),
+    val qemuVersionString: String = "",
     val probedBinaryName: String = "",
+    val probedBinaryMtimeMs: Long = 0L,
     val probeSucceeded: Boolean = false,
     val hasDrmRenderNode: Boolean = true
 ) {
@@ -27,6 +30,14 @@ data class QemuCapabilities(
             !probeSucceeded
         }
     val supportsGunyahAccel: Boolean get() = "gunyah" in supportedAccelerators
+    val supportsVirtioBalloon: Boolean
+        get() = supportedDevices.isEmpty() || "virtio-balloon-pci" in supportedDevices
+    val supportsVirtioScsi: Boolean
+        get() = supportedDevices.isEmpty() || "virtio-scsi-pci" in supportedDevices
+    val supportsVirtio9p: Boolean
+        get() = supportedDevices.isEmpty() || "virtio-9p-pci" in supportedDevices
+    val supportsIoThread: Boolean
+        get() = supportedDevices.isEmpty() || "virtio-blk-pci" in supportedDevices || "virtio-scsi-pci" in supportedDevices
     val isFullNonHeadlessBuild: Boolean get() = supportsNativeSdl
 }
 
@@ -153,6 +164,323 @@ object QemuCommandBuilder {
             }
             .map { it.lowercase() }
             .toSet()
+    }
+
+    /**
+     * Parses `qemu-system-* -device help` output lines (`name "virtio-balloon-pci", bus PCI, ...`)
+     * into a normalized lowercase set of compiled-in device names.
+     */
+    fun parseQemuDeviceHelpOutput(rawOutput: String): Set<String> {
+        if (rawOutput.isBlank()) return emptySet()
+        val rx = Regex("""name\s+"([A-Za-z0-9._-]+)"""")
+        return rx.findAll(rawOutput)
+            .map { it.groupValues[1].lowercase() }
+            .toSet()
+    }
+
+    /**
+     * Filters QEMU command-line arguments against live probed binary capabilities so
+     * custom/trimmed QEMU builds never hard-crash on unsupported `virtio-balloon-pci`,
+     * `virtio-scsi-pci`, `iothread`, or `spice` flags.
+     */
+    fun filterCommandArgsForCapabilities(
+        args: List<String>,
+        capabilities: QemuCapabilities
+    ): List<String> {
+        if (!capabilities.probeSucceeded) return args
+        val stripBalloon = capabilities.supportedDevices.isNotEmpty() && !capabilities.supportsVirtioBalloon
+        val stripScsi = capabilities.supportedDevices.isNotEmpty() && !capabilities.supportsVirtioScsi
+        val stripIoThread = capabilities.supportedDevices.isNotEmpty() && !capabilities.supportsIoThread
+        val stripSpice = capabilities.supportedDisplayBackends.isNotEmpty() && !capabilities.supportsSpiceDisplay
+        if (!stripBalloon && !stripScsi && !stripIoThread && !stripSpice) return args
+
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < args.size) {
+            val tok = args[i]
+            val next = args.getOrNull(i + 1)
+            when {
+                stripIoThread && tok == "-object" && next != null && next.startsWith("iothread") -> {
+                    i += 2
+                }
+                stripBalloon && tok == "-device" && next != null && next.lowercase().startsWith("virtio-balloon") -> {
+                    i += 2
+                }
+                stripScsi && tok == "-device" && next != null && next.lowercase().startsWith("virtio-scsi") -> {
+                    i += 2
+                }
+                stripSpice && tok == "-spice" && next != null -> {
+                    i += 2
+                }
+                stripIoThread && tok == "-device" && next != null && next.contains("iothread=", ignoreCase = true) -> {
+                    val cleaned = next.split(",")
+                        .filterNot { it.startsWith("iothread=", ignoreCase = true) }
+                        .joinToString(",")
+                    out.add(tok)
+                    out.add(cleaned)
+                    i += 2
+                }
+                else -> {
+                    out.add(tok)
+                    i++
+                }
+            }
+        }
+        return out
+    }
+
+    data class QemuValidationIssue(
+        val code: String,
+        val severity: String, // "ERROR" or "WARN"
+        val message: String,
+        val autoRepairHint: String
+    )
+
+    data class QemuLaunchValidationReport(
+        val valid: Boolean,
+        val errors: List<QemuValidationIssue>,
+        val warnings: List<QemuValidationIssue>
+    ) {
+        val allIssues: List<QemuValidationIssue> get() = errors + warnings
+    }
+
+    /**
+     * Hard pre-launch Anti-BSOD validator for QEMU command lines & VM configs.
+     * Catches:
+     *  1. Conflicting dual primary GPUs (`qxl-vga` + `virtio-gpu-pci`/`virtio-vga`/`vmware-svga`).
+     *  2. Broken `-numa node` splits whose sum does not match guest `-m` RAM.
+     *  3. Unstable TCG CPU flags (`-cpu host` or `avx`/`avx2`/`avx512` under software `-accel tcg`).
+     *  4. Mismatched UEFI firmware architecture (ARM64 AAVMF/QEMU_EFI on x86, or OVMF x86 on ARM64).
+     *  5. Guest RAM exceeding safe live host `MemAvailable` headroom (>80% risks instant LMKD kill).
+     */
+    fun validateLaunchConfig(
+        vm: VirtualMachineEntity,
+        commandArgs: List<String>,
+        availableHostRamMb: Int = -1,
+        uefiFirmwarePath: String? = null
+    ): QemuLaunchValidationReport {
+        val errors = mutableListOf<QemuValidationIssue>()
+        val warnings = mutableListOf<QemuValidationIssue>()
+
+        val primaryGpuDevs = mutableListOf<String>()
+        var isSoftwareTcg = false
+        var cpuArg = ""
+        var guestRamMb = vm.ramLimitMb
+        val numaNodeMemValues = mutableListOf<Int>()
+        var malformedNuma = false
+
+        var i = 0
+        while (i < commandArgs.size) {
+            val tok = commandArgs[i]
+            val next = commandArgs.getOrNull(i + 1).orEmpty()
+            when (tok) {
+                "-accel" -> {
+                    if (next.lowercase().startsWith("tcg")) isSoftwareTcg = true
+                    i += 2
+                }
+                "-cpu" -> {
+                    cpuArg = next
+                    i += 2
+                }
+                "-m" -> {
+                    val mVal = next.substringBefore(",").trim().lowercase()
+                    guestRamMb = when {
+                        mVal.endsWith("g") -> (mVal.dropLast(1).toIntOrNull() ?: 0) * 1024
+                        mVal.endsWith("m") -> mVal.dropLast(1).toIntOrNull() ?: guestRamMb
+                        else -> mVal.toIntOrNull() ?: guestRamMb
+                    }
+                    i += 2
+                }
+                "-vga" -> {
+                    if (!next.equals("none", ignoreCase = true) && next.isNotBlank()) {
+                        primaryGpuDevs.add("-vga $next")
+                    }
+                    i += 2
+                }
+                "-device" -> {
+                    val devName = next.substringBefore(",").lowercase()
+                    if (devName in setOf(
+                            "qxl-vga", "virtio-gpu-pci", "virtio-gpu-gl-pci", "virtio-vga",
+                            "virtio-vga-gl", "vmware-svga", "cirrus-vga", "ati-vga",
+                            "bochs-display", "ramfb", "vga"
+                        )
+                    ) {
+                        primaryGpuDevs.add(devName)
+                    }
+                    i += 2
+                }
+                "-numa" -> {
+                    val low = next.lowercase()
+                    if (low.startsWith("node")) {
+                        val memMatch = Regex("""mem=([0-9]+)([gm]?)""").find(low)
+                        if (memMatch != null) {
+                            val raw = memMatch.groupValues[1].toIntOrNull() ?: 0
+                            val unit = memMatch.groupValues[2]
+                            numaNodeMemValues.add(if (unit == "g") raw * 1024 else raw)
+                        } else if (low.contains("mem=")) {
+                            malformedNuma = true
+                        }
+                    }
+                    i += 2
+                }
+                else -> i++
+            }
+        }
+
+        // 1. Conflicting Dual Primary GPUs (allow ramfb + virtio-gpu-pci only on ARM64 UEFI setup)
+        val nonRamfbGpus = primaryGpuDevs.filterNot { it == "ramfb" }
+        if (nonRamfbGpus.size > 1) {
+            errors += QemuValidationIssue(
+                code = "DUAL_PRIMARY_GPU_CONFLICT",
+                severity = "ERROR",
+                message = "Conflicting primary GPUs detected (${nonRamfbGpus.joinToString(" + ")}) — causes Windows VIDEO_TDR_FAILURE / Code 12 BSOD.",
+                autoRepairHint = "Keep only a single primary GPU device and remove extra -vga or -device GPU flags."
+            )
+        }
+
+        // 2. Broken NUMA split
+        if (malformedNuma) {
+            errors += QemuValidationIssue(
+                code = "BROKEN_NUMA_SYNTAX",
+                severity = "ERROR",
+                message = "Malformed -numa node memory specification in custom CLI flags.",
+                autoRepairHint = "Remove invalid -numa flags from custom CLI options."
+            )
+        } else if (numaNodeMemValues.isNotEmpty() && numaNodeMemValues.sum() != guestRamMb) {
+            errors += QemuValidationIssue(
+                code = "BROKEN_NUMA_SPLIT",
+                severity = "ERROR",
+                message = "NUMA node memory total (${numaNodeMemValues.sum()} MB) does not match guest RAM (${guestRamMb} MB).",
+                autoRepairHint = "Remove mismatched -numa flags or ensure node sizes sum to ${guestRamMb}M."
+            )
+        }
+
+        // 3. Unstable CPU flags under software TCG
+        if (isSoftwareTcg && cpuArg.isNotBlank()) {
+            val cpuLow = cpuArg.lowercase()
+            if (cpuLow == "host" || cpuLow.startsWith("host,")) {
+                errors += QemuValidationIssue(
+                    code = "TCG_HOST_CPU_INVALID",
+                    severity = "ERROR",
+                    message = "'-cpu host' cannot run under software TCG acceleration (requires /dev/kvm).",
+                    autoRepairHint = "Switch CPU model to AUTO_FAST / qemu64 / max,pauth-impdef=on."
+                )
+            }
+            val hasUnstableAvx = Regex("""(\+avx\b|\+avx2\b|\+avx512|,avx=on|,avx2=on|,avx512)""").containsMatchIn(cpuLow)
+            if (hasUnstableAvx && (vm.architecture == ARCH_X86_64 || vm.architecture == ARCH_I386)) {
+                errors += QemuValidationIssue(
+                    code = "TCG_UNSTABLE_AVX_FLAGS",
+                    severity = "ERROR",
+                    message = "Explicit AVX/AVX2/AVX-512 flags under software TCG ('$cpuArg') cause guest ILLEGAL_INSTRUCTION BSODs.",
+                    autoRepairHint = "Strip +avx/+avx2/+avx512 flags from cpuExtraFlags when using software TCG."
+                )
+            }
+        }
+
+        // 4. Mismatched UEFI firmware architecture
+        val fwPath = (uefiFirmwarePath ?: vm.uefiBiosUri).orEmpty().lowercase()
+        if (fwPath.isNotBlank()) {
+            val looksArmFw = fwPath.contains("aavmf") || fwPath.contains("qemu_efi") || fwPath.contains("arm64") || fwPath.contains("aarch64")
+            val looksX86Fw = fwPath.contains("ovmf") || fwPath.contains("x86_64") || fwPath.contains("x64") || fwPath.contains("seabios")
+            if (vm.architecture == ARCH_AARCH64 && looksX86Fw && !looksArmFw) {
+                errors += QemuValidationIssue(
+                    code = "FIRMWARE_ARCH_MISMATCH",
+                    severity = "ERROR",
+                    message = "x86/OVMF firmware ('$fwPath') is incompatible with aarch64 VM.",
+                    autoRepairHint = "Clear custom UEFI path to use bundled ARM64 QEMU_EFI.fd."
+                )
+            } else if ((vm.architecture == ARCH_X86_64 || vm.architecture == ARCH_I386) && looksArmFw && !looksX86Fw) {
+                errors += QemuValidationIssue(
+                    code = "FIRMWARE_ARCH_MISMATCH",
+                    severity = "ERROR",
+                    message = "ARM64 AAVMF/QEMU_EFI firmware ('$fwPath') is incompatible with ${vm.architecture} VM.",
+                    autoRepairHint = "Clear custom UEFI path to use bundled x86 OVMF/SeaBIOS."
+                )
+            }
+        }
+
+        // 5. Guest RAM exceeding live host MemAvailable safety cap (80%)
+        if (availableHostRamMb > 0) {
+            val safeCapMb = (availableHostRamMb * 80 / 100).coerceAtLeast(512)
+            if (guestRamMb > safeCapMb) {
+                errors += QemuValidationIssue(
+                    code = "RAM_EXCEEDS_HOST_HEADROOM",
+                    severity = "ERROR",
+                    message = "Guest RAM (${guestRamMb} MB) exceeds safe live MemAvailable cap (${safeCapMb} MB of ${availableHostRamMb} MB free) — risks immediate Android LMKD kill.",
+                    autoRepairHint = "Clamp guest RAM to ${safeCapMb} MB."
+                )
+            } else if (guestRamMb > (availableHostRamMb * 68 / 100).coerceAtLeast(512)) {
+                warnings += QemuValidationIssue(
+                    code = "RAM_TIGHT_HEADROOM",
+                    severity = "WARN",
+                    message = "Guest RAM (${guestRamMb} MB) uses >68% of live free RAM (${availableHostRamMb} MB); VirtIO-Balloon reclaim recommended.",
+                    autoRepairHint = "Enable virtioBalloonEnabled for dynamic RAM reclamation."
+                )
+            }
+        }
+
+        return QemuLaunchValidationReport(
+            valid = errors.isEmpty(),
+            errors = errors,
+            warnings = warnings
+        )
+    }
+
+    /**
+     * Deterministically repairs Anti-BSOD validation issues on a [VirtualMachineEntity] before launch
+     * and returns the repaired entity paired with human-readable repair log lines.
+     */
+    fun autoRepairLaunchConfig(
+        vm: VirtualMachineEntity,
+        isSoftwareTcg: Boolean = true,
+        availableHostRamMb: Int = -1
+    ): Pair<VirtualMachineEntity, List<String>> {
+        var fixed = vm
+        val repairs = mutableListOf<String>()
+
+        if (isSoftwareTcg && fixed.cpuModel.equals("host", ignoreCase = true)) {
+            fixed = fixed.copy(cpuModel = "AUTO_FAST")
+            repairs += "Replaced '-cpu host' with AUTO_FAST for software TCG."
+        }
+        if (isSoftwareTcg && Regex("""(\+avx\b|\+avx2\b|\+avx512|,?avx=on|,?avx2=on)""", RegexOption.IGNORE_CASE).containsMatchIn(fixed.cpuExtraFlags)) {
+            val cleanedFlags = fixed.cpuExtraFlags
+                .split(",")
+                .filterNot { tok ->
+                    val l = tok.trim().lowercase()
+                    l.contains("avx")
+                }
+                .joinToString(",")
+            fixed = fixed.copy(cpuExtraFlags = cleanedFlags)
+            repairs += "Stripped unstable AVX flags from cpuExtraFlags under software TCG."
+        }
+        if (fixed.customCliFlags.contains("-numa", ignoreCase = true)) {
+            val cleanedCli = fixed.customCliFlags
+                .replace(Regex("""-numa\s+\S+"""), "")
+                .trim()
+            if (cleanedCli != fixed.customCliFlags) {
+                fixed = fixed.copy(customCliFlags = cleanedCli)
+                repairs += "Removed conflicting -numa custom CLI flags."
+            }
+        }
+        val fwPath = fixed.uefiBiosUri.orEmpty().lowercase()
+        if (fwPath.isNotBlank()) {
+            val looksArmFw = fwPath.contains("aavmf") || fwPath.contains("qemu_efi") || fwPath.contains("arm64") || fwPath.contains("aarch64")
+            val looksX86Fw = fwPath.contains("ovmf") || fwPath.contains("x86_64") || fwPath.contains("x64") || fwPath.contains("seabios")
+            if ((fixed.architecture == ARCH_AARCH64 && looksX86Fw && !looksArmFw) ||
+                ((fixed.architecture == ARCH_X86_64 || fixed.architecture == ARCH_I386) && looksArmFw && !looksX86Fw)
+            ) {
+                fixed = fixed.copy(uefiBiosUri = null)
+                repairs += "Cleared mismatched UEFI firmware path for ${fixed.architecture}."
+            }
+        }
+        if (availableHostRamMb > 0) {
+            val safeCapMb = (availableHostRamMb * 80 / 100).coerceAtLeast(512)
+            if (fixed.ramLimitMb > safeCapMb) {
+                fixed = fixed.copy(ramLimitMb = safeCapMb)
+                repairs += "Clamped guest RAM from ${vm.ramLimitMb} MB to ${safeCapMb} MB (80% of live MemAvailable)."
+            }
+        }
+        return fixed to repairs
     }
 
     /**

@@ -594,14 +594,14 @@ private fun UefiBootManagerTab(
                     IconButton(
                         onClick = { onMoveBootDevice(idx, idx - 1) },
                         enabled = idx > 0,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", tint = if (idx > 0) UefiTextPrimary else UefiBorder, modifier = Modifier.size(16.dp))
                     }
                     IconButton(
                         onClick = { onMoveBootDevice(idx, idx + 1) },
                         enabled = idx < state.draftConfig.bootOrder.lastIndex,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", tint = if (idx < state.draftConfig.bootOrder.lastIndex) UefiTextPrimary else UefiBorder, modifier = Modifier.size(16.dp))
                     }

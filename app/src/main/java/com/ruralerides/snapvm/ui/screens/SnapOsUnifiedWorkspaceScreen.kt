@@ -1614,6 +1614,26 @@ fun SnapOsUnifiedWorkspaceScreen(
                     }
 
                     // Saved Linux Containers (with Health Badges, Deploy Desktop, Configure, Repair, Clean Snapshot/Restore, Save Template, Clone, Steam 64-bit, Delete)
+                    if (installedLinux.isEmpty()) {
+                        item {
+                            com.ruralerides.snapvm.ui.components.GuidedQuickStartCard(
+                                engine = com.ruralerides.snapvm.engine.SnapUxModeAndAutoDefaultsEngine.WorkspaceEngine.LINUX,
+                                onQuickStartClick = { autoProfile ->
+                                    val chosenDistro = SnapLinuxContainerEngine.DISTRO_CATALOG.firstOrNull {
+                                        it.id.contains(autoProfile.recommendedLinuxDistroId, ignoreCase = true) && it.rootfsUrlArm64.isNotBlank()
+                                    } ?: SnapLinuxContainerEngine.DISTRO_CATALOG.first { it.rootfsUrlArm64.isNotBlank() }
+                                    val nextId = SnapLinuxContainerEngine.generateUniqueContainerId(context.filesDir, chosenDistro.displayName, chosenDistro.id)
+                                    newContainerDraftConfig = SnapLinuxContainerConfigStore.createSmartDefaults(
+                                        containerId = nextId,
+                                        name = chosenDistro.displayName,
+                                        distroId = chosenDistro.id,
+                                        deviceProfile = deviceProfile
+                                    ).copy(desktopProfileId = selectedDesktopProfile.id, themeId = activeThemeId)
+                                    showNewContainerSheet = true
+                                }
+                            )
+                        }
+                    }
                     if (installedLinux.isNotEmpty()) {
                         items(installedLinux, key = { "saved_${it.containerId}_${it.rootDir.absolutePath}" }) { inst ->
                             val cfg = inst.config

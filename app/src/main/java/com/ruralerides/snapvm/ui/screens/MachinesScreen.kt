@@ -488,6 +488,16 @@ fun MachinesScreen(
                             tokens = tokens
                         )
                     }
+                    com.ruralerides.snapvm.ui.components.GuidedQuickStartCard(
+                        engine = com.ruralerides.snapvm.engine.SnapUxModeAndAutoDefaultsEngine.WorkspaceEngine.QEMU,
+                        onQuickStartClick = {
+                            onClearPendingFiles()
+                            showCreateSheet = true
+                        },
+                        secondaryActionLabel = "Browse Catalog",
+                        onSecondaryActionClick = { showVmCatalogSheet = true },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

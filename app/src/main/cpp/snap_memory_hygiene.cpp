@@ -1,8 +1,11 @@
 #include <jni.h>
 #include <android/log.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <malloc.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include <cstdint>
 #include <cstring>
@@ -11,6 +14,12 @@
 
 #define LOG_TAG "SNAPVM-MEM-HYGIENE"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+
+#ifndef __NR_futex_waitv
+#if defined(__aarch64__) || defined(__x86_64__)
+#define __NR_futex_waitv 449
+#endif
+#endif
 
 #ifndef M_DECAY_TIME
 #define M_DECAY_TIME (-100)
@@ -126,6 +135,47 @@ Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeFreeReusab
         munmap(holder->addr, holder->sizeBytes);
     }
     delete holder;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeProbeFutexWaitv(
+    JNIEnv*, jclass
+) {
+#if defined(__NR_futex_waitv)
+    errno = 0;
+    const long rc = syscall(__NR_futex_waitv, nullptr, 0U, 0U, nullptr, 0);
+    // Kernel returns -1 with EINVAL when futex_waitv exists and rejected our null probe args;
+    // returns ENOSYS when absent or EPERM when blocked by seccomp.
+    return (rc == -1 && errno == EINVAL) ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeRaiseNoFileLimit(
+    JNIEnv*, jclass
+) {
+    struct rlimit rl{};
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) {
+        return -1L;
+    }
+    const rlim_t maxCap = static_cast<rlim_t>(1048576ULL);
+    rlim_t desired = rl.rlim_max;
+    if (desired == RLIM_INFINITY || desired > maxCap) {
+        desired = maxCap;
+    }
+    if (desired > rl.rlim_cur) {
+        struct rlimit updated = rl;
+        updated.rlim_cur = desired;
+        if (setrlimit(RLIMIT_NOFILE, &updated) == 0) {
+            rl.rlim_cur = desired;
+            LOGI("Raised RLIMIT_NOFILE soft limit to %llu (hard=%llu)",
+                 static_cast<unsigned long long>(rl.rlim_cur),
+                 static_cast<unsigned long long>(rl.rlim_max));
+        }
+    }
+    return static_cast<jlong>(rl.rlim_cur);
 }
 
 } // extern "C"

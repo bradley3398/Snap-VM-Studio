@@ -777,22 +777,37 @@ object WineLaunchSpecBuilder {
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
                 .toSet()
+            val turnipIcdActive = env["VK_ICD_FILENAMES"].orEmpty().contains("turnip", ignoreCase = true) ||
+                env["VK_ICD_FILENAMES"].orEmpty().contains("freedreno", ignoreCase = true) ||
+                extraGpuDriverDirs.any { it.contains("turnip", ignoreCase = true) }
             val currentVulkanDirs = env["LD_LIBRARY_PATH"].orEmpty()
                 .split(':')
                 .filter { p ->
+                    val lowP = p.lowercase()
+                    val isTurnipDir = lowP.contains("wine_turnip") ||
+                        lowP.contains("custom_gpu_drivers/turnip") ||
+                        lowP.contains("/turnip")
                     p.isNotBlank() &&
+                        (!isTurnipDir || (turnipIcdActive && !disableWineVulkan && !swLlvm)) &&
                         (
                             p.contains("vulkan_khronos") ||
                                 p.contains("vulkan_system") ||
                                 p in extraGpuDriverDirs ||
-                                p.contains("wine_turnip") ||
+                                isTurnipDir ||
                                 p.contains("gpu_drivers") ||
                                 p.contains("custom_so/arm64_bionic")
                             ) &&
-                        !p.lowercase().contains("x86_64-unix")
+                        !lowP.contains("x86_64-unix")
                 }
             val mergedLd = (currentVulkanDirs + extraGpuDriverDirs + activeRuntimeLdDirs + hostLdParts)
-                .filter { p -> p.isNotBlank() && !p.lowercase().contains("x86_64-unix") }
+                .filter { p ->
+                    val lowP = p.lowercase()
+                    val isTurnipDir = lowP.contains("wine_turnip") ||
+                        lowP.contains("custom_gpu_drivers/turnip") ||
+                        lowP.contains("/turnip")
+                    p.isNotBlank() && !lowP.contains("x86_64-unix") &&
+                        (!isTurnipDir || (turnipIcdActive && !disableWineVulkan && !swLlvm))
+                }
                 .distinct()
             val nonSystemLd = mergedLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
             val systemTailLd = mergedLd.filter { it == "/system/lib64" || it == "/vendor/lib64" }

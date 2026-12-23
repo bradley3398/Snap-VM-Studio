@@ -518,6 +518,27 @@ object WineAppProfileStore {
         }
     }
 
+    fun mergeDllOverridesReplacingConflicts(existing: String?, additions: String): String {
+        val merged = linkedMapOf<String, String>()
+        fun ingest(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            raw.split(';').map { it.trim() }.filter { it.isNotEmpty() }.forEach { entry ->
+                val eq = entry.indexOf('=')
+                if (eq > 0) {
+                    val mode = entry.substring(eq + 1).trim()
+                    entry.substring(0, eq).split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { dll ->
+                        merged[dll.lowercase(Locale.ROOT)] = mode
+                    }
+                } else {
+                    merged[entry.lowercase(Locale.ROOT)] = "n,b"
+                }
+            }
+        }
+        ingest(existing)
+        ingest(additions)
+        return merged.entries.joinToString(";") { (dll, mode) -> "$dll=$mode" }
+    }
+
     private const val WINDOW_ROOTLESS = WineAppProfileOverride.WINDOW_ROOTLESS
     private const val WINDOW_VIRTUAL_DESKTOP = WineAppProfileOverride.WINDOW_VIRTUAL_DESKTOP
 }

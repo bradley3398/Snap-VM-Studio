@@ -277,15 +277,28 @@ object SnapLinuxWorkstationToolsEngine {
     ): String {
         val w = width.coerceIn(640, 3840)
         val h = height.coerceIn(480, 2160)
-        val base = "export DISPLAY=$displayEnv XDG_RUNTIME_DIR=/tmp/runtime-root XKB_CONFIG_ROOT=/usr/share/X11/xkb QT_XKB_CONFIG_ROOT=/usr/share/X11/xkb LIBGL_ALWAYS_SOFTWARE=1; " +
+        val prep = "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\${PATH:-}; " +
+            "export DISPLAY=$displayEnv XDG_RUNTIME_DIR=/tmp/runtime-root XKB_CONFIG_ROOT=/usr/share/X11/xkb QT_XKB_CONFIG_ROOT=/usr/share/X11/xkb LIBGL_ALWAYS_SOFTWARE=1; " +
             "mkdir -p \"\$XDG_RUNTIME_DIR\"; chmod 700 \"\$XDG_RUNTIME_DIR\"; " +
-            "if command -v weston >/dev/null 2>&1; then " +
-            "weston --backend=x11-backend.so --width=$w --height=$h"
+            "if ! command -v weston >/dev/null 2>&1 && ! command -v wayfire >/dev/null 2>&1; then " +
+            "echo '[SnapLinux] weston missing — auto-provisioning nested Wayland compositor...'; " +
+            "if command -v apt-get >/dev/null 2>&1; then " +
+            "DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold >/dev/null 2>&1 || true; " +
+            "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends weston xwayland || true; " +
+            "elif command -v apk >/dev/null 2>&1; then apk add --no-cache weston xwayland || true; " +
+            "elif command -v pacman >/dev/null 2>&1; then pacman -Sy --noconfirm weston xorg-xwayland || true; " +
+            "elif command -v dnf >/dev/null 2>&1; then dnf install -y weston || true; fi; fi; "
         val cleanApp = appCommand.trim()
         return if (cleanApp.isBlank()) {
-            "$base; elif command -v wayfire >/dev/null 2>&1; then exec wayfire; else echo '[SnapLinux] weston/wayfire not installed. Install with: apt-get install -y weston'; exit 127; fi"
+            prep +
+                "if command -v weston >/dev/null 2>&1; then weston --backend=x11-backend.so --width=$w --height=$h; " +
+                "elif command -v wayfire >/dev/null 2>&1; then exec wayfire; " +
+                "else echo '[SnapLinux] weston/wayfire unavailable. Install with: apt-get install -y weston'; exit 127; fi"
         } else {
-            "$base --shell=kiosk-shell.so & sleep 2; WAYLAND_DISPLAY=wayland-1 $cleanApp; elif command -v wayfire >/dev/null 2>&1; then wayfire & sleep 2; WAYLAND_DISPLAY=wayland-1 $cleanApp; else echo '[SnapLinux] weston/wayfire not installed. Install with: apt-get install -y weston'; exit 127; fi"
+            prep +
+                "if command -v weston >/dev/null 2>&1; then weston --backend=x11-backend.so --width=$w --height=$h --shell=kiosk-shell.so & sleep 2; WAYLAND_DISPLAY=wayland-1 $cleanApp; " +
+                "elif command -v wayfire >/dev/null 2>&1; then wayfire & sleep 2; WAYLAND_DISPLAY=wayland-1 $cleanApp; " +
+                "else echo '[SnapLinux] weston/wayfire unavailable. Install with: apt-get install -y weston'; exit 127; fi"
         }
     }
 

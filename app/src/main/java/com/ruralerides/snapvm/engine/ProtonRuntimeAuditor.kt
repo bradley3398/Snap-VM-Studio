@@ -507,14 +507,19 @@ object ProtonRuntimeAuditor {
                 val hasSym = fileContainsAsciiSymbol(cxxShared, ANDROID_LIBLOG_CXX_ASSIGN_SYMBOL)
                 foundShared += Arm64EcCxxLibEntry(label, cxxShared.absolutePath, len, hasSym)
             }
-            // Quarantine any app-private libc++.so (never touch /system or /vendor)
-            val shadowCxx = File(dir, "libc++.so")
-            val abs = shadowCxx.absolutePath
-            val isSystemPath = abs.startsWith("/system/") || abs.startsWith("/vendor/") || abs.startsWith("/apex/")
-            if (!isSystemPath && (shadowCxx.exists() || java.nio.file.Files.isSymbolicLink(shadowCxx.toPath()))) {
-                val deleted = runCatching { java.nio.file.Files.deleteIfExists(shadowCxx.toPath()) }.getOrDefault(false)
-                if (deleted) {
-                    quarantinedShadows += abs
+            // Quarantine any app-private libc++.so or unversioned liblzma.so (never touch /system or /vendor):
+            // - libc++.so shadows /system/lib64/libc++.so (breaks liblog.so on Android 14+)
+            // - liblzma.so shadows /system/lib64/liblzma.so (breaks /system/lib64/libunwindstack.so Xzs_Construct -> libandroid.so)
+            // Keep libc++_shared.so and liblzma.so.5 intact for Termux/Bionic Wine libraries.
+            for (shadowName in listOf("libc++.so", "liblzma.so")) {
+                val shadowFile = File(dir, shadowName)
+                val abs = shadowFile.absolutePath
+                val isSystemPath = abs.startsWith("/system/") || abs.startsWith("/vendor/") || abs.startsWith("/apex/")
+                if (!isSystemPath && (shadowFile.exists() || java.nio.file.Files.isSymbolicLink(shadowFile.toPath()))) {
+                    val deleted = runCatching { java.nio.file.Files.deleteIfExists(shadowFile.toPath()) }.getOrDefault(false)
+                    if (deleted) {
+                        quarantinedShadows += abs
+                    }
                 }
             }
         }

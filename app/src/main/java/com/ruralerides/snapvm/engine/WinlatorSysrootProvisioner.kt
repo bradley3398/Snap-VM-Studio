@@ -2858,7 +2858,7 @@ object WinlatorSysrootProvisioner {
             "libz_1.so" to listOf("libz.so.1", "libz.so"),
             "libzstd_1.so" to listOf("libzstd.so.1", "libzstd.so"),
             "libbz2_1_0.so" to listOf("libbz2.so.1.0", "libbz2.so.1", "libbz2.so"),
-            "liblzma_5.so" to listOf("liblzma.so.5", "liblzma.so"),
+            "liblzma_5.so" to listOf("liblzma.so.5"),
             "libbrotlidec.so" to listOf("libbrotlidec.so.1", "libbrotlidec.so"),
             "libbrotlicommon.so" to listOf("libbrotlicommon.so.1", "libbrotlicommon.so"),
             "libgnutls.so" to listOf("libgnutls.so.30", "libgnutls.so"),

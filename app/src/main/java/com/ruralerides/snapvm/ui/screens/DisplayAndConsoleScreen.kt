@@ -2251,6 +2251,7 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
     val curTouchCal by rememberUpdatedState(latestTouchCal)
     val curHapticsEnabled by rememberUpdatedState(latestHapticsEnabled)
     val curTriggerHaptic by rememberUpdatedState(latestTriggerHaptic)
+    val extDisplayState by com.ruralerides.snapvm.engine.SnapExternalDisplayManager.state.collectAsStateWithLifecycle()
 
     Box(
         modifier = Modifier
@@ -2271,8 +2272,20 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                 val nativeEvt = keyEvent.nativeKeyEvent
                 val nativeCode = nativeEvt.keyCode
                 val isDown = keyEvent.type == KeyEventType.KeyDown
+                val shortcutDecision = com.ruralerides.snapvm.engine.PhysicalShortcutCapturePolicy.evaluateKeyEvent(
+                    keyCode = nativeCode,
+                    metaState = nativeEvt.metaState,
+                    captureEnabled = extDisplayState.capturePhysicalShortcuts
+                )
+                if (shortcutDecision == com.ruralerides.snapvm.engine.PhysicalShortcutCapturePolicy.ShortcutDecision.ReleaseCaptureChord) {
+                    if (isDown) {
+                        com.ruralerides.snapvm.engine.SnapExternalDisplayManager.setPhysicalShortcutCapture(false)
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 val shouldIntercept =
-                    nativeCode == KeyEvent.KEYCODE_ESCAPE ||
+                    shortcutDecision is com.ruralerides.snapvm.engine.PhysicalShortcutCapturePolicy.ShortcutDecision.ForwardToGuest ||
+                        nativeCode == KeyEvent.KEYCODE_ESCAPE ||
                         nativeCode == KeyEvent.KEYCODE_META_LEFT ||
                         nativeCode == KeyEvent.KEYCODE_META_RIGHT ||
                         (nativeCode == KeyEvent.KEYCODE_TAB && nativeEvt.isAltPressed) ||
@@ -3265,6 +3278,7 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
     var showHudMediaMenu by remember { mutableStateOf(false) }
     var showHudPowerMenu by remember { mutableStateOf(false) }
     var showHudToolsMenu by remember { mutableStateOf(false) }
+    var showGovernorHud by remember { mutableStateOf(false) }
     var edgeSliderOffsetY by remember { mutableFloatStateOf(0f) }
     var liveImeFieldValue by remember { mutableStateOf(TextFieldValue(" ", TextRange(1))) }
 
@@ -3626,6 +3640,14 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                                     modifier = Modifier.testTag("hud_perf_tab_button")
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(if (showGovernorHud) "Hide SnapGovernor HUD" else "SnapGovernor HUD") },
+                                    onClick = {
+                                        showHudToolsMenu = false
+                                        showGovernorHud = !showGovernorHud
+                                    },
+                                    modifier = Modifier.testTag("hud_governor_hud_button")
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Target FPS ($vncCurrentFps/$vncTargetFps)") },
                                     onClick = { showHudToolsMenu = false; onCycleTargetFps() }
                                 )
@@ -3809,6 +3831,24 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                     .align(Alignment.TopCenter)
                     .then(if (isImmersiveFullscreen && hudExpanded) Modifier.padding(top = 56.dp) else Modifier)
             }
+        )
+    }
+
+    if (showGovernorHud) {
+        val gpuLabel = activeVm?.vgaCard?.ifBlank { "virtio-gpu-pci" } ?: "virtio-gpu-pci"
+        val transportLabel = if (activeVm?.useUnixSocketVnc == true) "Unix VNC" else "TCP VNC"
+        val cpuMaskLabel = "${activeVm?.cpuCores ?: 2} vCPU (${activeVm?.architecture ?: "aarch64"})"
+        com.ruralerides.snapvm.ui.components.LiveProTelemetryHud(
+            engineLabel = "QEMU ${activeVm?.architecture ?: "aarch64"}",
+            gpuBackendLabel = gpuLabel,
+            syncModeLabel = activeVm?.performancePreset?.ifBlank { "MTTCG" } ?: "MTTCG",
+            displayTransportLabel = transportLabel,
+            fps = vncCurrentFps,
+            cpuMaskOverride = cpuMaskLabel,
+            onDismiss = { showGovernorHud = false },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = if (isImmersiveFullscreen && hudExpanded) 58.dp else 10.dp, end = 10.dp)
         )
     }
 

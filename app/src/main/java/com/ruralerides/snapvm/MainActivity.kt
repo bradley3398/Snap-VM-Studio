@@ -1377,6 +1377,11 @@ fun SnapVmStudioApp(
                     vmViewModel.selectTab(AppTab.ASSISTANT)
                 },
                 onSelectSession = switchToSession,
+                onInjectKeySym = { sym, down -> vmViewModel.sendVncKey(sym, down) },
+                onInjectMouseButton = { btn, down ->
+                    val mask = if (down) (if (btn == 3) 4 else 1) else 0
+                    vmViewModel.sendVncPointer(mask, -1, -1)
+                },
                 onMinimize = { vmViewModel.setImmersiveFullscreen(false) }
             ) {
                 WineWorkspaceHost(
@@ -2246,6 +2251,9 @@ fun SnapVmStudioApp(
                     }
                 },
                 onResetNvram = { vmViewModel.resetVmNvram(currentTarget) },
+                onLaunchCowSandbox = { vmViewModel.launchVmInCowSandbox(currentTarget) },
+                onCommitCowOverlay = { vmViewModel.commitVmSandboxOverlay(currentTarget) },
+                onDiscardCowOverlay = { vmViewModel.discardVmSandboxOverlay(currentTarget) },
                 onDismiss = { deepInspectorTargetVm = null }
             )
         }

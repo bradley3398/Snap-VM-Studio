@@ -994,6 +994,19 @@ private fun WineContainersListTab(
 
         if (wineContainers.isEmpty()) {
             item {
+                com.ruralerides.snapvm.ui.components.GuidedQuickStartCard(
+                    engine = com.ruralerides.snapvm.engine.SnapUxModeAndAutoDefaultsEngine.WorkspaceEngine.WINE,
+                    onQuickStartClick = { autoProfile ->
+                        val envType = when (autoProfile.hardwareTier) {
+                            com.ruralerides.snapvm.engine.SnapUxModeAndAutoDefaultsEngine.HardwareTier.ULTRA ->
+                                WineEnvironmentType.GAMING
+                            else -> WineEnvironmentType.SOFTWARE
+                        }
+                        onCreateNew(envType)
+                    }
+                )
+            }
+            item {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

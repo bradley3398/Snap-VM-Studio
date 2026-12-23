@@ -794,6 +794,23 @@ private fun ToolsSectionContent(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item {
+                com.ruralerides.snapvm.ui.components.StudioSimpleProModeCard()
+            }
+            if (showCat("Net & Storage")) {
+                item {
+                    com.ruralerides.snapvm.ui.components.VisualStorageAndHygieneCard(
+                        hasRunningVm = com.ruralerides.snapvm.engine.SnapDisplayPortPool.activeSessions.value.any {
+                            it.engine == com.ruralerides.snapvm.engine.SnapDisplayPortPool.EngineKind.QEMU
+                        }
+                    )
+                }
+            }
+            if (showCat("VM Health & Fleet")) {
+                item {
+                    com.ruralerides.snapvm.ui.components.DiagnosticAndProfileSharingCard()
+                }
+            }
             if (showCat("VM Health & Fleet")) {
                 item {
                     val wineReady = remember(context) { Box64WineRootfsHelper.isWineRuntimeReady(context) }
@@ -1652,7 +1669,7 @@ private fun ToolsSectionContent(
                                         )
                                         IconButton(
                                             onClick = { onDeleteShareServerFile(fileItem.name) },
-                                            modifier = Modifier.size(32.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(Icons.Default.Delete, contentDescription = "Delete shared file", modifier = Modifier.size(16.dp))
                                         }

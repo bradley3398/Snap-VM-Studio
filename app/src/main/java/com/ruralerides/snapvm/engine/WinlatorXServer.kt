@@ -9651,4 +9651,19 @@ class WinlatorXServer(
             return removed
         }
     }
+
+    data class X11TransportReadiness(
+        val running: Boolean,
+        val displayNumber: Int,
+        val tcpListening: Boolean,
+        val abstractUnixListening: Boolean,
+        val filesystemUnixListening: Boolean,
+        val filesystemUnixSocketPath: String?,
+        val mitShmReady: Boolean,
+        val syncExtensionSupported: Boolean = true,
+        val shapeExtensionSupported: Boolean = true,
+        val dpmsExtensionSupported: Boolean = true,
+        val randrExtensionSupported: Boolean = true,
+        val preferredDisplayEnv: String = ":$displayNumber"
+    )
 }

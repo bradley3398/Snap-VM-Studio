@@ -1186,6 +1186,7 @@ object SnapLinuxContainerEngine {
             onLog("[PROOT] Imported verified local ARM64 proot (${installed.length() / 1024} KB, chmod 755)")
             Result.success(installed)
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             Result.failure(t)
         } finally {
             runCatching { partFile.delete() }

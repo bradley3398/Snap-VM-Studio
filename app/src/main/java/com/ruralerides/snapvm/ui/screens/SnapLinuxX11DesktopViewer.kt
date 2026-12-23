@@ -244,6 +244,7 @@ fun SnapLinuxX11DesktopViewer(
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val session by SnapLinuxDesktopSessionManager.state.collectAsState()
+    val extDisplayState by com.ruralerides.snapvm.engine.SnapExternalDisplayManager.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     val activeContainerDir = remember(session.activeContainerId) {
@@ -643,6 +644,21 @@ fun SnapLinuxX11DesktopViewer(
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 val native = keyEvent.nativeKeyEvent
+                val decision = com.ruralerides.snapvm.engine.PhysicalShortcutCapturePolicy.evaluateKeyEvent(
+                    keyCode = native.keyCode,
+                    metaState = native.metaState,
+                    captureEnabled = extDisplayState.capturePhysicalShortcuts
+                )
+                if (decision == com.ruralerides.snapvm.engine.PhysicalShortcutCapturePolicy.ShortcutDecision.ReleaseCaptureChord) {
+                    if (keyEvent.type == KeyEventType.KeyDown) {
+                        com.ruralerides.snapvm.engine.SnapExternalDisplayManager.setPhysicalShortcutCapture(false)
+                        linuxSurfaceViewRef?.captureController?.releaseCapture()
+                        linuxCaptureOverlayRef?.captureController?.releaseCapture()
+                        isMouseCaptured = false
+                        viewerToast = "Shortcut capture released (Right-Ctrl+Shift)"
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 val sym = androidKeyCodeToX11KeySym(native)
                 val srv = SnapLinuxDesktopSessionManager.activeXServer
                 if (sym != null && srv != null && !showKeyboardBar) {
@@ -1284,8 +1300,11 @@ fun SnapLinuxX11DesktopViewer(
                     )
                 }
 
-                // Toggleable Translucent Virtual Gamepad & Macro Overlay (off by default)
-                if (showGamepadOverlay && !SnapLinuxDesktopSessionManager.shouldShowBootSplash(session)) {
+                // Toggleable Translucent Virtual Gamepad & Macro Overlay (auto-collapses on external monitor)
+                if (showGamepadOverlay &&
+                    !extDisplayState.touchOverlayAutoCollapsed &&
+                    !SnapLinuxDesktopSessionManager.shouldShowBootSplash(session)
+                ) {
                     SnapLinuxVirtualGamepadOverlay(
                         profile = selectedGamepadProfile,
                         xServer = SnapLinuxDesktopSessionManager.activeXServer
@@ -1329,8 +1348,9 @@ fun SnapLinuxX11DesktopViewer(
                     )
                 }
 
-                // Draggable Floating Touch Control Dock with Live X11 Window Switcher (windowed phone mode)
+                // Draggable Floating Touch Control Dock with Live X11 Window Switcher (auto-collapses on external monitor)
                 if (!isPureFs &&
+                    !extDisplayState.touchOverlayAutoCollapsed &&
                     !SnapLinuxDesktopSessionManager.shouldShowBootSplash(session)
                 ) {
                     val openWins = xServer?.mappedWindows?.collectAsState()?.value.orEmpty()

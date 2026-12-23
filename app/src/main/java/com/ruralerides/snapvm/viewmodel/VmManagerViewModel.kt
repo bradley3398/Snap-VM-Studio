@@ -8117,6 +8117,24 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun launchVmInCowSandbox(vm: VirtualMachineEntity) {
+        launchVm(vm = vm, bypassWarmBoot = true, sandboxSnapshotMode = true)
+    }
+
+    fun commitVmSandboxOverlay(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (_, msg) = processManager.commitSandboxOverlay(vm)
+            _statusBanner.value = msg
+        }
+    }
+
+    fun discardVmSandboxOverlay(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (_, msg) = processManager.discardSandboxOverlay(vm)
+            _statusBanner.value = msg
+        }
+    }
+
     fun createVmFromHardenedPreset(preset: QemuVmBundleManager.BundleOsPreset) {
         val app = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {

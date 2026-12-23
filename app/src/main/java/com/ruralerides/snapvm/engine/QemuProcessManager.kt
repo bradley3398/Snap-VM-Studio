@@ -198,8 +198,7 @@ class QemuProcessManager(
     private val openStorageTargets = mutableListOf<ResolvedStorageTarget>()
     @Volatile
     private var processLaunchedAtMs: Long = 0L
-    @Volatile
-    private var cachedCapabilities: QemuCapabilities? = null
+    private val cachedCapabilitiesByBinary = java.util.concurrent.ConcurrentHashMap<String, QemuCapabilities>()
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -338,35 +337,51 @@ class QemuProcessManager(
         aarch64File: File?,
         x8664File: File?
     ): QemuCapabilities {
-        cachedCapabilities?.let { return it }
         val targetBin = aarch64File ?: x8664File ?: return QemuCapabilities()
+        val mtime = runCatching { targetBin.lastModified() }.getOrDefault(0L)
+        val cacheKey = "${targetBin.absolutePath}:$mtime"
+        cachedCapabilitiesByBinary[cacheKey]?.let { return it }
         if (!targetBin.canExecute()) {
             try {
                 targetBin.setExecutable(true)
             } catch (_: Exception) {
             }
         }
+        val versionLine = runQemuRawProbe(targetBin, nativeDir, listOf("--version"))
+            .lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
         val displays = runQemuHelpProbe(targetBin, nativeDir, "-display")
         val audios = runQemuHelpProbe(targetBin, nativeDir, "-audiodev")
         val accels = runQemuHelpProbe(targetBin, nativeDir, "-accel")
+        val devices = QemuCommandBuilder.parseQemuDeviceHelpOutput(
+            runQemuRawProbe(targetBin, nativeDir, listOf("-device", "help"))
+        )
         val drmRenderNodeAvailable = QemuCommandBuilder.hasAccessibleDrmRenderNode()
         val caps = QemuCapabilities(
             supportedDisplayBackends = displays,
             supportedAudioBackends = audios,
             supportedAccelerators = accels,
+            supportedDevices = devices,
+            qemuVersionString = versionLine,
             probedBinaryName = targetBin.name,
-            probeSucceeded = displays.isNotEmpty() || audios.isNotEmpty() || accels.isNotEmpty(),
+            probedBinaryMtimeMs = mtime,
+            probeSucceeded = displays.isNotEmpty() || audios.isNotEmpty() || accels.isNotEmpty() || devices.isNotEmpty(),
             hasDrmRenderNode = drmRenderNodeAvailable
         )
         if (caps.probeSucceeded) {
-            cachedCapabilities = caps
+            cachedCapabilitiesByBinary[cacheKey] = caps
         }
         return caps
     }
 
     private fun runQemuHelpProbe(binary: File, nativeDir: String, flag: String): Set<String> {
+        return QemuCommandBuilder.parseQemuHelpListOutput(
+            runQemuRawProbe(binary, nativeDir, listOf(flag, "help"))
+        )
+    }
+
+    private fun runQemuRawProbe(binary: File, nativeDir: String, args: List<String>): String {
         return try {
-            val pb = ProcessBuilder(binary.absolutePath, flag, "help")
+            val pb = ProcessBuilder(listOf(binary.absolutePath) + args)
             pb.directory(context.filesDir)
             pb.redirectErrorStream(true)
             val env = pb.environment()
@@ -379,15 +394,14 @@ class QemuProcessManager(
             )
             val proc = pb.start()
             val finished = proc.waitFor(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
-            val output = if (finished) {
+            if (finished) {
                 proc.inputStream.bufferedReader().use { it.readText() }
             } else {
                 proc.destroyForcibly()
                 ""
             }
-            QemuCommandBuilder.parseQemuHelpListOutput(output)
         } catch (_: Exception) {
-            emptySet()
+            ""
         }
     }
 
@@ -610,6 +624,7 @@ class QemuProcessManager(
             }
 
             val sharedFolderHostPath = safHelper.resolveDirectoryPathForQemu(vm.sharedFolderUri)
+                ?: SnapCrossEngineFabric.ensureSharedFabricDir(context.filesDir).absolutePath
 
             val qmpSocketFile = File(vmRuntimeDir, "qmp_vm_${vm.id}.sock")
             if (qmpSocketFile.exists()) qmpSocketFile.delete()
@@ -824,8 +839,41 @@ class QemuProcessManager(
             } else {
                 null
             }
+            var effectivePrimaryPathForEngine = primaryPathForEngine
+            var effectiveSandboxSnapshotFlag = sandboxSnapshotMode
             if (sandboxSnapshotMode) {
-                appendLog("SYSTEM", "[SANDBOX] Ephemeral -snapshot mode active — disk writes stay in RAM/temp and will be discarded on exit.")
+                val baseDiskFile = primaryPathForEngine.takeIf { it.startsWith("/") && !it.startsWith("/proc/") }?.let { File(it) }
+                val qemuImgBin = File(preFlight.nativeLibraryDir, "libqemu-img.so")
+                val isIsoBase = primaryPathForEngine.endsWith(".iso", ignoreCase = true)
+                if (baseDiskFile != null && baseDiskFile.isFile && !isIsoBase && qemuImgBin.isFile) {
+                    if (!qemuImgBin.canExecute()) runCatching { qemuImgBin.setExecutable(true) }
+                    QemuVmBundleManager.ensureBundleDirectories(context.filesDir, vm.id)
+                    val overlayFile = QemuVmBundleManager.sandboxOverlayFile(context.filesDir, vm.id)
+                    val backingFmt = if (isQcow2Primary) "qcow2" else "raw"
+                    if (!overlayFile.isFile || overlayFile.length() == 0L) {
+                        val createArgs = QemuVmBundleManager.buildCreateCowOverlayArgs(
+                            qemuImgBinaryPath = qemuImgBin.absolutePath,
+                            baseDiskPath = baseDiskFile.absolutePath,
+                            overlayPath = overlayFile.absolutePath,
+                            backingFormat = backingFmt
+                        )
+                        val ovExit = runCatching {
+                            val ovPb = ProcessBuilder(createArgs).redirectErrorStream(true)
+                            ovPb.environment()["LD_LIBRARY_PATH"] = preFlight.nativeLibraryDir
+                            ovPb.start().waitFor()
+                        }.getOrDefault(-1)
+                        appendLog("SYSTEM", "[COW-SANDBOX] Created overlay ${overlayFile.name} backed by ${baseDiskFile.name} (exit=$ovExit)")
+                    }
+                    if (overlayFile.isFile && overlayFile.length() > 0L) {
+                        effectivePrimaryPathForEngine = overlayFile.absolutePath
+                        effectiveSandboxSnapshotFlag = false
+                        appendLog("SYSTEM", "[COW-SANDBOX] Booting CoW overlay ${overlayFile.name} — Commit or Discard safely from VM Deep Inspector after shutdown.")
+                    } else {
+                        appendLog("SYSTEM", "[SANDBOX] CoW overlay fallback -> ephemeral -snapshot mode active.")
+                    }
+                } else {
+                    appendLog("SYSTEM", "[SANDBOX] Ephemeral -snapshot mode active — disk writes stay in RAM/temp and will be discarded on exit.")
+                }
             }
 
             val audioWavFile = File(vmRuntimeDir, "vm_${vm.id}_live.wav")
@@ -961,13 +1009,28 @@ class QemuProcessManager(
                 return@launch
             }
 
+            val hostHeadroomNow = SnapResourceFocusEngine.readHostMemoryHeadroom()
+            val (repairedVmForLaunch, repairNotes) = QemuCommandBuilder.autoRepairLaunchConfig(
+                vm = effectiveVm,
+                isSoftwareTcg = !preFlight.kvmAccessible && !preFlight.gunyahAccessible,
+                availableHostRamMb = hostHeadroomNow.memAvailableMb
+            )
+            repairNotes.forEach { note ->
+                appendLog("SYSTEM", "[ANTI-BSOD-REPAIR] $note")
+            }
+            val effectiveVmForPlan = if (effectivePrimaryPathForEngine != primaryPathForEngine) {
+                repairedVmForLaunch.copy(primaryImageFormat = "QCOW2")
+            } else {
+                repairedVmForLaunch
+            }
+
             var plan = try {
                 engine.prepareLaunchPlan(
                     context = context,
-                    vm = effectiveVm,
+                    vm = effectiveVmForPlan,
                     nativeLibraryDir = preFlight.nativeLibraryDir,
                     kvmAccessible = preFlight.kvmAccessible,
-                    primaryImagePath = primaryPathForEngine,
+                    primaryImagePath = effectivePrimaryPathForEngine,
                     driverIsoPath = driverTarget?.pathForQemu,
                     uefiBiosPath = biosTarget?.pathForQemu,
                     qmpSocketPath = qmpPath,
@@ -980,7 +1043,7 @@ class QemuProcessManager(
                     qemuCapabilities = effectiveCapabilities,
                     vncUnixSocketPath = vncUnixPath,
                     loadVmTag = effectiveLoadVmTag,
-                    sandboxSnapshotMode = sandboxSnapshotMode,
+                    sandboxSnapshotMode = effectiveSandboxSnapshotFlag,
                     luksPassphrase = luksPassphrase,
                     lanVncBindAll = lanVncBindAll
                 )
@@ -1067,6 +1130,27 @@ class QemuProcessManager(
                         architecture = effectiveVm.architecture
                     )
                 )
+            }
+
+            // Filter unsupported device/object flags against live probed QEMU capabilities
+            val capFilteredArgs = QemuCommandBuilder.filterCommandArgsForCapabilities(
+                args = plan.commandArgs,
+                capabilities = effectiveCapabilities
+            )
+            if (capFilteredArgs.size != plan.commandArgs.size) {
+                plan = plan.copy(commandArgs = capFilteredArgs)
+                appendLog("SYSTEM", "[QEMU-CAPS] Filtered unsupported device/backend flags for ${effectiveCapabilities.probedBinaryName}")
+            }
+
+            // Hard Anti-BSOD pre-launch validation audit
+            val validationReport = QemuCommandBuilder.validateLaunchConfig(
+                vm = effectiveVmForPlan,
+                commandArgs = plan.commandArgs,
+                availableHostRamMb = hostHeadroomNow.memAvailableMb,
+                uefiFirmwarePath = biosTarget?.pathForQemu
+            )
+            validationReport.allIssues.forEach { issue ->
+                appendLog("SYSTEM", "[ANTI-BSOD:${issue.severity}] ${issue.code}: ${issue.message}")
             }
 
             // Prevent QEMU exit code 1 when hostfwd ports (e.g. tcp::3389-:3389) are busy or in TIME_WAIT
@@ -1318,6 +1402,43 @@ class QemuProcessManager(
                     if (effectiveVm.chargerOnlyMode && !snap.isCharging && _processState.value == QemuProcessState.RUNNING) {
                         appendLog("SYSTEM", "[POWER] Charger-Only Policy triggered (${snap.plugSourceLabel}) — pausing guest VM")
                         pauseActiveVmViaQmp()
+                    }
+                }
+                if (qmpPath != null) {
+                    SnapResourceFocusEngine.registerQemuPauseResumeCallbacks(
+                        onPause = {
+                            val activeQmp = _activeQmpSocketPath.value ?: return@registerQemuPauseResumeCallbacks false
+                            if (_processState.value != QemuProcessState.RUNNING) return@registerQemuPauseResumeCallbacks false
+                            scope.launch(Dispatchers.IO) {
+                                val res = qmpClient.pauseVm(activeQmp)
+                                appendLog("QMP", "[SCREEN-OFF] Auto-Paused QEMU VM (${res.message})")
+                            }
+                            true
+                        },
+                        onResume = {
+                            val activeQmp = _activeQmpSocketPath.value ?: return@registerQemuPauseResumeCallbacks false
+                            if (_processState.value != QemuProcessState.RUNNING) return@registerQemuPauseResumeCallbacks false
+                            scope.launch(Dispatchers.IO) {
+                                val res = qmpClient.resumeVm(activeQmp)
+                                appendLog("QMP", "[SCREEN-ON] Resumed QEMU VM (${res.message})")
+                            }
+                            true
+                        }
+                    )
+                }
+                if (qmpPath != null && effectiveVmForPlan.virtioBalloonEnabled) {
+                    val guestBaseRamMb = effectiveVmForPlan.ramLimitMb
+                    SnapResourceFocusEngine.registerQmpBalloonReclaimCallback { memAvailMb ->
+                        val activeQmp = _activeQmpSocketPath.value ?: return@registerQmpBalloonReclaimCallback false
+                        if (_processState.value != QemuProcessState.RUNNING) return@registerQmpBalloonReclaimCallback false
+                        val reclaimTargetMb = (guestBaseRamMb * 65 / 100)
+                            .coerceAtMost((memAvailMb - 256).coerceAtLeast(512))
+                            .coerceAtLeast(512)
+                        scope.launch(Dispatchers.IO) {
+                            val res = qmpClient.setBalloonMemoryMb(activeQmp, reclaimTargetMb)
+                            appendLog("QMP", "[SNAPGOVERNOR-BALLOON] memAvail=${memAvailMb}MB -> target=${reclaimTargetMb}MB (${res.message})")
+                        }
+                        true
                     }
                 }
 
@@ -2761,8 +2882,63 @@ class QemuProcessManager(
                 QemuVmBundleManager.cleanBundleRuntimeSockets(context.filesDir, exitedVmId)
             }
         }
+        SnapResourceFocusEngine.registerQmpBalloonReclaimCallback(null)
+        SnapResourceFocusEngine.registerQemuPauseResumeCallbacks(null, null)
         releaseOpenStorageTargets()
         QemuForegroundService.stopService(context)
+    }
+
+    /**
+     * Commits a VM's CoW sandbox overlay (`vms/vm_<id>/disks/sandbox_overlay.qcow2`) permanently
+     * back into its base disk image via `libqemu-img.so commit` and deletes the overlay on success.
+     */
+    fun commitSandboxOverlay(vm: VirtualMachineEntity): Pair<Boolean, String> {
+        if (_activeVmId.value == vm.id && _processState.value == QemuProcessState.RUNNING) {
+            return false to "Stop '${vm.name}' before committing its CoW sandbox overlay."
+        }
+        val overlay = QemuVmBundleManager.sandboxOverlayFile(context.filesDir, vm.id)
+        if (!overlay.isFile || overlay.length() == 0L) {
+            return false to "No active CoW sandbox overlay found for '${vm.name}'."
+        }
+        val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
+        val qemuImgBin = File(nativeDir, "libqemu-img.so")
+        if (!qemuImgBin.isFile) {
+            return false to "libqemu-img.so not bundled in nativeLibraryDir."
+        }
+        if (!qemuImgBin.canExecute()) runCatching { qemuImgBin.setExecutable(true) }
+        val args = QemuVmBundleManager.buildCommitCowOverlayArgs(qemuImgBin.absolutePath, overlay.absolutePath)
+        return try {
+            val pb = ProcessBuilder(args).redirectErrorStream(true)
+            pb.environment()["LD_LIBRARY_PATH"] = nativeDir
+            val proc = pb.start()
+            val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+            val exit = proc.waitFor()
+            if (exit == 0) {
+                QemuVmBundleManager.discardSandboxOverlay(context.filesDir, vm.id)
+                appendLog("SYSTEM", "[COW-SANDBOX] Committed overlay into base disk for '${vm.name}' (${out.ifBlank { "OK" }})")
+                true to "Committed CoW sandbox changes into base disk for '${vm.name}'."
+            } else {
+                false to "qemu-img commit failed (exit=$exit): ${out.take(180)}"
+            }
+        } catch (e: Exception) {
+            false to "Commit failed: ${e.message}"
+        }
+    }
+
+    /**
+     * Discards a VM's CoW sandbox overlay cleanly without modifying the base disk.
+     */
+    fun discardSandboxOverlay(vm: VirtualMachineEntity): Pair<Boolean, String> {
+        if (_activeVmId.value == vm.id && _processState.value == QemuProcessState.RUNNING) {
+            return false to "Stop '${vm.name}' before discarding its CoW sandbox overlay."
+        }
+        val deleted = QemuVmBundleManager.discardSandboxOverlay(context.filesDir, vm.id)
+        return if (deleted) {
+            appendLog("SYSTEM", "[COW-SANDBOX] Discarded overlay for '${vm.name}' — base disk untouched.")
+            true to "Discarded CoW sandbox overlay for '${vm.name}' (base disk untouched)."
+        } else {
+            false to "Failed to delete CoW sandbox overlay for '${vm.name}'."
+        }
     }
 
     private fun cleanupStaleRuntimeTempFiles(vmRuntimeDir: File, activeVmId: Int) {
