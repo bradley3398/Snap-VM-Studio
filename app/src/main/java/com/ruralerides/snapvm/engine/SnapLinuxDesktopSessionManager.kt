@@ -338,14 +338,21 @@ object SnapLinuxDesktopSessionManager {
 
     @Suppress("DEPRECATION")
     fun resolvePhysicalLandscapeDimensions(context: Context): Pair<Int, Int>? {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager ?: return null
         val rawPair = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager ?: return null
             val bounds = wm.maximumWindowMetrics.bounds
             bounds.width() to bounds.height()
         } else {
+            val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+            val defaultDisplay = displayManager?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
             val dm = android.util.DisplayMetrics()
-            wm.defaultDisplay?.getRealMetrics(dm)
-            dm.widthPixels to dm.heightPixels
+            if (defaultDisplay != null) {
+                defaultDisplay.getRealMetrics(dm)
+                dm.widthPixels to dm.heightPixels
+            } else {
+                val resDm = context.resources.displayMetrics
+                resDm.widthPixels to resDm.heightPixels
+            }
         }
         val landW = maxOf(rawPair.first, rawPair.second).coerceIn(800, 4096)
         val landH = minOf(rawPair.first, rawPair.second).coerceIn(480, 2160)
@@ -1095,7 +1102,8 @@ object SnapLinuxDesktopSessionManager {
         screenWidth: Int = distro.config.screenWidth,
         screenHeight: Int = distro.config.screenHeight,
         dpi: Int = distro.config.dpi,
-        forceRestart: Boolean = false
+        forceRestart: Boolean = false,
+        autoRecoveryAttempt: Int = 0
     ) {
         val shouldMatchPhysicalViewport = distro.config.resolutionPresetId ==
             SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id ||
@@ -1144,6 +1152,7 @@ object SnapLinuxDesktopSessionManager {
                 desktopProfile
             )
             stopInternal(clearLogs = false)
+            runCatching { SessionProcessWatchdog.stopDomain(SessionProcessWatchdog.EngineDomain.SNAPLINUX) }
             val myGeneration = sessionGeneration.incrementAndGet()
             stopRequested = false
             _state.value = DesktopSessionState(
@@ -1792,7 +1801,38 @@ object SnapLinuxDesktopSessionManager {
                     appendLog("[PROOT] Early SIGSYS detected during desktop session — enabling PROOT_NO_SECCOMP=1 and restarting...")
                     val updatedCfg = effectiveConfig.copy(forceNoSeccomp = true)
                     SnapLinuxContainerConfigStore.saveConfig(effectiveInstance.containerDir, updatedCfg)
-                    deployDesktop(context, effectiveInstance.copy(config = updatedCfg), forceRestart = true)
+                    deployDesktop(
+                        context = context,
+                        distro = effectiveInstance.copy(config = updatedCfg),
+                        forceRestart = true,
+                        autoRecoveryAttempt = autoRecoveryAttempt + 1
+                    )
+                    return@launch
+                }
+
+                // Automatic 1-shot early-crash self-heal: purge corrupted XFCE/LXQt session cache + stale locks,
+                // and fall back safely to LLVMPIPE_SAFE + forceNoSeccomp if a GPU route crashed before first frame.
+                val crashedBeforeFirstFrame = !stopRequested &&
+                    sessionGeneration.get() == myGeneration &&
+                    autoRecoveryAttempt == 0 &&
+                    evaluateEarlyCrash(code, elapsed, _state.value.hasFirstMappedFrame)
+                if (crashedBeforeFirstFrame) {
+                    val purged = clearStaleDesktopSessionCache(effectiveInstance.rootDir)
+                    val healedCfg = effectiveConfig.copy(
+                        safeModeForced = true,
+                        gpuBackend = SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE,
+                        forceNoSeccomp = true
+                    )
+                    appendLog(
+                        "[SnapLinux-AutoHeal] Desktop exited early (code=$code, ${elapsed}ms, 0 X11 windows). " +
+                            "Cleared $purged stale session/lock file(s) and auto-relaunching in Safe Mode (llvmpipe)..."
+                    )
+                    deployDesktop(
+                        context = context,
+                        distro = effectiveInstance.copy(config = healedCfg),
+                        forceRestart = true,
+                        autoRecoveryAttempt = 1
+                    )
                     return@launch
                 }
 
@@ -1861,6 +1901,32 @@ object SnapLinuxDesktopSessionManager {
     // =========================================================================
     // SECTION 5: ONE-TAP EARLY-CRASH RECOVERY ACTIONS
     // =========================================================================
+
+    /**
+     * Purges corrupted DE saved-session state (`/root/.cache/sessions`) and stale ICE/X11 locks
+     * that frequently cause XFCE4/LXQt session-manager crash loops after an unexpected termination.
+     */
+    fun clearStaleDesktopSessionCache(distroRoot: File): Int {
+        var removed = 0
+        val sessionsDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.cache/sessions")
+        if (sessionsDir.isDirectory && !java.nio.file.Files.isSymbolicLink(sessionsDir.toPath())) {
+            sessionsDir.listFiles()?.forEach { f ->
+                if (runCatching { f.deleteRecursively() }.getOrDefault(false)) {
+                    removed++
+                }
+            }
+        }
+        val iceDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "tmp/.ICE-unix")
+        if (iceDir.isDirectory && !java.nio.file.Files.isSymbolicLink(iceDir.toPath())) {
+            iceDir.listFiles()?.forEach { f ->
+                if (RootfsSafeIo.unlinkQuietly(f.toPath())) {
+                    removed++
+                }
+            }
+        }
+        runCatching { SnapLinuxContainerEngine.prepareGuestRuntimeBasics(distroRoot, cleanStaleSessionLocks = true) }
+        return removed
+    }
 
     fun retryProvision(context: Context) {
         val inst = activeInstance ?: return

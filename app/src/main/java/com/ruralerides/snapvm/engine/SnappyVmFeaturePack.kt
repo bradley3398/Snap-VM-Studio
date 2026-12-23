@@ -458,27 +458,27 @@ object SnappyVmFeaturePack {
             }
         }.getOrDefault(false)
 
-        val savedMediaStore = runCatching {
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val savedMediaStore = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                     put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SnapVM Studio")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
-            }
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
-            resolver.openOutputStream(uri)?.use { os ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, os)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+                resolver.openOutputStream(uri)?.use { os ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, os)
+                }
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-            }
-            true
-        }.getOrDefault(false)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
 
         return if (savedInternal || savedMediaStore) {
             ScreenCaptureResult(

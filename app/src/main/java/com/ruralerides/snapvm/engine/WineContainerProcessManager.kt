@@ -701,14 +701,31 @@ class WineContainerProcessManager(
                     }
                 }
             }
+            val prefixTmp = File(prefixDir, "tmp")
+            if (prefixTmp.isDirectory) {
+                prefixTmp.listFiles()?.forEach { f ->
+                    if (f.isFile && (f.name.startsWith("snapvm_xshm_") || f.name.endsWith(".reg.tmp"))) {
+                        if (f.delete()) staleSocketsRemoved++
+                    }
+                }
+            }
         }
         if (preSweepKilled > 0 || staleSocketsRemoved > 0) {
             appendLog(
                 "SYSTEM",
-                "[WINE-PRELAUNCH-SWEEP] Cleared orphan processes=$preSweepKilled and stale wineserver files=$staleSocketsRemoved for ${prefixDir.name}"
+                "[WINE-PRELAUNCH-SWEEP] Cleared orphan processes=$preSweepKilled and stale wineserver/tmp files=$staleSocketsRemoved for ${prefixDir.name}"
             )
         }
         val isWineDirectSafe = vm.customCliFlags.contains("--snapvm-wine-direct-safe")
+        val sysRegFilePre = File(prefixDir, "system.reg")
+        if (sysRegFilePre.exists() && !WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            if (WineEngineFutureGuard.restoreLatestHealthyRegBackup(prefixDir)) {
+                appendLog(
+                    "SYSTEM",
+                    "[WINE-REG-HEAL] Detected corrupted system.reg in ${prefixDir.name} — restored latest verified registry checkpoint backup cleanly."
+                )
+            }
+        }
         val isSystemRegInitialized = WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)
         val wineCfg = WineContainerConfigStore.loadOrCreate(context, vm)
 
@@ -3340,6 +3357,14 @@ class WineContainerProcessManager(
                     if (serverDir.isDirectory && serverDir.name.startsWith("server-")) {
                         File(serverDir, "socket").delete()
                         File(serverDir, "lock").delete()
+                    }
+                }
+            }
+            val prefixTmp = File(prefixDir, "tmp")
+            if (prefixTmp.isDirectory) {
+                prefixTmp.listFiles()?.forEach { f ->
+                    if (f.isFile && (f.name.startsWith("snapvm_xshm_") || f.name.endsWith(".reg.tmp"))) {
+                        f.delete()
                     }
                 }
             }

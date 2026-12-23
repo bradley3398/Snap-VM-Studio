@@ -8,6 +8,7 @@ import com.ruralerides.snapvm.engine.EngineModeRouter
 import com.ruralerides.snapvm.engine.Qemu112CapabilityEngine
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
+import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
 import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import com.ruralerides.snapvm.engine.SnapResourceFocusEngine
@@ -17,10 +18,12 @@ import com.ruralerides.snapvm.engine.UniversalDeviceProfiler
 import com.ruralerides.snapvm.engine.WineAppCompatShims
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineEngineFutureGuard
 import com.ruralerides.snapvm.engine.WineNetworkBridgeManager
 import com.ruralerides.snapvm.engine.WineThemeRegistrySync
 import com.ruralerides.snapvm.engine.WineUserAccount
 import com.ruralerides.snapvm.engine.WineUserAccountManager
+import com.ruralerides.snapvm.engine.XShmEngine
 import com.ruralerides.snapvm.ui.components.SnapLegalNotices
 import com.ruralerides.snapvm.ui.theme.OsVisualTheme
 import com.ruralerides.snapvm.ui.theme.themeTokensFor
@@ -31,6 +34,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.ByteBuffer
 import java.nio.file.Files
 
 class SnapVmV79SuiteTest {
@@ -553,5 +557,189 @@ class SnapVmV79SuiteTest {
         assertTrue("Expected detect-zeroes=unmap: $joined", joined.contains("detect-zeroes=unmap"))
         assertTrue("Expected write-cache=on on virtio-blk: $joined", joined.contains("write-cache=on"))
         assertTrue("Expected boot splash option: $joined", joined.contains("splash=/tmp/snap_boot_splash.bmp"))
+    }
+
+    @Test
+    fun `XShmEngine releaseClientSegments frees disconnecting client only`() {
+        val shm = XShmEngine(
+            shmBaseDir = null,
+            shmEventBase = 96,
+            shmMajorOpcode = 130,
+            blitPixelsToDrawable = { _, _, _, _, _, _ -> },
+            resolveDrawableBitmap = { null },
+            registerPixmap = { _, _, _, _, _ -> },
+            sendShmCompletionEvent = { _, _ -> }
+        )
+        shm.attachMemoryBufferForTest(segId = 1001, buffer = ByteBuffer.allocate(256), ownerClientId = 11)
+        shm.attachMemoryBufferForTest(segId = 1002, buffer = ByteBuffer.allocate(256), ownerClientId = 11)
+        shm.attachMemoryBufferForTest(segId = 2001, buffer = ByteBuffer.allocate(256), ownerClientId = 22)
+        assertEquals(3, shm.activeSegmentCount())
+
+        val released = shm.releaseClientSegments(11)
+        assertEquals(2, released)
+        assertEquals(1, shm.activeSegmentCount())
+        assertEquals(0, shm.releaseClientSegments(11))
+        assertEquals(1, shm.releaseClientSegments(22))
+        assertEquals(0, shm.activeSegmentCount())
+    }
+
+    @Test
+    fun `Linux prepareGuestRuntimeBasics and clearStaleDesktopSessionCache remove stale locks`() {
+        val distroRoot = Files.createTempDirectory("snapvm_linux_locks").toFile()
+        try {
+            File(distroRoot, "tmp/.ICE-unix").mkdirs()
+            File(distroRoot, "tmp/.X11-unix").mkdirs()
+            File(distroRoot, "run/dbus").mkdirs()
+            File(distroRoot, "var/run/dbus").mkdirs()
+            File(distroRoot, "root/.cache/sessions").mkdirs()
+
+            val iceSock = File(distroRoot, "tmp/.ICE-unix/1234").apply { writeText("stale") }
+            val dbusPid = File(distroRoot, "run/dbus/pid").apply { writeText("9999") }
+            val dbusSock = File(distroRoot, "run/dbus/system_bus_socket").apply { writeText("stale") }
+            val xAuthLock = File(distroRoot, "root/.Xauthority-l").apply { writeText("lock") }
+            val xfceCache = File(distroRoot, "root/.cache/sessions/xfce4-session-stale").apply { writeText("bad") }
+
+            SnapLinuxContainerEngine.prepareGuestRuntimeBasics(distroRoot, cleanStaleSessionLocks = true)
+            assertFalse(iceSock.exists())
+            assertFalse(dbusPid.exists())
+            assertFalse(dbusSock.exists())
+            assertFalse(xAuthLock.exists())
+
+            File(distroRoot, "tmp/.ICE-unix/5678").writeText("stale2")
+            val removedCount = SnapLinuxDesktopSessionManager.clearStaleDesktopSessionCache(distroRoot)
+            assertTrue(removedCount >= 2)
+            assertFalse(xfceCache.exists())
+            assertFalse(File(distroRoot, "tmp/.ICE-unix/5678").exists())
+        } finally {
+            distroRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `WineEngineFutureGuard restoreLatestHealthyRegBackup heals corrupted system reg`() {
+        val prefixDir = Files.createTempDirectory("snapvm_wine_reg_heal").toFile()
+        try {
+            val sysReg = File(prefixDir, "system.reg")
+            val healthyContent = buildString {
+                appendLine("WINE REGISTRY Version 2")
+                appendLine(";; All keys relative to \\\\Machine")
+                appendLine("#arch=win64")
+                while (length < WineEngineFutureGuard.MIN_HEALTHY_WIN64_SYSTEM_REG_BYTES + 256) {
+                    appendLine("[Software\\\\SnapVM\\\\Entry] 1700000000")
+                    appendLine("\"Healthy\"=\"true\"")
+                }
+            }
+            sysReg.writeText(healthyContent)
+            File(prefixDir, "user.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n")
+            assertTrue(WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir))
+
+            val backupDir = WineEngineFutureGuard.snapshotRegBackup(prefixDir)
+            assertNotNull(backupDir)
+
+            // Simulate truncated/corrupted system.reg from unexpected crash
+            sysReg.writeText("CORRUPT_EMPTY")
+            assertFalse(WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir))
+
+            val healed = WineEngineFutureGuard.restoreLatestHealthyRegBackup(prefixDir)
+            assertTrue(healed)
+            assertTrue(WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir))
+        } finally {
+            prefixDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `UniversalDeviceProfileEngine classifies Android 9 through Android 17 OS generations`() {
+        assertEquals(
+            UniversalDeviceProfileEngine.AndroidOsGeneration.LEGACY_PRE_PIE,
+            UniversalDeviceProfileEngine.classifyAndroidOsGeneration(26)
+        )
+        assertEquals(
+            UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_9_PIE,
+            UniversalDeviceProfileEngine.classifyAndroidOsGeneration(28)
+        )
+        assertEquals(
+            UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_10_11,
+            UniversalDeviceProfileEngine.classifyAndroidOsGeneration(29)
+        )
+        assertEquals(
+            UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_10_11,
+            UniversalDeviceProfileEngine.classifyAndroidOsGeneration(30)
+        )
+        assertEquals(
+            UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_12_13,
+            UniversalDeviceProfileEngine.classifyAndroidOsGeneration(31)
+        )
+        assertEquals(
+            UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_12_13,
+            UniversalDeviceProfileEngine.classifyAndroidOsGeneration(33)
+        )
+        assertEquals(
+            UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_14_15,
+            UniversalDeviceProfileEngine.classifyAndroidOsGeneration(34)
+        )
+        assertEquals(
+            UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_14_15,
+            UniversalDeviceProfileEngine.classifyAndroidOsGeneration(35)
+        )
+        assertEquals(
+            UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_16_17_LATEST,
+            UniversalDeviceProfileEngine.classifyAndroidOsGeneration(36)
+        )
+        assertEquals(
+            UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_16_17_LATEST,
+            UniversalDeviceProfileEngine.classifyAndroidOsGeneration(37)
+        )
+
+        val pieReport = UniversalDeviceProfileEngine.evaluate(
+            supportedAbis = listOf("arm64-v8a"),
+            apiLevel = 28,
+            totalRamMb = 4096L,
+            gpuRendererRaw = "Adreno (TM) 630",
+            kgslReadable = true
+        )
+        assertEquals(UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_9_PIE, pieReport.androidGeneration)
+        assertTrue(pieReport.toDiagnosticLogLine().contains("osBand=android_9_pie"))
+        assertTrue(pieReport.hardwareSummaryLine.contains("Android 9 (API 28)"))
+
+        val latestReport = UniversalDeviceProfileEngine.evaluate(
+            supportedAbis = listOf("arm64-v8a"),
+            apiLevel = 37,
+            totalRamMb = 16384L,
+            gpuRendererRaw = "Adreno (TM) 830",
+            kgslReadable = true,
+            avfTier0Available = true
+        )
+        assertEquals(UniversalDeviceProfileEngine.AndroidOsGeneration.ANDROID_16_17_LATEST, latestReport.androidGeneration)
+        assertTrue(latestReport.toDiagnosticLogLine().contains("osBand=android_16_17"))
+        assertTrue(latestReport.hardwareSummaryLine.contains("Android 16–17+"))
+    }
+
+    @Test
+    fun `SnapResourceFocusEngine evaluateCapabilities gates APIs cleanly from Android 9 to 17`() {
+        val api28 = SnapResourceFocusEngine.evaluateCapabilities(28)
+        assertTrue(api28.supportsSustainedPerformanceApi)
+        assertTrue(api28.supportsDisplayCutoutApi)
+        assertFalse(api28.supportsThermalStatusApi)
+        assertFalse(api28.supportsAdpfHintApi)
+        assertFalse(api28.supportsGameStateApi)
+        assertFalse(api28.supportsArrSyncApi)
+        assertFalse(api28.supportsLiveUpdatesApi)
+
+        val api33 = SnapResourceFocusEngine.evaluateCapabilities(33)
+        assertTrue(api33.supportsThermalStatusApi)
+        assertTrue(api33.supportsThermalHeadroomApi)
+        assertTrue(api33.supportsAdpfHintApi)
+        assertTrue(api33.supportsGameStateApi)
+        assertFalse(api33.supportsArrSyncApi)
+        assertFalse(api33.supportsLiveUpdatesApi)
+
+        val api35 = SnapResourceFocusEngine.evaluateCapabilities(35)
+        assertTrue(api35.supportsArrSyncApi)
+        assertFalse(api35.supportsLiveUpdatesApi)
+
+        val api37 = SnapResourceFocusEngine.evaluateCapabilities(37)
+        assertTrue(api37.supportsArrSyncApi)
+        assertTrue(api37.supportsLiveUpdatesApi)
     }
 }

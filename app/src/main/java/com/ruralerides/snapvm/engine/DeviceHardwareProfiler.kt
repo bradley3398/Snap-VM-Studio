@@ -526,9 +526,9 @@ object DeviceHardwareProfiler {
 
     private fun queryDisplayRefreshCapabilities(context: Context): Pair<List<Int>, Boolean> {
         return runCatching {
-            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            @Suppress("DEPRECATION")
-            val display = wm.defaultDisplay
+            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+            val display = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                ?: return@runCatching listOf(60) to false
             val rates = display.supportedModes
                 .map { kotlin.math.round(it.refreshRate).toInt() }
                 .distinct()

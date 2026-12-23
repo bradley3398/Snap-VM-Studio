@@ -2403,8 +2403,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        // Zero-Drop Auto-Reconnecting VNC Watchdog: recovers cleanly from transient Android socket glitches while QEMU is still running.
+        // Zero-Drop Auto-Reconnecting VNC Watchdog: recovers cleanly from transient Android socket glitches while QEMU is booting or running.
         viewModelScope.launch {
+            val retryDelaysMs = listOf(450L, 900L, 1500L, 2500L, 3500L)
             var consecutiveAutoReconnects = 0
             vncClient.connectionState.collect { state ->
                 when (state) {
@@ -2412,10 +2413,20 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                         consecutiveAutoReconnects = 0
                     }
                     is VncConnectionState.Error -> {
-                        if (processManager.processState.value == QemuProcessState.RUNNING && consecutiveAutoReconnects < 5) {
+                        val procState = processManager.processState.value
+                        val activeVm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }
+                        val isHeadlessNoVnc = activeVm != null &&
+                            activeVm.headlessNoVnc &&
+                            !activeVm.displayBackend.equals(QemuCommandBuilder.DISPLAY_SDL_NATIVE, ignoreCase = true)
+                        if (!isHeadlessNoVnc &&
+                            (procState == QemuProcessState.RUNNING || procState == QemuProcessState.STARTING) &&
+                            consecutiveAutoReconnects < retryDelaysMs.size
+                        ) {
+                            val waitMs = retryDelaysMs[consecutiveAutoReconnects]
                             consecutiveAutoReconnects++
-                            delay(1200L)
-                            if (processManager.processState.value == QemuProcessState.RUNNING &&
+                            delay(waitMs)
+                            val refreshedState = processManager.processState.value
+                            if ((refreshedState == QemuProcessState.RUNNING || refreshedState == QemuProcessState.STARTING) &&
                                 vncClient.connectionState.value is VncConnectionState.Error
                             ) {
                                 ensureVncConnectedIfVmRunning()
@@ -6628,8 +6639,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun ensureVncConnectedIfVmRunning() {
         val state = processManager.processState.value
         val vm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }
+        val isHeadlessNoVnc = vm != null &&
+            vm.headlessNoVnc &&
+            !vm.displayBackend.equals(QemuCommandBuilder.DISPLAY_SDL_NATIVE, ignoreCase = true)
         if ((state == QemuProcessState.RUNNING || state == QemuProcessState.STARTING) &&
-            vm != null
+            vm != null &&
+            !isHeadlessNoVnc
         ) {
             val vncState = vncClient.connectionState.value
             if (vncState is VncConnectionState.Disconnected || vncState is VncConnectionState.Error) {

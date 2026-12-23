@@ -491,18 +491,33 @@ class QemuProcessManager(
                 forceKillProcessInternal()
             }
             val vmRunDir = File(context.filesDir, "vms/vm_${vm.id}")
+            val routerVmDir = EngineModeRouter.qemuVmDir(context.filesDir, vm.id)
+            var removedSocks = 0
             if (vmRunDir.isDirectory) {
-                val removedSocks = SnapQemuHardeningEngine.cleanStaleVmSockets(vmRunDir)
-                if (removedSocks > 0) appendLog("STDOUT", "[QEMU] Cleaned $removedSocks stale socket file(s) before boot.")
+                removedSocks += SnapQemuHardeningEngine.cleanStaleVmSockets(vmRunDir)
             }
+            if (routerVmDir.isDirectory && routerVmDir.absolutePath != vmRunDir.absolutePath) {
+                removedSocks += SnapQemuHardeningEngine.cleanStaleVmSockets(routerVmDir)
+            }
+            if (removedSocks > 0) appendLog("STDOUT", "[QEMU] Cleaned $removedSocks stale socket file(s) before boot.")
+            var autoClampedRamMb: Int? = overrideRamLimitMb
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
             if (am != null) {
                 val mi = android.app.ActivityManager.MemoryInfo()
                 am.getMemoryInfo(mi)
                 val availMb = (mi.availMem / (1024L * 1024L)).toInt()
-                val clamp = SnapQemuHardeningEngine.clampVmRamMb(overrideRamLimitMb ?: vm.ramLimitMb, availMb)
-                if (clamp.wasClamped && clamp.warning != null) {
-                    appendLog("STDERR", clamp.warning)
+                val totalMb = if (mi.totalMem > 0L) (mi.totalMem / (1024L * 1024L)).toInt() else 0
+                if (overrideRamLimitMb == null) {
+                    val maxByTotal = if (totalMb >= 1024) ((totalMb * 68) / 100 / 64 * 64).coerceAtLeast(512) else Int.MAX_VALUE
+                    val maxByAvail = if (availMb >= 1024) ((availMb - 512) / 64 * 64).coerceAtLeast(512) else Int.MAX_VALUE
+                    val hardCeilingMb = minOf(maxByTotal, maxByAvail)
+                    if (vm.ramLimitMb > hardCeilingMb) {
+                        autoClampedRamMb = hardCeilingMb
+                        appendLog(
+                            "SYSTEM",
+                            "[STABILITY] Clamped guest RAM from ${vm.ramLimitMb} MB -> ${hardCeilingMb} MB (host free=${availMb} MB, total=${totalMb} MB) to prevent Android LMK kill."
+                        )
+                    }
                 }
             }
             userRequestedStop = false
@@ -827,8 +842,9 @@ class QemuProcessManager(
                 usesPulseAudio -> vm.copy(audioBackend = "pa")
                 else -> vm.copy(audioBackend = "android_live")
             }.let { v ->
-                if (overrideRamLimitMb != null && overrideRamLimitMb < v.ramLimitMb) {
-                    v.copy(ramLimitMb = overrideRamLimitMb)
+                val targetRam = autoClampedRamMb
+                if (targetRam != null && targetRam < v.ramLimitMb) {
+                    v.copy(ramLimitMb = targetRam)
                 } else {
                     v
                 }
@@ -1265,6 +1281,16 @@ class QemuProcessManager(
                     return@launch
                 }
                 currentProcess = process
+                val qemuWatchdogId = "qemu_vm_${effectiveVm.id}_${System.currentTimeMillis()}"
+                SessionProcessWatchdog.register(
+                    id = qemuWatchdogId,
+                    domain = SessionProcessWatchdog.EngineDomain.QEMU,
+                    label = "QEMU ${effectiveVm.name}",
+                    process = process,
+                    loopbackPorts = listOfNotNull(
+                        effectiveVm.displayPort.takeIf { vncUnixPath == null }
+                    )
+                )
                 processLaunchedAtMs = VmBootWatchdog.recordSessionStart(context, effectiveVm.id)
                 watchdogMilestoneJob?.cancel()
                 watchdogMilestoneJob = launch(Dispatchers.IO) {
@@ -1617,6 +1643,8 @@ class QemuProcessManager(
                         process.waitFor()
                     } catch (_: InterruptedException) {
                         -1
+                    } finally {
+                        SessionProcessWatchdog.unregister(qemuWatchdogId)
                     }
                     // Give stdout and stderr readers a brief moment to finish draining buffers
                     kotlinx.coroutines.withTimeoutOrNull(850L) {
@@ -1834,6 +1862,39 @@ class QemuProcessManager(
                                 lanVncBindAll = lanVncBindAll,
                                 disableAudioFallback = disableAudioFallback,
                                 overrideRamLimitMb = steppedRamMb,
+                                recoveryAttemptCount = recoveryAttemptCount + 1
+                            )
+                            return@launch
+                        }
+
+                        // Automatic QCOW2 Image Write-Lock Self-Healing (clears orphaned QEMU processes & stale sockets after crash)
+                        val isQcow2WriteLockError = recoveryAttemptCount < 2 &&
+                            elapsedMs < 10_000L &&
+                            VirtualizationEngineType.isQemuBackedRuntime(engine.engineId) && (
+                            fullStderrLow.contains("failed to get \"write\" lock") ||
+                                fullStderrLow.contains("is another process using the image") ||
+                                fullStderrLow.contains("failed to lock byte")
+                            )
+                        if (isQcow2WriteLockError) {
+                            appendLog(
+                                "SYSTEM",
+                                "[STABILITY] Detected stale QCOW2 image write-lock — sweeping orphaned QEMU processes & sockets and retrying cleanly..."
+                            )
+                            _lastError.value = null
+                            runCatching { SessionProcessWatchdog.stopDomain(SessionProcessWatchdog.EngineDomain.QEMU) }
+                            runCatching { SnapQemuHardeningEngine.cleanStaleVmSockets(vmRuntimeDir) }
+                            runCatching { cleanStaleSocketFiles() }
+                            kotlinx.coroutines.delay(450L)
+                            cleanupAfterExit(preserveActiveStateForRecovery = true)
+                            launchVmInternal(
+                                vm = vm,
+                                disableGlAndSdlFallback = disableGlAndSdlFallback,
+                                bypassWarmBoot = bypassWarmBoot,
+                                sandboxSnapshotMode = sandboxSnapshotMode,
+                                luksPassphrase = luksPassphrase,
+                                lanVncBindAll = lanVncBindAll,
+                                disableAudioFallback = disableAudioFallback,
+                                overrideRamLimitMb = autoClampedRamMb,
                                 recoveryAttemptCount = recoveryAttemptCount + 1
                             )
                             return@launch

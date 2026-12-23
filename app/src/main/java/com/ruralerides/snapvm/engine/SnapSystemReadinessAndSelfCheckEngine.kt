@@ -307,6 +307,16 @@ object SnapSystemReadinessAndSelfCheckEngine {
             detail = "Host kernel page size: ${readiness.pageSizeBytes} bytes."
         )
 
+        // 7b. Android 9.0 (API 28) – Latest OS Compatibility Tier
+        val osGen = UniversalDeviceProfileEngine.classifyAndroidOsGeneration(Build.VERSION.SDK_INT)
+        val osSupportedPrimary = Build.VERSION.SDK_INT >= UniversalDeviceProfileEngine.PRIMARY_MIN_ANDROID_API
+        items += SelfCheckItem(
+            id = "android_os_compat",
+            title = "OS Compatibility (Android 9.0 – Latest)",
+            severity = if (osSupportedPrimary) CheckSeverity.PASS else CheckSeverity.WARN,
+            detail = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • ${osGen.label} — ${osGen.capabilitiesSummary}"
+        )
+
         // 8. Universal Required-Files Manifest across QEMU, Wine & SnapLinux
         val firstLinuxRoot = runCatching {
             SnapLinuxContainerEngine.listInstalledDistros(filesDir).firstOrNull()?.rootDir

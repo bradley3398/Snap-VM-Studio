@@ -1835,11 +1835,13 @@ object SnapLinuxContainerEngine {
                     RootfsSafeIo.unlinkQuietly(child.toPath())
                 }
             }
-            val x11Unix = File(guestTmp, ".X11-unix")
-            if (x11Unix.isDirectory) {
-                x11Unix.listFiles()?.forEach { sock ->
-                    if (sock.name.startsWith("X")) {
-                        RootfsSafeIo.unlinkQuietly(sock.toPath())
+            listOf(".X11-unix", ".ICE-unix").forEach { sockSub ->
+                val subDir = File(guestTmp, sockSub)
+                if (subDir.isDirectory) {
+                    subDir.listFiles()?.forEach { sock ->
+                        if (sockSub == ".ICE-unix" || sock.name.startsWith("X")) {
+                            RootfsSafeIo.unlinkQuietly(sock.toPath())
+                        }
                     }
                 }
             }
@@ -1848,6 +1850,21 @@ object SnapLinuxContainerEngine {
                 runtimeRoot.listFiles()?.forEach { child ->
                     if (child.name == "bus" || child.name.endsWith(".pid")) {
                         RootfsSafeIo.unlinkQuietly(child.toPath())
+                    }
+                }
+            }
+            listOf("run/dbus/pid", "run/dbus/system_bus_socket", "var/run/dbus/pid", "var/run/dbus/system_bus_socket").forEach { rel ->
+                val target = RootfsSafeIo.resolveInsideRootfs(distroRoot, rel)
+                if (target.exists() && !Files.isSymbolicLink(target.toPath())) {
+                    RootfsSafeIo.unlinkQuietly(target.toPath())
+                }
+            }
+            val rootHome = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root")
+            if (rootHome.isDirectory) {
+                listOf(".Xauthority-c", ".Xauthority-l", ".Xauthority-n").forEach { xLock ->
+                    val lockFile = File(rootHome, xLock)
+                    if (lockFile.exists()) {
+                        RootfsSafeIo.unlinkQuietly(lockFile.toPath())
                     }
                 }
             }

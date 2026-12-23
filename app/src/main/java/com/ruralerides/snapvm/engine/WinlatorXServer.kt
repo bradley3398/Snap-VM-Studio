@@ -4205,6 +4205,10 @@ class WinlatorXServer(
                             notifyNewlyViewableSubtree(child)
                         }
                     }
+                    val staleSelections = selectionOwners.entries
+                        .filter { it.value in ownedSet }
+                        .map { it.key }
+                    staleSelections.forEach { selectionOwners.remove(it) }
                     if (removedMapped || rescuedChildren.isNotEmpty()) {
                         recomputeRootWorkArea()
                         recompositeVisibleWindows()
@@ -4232,6 +4236,7 @@ class WinlatorXServer(
                     }
                 }
             }
+            xShmEngine.releaseClientSegments(client.clientId)
             releaseClientXidSlot(client.xidSlot)
             client.xidSlot = 0
         }

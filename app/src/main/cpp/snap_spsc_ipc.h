@@ -4,15 +4,25 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
+
+#ifndef SNAPVM_ASHMEMIOC
+#define SNAPVM_ASHMEMIOC 0x77
+#define SNAPVM_ASHMEM_NAME_LEN 256
+#define SNAPVM_ASHMEM_SET_NAME _IOW(SNAPVM_ASHMEMIOC, 1, char[SNAPVM_ASHMEM_NAME_LEN])
+#define SNAPVM_ASHMEM_SET_SIZE _IOW(SNAPVM_ASHMEMIOC, 3, size_t)
+#define SNAPVM_ASHMEM_GET_SIZE _IO(SNAPVM_ASHMEMIOC, 4)
+#endif
 
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001U
@@ -41,8 +51,14 @@ inline bool validateFdMinSize(int fd, size_t requiredBytes) {
     if (fd < 0 || requiredBytes == 0U) return false;
     struct stat st{};
     if (fstat(fd, &st) != 0) return false;
-    if (st.st_size < 0) return false;
-    return static_cast<uint64_t>(st.st_size) >= static_cast<uint64_t>(requiredBytes);
+    if (st.st_size > 0) {
+        return static_cast<uint64_t>(st.st_size) >= static_cast<uint64_t>(requiredBytes);
+    }
+    const int ashmemSize = ioctl(fd, SNAPVM_ASHMEM_GET_SIZE, 0);
+    if (ashmemSize > 0) {
+        return static_cast<uint64_t>(ashmemSize) >= static_cast<uint64_t>(requiredBytes);
+    }
+    return false;
 }
 
 inline int dupFdCloexec(int fd) {
@@ -57,14 +73,28 @@ inline int createMemfd(const char* name, size_t minSizeBytes) {
 #ifdef __NR_memfd_create
     fd = static_cast<int>(syscall(__NR_memfd_create, name ? name : "snapvm_ipc", MFD_CLOEXEC));
 #endif
-    if (fd < 0) {
+    if (fd >= 0) {
+        if (ftruncate(fd, static_cast<off_t>(alignedSize)) != 0) {
+            close(fd);
+            return -1;
+        }
+        return fd;
+    }
+
+    // Fallback for Android 9.0 (API 28) / vendor kernels without memfd_create syscall
+    int ashFd = open("/dev/ashmem", O_RDWR | O_CLOEXEC);
+    if (ashFd < 0) {
         return -1;
     }
-    if (ftruncate(fd, static_cast<off_t>(alignedSize)) != 0) {
-        close(fd);
+    char ashName[SNAPVM_ASHMEM_NAME_LEN]{};
+    const char* safeName = (name && name[0] != '\0') ? name : "snapvm_ipc";
+    std::snprintf(ashName, sizeof(ashName), "%s", safeName);
+    (void)ioctl(ashFd, SNAPVM_ASHMEM_SET_NAME, ashName);
+    if (ioctl(ashFd, SNAPVM_ASHMEM_SET_SIZE, alignedSize) != 0) {
+        close(ashFd);
         return -1;
     }
-    return fd;
+    return ashFd;
 }
 
 inline bool sendFdOverUnixSocket(int unixSockFd, int fdToSend, uint32_t tag) {

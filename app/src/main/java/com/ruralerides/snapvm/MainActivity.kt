@@ -329,6 +329,9 @@ class MainActivity : FragmentActivity() {
         }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { window.isNavigationBarContrastEnforced = false }
+        }
         // Cold-start-only splash gate: never replay on Activity recreation/rotation/resume
         if (savedInstanceState != null) {
             vmViewModel.completeStartupSplashTransition()
@@ -824,12 +827,8 @@ fun SnapVmStudioApp(
                 val attrs = window.attributes
                 val desiredHz = vncTargetFps.toFloat().coerceIn(30f, 144f)
                 attrs.preferredRefreshRate = desiredHz
-                val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    context.display
-                } else {
-                    @Suppress("DEPRECATION")
-                    window.windowManager.defaultDisplay
-                }
+                val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+                val display = displayManager?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
                 if (display != null) {
                     val curMode = display.mode
                     val bestMode = display.supportedModes

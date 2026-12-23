@@ -39,7 +39,8 @@ internal class XShmEngine(
         val readOnly: Boolean,
         val buffer: ByteBuffer,
         val backingFile: File? = null,
-        val raf: RandomAccessFile? = null
+        val raf: RandomAccessFile? = null,
+        val ownerClientId: Int = -1
     ) {
         fun close() {
             runCatching { raf?.close() }
@@ -59,13 +60,34 @@ internal class XShmEngine(
         segments.clear()
     }
 
-    fun attachMemoryBufferForTest(segId: Int, buffer: ByteBuffer, readOnly: Boolean = false) {
+    fun releaseClientSegments(clientId: Int): Int {
+        if (clientId < 0) return 0
+        var released = 0
+        val it = segments.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (entry.value.ownerClientId == clientId) {
+                it.remove()
+                entry.value.close()
+                released++
+            }
+        }
+        return released
+    }
+
+    fun attachMemoryBufferForTest(
+        segId: Int,
+        buffer: ByteBuffer,
+        readOnly: Boolean = false,
+        ownerClientId: Int = -1
+    ) {
         segments[segId]?.close()
         segments[segId] = ShmSegment(
             segId = segId,
             sizeBytes = buffer.capacity(),
             readOnly = readOnly,
-            buffer = buffer
+            buffer = buffer,
+            ownerClientId = ownerClientId
         )
     }
 
@@ -102,7 +124,7 @@ internal class XShmEngine(
                     // matching /dev/shm/snapvm_shm_<id> exists, otherwise keep segment unregistered cleanly.
                     val candidate = shmBaseDir?.let { File(it, "snapvm_shm_$shmId") }
                     if (candidate != null && candidate.isFile && candidate.length() > 0L) {
-                        attachFileSegment(segId, candidate, readOnly, deleteOnClose = false)
+                        attachFileSegment(segId, candidate, readOnly, deleteOnClose = false, ownerClientId = client.clientId)
                     }
                 }
                 null to null
@@ -135,7 +157,7 @@ internal class XShmEngine(
                     val readOnly = if (bb.remaining() >= 1) bb.get().toInt() != 0 else false
                     val fd = receivedFds?.firstOrNull()
                     if (fd != null && fd.valid()) {
-                        attachFileDescriptorSegment(segId, fd, readOnly)
+                        attachFileDescriptorSegment(segId, fd, readOnly, ownerClientId = client.clientId)
                     }
                 }
                 null to null
@@ -146,7 +168,7 @@ internal class XShmEngine(
                     val segId = bb.int
                     val size = bb.int.coerceIn(4096, 64 * 1024 * 1024)
                     val readOnly = if (bb.remaining() >= 1) bb.get().toInt() != 0 else false
-                    val created = createBackingSegment(segId, size, readOnly)
+                    val created = createBackingSegment(segId, size, readOnly, ownerClientId = client.clientId)
                     val reply = allocateReply(order, 32, seq, dataByte = if (created != null) 1 else 0) // nfd = 1
                     reply.array() to created
                 } else {
@@ -158,7 +180,13 @@ internal class XShmEngine(
         }
     }
 
-    private fun attachFileSegment(segId: Int, file: File, readOnly: Boolean, deleteOnClose: Boolean): FileDescriptor? {
+    private fun attachFileSegment(
+        segId: Int,
+        file: File,
+        readOnly: Boolean,
+        deleteOnClose: Boolean,
+        ownerClientId: Int = -1
+    ): FileDescriptor? {
         return runCatching {
             val mode = if (readOnly) "r" else "rw"
             val raf = RandomAccessFile(file, mode)
@@ -172,13 +200,14 @@ internal class XShmEngine(
                 readOnly = readOnly,
                 buffer = mapped,
                 backingFile = if (deleteOnClose) file else null,
-                raf = raf
+                raf = raf,
+                ownerClientId = ownerClientId
             )
             raf.fd
         }.getOrNull()
     }
 
-    private fun attachFileDescriptorSegment(segId: Int, fd: FileDescriptor, readOnly: Boolean) {
+    private fun attachFileDescriptorSegment(segId: Int, fd: FileDescriptor, readOnly: Boolean, ownerClientId: Int = -1) {
         runCatching {
             val stream = java.io.FileInputStream(fd)
             val channel = stream.channel
@@ -189,13 +218,14 @@ internal class XShmEngine(
                 segId = segId,
                 sizeBytes = size.toInt(),
                 readOnly = true, // FileInputStream always maps READ_ONLY
-                buffer = mapped
+                buffer = mapped,
+                ownerClientId = ownerClientId
             )
             stream.close()
         }
     }
 
-    private fun createBackingSegment(segId: Int, size: Int, readOnly: Boolean): FileDescriptor? {
+    private fun createBackingSegment(segId: Int, size: Int, readOnly: Boolean, ownerClientId: Int = -1): FileDescriptor? {
         val dir = (shmBaseDir ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp")).apply { mkdirs() }
         val file = File(dir, "snapvm_xshm_${segId}_${System.nanoTime()}.bin")
         return runCatching {
@@ -209,7 +239,8 @@ internal class XShmEngine(
                 readOnly = readOnly,
                 buffer = mapped,
                 backingFile = file,
-                raf = raf
+                raf = raf,
+                ownerClientId = ownerClientId
             )
             raf.fd
         }.getOrNull()

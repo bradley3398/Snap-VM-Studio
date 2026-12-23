@@ -10,7 +10,8 @@ import java.util.Locale
  * SnapVM Studio v79 — Universal Android Device Profile Engine.
  *
  * Adapts SnapVM Linux, SnapVM Compatibility Layer (Wine/Proton), and QEMU 11.2.0
- * automatically across:
+ * automatically across Android 9.0 Pie (API 28) up through Android 16/17 (API 36/37+),
+ * while keeping a defensive compatibility floor down to `minSdk = 24`:
  *   • Budget 3–4 GB RAM phones & tablets (`LITE` tier)
  *   • Mid-range 6–8 GB RAM devices (`STANDARD` tier)
  *   • 12–16+ GB RAM flagships (`ULTRA` tier)
@@ -19,6 +20,78 @@ import java.util.Locale
  *     PowerVR, and Intel/AMD GPUs without Adreno-only assumptions.
  */
 object UniversalDeviceProfileEngine {
+
+    const val PRIMARY_MIN_ANDROID_API = 28
+    const val LEGACY_FLOOR_API = 24
+    const val LATEST_TARGETED_OS_API = 37
+    const val SUPPORTED_ANDROID_RANGE_LABEL = "Android 9.0 (API 28) – Android 16/17 (API 36–37+)"
+
+    enum class AndroidOsGeneration(
+        val id: String,
+        val label: String,
+        val shortBadge: String,
+        val minApi: Int,
+        val maxApi: Int,
+        val capabilitiesSummary: String
+    ) {
+        LEGACY_PRE_PIE(
+            id = "legacy_pre_pie",
+            label = "Android 7.0–8.1 (Compatibility Floor)",
+            shortBadge = "API 24–27",
+            minApi = 24,
+            maxApi = 27,
+            capabilitiesSummary = "Legacy compatibility floor — ashmem IPC, SAF storage, sustained performance."
+        ),
+        ANDROID_9_PIE(
+            id = "android_9_pie",
+            label = "Android 9.0 Pie",
+            shortBadge = "Android 9 (API 28)",
+            minApi = 28,
+            maxApi = 28,
+            capabilitiesSummary = "DisplayCutout short-edges, ashmem IPC fallback, Legacy Bluetooth & SAF."
+        ),
+        ANDROID_10_11(
+            id = "android_10_11",
+            label = "Android 10–11",
+            shortBadge = "Android 10–11",
+            minApi = 29,
+            maxApi = 30,
+            capabilitiesSummary = "memfd IPC, Thermal Status & Headroom, WindowMetrics, Surface.setFrameRate."
+        ),
+        ANDROID_12_13(
+            id = "android_12_13",
+            label = "Android 12–13",
+            shortBadge = "Android 12–13",
+            minApi = 31,
+            maxApi = 33,
+            capabilitiesSummary = "ADPF PerformanceHint, VibratorManager haptics, GameManager, AGSL shaders, granular BT/Notif."
+        ),
+        ANDROID_14_15(
+            id = "android_14_15",
+            label = "Android 14–15",
+            shortBadge = "Android 14–15",
+            minApi = 34,
+            maxApi = 35,
+            capabilitiesSummary = "FGS SpecialUse, AVF/pKVM Tier 0, 16 KB page alignment, ARR frame pacing."
+        ),
+        ANDROID_16_17_LATEST(
+            id = "android_16_17",
+            label = "Android 16–17 (Latest)",
+            shortBadge = "Android 16–17+",
+            minApi = 36,
+            maxApi = 99,
+            capabilitiesSummary = "Live Updates ProgressStyle, AVF Ferrochrome terminal, Adaptive Desktop Mode."
+        )
+    }
+
+    fun classifyAndroidOsGeneration(apiLevel: Int): AndroidOsGeneration = when {
+        apiLevel >= 36 -> AndroidOsGeneration.ANDROID_16_17_LATEST
+        apiLevel >= 34 -> AndroidOsGeneration.ANDROID_14_15
+        apiLevel >= 31 -> AndroidOsGeneration.ANDROID_12_13
+        apiLevel >= 29 -> AndroidOsGeneration.ANDROID_10_11
+        apiLevel >= 28 -> AndroidOsGeneration.ANDROID_9_PIE
+        else -> AndroidOsGeneration.LEGACY_PRE_PIE
+    }
 
     enum class DevicePerformanceTier(
         val id: String,
@@ -156,13 +229,15 @@ object UniversalDeviceProfileEngine {
         val avfTier0Available: Boolean,
         val downloadPackId: String,
         val hardwareSummaryLine: String,
-        val capabilityBanner: String
+        val capabilityBanner: String,
+        val androidGeneration: AndroidOsGeneration = classifyAndroidOsGeneration(apiLevel)
     ) {
         fun toDiagnosticLogLine(): String = buildString {
             append("[SNAPVM-DEVICE] tier=${tier.name}")
             append(" abi=${abiRoute.abi}")
             append(" pack=$downloadPackId")
             append(" api=$apiLevel")
+            append(" osBand=${androidGeneration.id}")
             append(" ram=${totalRamMb}MB(free=${availableRamMb}MB)")
             append(" qemuCap=${recommendedQemuRamMb}MB")
             append(" vcpus=$recommendedVcpus")
@@ -213,7 +288,8 @@ object UniversalDeviceProfileEngine {
             else ->
                 "Standard Mode active: ${qemuRamMb} MB QEMU cap, ${recommendedVcpus} performance vCPUs, TB ${tier.tbSizeMb} MB, balanced presets."
         }
-        val summaryLine = "${tier.displayName} • ${abiRoute.abi} • ${gpuDecision.vendorFamily.displayName} → ${gpuDecision.route.label}"
+        val androidGeneration = classifyAndroidOsGeneration(apiLevel)
+        val summaryLine = "${tier.displayName} • ${androidGeneration.shortBadge} • ${abiRoute.abi} • ${gpuDecision.vendorFamily.displayName} → ${gpuDecision.route.label}"
         return UniversalDeviceReport(
             abiRoute = abiRoute,
             supportedAbis = supportedAbis,
@@ -228,7 +304,8 @@ object UniversalDeviceProfileEngine {
             avfTier0Available = avfTier0Available,
             downloadPackId = abiRoute.packId,
             hardwareSummaryLine = summaryLine,
-            capabilityBanner = banner
+            capabilityBanner = banner,
+            androidGeneration = androidGeneration
         )
     }
 

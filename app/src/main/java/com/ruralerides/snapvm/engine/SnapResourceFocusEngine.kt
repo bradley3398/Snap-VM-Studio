@@ -22,13 +22,13 @@ import java.util.concurrent.TimeUnit
  * Strictly Google Play Policy & Creator Program compliant:
  *   • NO `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` permission
  *   • NO fake RAM booster / task-killer claims
- *   • Uses real Android platform APIs with null-safe API 24–36 guards:
+ *   • Uses real Android platform APIs with null-safe Android 9.0–17 (API 28–37+, minSdk 24 floor) guards:
  *       1. Android ADPF (`PerformanceHintManager.createHintSession`, API 31+)
- *       2. `Window.setSustainedPerformanceMode(true)` when supported (API 24+)
+ *       2. `Window.setSustainedPerformanceMode(true)` when supported (API 24+ / Android 9.0+)
  *       3. `GameManager.setGameState(MODE_GAMEPLAY_UNINTERRUPTIBLE)` (API 33+)
  *       4. `PowerManager.getThermalHeadroom` & `addThermalStatusListener` (API 29/30+)
- *       5. Real internal cache reclamation + idle engine pause callbacks
- *       6. One-tap deep links to Android system Focus settings (DND, Battery, Developer Options)
+ *       5. One-tap deep links to Android system Focus settings & ARR/Live Updates parity (API 35–37+)
+ *       6. Real internal cache reclamation + idle engine pause callbacks
  */
 object SnapResourceFocusEngine {
 
@@ -81,7 +81,11 @@ object SnapResourceFocusEngine {
         val supportsThermalStatusApi: Boolean,
         val supportsThermalHeadroomApi: Boolean,
         val supportsAdpfHintApi: Boolean,
-        val supportsGameStateApi: Boolean
+        val supportsGameStateApi: Boolean,
+        val supportsDisplayCutoutApi: Boolean = apiLevel >= Build.VERSION_CODES.P,
+        val supportsArrSyncApi: Boolean = apiLevel >= 35,
+        val supportsLiveUpdatesApi: Boolean = apiLevel >= 36,
+        val androidOsGenerationLabel: String = UniversalDeviceProfileEngine.classifyAndroidOsGeneration(apiLevel).label
     )
 
     fun evaluateCapabilities(apiLevel: Int): CapabilityReport = CapabilityReport(
@@ -90,7 +94,11 @@ object SnapResourceFocusEngine {
         supportsThermalStatusApi = apiLevel >= Build.VERSION_CODES.Q,
         supportsThermalHeadroomApi = apiLevel >= Build.VERSION_CODES.R,
         supportsAdpfHintApi = apiLevel >= Build.VERSION_CODES.S,
-        supportsGameStateApi = apiLevel >= Build.VERSION_CODES.TIRAMISU
+        supportsGameStateApi = apiLevel >= Build.VERSION_CODES.TIRAMISU,
+        supportsDisplayCutoutApi = apiLevel >= Build.VERSION_CODES.P,
+        supportsArrSyncApi = apiLevel >= 35,
+        supportsLiveUpdatesApi = apiLevel >= 36,
+        androidOsGenerationLabel = UniversalDeviceProfileEngine.classifyAndroidOsGeneration(apiLevel).label
     )
 
     fun mapThermalStatus(rawStatus: Int): ThermalLevel = when (rawStatus) {
@@ -131,7 +139,7 @@ object SnapResourceFocusEngine {
     val ADVANCED_ADB_SHIZUKU_GUIDE: String = """
 Optional Power-User Focus (No Root Required — ADB or Shizuku)
 Run from a paired computer or Shizuku terminal to pause noisy non-essential apps during heavy VM sessions:
-  • Pause Phantom Process Killer ceiling (Android 12–16):
+  • Pause Phantom Process Killer ceiling (Android 12–17+):
     adb shell device_config put activity_manager max_phantom_processes 2147483647
   • Disable Android child-process sync throttling:
     adb shell settings put global settings_enable_monitor_phantom_procs false
@@ -143,7 +151,7 @@ SnapVM Studio NEVER silently kills third-party apps or requests banned permissio
 
     /**
      * Activates real Android ADPF, sustained performance, GameState, thermal monitoring,
-     * and internal cache reclamation. Safe to call on API 24–36 including Watch/TV/null services.
+     * and internal cache reclamation. Safe to call on Android 9.0–17+ (API 24–37+) including Watch/TV/null services.
      */
     fun engageFocus(
         context: Context,

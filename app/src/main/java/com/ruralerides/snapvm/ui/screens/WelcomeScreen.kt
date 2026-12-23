@@ -82,6 +82,7 @@ import androidx.core.content.ContextCompat
 import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
 import com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine
+import com.ruralerides.snapvm.engine.UniversalDeviceProfileEngine
 import com.ruralerides.snapvm.ui.components.SnapEcosystemBadgePill
 import com.ruralerides.snapvm.ui.components.SnapEcosystemLogo
 import com.ruralerides.snapvm.ui.components.SnapEcosystemLogoKind
@@ -104,6 +105,9 @@ fun WelcomeScreen(
 
     val requiresNotifPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val requiresBtPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val androidOsGen = remember {
+        UniversalDeviceProfileEngine.classifyAndroidOsGeneration(Build.VERSION.SDK_INT)
+    }
     var readiness by remember {
         mutableStateOf(SnapSystemReadinessAndSelfCheckEngine.readPermissionReadinessState(context))
     }
@@ -323,7 +327,7 @@ fun WelcomeScreen(
 
                             WelcomeMetricRow(
                                 label = "Host Device",
-                                value = "${hostSpecs.deviceManufacturer} ${hostSpecs.deviceModel} • Android ${hostSpecs.androidRelease}"
+                                value = "${hostSpecs.deviceManufacturer} ${hostSpecs.deviceModel} • Android ${hostSpecs.androidRelease} (${androidOsGen.shortBadge})"
                             )
                             WelcomeMetricRow(
                                 label = "SoC & CPU",
@@ -493,6 +497,16 @@ fun WelcomeScreen(
                                 actionLabel = if (!readiness.cameraGranted) "Allow" else null,
                                 actionTestTag = "welcome_grant_camera_button",
                                 onActionClick = { cameraLauncher.launch(Manifest.permission.CAMERA) }
+                            )
+
+                            WelcomePermissionRow(
+                                icon = Icons.Default.DeveloperBoard,
+                                title = "OS Compatibility (Android 9.0 – Latest)",
+                                detail = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • ${androidOsGen.label} — ${androidOsGen.capabilitiesSummary}",
+                                granted = Build.VERSION.SDK_INT >= UniversalDeviceProfileEngine.PRIMARY_MIN_ANDROID_API,
+                                actionLabel = null,
+                                actionTestTag = "welcome_os_compat_row",
+                                onActionClick = null
                             )
 
                             WelcomePermissionRow(
