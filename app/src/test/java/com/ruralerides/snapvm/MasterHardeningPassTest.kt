@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm
 
+import com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.QemuCapabilities
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
@@ -186,6 +187,15 @@ class MasterHardeningPassTest {
             futexWaitvSyscallOverride = false
         )
         assertEquals(WineSyncAndTopologyEngine.ActiveSyncMode.SERVER, serverProbe.activeMode)
+    }
+
+    @Test
+    fun phase2_nativeFutexWaitvSeccompGuardTest() {
+        val seccompActive = WineSyncAndTopologyEngine.isAndroidSeccompActive()
+        val probeResult = SnapMemoryHygieneBridge.probeFutexWaitvOrNull()
+        if (seccompActive) {
+            assertFalse("When seccomp is active, probeFutexWaitvOrNull must return false to prevent SIGSYS", probeResult == true)
+        }
     }
 
     @Test

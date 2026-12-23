@@ -137,10 +137,33 @@ Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeFreeReusab
     delete holder;
 }
 
+static bool isSeccompActive() {
+    FILE* f = fopen("/proc/self/status", "r");
+    if (!f) return false;
+    char buf[256];
+    bool active = false;
+    while (fgets(buf, sizeof(buf), f)) {
+        if (strncmp(buf, "Seccomp:", 8) == 0) {
+            int mode = 0;
+            if (sscanf(buf + 8, "%d", &mode) == 1) {
+                if (mode > 0) {
+                    active = true;
+                }
+            }
+            break;
+        }
+    }
+    fclose(f);
+    return active;
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeProbeFutexWaitv(
     JNIEnv*, jclass
 ) {
+    if (isSeccompActive()) {
+        return JNI_FALSE;
+    }
 #if defined(__NR_futex_waitv)
     errno = 0;
     const long rc = syscall(__NR_futex_waitv, nullptr, 0U, 0U, nullptr, 0);

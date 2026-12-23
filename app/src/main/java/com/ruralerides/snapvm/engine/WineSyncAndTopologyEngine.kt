@@ -72,6 +72,20 @@ object WineSyncAndTopologyEngine {
         val summary: String
     )
 
+    fun isAndroidSeccompActive(): Boolean {
+        return runCatching {
+            val file = File("/proc/self/status")
+            if (!file.isFile) return@runCatching false
+            file.readLines().forEach { line ->
+                if (line.startsWith("Seccomp:")) {
+                    val mode = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                    return@runCatching mode > 0
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
     fun probeKernelSync(
         preferredOption: WineSyncPrimitiveOption = WineSyncPrimitiveOption.AUTO,
         ntsyncDeviceFile: File = File("/dev/ntsync"),
@@ -81,13 +95,16 @@ object WineSyncAndTopologyEngine {
     ): SyncProbeResult {
         val hasNtsync = ntsyncDeviceFile.exists() && ntsyncDeviceFile.canRead() && ntsyncDeviceFile.canWrite()
         val kernelVer = procVersionText ?: readProcVersion()
+        val seccompActive = isAndroidSeccompActive()
         val liveSyscallProbe = futexWaitvSyscallOverride
-            ?: if (procVersionText == null) {
+            ?: if (seccompActive) {
+                false
+            } else if (procVersionText == null) {
                 com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.probeFutexWaitvOrNull()
             } else {
                 null
             }
-        val hasFutexWaitv = liveSyscallProbe ?: parseKernelSupportsFutexWaitv(kernelVer)
+        val hasFutexWaitv = if (seccompActive && futexWaitvSyscallOverride == null) false else (liveSyscallProbe ?: parseKernelSupportsFutexWaitv(kernelVer))
         val nofile = rlimitNoFileOverride ?: probeRlimitNoFile()
         val esyncEligible = nofile >= MIN_ESYNC_RAISED_NOFILE
 
