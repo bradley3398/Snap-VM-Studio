@@ -188,7 +188,16 @@ fun SnapOsUnifiedWorkspaceScreen(
 
     var selectedSection by remember { mutableStateOf(SnapOsHubSection.OVERVIEW) }
     var deviceProfile by remember { mutableStateOf<UniversalDeviceProfiler.UniversalDeviceProfile?>(null) }
-    var telemetry by remember { mutableStateOf(SnapApiBridgeServer.readDeviceTelemetry(context)) }
+    var telemetry by remember {
+        mutableStateOf(
+            SnapApiBridgeServer.HostTelemetrySnapshot(
+                batteryPercent = -1,
+                isCharging = false,
+                batteryTempC = 0f,
+                thermalStatus = "Normal"
+            )
+        )
+    }
     var safeModeState by remember {
         mutableStateOf(BootLoopSafeModeGuard.SafeModeState("app", 0, 0L, "", false))
     }
@@ -249,6 +258,12 @@ fun SnapOsUnifiedWorkspaceScreen(
     var showOnboardingWizard by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        val loadedTelemetry = withContext(Dispatchers.IO) {
+            runCatching { SnapApiBridgeServer.readDeviceTelemetry(context) }.getOrNull()
+        }
+        if (loadedTelemetry != null) {
+            telemetry = loadedTelemetry
+        }
         val ob = withContext(Dispatchers.IO) { SnapWorkstationEcosystemEngine.loadOnboardingState(context.filesDir) }
         if (!ob.completed) {
             showOnboardingWizard = true

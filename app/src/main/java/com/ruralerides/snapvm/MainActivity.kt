@@ -186,7 +186,9 @@ class MainActivity : FragmentActivity() {
         const val EXTRA_LAUNCH_GUEST_CMD = "extra_launch_guest_cmd"
     }
 
-    private val vmViewModel: VmManagerViewModel by viewModels()
+    private val vmViewModel: VmManagerViewModel by viewModels {
+        androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory(application)
+    }
     private var isInPipMode by mutableStateOf(false)
 
     fun authenticateBiometric(title: String, onSuccess: () -> Unit) {
@@ -318,14 +320,18 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         splashScreen.setOnExitAnimationListener { splashProvider ->
-            val splashView = splashProvider.view
-            splashView.animate()
-                .alpha(0f)
-                .scaleX(1.04f)
-                .scaleY(1.04f)
-                .setDuration(220L)
-                .withEndAction { splashProvider.remove() }
-                .start()
+            runCatching {
+                val splashView = splashProvider.view
+                splashView.animate()
+                    .alpha(0f)
+                    .scaleX(1.04f)
+                    .scaleY(1.04f)
+                    .setDuration(220L)
+                    .withEndAction { runCatching { splashProvider.remove() } }
+                    .start()
+            }.onFailure {
+                runCatching { splashProvider.remove() }
+            }
         }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -829,21 +835,21 @@ fun SnapVmStudioApp(
                 attrs.preferredRefreshRate = desiredHz
                 val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
                 val display = displayManager?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
-                if (display != null) {
-                    val curMode = display.mode
+                val curMode = display?.mode
+                if (display != null && curMode != null) {
                     val bestMode = display.supportedModes
-                        .filter {
+                        ?.filter {
                             it.physicalWidth == curMode.physicalWidth &&
                                 it.physicalHeight == curMode.physicalHeight &&
                                 it.refreshRate <= desiredHz + 1f
                         }
-                        .maxByOrNull { it.refreshRate }
+                        ?.maxByOrNull { it.refreshRate }
                     if (bestMode != null) {
                         attrs.preferredDisplayModeId = bestMode.modeId
                     }
                 }
                 window.attributes = attrs
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
         onDispose {
@@ -1102,11 +1108,15 @@ fun SnapVmStudioApp(
     var showSnapOsSpotlight by remember { mutableStateOf(false) }
     var showSnapOsHudPill by remember { mutableStateOf(false) }
 
+    LaunchedEffect(context) {
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching { com.ruralerides.snapvm.engine.SnapApiBridgeServer.start(context) }
+        }
+    }
     DisposableEffect(context) {
-        com.ruralerides.snapvm.engine.SnapApiBridgeServer.start(context)
         onDispose {
-            com.ruralerides.snapvm.engine.SnapApiBridgeServer.stop()
-            com.ruralerides.snapvm.engine.SnapSyncAndSnapboxEngine.stopSnapDropServer()
+            runCatching { com.ruralerides.snapvm.engine.SnapApiBridgeServer.stop() }
+            runCatching { com.ruralerides.snapvm.engine.SnapSyncAndSnapboxEngine.stopSnapDropServer() }
         }
     }
 

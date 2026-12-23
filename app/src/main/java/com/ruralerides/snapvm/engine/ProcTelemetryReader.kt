@@ -101,10 +101,40 @@ class ProcTelemetryReader(private val context: Context) {
     private val cachedCpuIsaFeatures: String by lazy { readProcCpuInfoFeatures() }
     private val cachedKernelRelease: String by lazy { readKernelVersionString() }
 
-    fun readHostSpecs(): HostSystemSpecs {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    /**
+     * Fast, zero-disk-scan initial host snapshot for ViewModel field construction on Main Thread.
+     * Immediately replaced off-thread by `readHostSpecs()` inside `startRealProcTelemetryPolling()`.
+     */
+    fun readLightweightInitialSpecs(): HostSystemSpecs {
+        val am = runCatching {
+            context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        }.getOrNull()
         val memInfo = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(memInfo)
+        runCatching { am?.getMemoryInfo(memInfo) }
+        val totalMb = (memInfo.totalMem / (1024L * 1024L)).toInt().coerceAtLeast(1024)
+        val availMb = (memInfo.availMem / (1024L * 1024L)).toInt().coerceAtLeast(0)
+        val socLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}".trim().ifBlank { Build.HARDWARE }
+        } else {
+            Build.HARDWARE
+        }
+        return HostSystemSpecs(
+            socLabel = socLabel,
+            supportedAbis = Build.SUPPORTED_ABIS?.toList() ?: emptyList(),
+            cpuCoreCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+            totalRamMb = totalMb,
+            availableRamMb = availMb,
+            hostNetworkConnected = false,
+            hostNetworkTransport = "Checking...",
+            hostRxBytes = 0L,
+            hostTxBytes = 0L
+        )
+    }
+
+    fun readHostSpecs(): HostSystemSpecs {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        runCatching { am?.getMemoryInfo(memInfo) }
 
         val meminfoMap = readProcMemInfoKb()
         val totalKb = meminfoMap["MemTotal"] ?: (memInfo.totalMem / 1024L)
@@ -119,9 +149,11 @@ class ProcTelemetryReader(private val context: Context) {
             Build.HARDWARE
         }
 
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val net = cm.activeNetwork
-        val caps = net?.let { cm.getNetworkCapabilities(it) }
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val caps = runCatching {
+            val net = cm?.activeNetwork
+            net?.let { cm.getNetworkCapabilities(it) }
+        }.getOrNull()
         val connected = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         val transport = when {
             caps == null -> "Disconnected"
@@ -135,13 +167,11 @@ class ProcTelemetryReader(private val context: Context) {
         val (rxBytes, txBytes) = readProcNetDevTotals()
 
         val pm = context.packageManager
-        val glEsVersion = try {
-            am.deviceConfigurationInfo.glEsVersion ?: "2.0"
-        } catch (_: Exception) {
-            "2.0"
-        }
+        val glEsVersion = runCatching {
+            am?.deviceConfigurationInfo?.glEsVersion ?: "2.0"
+        }.getOrDefault("2.0")
 
-        val vulkanFeature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        val vulkanFeature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && pm != null) {
             runCatching {
                 val features: Array<android.content.pm.FeatureInfo>? = pm.systemAvailableFeatures
                 features?.firstOrNull {
@@ -151,8 +181,8 @@ class ProcTelemetryReader(private val context: Context) {
         } else {
             null
         }
-        val hasVulkanLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)
+        val hasVulkanLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && pm != null) {
+            runCatching { pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL) }.getOrDefault(false)
         } else {
             false
         }
@@ -190,7 +220,7 @@ class ProcTelemetryReader(private val context: Context) {
         val (storageTotal, storageAvail) = try {
             val stat = StatFs(context.filesDir.absolutePath)
             stat.totalBytes to stat.availableBytes
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             0L to 0L
         }
 
@@ -201,8 +231,8 @@ class ProcTelemetryReader(private val context: Context) {
         val thermalLabel = readThermalStatusLabel(thermalCode)
 
         val hasAvfFeature = try {
-            pm.hasSystemFeature("android.software.virtualization_framework")
-        } catch (_: Exception) {
+            pm?.hasSystemFeature("android.software.virtualization_framework") == true
+        } catch (_: Throwable) {
             false
         }
         val kvmFile = File("/dev/kvm")
@@ -268,17 +298,20 @@ class ProcTelemetryReader(private val context: Context) {
             val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
             if (display != null) {
                 val mode = display.mode
-                resText = "${mode.physicalWidth}x${mode.physicalHeight}"
-                activeHz = mode.refreshRate.roundToInt().coerceAtLeast(30)
+                if (mode != null) {
+                    resText = "${mode.physicalWidth}x${mode.physicalHeight}"
+                    activeHz = mode.refreshRate.roundToInt().coerceAtLeast(30)
+                }
                 val modes = display.supportedModes
-                    .map { it.refreshRate.roundToInt() }
-                    .distinct()
-                    .sorted()
+                    ?.map { it.refreshRate.roundToInt() }
+                    ?.distinct()
+                    ?.sorted()
+                    .orEmpty()
                 if (modes.isNotEmpty()) {
                     supportedHz = modes
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         return Quad(resText, activeHz, supportedHz, dpi)
     }
@@ -295,7 +328,7 @@ class ProcTelemetryReader(private val context: Context) {
             val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL
             Quad(pct, tempTenths / 10f, voltageMv, charging)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             Quad(-1, 0f, 0, false)
         }
     }
@@ -305,7 +338,7 @@ class ProcTelemetryReader(private val context: Context) {
         return try {
             val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             powerManager?.currentThermalStatus ?: 0
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             0
         }
     }

@@ -24,11 +24,11 @@ class SnapVmApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        com.ruralerides.snapvm.engine.SnapVmCrashShield.install(this)
-        com.ruralerides.snapvm.engine.SnappyCloudClient.attachContext(this)
-        com.ruralerides.snapvm.engine.WineAudioBridgeServer.registerAudioRouteCallback(this)
-        com.ruralerides.snapvm.engine.SnapResourceFocusEngine.installScreenOffLifecycleGuard(this)
-        com.ruralerides.snapvm.engine.SnapExternalDisplayManager.install(this)
+        runCatching { com.ruralerides.snapvm.engine.SnapVmCrashShield.install(this) }
+        runCatching { com.ruralerides.snapvm.engine.SnappyCloudClient.attachContext(this) }
+        runCatching { com.ruralerides.snapvm.engine.WineAudioBridgeServer.registerAudioRouteCallback(this) }
+        runCatching { com.ruralerides.snapvm.engine.SnapResourceFocusEngine.installScreenOffLifecycleGuard(this) }
+        runCatching { com.ruralerides.snapvm.engine.SnapExternalDisplayManager.install(this) }
         // Startup Orphan Scrubber: clear stale .part files, zero-byte downloads, and expired locks off main thread
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
             .launch {
@@ -44,11 +44,13 @@ class SnapVmApplication : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.onTrimMemory(level)
-        com.ruralerides.snapvm.engine.SnapResourceFocusEngine.onHostTrimMemoryOrSample(
-            context = this,
-            trimMemoryLevel = level
-        )
+        runCatching { com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.onTrimMemory(level) }
+        runCatching {
+            com.ruralerides.snapvm.engine.SnapResourceFocusEngine.onHostTrimMemoryOrSample(
+                context = this,
+                trimMemoryLevel = level
+            )
+        }
     }
 }
 

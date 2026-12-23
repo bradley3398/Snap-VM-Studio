@@ -2037,7 +2037,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _activeMonitorIndex = MutableStateFlow(0)
     val activeMonitorIndex: StateFlow<Int> = _activeMonitorIndex.asStateFlow()
 
-    private val _hostGpuProbe = MutableStateFlow(VulkanDriverManager.probeHostGpu())
+    private val _hostGpuProbe = MutableStateFlow(
+        VulkanDriverManager.probeHostGpu(allowEglProbe = false)
+    )
     val hostGpuProbe: StateFlow<HostGpuProbeResult> = _hostGpuProbe.asStateFlow()
 
     private val _installedTurnipDrivers = MutableStateFlow<List<InstalledTurnipDriver>>(emptyList())
@@ -2046,7 +2048,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _activeTurnipDriverId = MutableStateFlow<String?>(VulkanDriverManager.getActiveDriverId(application))
     val activeTurnipDriverId: StateFlow<String?> = _activeTurnipDriverId.asStateFlow()
 
-    private val _turnipTuDebugSysmem = MutableStateFlow(VulkanDriverManager.isTuDebugSysmemEnabled(application))
+    private val _turnipTuDebugSysmem = MutableStateFlow(
+        VulkanDriverManager.isTuDebugSysmemEnabled(application, allowEglProbe = false)
+    )
     val turnipTuDebugSysmem: StateFlow<Boolean> = _turnipTuDebugSysmem.asStateFlow()
 
     private val _turnipAutoInstallBusy = MutableStateFlow(false)
@@ -2124,7 +2128,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _selectedTab = MutableStateFlow(AppTab.MACHINES)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
 
-    private val _hostSpecs = MutableStateFlow(procReader.readHostSpecs())
+    private val _hostSpecs = MutableStateFlow(procReader.readLightweightInitialSpecs())
     val hostSpecs: StateFlow<HostSystemSpecs> = _hostSpecs.asStateFlow()
 
     private val _processTelemetry = MutableStateFlow(
@@ -2394,10 +2398,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         snapCoreX86Runtime.attachSnapAccel(snapJitCache, snapSmpScheduler)
         snapPciBus.setGpuDriverProfile(_snapGpuDriverProfile.value)
-        refreshWin11Readiness()
-        refreshExternalDisplays()
-        refreshUsbDevices()
-        registerDisplayListener()
+        runCatching { refreshWin11Readiness() }
+        runCatching { registerDisplayListener() }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { refreshExternalDisplays() }
+            runCatching { refreshUsbDevices() }
+        }
         viewModelScope.launch(Dispatchers.Default) {
             if (_snapDriverSourceFiles.value.isEmpty()) {
                 _snapDriverSourceFiles.value = SnapDriversSourceSuite.generateAllSourceFiles()
@@ -2467,8 +2473,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             runCatching { _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(application) }
             // Automatic GPU detection & zero-setup Adreno Turnip auto-installer
             runCatching {
-                val probe = VulkanDriverManager.probeHostGpu()
+                val probe = VulkanDriverManager.probeHostGpu(allowEglProbe = true)
                 _hostGpuProbe.value = probe
+                _turnipTuDebugSysmem.value = VulkanDriverManager.isTuDebugSysmemEnabled(application, allowEglProbe = true)
                 val installedDrivers = VulkanDriverManager.listInstalledDrivers(application)
                 _installedTurnipDrivers.value = installedDrivers
                 _activeTurnipDriverId.value = VulkanDriverManager.getActiveDriverId(application)
@@ -7575,7 +7582,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshUsbDevices() {
-        _usbDevices.value = usbHelper.enumerateDevices()
+        runCatching {
+            _usbDevices.value = usbHelper.enumerateDevices()
+        }
     }
 
     fun requestUsbPermission(deviceId: Int) {
@@ -7636,17 +7645,24 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             override fun onDisplayRemoved(displayId: Int) = refreshExternalDisplays()
             override fun onDisplayChanged(displayId: Int) = refreshExternalDisplays()
         }
-        displayListener = listener
-        displayManager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        val registered = runCatching {
+            displayManager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+            displayManager != null
+        }.getOrDefault(false)
+        if (registered) {
+            displayListener = listener
+        }
     }
 
     fun refreshExternalDisplays() {
-        val app = getApplication<Application>()
-        val list = ExternalDisplayHelper.listExternalDisplays(app)
-        _externalDisplays.value = list
-        if (list.isEmpty() && _isExternalDisplayProjected.value) {
-            _isExternalDisplayProjected.value = false
-            _activeExternalDisplayId.value = null
+        runCatching {
+            val app = getApplication<Application>()
+            val list = ExternalDisplayHelper.listExternalDisplays(app)
+            _externalDisplays.value = list
+            if (list.isEmpty() && _isExternalDisplayProjected.value) {
+                _isExternalDisplayProjected.value = false
+                _activeExternalDisplayId.value = null
+            }
         }
     }
 

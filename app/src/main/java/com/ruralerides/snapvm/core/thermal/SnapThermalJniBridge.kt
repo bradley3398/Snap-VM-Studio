@@ -12,7 +12,7 @@ object SnapThermalJniBridge {
     val isNativeLoaded: Boolean = try {
         System.loadLibrary("snapvm_core")
         true
-    } catch (_: UnsatisfiedLinkError) {
+    } catch (_: Throwable) {
         false
     }
 

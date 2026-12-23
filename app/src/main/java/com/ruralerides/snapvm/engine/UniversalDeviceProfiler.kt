@@ -131,7 +131,8 @@ object UniversalDeviceProfiler {
         val topology = probeCpuTopology()
         val kernel = probeKernelCapabilities()
         val (gpuVendor, gpuRenderer) = probeGlStringsSafely()
-        val vendorFamily = classifyGpuVendorFamily(gpuVendor, gpuRenderer, Build.HARDWARE, Build.SOC_MODEL)
+        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
+        val vendorFamily = classifyGpuVendorFamily(gpuVendor, gpuRenderer, Build.HARDWARE, socModel)
         val totalRamMb = readTotalRamMb(context)
         val ramTier = classifyRamTier(totalRamMb)
         val recommendedPath = selectRecommendedGpuPath(vendorFamily, kernel.is16KbPageDevice)

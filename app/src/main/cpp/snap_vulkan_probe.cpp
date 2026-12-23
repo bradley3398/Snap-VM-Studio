@@ -109,14 +109,13 @@ Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeProbeVulkanJson(JNI
     );
 
     if (!vkCreateInstance || !vkDestroyInstance || !vkEnumeratePhysicalDevices || !vkGetPhysicalDeviceProperties) {
-        dlclose(lib);
         return env->NewStringUTF("{\"available\":false,\"reason\":\"missing Vulkan core symbols\"}");
     }
 
     VkApplicationInfo appInfo{};
     appInfo.sType = SNAP_VK_STRUCTURE_TYPE_APPLICATION_INFO;
     appInfo.pApplicationName = "SnapVMStudio";
-    appInfo.apiVersion = (1u << 22) | (1u << 12); // Vulkan 1.1 probe minimum
+    appInfo.apiVersion = (1u << 22) | (1u << 12); // Try Vulkan 1.1 first
 
     VkInstanceCreateInfo createInfo{};
     createInfo.sType = SNAP_VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -124,20 +123,27 @@ Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeProbeVulkanJson(JNI
 
     VkInstance instance = nullptr;
     if (vkCreateInstance(&createInfo, nullptr, &instance) != 0 || !instance) {
-        dlclose(lib);
-        return env->NewStringUTF("{\"available\":false,\"reason\":\"vkCreateInstance failed\"}");
+        // Fallback to Vulkan 1.0 for older GPUs/drivers
+        appInfo.apiVersion = (1u << 22);
+        instance = nullptr;
+        if (vkCreateInstance(&createInfo, nullptr, &instance) != 0 || !instance) {
+            return env->NewStringUTF("{\"available\":false,\"reason\":\"vkCreateInstance failed\"}");
+        }
     }
 
     uint32_t devCount = 0;
-    vkEnumeratePhysicalDevices(instance, &devCount, nullptr);
-    if (devCount == 0) {
+    const VkResult countRes = vkEnumeratePhysicalDevices(instance, &devCount, nullptr);
+    if ((countRes != 0 && countRes != 5 /* VK_INCOMPLETE */) || devCount == 0) {
         vkDestroyInstance(instance, nullptr);
-        dlclose(lib);
         return env->NewStringUTF("{\"available\":false,\"reason\":\"no physical devices\"}");
     }
 
     std::vector<VkPhysicalDevice> devices(devCount);
-    vkEnumeratePhysicalDevices(instance, &devCount, devices.data());
+    const VkResult listRes = vkEnumeratePhysicalDevices(instance, &devCount, devices.data());
+    if ((listRes != 0 && listRes != 5 /* VK_INCOMPLETE */) || devCount == 0 || !devices[0]) {
+        vkDestroyInstance(instance, nullptr);
+        return env->NewStringUTF("{\"available\":false,\"reason\":\"failed to enumerate physical devices\"}");
+    }
 
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(devices[0], &props);
@@ -189,7 +195,6 @@ Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeProbeVulkanJson(JNI
     oss << "]}";
 
     vkDestroyInstance(instance, nullptr);
-    dlclose(lib);
     return env->NewStringUTF(oss.str().c_str());
 }
 

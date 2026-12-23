@@ -139,25 +139,29 @@ object SnapExternalDisplayManager {
 
     fun install(context: Context) {
         if (listener != null) return
-        val dm = context.applicationContext.getSystemService(DisplayManager::class.java) ?: return
+        val dm = runCatching {
+            context.applicationContext.getSystemService(DisplayManager::class.java)
+        }.getOrNull() ?: return
         displayManager = dm
 
         fun refreshExternalDisplays() {
-            val external = dm.displays.firstOrNull { d ->
-                d.displayId != Display.DEFAULT_DISPLAY && d.state != Display.STATE_OFF
-            }
-            if (external != null) {
-                val mode = external.mode
-                val profile = resolveExternalDisplayProfile(
-                    widthPx = mode.physicalWidth,
-                    heightPx = mode.physicalHeight,
-                    refreshHz = mode.refreshRate,
-                    displayId = external.displayId,
-                    displayName = external.name ?: "External Monitor"
-                )
-                onExternalDisplayAttached(profile)
-            } else if (_state.value.externalDisplayConnected) {
-                onExternalDisplayDetached()
+            runCatching {
+                val external = dm.displays?.firstOrNull { d ->
+                    d != null && d.displayId != Display.DEFAULT_DISPLAY && d.state != Display.STATE_OFF
+                }
+                if (external != null) {
+                    val mode = external.mode
+                    val profile = resolveExternalDisplayProfile(
+                        widthPx = mode?.physicalWidth ?: 1920,
+                        heightPx = mode?.physicalHeight ?: 1080,
+                        refreshHz = mode?.refreshRate ?: external.refreshRate,
+                        displayId = external.displayId,
+                        displayName = external.name.orEmpty().ifBlank { "External Monitor" }
+                    )
+                    onExternalDisplayAttached(profile)
+                } else if (_state.value.externalDisplayConnected) {
+                    onExternalDisplayDetached()
+                }
             }
         }
 
@@ -166,8 +170,13 @@ object SnapExternalDisplayManager {
             override fun onDisplayRemoved(displayId: Int) = refreshExternalDisplays()
             override fun onDisplayChanged(displayId: Int) = refreshExternalDisplays()
         }
-        listener = l
-        dm.registerDisplayListener(l, Handler(Looper.getMainLooper()))
+        val registered = runCatching {
+            dm.registerDisplayListener(l, Handler(Looper.getMainLooper()))
+            true
+        }.getOrDefault(false)
+        if (registered) {
+            listener = l
+        }
         refreshExternalDisplays()
     }
 

@@ -22,20 +22,26 @@ data class ExternalDisplayInfo(
 
 object ExternalDisplayHelper {
     fun listExternalDisplays(context: Context): List<ExternalDisplayInfo> {
-        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return emptyList()
-        val presentationDisplays = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-        val fallbackNonDefault = dm.displays.filter { it.displayId != Display.DEFAULT_DISPLAY }
-        val combined = (presentationDisplays.toList() + fallbackNonDefault).distinctBy { it.displayId }
-        return combined.map { disp ->
-            val mode = disp.mode
-            ExternalDisplayInfo(
-                displayId = disp.displayId,
-                name = disp.name.ifBlank { "External Monitor #${disp.displayId}" },
-                widthPx = mode?.physicalWidth ?: 1920,
-                heightPx = mode?.physicalHeight ?: 1080,
-                refreshRateHz = disp.refreshRate
-            )
-        }
+        return runCatching {
+            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return emptyList()
+            val presentationDisplays = runCatching {
+                dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)?.toList().orEmpty()
+            }.getOrDefault(emptyList())
+            val fallbackNonDefault = runCatching {
+                dm.displays?.filter { it != null && it.displayId != Display.DEFAULT_DISPLAY }.orEmpty()
+            }.getOrDefault(emptyList())
+            val combined = (presentationDisplays + fallbackNonDefault).distinctBy { it.displayId }
+            combined.map { disp ->
+                val mode = disp.mode
+                ExternalDisplayInfo(
+                    displayId = disp.displayId,
+                    name = disp.name.orEmpty().ifBlank { "External Monitor #${disp.displayId}" },
+                    widthPx = mode?.physicalWidth ?: 1920,
+                    heightPx = mode?.physicalHeight ?: 1080,
+                    refreshRateHz = disp.refreshRate
+                )
+            }
+        }.getOrDefault(emptyList())
     }
 
     fun findDisplayById(context: Context, displayId: Int): Display? {

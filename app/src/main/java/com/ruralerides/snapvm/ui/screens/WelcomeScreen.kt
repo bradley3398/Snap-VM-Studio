@@ -58,8 +58,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -108,14 +112,42 @@ fun WelcomeScreen(
     val androidOsGen = remember {
         UniversalDeviceProfileEngine.classifyAndroidOsGeneration(Build.VERSION.SDK_INT)
     }
+    val scope = rememberCoroutineScope()
     var readiness by remember {
-        mutableStateOf(SnapSystemReadinessAndSelfCheckEngine.readPermissionReadinessState(context))
+        mutableStateOf(
+            SnapSystemReadinessAndSelfCheckEngine.PermissionReadinessState(
+                notificationsReady = true,
+                batteryUnrestricted = false,
+                microphoneGranted = false,
+                bluetoothConnectGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S,
+                cameraGranted = false,
+                persistedSafTreeCount = 0,
+                signal9Safe = true,
+                signal9Label = "Checking...",
+                arm64ProotAvailable = false,
+                pageSizeBytes = 4096L,
+                freeStorageBytes = 0L
+            )
+        )
     }
     var hasAttemptedNotifPrompt by remember { mutableStateOf(false) }
     var permissionNotice by remember { mutableStateOf<String?>(null) }
 
     fun refreshReadiness() {
-        readiness = SnapSystemReadinessAndSelfCheckEngine.readPermissionReadinessState(context)
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    SnapSystemReadinessAndSelfCheckEngine.readPermissionReadinessState(context)
+                }.getOrNull()
+            }
+            if (loaded != null) {
+                readiness = loaded
+            }
+        }
+    }
+
+    LaunchedEffect(context) {
+        refreshReadiness()
     }
 
     DisposableEffect(lifecycleOwner) {

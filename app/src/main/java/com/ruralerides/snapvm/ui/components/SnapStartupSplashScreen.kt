@@ -277,7 +277,7 @@ fun SnapStartupSplashScreen(
                         Text(
                             text = if (scanState.isCompleted) {
                                 "Live System Scan Ready • ${scanState.passCount} Pass" +
-                                    if (scanState.warnCount > 0) " • ${scanState.warnCount} Warn" else "" +
+                                    (if (scanState.warnCount > 0) " • ${scanState.warnCount} Warn" else "") +
                                     " (${scanState.totalDurationMs} ms)"
                             } else {
                                 "Live Hardware, Engine & Container Scan • ${osTheme.label}"

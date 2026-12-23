@@ -263,8 +263,11 @@ fun MachinesScreen(
     modifier: Modifier = Modifier
 ) {
     val machinesContext = LocalContext.current
-    var favoriteIds by remember {
-        mutableStateOf(SnappyVmFeaturePack.loadFavoriteIds(machinesContext))
+    var favoriteIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    LaunchedEffect(machinesContext) {
+        favoriteIds = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { SnappyVmFeaturePack.loadFavoriteIds(machinesContext) }.getOrDefault(emptySet())
+        }
     }
     var showCreateSheet by remember { mutableStateOf(false) }
     LaunchedEffect(openCreateVmRequested) {
@@ -1195,8 +1198,21 @@ private fun PreFlightBanner(
     val tokens = LocalSnapVmThemeTokens.current
     var showDiagnostics by remember { mutableStateOf(false) }
     var showImportMenu by remember { mutableStateOf(false) }
-    val avfPermissionStatus = remember(adbStatusRefreshKey) {
-        com.ruralerides.snapvm.engine.SnapVmAdbBridge.checkStatus(context)
+    var avfPermissionStatus by remember {
+        mutableStateOf(
+            com.ruralerides.snapvm.engine.AvfPermissionStatus(
+                hasManageVirtualMachine = false,
+                hasUseCustomVirtualMachine = false,
+                isFullyEnabled = false
+            )
+        )
+    }
+    LaunchedEffect(context, adbStatusRefreshKey) {
+        avfPermissionStatus = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                com.ruralerides.snapvm.engine.SnapVmAdbBridge.checkStatus(context)
+            }.getOrDefault(avfPermissionStatus)
+        }
     }
     val coreReady = preFlight.aarch64BinaryExists && preFlight.x8664BinaryExists && preFlight.bundledRomCount > 0
 

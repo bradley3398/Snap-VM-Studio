@@ -101,11 +101,11 @@ object VulkanDriverManager {
         .followRedirects(true)
         .build()
 
-    fun probeHostGpu(): HostGpuProbeResult {
-        val eglRenderer = queryEglGlRendererString()
+    fun probeHostGpu(allowEglProbe: Boolean = true): HostGpuProbeResult {
+        val eglRenderer = if (allowEglProbe) queryEglGlRendererString() else null
         val kgslModel = readKgslGpuModel()
-        val boardPlatform = VulkanCapabilityProber.readSystemProperty("ro.board.platform")
-        val propSoc = VulkanCapabilityProber.readSystemProperty("ro.soc.model")
+        val boardPlatform = runCatching { VulkanCapabilityProber.readSystemProperty("ro.board.platform") }.getOrNull()
+        val propSoc = runCatching { VulkanCapabilityProber.readSystemProperty("ro.soc.model") }.getOrNull()
         val allSignals = listOfNotNull(
             eglRenderer?.takeIf { it.isNotBlank() },
             kgslModel?.takeIf { it.isNotBlank() },
@@ -235,12 +235,12 @@ object VulkanDriverManager {
      * Pass 4 #1: Auto-detects Adreno 830 / Snapdragon 8 Elite and defaults `TU_DEBUG=sysmem` to true
      * to prevent GMEM write page faults and GPU hangs.
      */
-    fun isTuDebugSysmemEnabled(context: Context): Boolean {
+    fun isTuDebugSysmemEnabled(context: Context, allowEglProbe: Boolean = true): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.contains(KEY_TU_DEBUG_SYSMEM)) {
             return prefs.getBoolean(KEY_TU_DEBUG_SYSMEM, true)
         }
-        val defaultOn = probeHostGpu().family == AdrenoGpuFamily.ADRENO_8XX
+        val defaultOn = probeHostGpu(allowEglProbe = allowEglProbe).family == AdrenoGpuFamily.ADRENO_8XX
         return defaultOn
     }
 
@@ -699,7 +699,7 @@ object VulkanDriverManager {
         return try {
             val f = File("/sys/class/kgsl/kgsl-3d0/gpu_model")
             if (f.exists() && f.canRead()) f.readText().trim() else null
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -707,7 +707,7 @@ object VulkanDriverManager {
     internal fun queryEglGlRendererString(): String? {
         return try {
             val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-            if (dpy == EGL14.EGL_NO_DISPLAY) return null
+            if (dpy == null || dpy == EGL14.EGL_NO_DISPLAY) return null
             val version = IntArray(2)
             if (!EGL14.eglInitialize(dpy, version, 0, version, 1)) return null
             val cfgAttribs = intArrayOf(
@@ -717,8 +717,10 @@ object VulkanDriverManager {
             )
             val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
             val numConfig = IntArray(1)
-            if (!EGL14.eglChooseConfig(dpy, cfgAttribs, 0, configs, 0, 1, numConfig, 0) || numConfig[0] == 0) {
-                EGL14.eglTerminate(dpy)
+            if (!EGL14.eglChooseConfig(dpy, cfgAttribs, 0, configs, 0, 1, numConfig, 0) ||
+                numConfig[0] == 0 || configs[0] == null
+            ) {
+                runCatching { EGL14.eglTerminate(dpy) }
                 return null
             }
             val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
@@ -726,17 +728,23 @@ object VulkanDriverManager {
             val pbufAttribs = intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE)
             val surf = EGL14.eglCreatePbufferSurface(dpy, configs[0], pbufAttribs, 0)
             var renderer: String? = null
-            if (ctx != EGL14.EGL_NO_CONTEXT && surf != EGL14.EGL_NO_SURFACE) {
+            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT && surf != null && surf != EGL14.EGL_NO_SURFACE) {
                 if (EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) {
                     renderer = GLES20.glGetString(GLES20.GL_RENDERER)
                 }
             }
-            EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-            if (surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, surf)
-            if (ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(dpy, ctx)
-            EGL14.eglTerminate(dpy)
+            runCatching {
+                EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            }
+            if (surf != null && surf != EGL14.EGL_NO_SURFACE) {
+                runCatching { EGL14.eglDestroySurface(dpy, surf) }
+            }
+            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) {
+                runCatching { EGL14.eglDestroyContext(dpy, ctx) }
+            }
+            runCatching { EGL14.eglTerminate(dpy) }
             renderer
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
