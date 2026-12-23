@@ -500,6 +500,11 @@ class QemuProcessManager(
                 removedSocks += SnapQemuHardeningEngine.cleanStaleVmSockets(routerVmDir)
             }
             if (removedSocks > 0) appendLog("STDOUT", "[QEMU] Cleaned $removedSocks stale socket file(s) before boot.")
+            val bundleReport = QemuVmBundleManager.runPreBootBundlePreflight(context.filesDir, vm)
+            appendLog(
+                "PREFLIGHT",
+                "[QEMU-BUNDLE] Self-contained bundle vms/vm_${vm.id} ready | score=${bundleReport.scorePercent}% | manifest=${if (bundleReport.recoveredFromBackup) "recovered(.bak)" else if (bundleReport.manifestHealthy) "OK" else "NEW"} | nvram=${if (bundleReport.nvramPresent) "${bundleReport.nvramBytes / 1024}KB" else "fresh"}"
+            )
             var autoClampedRamMb: Int? = overrideRamLimitMb
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
             if (am != null) {
@@ -2753,6 +2758,7 @@ class QemuProcessManager(
             if (!preserveActiveStateForRecovery && exitedVmId != null) {
                 val vmRuntimeDir = File(context.cacheDir, "vm_runtime")
                 cleanupVmRuntimeArtifactsOnExit(vmRuntimeDir, exitedVmId)
+                QemuVmBundleManager.cleanBundleRuntimeSockets(context.filesDir, exitedVmId)
             }
         }
         releaseOpenStorageTargets()
@@ -3132,6 +3138,10 @@ class QemuProcessManager(
                 val prev = _vmRuntimeErrors.value[currentVmId].orEmpty()
                 _vmRuntimeErrors.value = _vmRuntimeErrors.value + (currentVmId to (prev + entry).takeLast(150))
             }
+        }
+        val mirrorVmId = _activeVmId.value
+        if (mirrorVmId != null) {
+            QemuVmBundleManager.appendSessionLogLine(context.filesDir, mirrorVmId, "[$stream] $text")
         }
     }
 

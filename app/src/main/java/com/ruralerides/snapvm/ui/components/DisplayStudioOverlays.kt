@@ -524,13 +524,13 @@ fun WebcamBridgeStatusPill(
             )
             IconButton(
                 onClick = onSwitchCamera,
-                modifier = Modifier.size(28.dp).testTag("webcam_flip_btn")
+                modifier = Modifier.testTag("webcam_flip_btn")
             ) {
                 Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Front/Back Camera", tint = Color.White, modifier = Modifier.size(16.dp))
             }
             IconButton(
                 onClick = onStopWebcam,
-                modifier = Modifier.size(28.dp).testTag("webcam_stop_btn")
+                modifier = Modifier.testTag("webcam_stop_btn")
             ) {
                 Icon(Icons.Default.Close, contentDescription = "Stop Webcam Stream", tint = Color(0xFFFCA5A5), modifier = Modifier.size(16.dp))
             }

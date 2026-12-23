@@ -164,9 +164,7 @@ fun VmFloatingErrorWindow(
                 )
                 IconButton(
                     onClick = onCopyReport,
-                    modifier = Modifier
-                        .size(26.dp)
-                        .testTag("error_window_copy_btn")
+                    modifier = Modifier.testTag("error_window_copy_btn")
                 ) {
                     Icon(
                         imageVector = Icons.Default.ContentCopy,
@@ -177,9 +175,7 @@ fun VmFloatingErrorWindow(
                 }
                 IconButton(
                     onClick = onClearErrors,
-                    modifier = Modifier
-                        .size(26.dp)
-                        .testTag("error_window_clear_btn")
+                    modifier = Modifier.testTag("error_window_clear_btn")
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteSweep,
@@ -190,9 +186,7 @@ fun VmFloatingErrorWindow(
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier
-                        .size(26.dp)
-                        .testTag("error_window_close_btn")
+                    modifier = Modifier.testTag("error_window_close_btn")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,

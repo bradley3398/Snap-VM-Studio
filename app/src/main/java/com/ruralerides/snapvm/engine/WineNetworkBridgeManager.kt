@@ -1,7 +1,11 @@
 package com.ruralerides.snapvm.engine
 
 import android.content.Context
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import android.util.Base64
@@ -586,5 +590,111 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
                 }
             }
         }
+
+        // Sync live Android system Root CA certificates into Wine's CryptoAPI ROOT registry store
+        // so Steam (WinHTTP/Schannel/crypt32) validates TLS chains cleanly without "No Internet".
+        val caBundleFile = filesDir?.let { File(it, "wine_sysroot/etc/ssl/certs/ca-certificates.crt") }
+            ?.takeIf { it.isFile && it.length() > 1024L }
+            ?: filesDir?.let { ensureCaBundle(it).first }
+        if (caBundleFile != null && caBundleFile.isFile) {
+            injectRootCaCertificatesIntoSystemReg(prefixDir, caBundleFile)
+        }
+    }
+
+    /**
+     * Builds a Windows CryptoAPI `CERT_STORE_CERTIFICATE_CONTEXT` serialized property `Blob`
+     * (`CERT_CERT_PROP_ID = 0x20`, `reserved = 1`, `cbData = derBytes.size`, followed by DER cert)
+     * matching Wine's `crypt32.dll` / Windows `HKLM\Software\Microsoft\SystemCertificates\ROOT` format.
+     */
+    fun buildWindowsCertRegistryBlob(derBytes: ByteArray): ByteArray {
+        val header = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+        header.putInt(0x00000020) // CERT_CERT_PROP_ID (32)
+        header.putInt(1)          // version / reserved = 1
+        header.putInt(derBytes.size)
+        val out = ByteArray(12 + derBytes.size)
+        System.arraycopy(header.array(), 0, out, 0, 12)
+        System.arraycopy(derBytes, 0, out, 12, derBytes.size)
+        return out
+    }
+
+    /**
+     * Formats binary bytes into Wine `.reg` `hex:xx,yy,...` encoding with 76-col continuation lines.
+     */
+    fun formatRegHexValue(bytes: ByteArray): String {
+        val sb = StringBuilder(bytes.size * 3 + 16)
+        sb.append("hex:")
+        for (i in bytes.indices) {
+            if (i > 0) {
+                sb.append(',')
+                if (i % 20 == 0) {
+                    sb.append("\\\n  ")
+                }
+            }
+            val b = bytes[i].toInt() and 0xFF
+            sb.append("0123456789abcdef"[b ushr 4])
+            sb.append("0123456789abcdef"[b and 0x0F])
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Parses real X.509 PEM certificates from [caBundleFile] (extracted from Android's live CA store)
+     * and injects any missing `ROOT\Certificates\<SHA1>\Blob` entries into `<prefixDir>/system.reg`.
+     * Returns the number of newly added Root CA entries.
+     */
+    fun injectRootCaCertificatesIntoSystemReg(
+        prefixDir: File,
+        caBundleFile: File,
+        maxCerts: Int = 180
+    ): Int {
+        val systemReg = File(prefixDir, "system.reg")
+        if (!systemReg.isFile || systemReg.length() < 1024L || !caBundleFile.isFile) return 0
+        return runCatching {
+            val pemText = caBundleFile.readText(Charsets.UTF_8)
+            val pemRegex = Regex("-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", RegexOption.DOT_MATCHES_ALL)
+            val certFactory = CertificateFactory.getInstance("X.509")
+            val sha1 = MessageDigest.getInstance("SHA-1")
+
+            val original = systemReg.readText(Charsets.UTF_8)
+            val appendBuilder = StringBuilder()
+            var addedCount = 0
+
+            for (match in pemRegex.findAll(pemText)) {
+                if (addedCount >= maxCerts) break
+                val b64 = match.groupValues[1].replace(Regex("\\s+"), "")
+                if (b64.length < 64) continue
+                val der = runCatching {
+                    val raw = try {
+                        Base64.decode(b64, Base64.DEFAULT)
+                    } catch (_: Throwable) {
+                        java.util.Base64.getDecoder().decode(b64)
+                    }
+                    val x509 = certFactory.generateCertificate(ByteArrayInputStream(raw)) as? X509Certificate
+                    x509?.encoded ?: raw
+                }.getOrNull() ?: continue
+                if (der.size < 64) continue
+
+                sha1.reset()
+                val thumbprint = sha1.digest(der).joinToString("") { "%02X".format(it) }
+                val sectionHeader = "[Software\\\\Microsoft\\\\SystemCertificates\\\\ROOT\\\\Certificates\\\\$thumbprint]"
+                if (original.contains(sectionHeader, ignoreCase = true) ||
+                    appendBuilder.contains(sectionHeader)
+                ) {
+                    continue
+                }
+                val blobBytes = buildWindowsCertRegistryBlob(der)
+                appendBuilder.append("\n")
+                appendBuilder.append(sectionHeader).append(" 1700000000\n")
+                appendBuilder.append("\"Blob\"=").append(formatRegHexValue(blobBytes)).append("\n")
+                addedCount++
+            }
+
+            if (addedCount > 0) {
+                val updated = original.trimEnd() + "\n" + appendBuilder.toString()
+                ContainerLockManager.unlinkBeforeWrite(systemReg)
+                ContainerLockManager.atomicWriteText(systemReg, updated, Charsets.UTF_8)
+            }
+            addedCount
+        }.getOrDefault(0)
     }
 }

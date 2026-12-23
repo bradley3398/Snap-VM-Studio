@@ -365,9 +365,7 @@ fun SnapUefiStudioSheet(
                     // Close Studio
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .testTag("toolbar_close_studio_button")
+                        modifier = Modifier.testTag("toolbar_close_studio_button")
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "Close SnapCore Studio", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
                     }

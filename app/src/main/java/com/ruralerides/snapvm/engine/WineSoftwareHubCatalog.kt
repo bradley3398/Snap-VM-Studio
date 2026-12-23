@@ -389,6 +389,36 @@ object WineSoftwareHubCatalog {
             installFolderName = "OpenAL-Soft",
             compatibilityBadge = "3D Audio Fix"
         ),
+        CuratedSoftwareItem(
+            id = "dotnet_framework_48",
+            name = "Microsoft .NET Framework 4.8 Offline",
+            category = "Essential Runtimes",
+            description = "Official .NET Framework 4.8 offline installer for legacy WPF, WinForms, and game launchers.",
+            downloadUrl = "https://go.microsoft.com/fwlink/?linkid=2088631",
+            fileName = "ndp48-x86-x64-allos-enu.exe",
+            isMsi = false,
+            compatibilityBadge = "Classic .NET 4.8"
+        ),
+        CuratedSoftwareItem(
+            id = "nvidia_physx_runtime",
+            name = "NVIDIA PhysX System Software",
+            category = "Essential Runtimes",
+            description = "Official NVIDIA PhysX runtime (CPU-compatible under Wine) required by Unreal Engine 3 & classic PC games.",
+            downloadUrl = "https://us.download.nvidia.com/Windows/9.23.1019/PhysX_9.23.1019_SystemSoftware.exe",
+            fileName = "PhysX_9.23.1019_SystemSoftware.exe",
+            isMsi = false,
+            compatibilityBadge = "NVIDIA PhysX"
+        ),
+        CuratedSoftwareItem(
+            id = "vulkan_rt_win64",
+            name = "LunarG Vulkan Runtime (Win64)",
+            category = "Essential Runtimes",
+            description = "Official Vulkan loader runtime for Windows Vulkan apps & DXVK/VKD3D diagnostics.",
+            downloadUrl = "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime.exe",
+            fileName = "VulkanRT-Installer.exe",
+            isMsi = false,
+            compatibilityBadge = "Vulkan Loader"
+        ),
 
         // ── More Browsers & Internet ───────────────────────────────────────────────────────────
         CuratedSoftwareItem(

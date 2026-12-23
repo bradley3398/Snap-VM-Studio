@@ -331,9 +331,9 @@ class QemuDiskCreator(
     }
 
     /**
-     * Repairs dirty QCOW2 refcount tables / leaked clusters using bundled `libqemu-img.so check -r all`.
+     * Repairs dirty QCOW2 refcount tables / leaked clusters using bundled `libqemu-img.so check -r leaks|all`.
      */
-    fun repairQcow2Disk(diskPath: String): Pair<Boolean, String> {
+    fun repairQcow2Disk(diskPath: String, leaksOnly: Boolean = false): Pair<Boolean, String> {
         val file = File(diskPath)
         if (!file.exists() || !file.isFile) {
             return false to "QCOW2 disk not found: $diskPath"
@@ -341,8 +341,14 @@ class QemuDiskCreator(
         if (!isValidQcow2Header(file)) {
             return false to "Repair skipped: '${file.name}' is not a valid QCOW2 image"
         }
+        val checkArgs = QemuVmBundleManager.buildQemuImgCheckCommandArgs(
+            qemuImgBinaryPath = "qemu-img",
+            diskPath = file.absolutePath,
+            repair = true,
+            leaksOnly = leaksOnly
+        ).drop(1)
         val (ok, out) = runQemuImgBinary(
-            listOf("check", "-r", "all", file.absolutePath),
+            checkArgs,
             file.parentFile ?: getDisksDirectory()
         )
         val summaryLine = out.lines()

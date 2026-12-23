@@ -106,9 +106,10 @@ Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeReleaseBuf
     auto* holder = reinterpret_cast<ReusableMmapBuffer*>(bufferHandle);
     if (!holder || !holder->addr || holder->sizeBytes == 0U) return JNI_FALSE;
     if (holder->sizeBytes > 65536U) {
-        std::memset(holder->addr, 0, holder->sizeBytes);
         const int rc = madvise(holder->addr, holder->sizeBytes, MADV_DONTNEED);
-        return (rc == 0) ? JNI_TRUE : JNI_FALSE;
+        if (rc == 0) return JNI_TRUE;
+        std::memset(holder->addr, 0, holder->sizeBytes);
+        return JNI_FALSE;
     }
     std::memset(holder->addr, 0, holder->sizeBytes);
     return JNI_TRUE;
@@ -121,7 +122,6 @@ Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeFreeReusab
     auto* holder = reinterpret_cast<ReusableMmapBuffer*>(bufferHandle);
     if (!holder) return;
     if (holder->addr && holder->sizeBytes > 0U) {
-        std::memset(holder->addr, 0, holder->sizeBytes);
         madvise(holder->addr, holder->sizeBytes, MADV_DONTNEED);
         munmap(holder->addr, holder->sizeBytes);
     }

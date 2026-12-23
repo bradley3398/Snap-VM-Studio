@@ -265,9 +265,11 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePresentRgb
     JNIEnv* env, jclass, jlong handle, jobject directByteBuffer, jint width, jint height, jint strideBytes
 ) {
     auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
-    if (!ctx || !directByteBuffer) return JNI_FALSE;
+    if (!ctx || !directByteBuffer || width <= 0 || height <= 0 || strideBytes < width * 4) return JNI_FALSE;
     auto* src = reinterpret_cast<const uint8_t*>(env->GetDirectBufferAddress(directByteBuffer));
-    if (!src) return JNI_FALSE;
+    const jlong capacity = env->GetDirectBufferCapacity(directByteBuffer);
+    const uint64_t requiredBytes = static_cast<uint64_t>(strideBytes) * static_cast<uint64_t>(height);
+    if (!src || capacity <= 0 || static_cast<uint64_t>(capacity) < requiredBytes) return JNI_FALSE;
     std::lock_guard<std::mutex> guard(ctx->lock);
     return ctx->presentRgbaLocked(src, width, height, strideBytes) ? JNI_TRUE : JNI_FALSE;
 }
@@ -320,13 +322,20 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeUpdateCurs
     ctx->cursorHotX = hotX;
     ctx->cursorHotY = hotY;
     ctx->cursorVisible = (visible == JNI_TRUE);
-    if (rgbaPixels != nullptr && w > 0 && h > 0) {
+    if (rgbaPixels != nullptr && w > 0 && h > 0 && w <= 512 && h <= 512) {
         const jsize len = env->GetArrayLength(rgbaPixels);
-        if (len >= w * h) {
+        const int64_t pixelCount = static_cast<int64_t>(w) * static_cast<int64_t>(h);
+        if (static_cast<int64_t>(len) >= pixelCount) {
             ctx->cursorWidth = w;
             ctx->cursorHeight = h;
-            ctx->cursorPixels.resize(static_cast<size_t>(w * h));
-            env->GetIntArrayRegion(rgbaPixels, 0, w * h, reinterpret_cast<jint*>(ctx->cursorPixels.data()));
+            ctx->cursorPixels.resize(static_cast<size_t>(pixelCount));
+            env->GetIntArrayRegion(rgbaPixels, 0, static_cast<jsize>(pixelCount), reinterpret_cast<jint*>(ctx->cursorPixels.data()));
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                ctx->cursorWidth = 0;
+                ctx->cursorHeight = 0;
+                ctx->cursorPixels.clear();
+            }
         }
     }
 }
@@ -426,7 +435,11 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePopDamageE
     }
     jint vals[5] = {ev.x, ev.y, ev.width, ev.height, static_cast<jint>(ev.frameSeq)};
     env->SetIntArrayRegion(outFiveInts, 0, 5, vals);
-    return !env->ExceptionCheck() ? JNI_TRUE : JNI_FALSE;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -477,7 +490,11 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePopInputEv
     }
     jint vals[5] = {ev.type, ev.code, ev.x, ev.y, ev.value};
     env->SetIntArrayRegion(outFiveInts, 0, 5, vals);
-    return !env->ExceptionCheck() ? JNI_TRUE : JNI_FALSE;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 } // extern "C"

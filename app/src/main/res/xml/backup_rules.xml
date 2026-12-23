@@ -6,8 +6,11 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="file" path="vms" />
+    <exclude domain="file" path="wine_rootfs" />
+    <exclude domain="file" path="snaplinux_rootfs" />
+    <exclude domain="file" path="snaplinux_containers" />
+    <exclude domain="file" path="assets_cache" />
+    <exclude domain="file" path="downloads" />
+    <exclude domain="file" path="exports" />
 </full-backup-content>

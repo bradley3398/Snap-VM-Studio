@@ -42,7 +42,7 @@ struct VkInstanceCreateInfo {
     const char* const* ppEnabledExtensionNames;
 };
 
-struct VkPhysicalDeviceLimitsPartial {
+struct alignas(8) VkPhysicalDeviceLimitsPartial {
     uint32_t maxImageDimension1D;
     uint32_t maxImageDimension2D;
     uint32_t maxImageDimension3D;

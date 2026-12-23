@@ -1835,6 +1835,9 @@ object SnapLinuxHardeningAndProvisionEngine {
             addCheck("infra_pixbuf_cache", "gdk-pixbuf loaders.cache", pixbufCache != null, pixbufCache?.name ?: "missing", "GUI Infra")
             val fcOk = hasFontconfigCache(distroRoot)
             addCheck("infra_fontconfig_cache", "fontconfig cache", fcOk, if (fcOk) "present" else "missing", "GUI Infra")
+            val thumbFile = File(distroRoot, "usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service")
+            val thumbOk = thumbFile.isFile && thumbFile.length() > 0L
+            addCheck("infra_thumbnailer_dbus", "Thumbnailer1 D-Bus service", thumbOk, if (thumbOk) "configured" else "will auto-wire on boot", "GUI Infra")
         } else {
             requiredCoreBinariesForProfile(desktopProfile).forEach { bin ->
                 val present = SnapLinuxContainerEngine.hasGuestBinary(distroRoot, bin)

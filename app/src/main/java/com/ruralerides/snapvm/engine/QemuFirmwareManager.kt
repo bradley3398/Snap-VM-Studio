@@ -431,9 +431,9 @@ object QemuFirmwareManager {
             .firstOrNull { isValidEdk2NvramVarsFile(it, expectedSize) }
             ?: return null
 
-        val nvramDir = File(context.filesDir, "nvram").apply { mkdirs() }
-        nvramDir.listFiles()?.filter { it.isFile && it.name.endsWith(".tmp") }?.forEach { it.delete() }
-        val vmVarsFile = File(nvramDir, "vm_${vmId}_${suffix}_vars.fd")
+        val bundleLayout = QemuVmBundleManager.ensureBundleDirectories(context.filesDir, vmId)
+        bundleLayout.firmwareDir.listFiles()?.filter { it.isFile && it.name.endsWith(".tmp") }?.forEach { it.delete() }
+        val vmVarsFile = QemuVmBundleManager.migrateLegacyNvramIfPresent(context.filesDir, vmId)
         if (!isValidEdk2NvramVarsFile(vmVarsFile, expectedSize)) {
             if (!atomicCopyFile(template, vmVarsFile)) {
                 return null

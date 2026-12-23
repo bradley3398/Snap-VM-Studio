@@ -173,18 +173,18 @@ fun SnapCoreMobileControlDock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    IconButton(onClick = onArrowLeft, modifier = Modifier.size(36.dp).background(Color(0xFF1E293B), RoundedCornerShape(8.dp))) {
+                    IconButton(onClick = onArrowLeft, modifier = Modifier.background(Color(0xFF1E293B), RoundedCornerShape(8.dp))) {
                         Icon(Icons.Default.ArrowLeft, contentDescription = "Left", tint = PanelText)
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(onClick = onArrowUp, modifier = Modifier.size(36.dp).background(Color(0xFF1E293B), RoundedCornerShape(8.dp))) {
+                        IconButton(onClick = onArrowUp, modifier = Modifier.background(Color(0xFF1E293B), RoundedCornerShape(8.dp))) {
                             Icon(Icons.Default.ArrowUpward, contentDescription = "Up", tint = PanelText)
                         }
-                        IconButton(onClick = onArrowDown, modifier = Modifier.size(36.dp).background(Color(0xFF1E293B), RoundedCornerShape(8.dp))) {
+                        IconButton(onClick = onArrowDown, modifier = Modifier.background(Color(0xFF1E293B), RoundedCornerShape(8.dp))) {
                             Icon(Icons.Default.ArrowDownward, contentDescription = "Down", tint = PanelText)
                         }
                     }
-                    IconButton(onClick = onArrowRight, modifier = Modifier.size(36.dp).background(Color(0xFF1E293B), RoundedCornerShape(8.dp))) {
+                    IconButton(onClick = onArrowRight, modifier = Modifier.background(Color(0xFF1E293B), RoundedCornerShape(8.dp))) {
                         Icon(Icons.Default.ArrowRight, contentDescription = "Right", tint = PanelText)
                     }
                 }

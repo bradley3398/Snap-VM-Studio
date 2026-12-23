@@ -157,6 +157,8 @@ fun SnapLinuxContainerConfigSheet(
 
     // Non-root Linux User & Advanced PRoot Controls
     var linuxUserName by remember { mutableStateOf(initialConfig.linuxUserName) }
+    var passwordlessAccount by remember { mutableStateOf(initialConfig.passwordlessAccount) }
+    var autoFillUsername by remember { mutableStateOf(initialConfig.autoFillUsername) }
     var hostname by remember { mutableStateOf(initialConfig.hostname) }
     var kernelReleaseSpoof by remember { mutableStateOf(initialConfig.kernelReleaseSpoof) }
     var link2SymlinkEnabled by remember { mutableStateOf(initialConfig.link2SymlinkEnabled) }
@@ -241,6 +243,8 @@ fun SnapLinuxContainerConfigSheet(
             } else {
                 SnapLinuxProcessAndSecurityEngine.sanitizeLinuxUsername(linuxUserName)
             },
+            passwordlessAccount = passwordlessAccount,
+            autoFillUsername = autoFillUsername,
             hostname = hostname.trim().ifBlank { "snapos-linux" },
             kernelReleaseSpoof = kernelReleaseSpoof.trim().ifBlank { "6.6.0-snapos" },
             link2SymlinkEnabled = link2SymlinkEnabled,
@@ -927,6 +931,20 @@ fun SnapLinuxContainerConfigSheet(
                                 label = { Text("Linux User (root or non-root e.g. snapuser)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("linux_config_user_input")
+                            )
+                            ConfigToggleRow(
+                                title = "Passwordless Account (NOPASSWD sudo)",
+                                subtitle = "Log in and run sudo without password prompts",
+                                checked = passwordlessAccount,
+                                onCheckedChange = { passwordlessAccount = it },
+                                testTagName = "linux_config_passwordless_switch"
+                            )
+                            ConfigToggleRow(
+                                title = "Auto-Fill Username in Viewer",
+                                subtitle = "Show 1-tap username fill chip in Linux keyboard bar",
+                                checked = autoFillUsername,
+                                onCheckedChange = { autoFillUsername = it },
+                                testTagName = "linux_config_autofill_user_switch"
                             )
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

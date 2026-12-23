@@ -158,6 +158,8 @@ object SnapLinuxContainerConfigStore {
         val onBootScript: String = "",
         // Section 4, 7 & 8: Non-root user, Advanced PRoot Controls, Security, Sandbox & Shader Cache
         val linuxUserName: String = "root",
+        val passwordlessAccount: Boolean = true,
+        val autoFillUsername: Boolean = true,
         val hostname: String = "snapos-linux",
         val kernelReleaseSpoof: String = "6.6.0-snapos",
         val link2SymlinkEnabled: Boolean = true,
@@ -366,6 +368,8 @@ object SnapLinuxContainerConfigStore {
         appendLine("  \"customEnvVars\": [$envJoined],")
         appendLine("  \"onBootScript\": \"${esc(c.onBootScript)}\",")
         appendLine("  \"linuxUserName\": \"${esc(c.linuxUserName)}\",")
+        appendLine("  \"passwordlessAccount\": ${c.passwordlessAccount},")
+        appendLine("  \"autoFillUsername\": ${c.autoFillUsername},")
         appendLine("  \"hostname\": \"${esc(c.hostname)}\",")
         appendLine("  \"kernelReleaseSpoof\": \"${esc(c.kernelReleaseSpoof)}\",")
         appendLine("  \"link2SymlinkEnabled\": ${c.link2SymlinkEnabled},")
@@ -431,6 +435,8 @@ object SnapLinuxContainerConfigStore {
             customEnvVars = envMap,
             onBootScript = str("onBootScript", ""),
             linuxUserName = str("linuxUserName", "root"),
+            passwordlessAccount = boolVal("passwordlessAccount", true),
+            autoFillUsername = boolVal("autoFillUsername", true),
             hostname = str("hostname", "snapos-linux"),
             kernelReleaseSpoof = str("kernelReleaseSpoof", "6.6.0-snapos"),
             link2SymlinkEnabled = boolVal("link2SymlinkEnabled", true),

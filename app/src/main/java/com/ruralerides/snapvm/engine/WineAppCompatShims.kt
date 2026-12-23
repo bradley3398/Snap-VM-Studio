@@ -285,6 +285,23 @@ object WineAppCompatShims {
                 extraEnv["DXVK_ASYNC"] = "1"
                 extraEnv["SDL_AUDIODRIVER"] = "pulseaudio"
             }
+
+            else -> {
+                val hostFile = WineEngineFutureGuard.resolveGuestPathToHostFile(targetToken, prefixDir)
+                val installerPlan = WineInstallerCompatEngine.buildCompatPlan(
+                    exeNameOrPath = cleanExeName,
+                    existingArgs = existingArgs,
+                    caBundlePath = caBundlePath,
+                    hostFile = hostFile
+                )
+                if (installerPlan != null) {
+                    profileName = installerPlan.kind.displayName
+                    extraEnv.putAll(installerPlan.extraEnv)
+                    installerPlan.extraArgs.forEach { arg ->
+                        if (!existingArgs.contains(arg)) extraArgs.add(arg)
+                    }
+                }
+            }
         }
 
         val logLine = profileName?.let { "[WINE-SHIM] Applied $it workaround for $cleanExeName" }

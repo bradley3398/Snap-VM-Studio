@@ -53,6 +53,7 @@ import com.ruralerides.snapvm.engine.QemuFirmwareManager
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
 import com.ruralerides.snapvm.engine.QemuProcessManager
 import com.ruralerides.snapvm.engine.QemuProcessState
+import com.ruralerides.snapvm.engine.QemuVmBundleManager
 import com.ruralerides.snapvm.engine.QmpClient
 import com.ruralerides.snapvm.engine.QmpLiveInspectorSnapshot
 import android.hardware.display.DisplayManager
@@ -4156,7 +4157,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun repairLocalQcow2Disk(path: String) {
+    fun repairLocalQcow2Disk(path: String, leaksOnly: Boolean = false) {
         val state = processManager.processState.value
         val activeId = processManager.activeVmId.value
         if (activeId != null && (state == QemuProcessState.RUNNING || state == QemuProcessState.PAUSED || state == QemuProcessState.STARTING)) {
@@ -4167,9 +4168,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 return
             }
         }
-        _statusBanner.value = "Repairing QCOW2 refcounts via qemu-img check -r all..."
+        val modeLabel = if (leaksOnly) "-r leaks" else "-r all"
+        _statusBanner.value = "Repairing QCOW2 image via qemu-img check $modeLabel..."
         viewModelScope.launch(Dispatchers.IO) {
-            val (ok, msg) = diskCreator.repairQcow2Disk(path)
+            val (ok, msg) = diskCreator.repairQcow2Disk(path, leaksOnly = leaksOnly)
             refreshCreatedLocalDisks()
             processManager.appendLog(if (ok) "SYSTEM" else "STDERR", msg)
             _statusBanner.value = msg
@@ -4355,6 +4357,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             )
             val insertedId = repository.insertVm(entity).toInt()
             val savedVm = entity.copy(id = insertedId)
+            runCatching {
+                QemuVmBundleManager.writeManifestAtomic(getApplication<Application>().filesDir, savedVm)
+            }
             _statusBanner.value = "Saved VM '${savedVm.name}' (${savedVm.cpuModel} • ${savedVm.vgaCard})"
             if (launchImmediately) {
                 launchVm(savedVm)
@@ -4365,6 +4370,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateVm(vm: VirtualMachineEntity) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.updateVm(vm)
+            runCatching {
+                QemuVmBundleManager.writeManifestAtomic(getApplication<Application>().filesDir, vm)
+            }
             _statusBanner.value = "Updated '${vm.name}'"
         }
     }
@@ -4415,7 +4423,14 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 displayPort = (vm.displayPort + 1).coerceAtMost(65535),
                 createdAt = System.currentTimeMillis()
             )
-            repository.insertVm(cloned)
+            val insertedCloneId = repository.insertVm(cloned).toInt()
+            runCatching {
+                QemuVmBundleManager.cloneBundleArtifacts(
+                    filesDir = getApplication<Application>().filesDir,
+                    sourceVmId = vm.id,
+                    destVm = cloned.copy(id = insertedCloneId)
+                )
+            }
             _statusBanner.value = "Cloned '${vm.name}' -> '${cloned.name}' ($cloneNote, port :${cloned.displayPort})"
         }
     }
@@ -4505,6 +4520,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 if (unattendIso.exists() && !java.nio.file.Files.isSymbolicLink(unattendIso.toPath())) {
                     unattendIso.delete()
                 }
+                QemuVmBundleManager.deleteBundle(appFilesDir, vm.id)
             }
             _statusBanner.value = "Deleted '${vm.name}'"
         }
@@ -6914,7 +6930,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     driverIsoPath = autoVirtioFile?.absolutePath,
                     driverIsoName = autoVirtioFile?.name
                 )
-                repository.insertVm(vm)
+                val insertedId = repository.insertVm(vm).toInt()
+                runCatching {
+                    QemuVmBundleManager.writeManifestAtomic(app.filesDir, vm.copy(id = insertedId))
+                }
                 val fwLabel = com.ruralerides.snapvm.engine.SnapRealFirmwareEngine.firmwareDisplayLabel(
                     vm.bootloaderMode,
                     vm.architecture
@@ -8082,9 +8101,96 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) {
             val reset = SnapVmPackageManager.resetPerVmNvramFile(app, vm)
             _statusBanner.value = if (reset) {
-                "Reset UEFI NVRAM (vars.fd) for '${vm.name}' — fresh boot entries on next launch"
+                "Reset UEFI NVRAM (ovmf_vars.fd) for '${vm.name}' — fresh boot entries on next launch"
             } else {
                 "No custom UEFI NVRAM file found for '${vm.name}' (already clean)"
+            }
+        }
+    }
+
+    fun repairVmBundle(vm: VirtualMachineEntity) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = QemuVmBundleManager.runPreBootBundlePreflight(app.filesDir, vm)
+            QemuVmBundleManager.writeManifestAtomic(app.filesDir, vm)
+            _statusBanner.value = "Healed bundle vms/vm_${vm.id} (score ${report.scorePercent}%, sockets cleaned, manifest synced)"
+        }
+    }
+
+    fun createVmFromHardenedPreset(preset: QemuVmBundleManager.BundleOsPreset) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val timestamp = (System.currentTimeMillis() / 1000L) % 10000L
+                val diskBaseName = "${preset.id}_$timestamp"
+                val createdDisk = runCatching {
+                    diskCreator.createVirtualDisk(
+                        rawName = diskBaseName,
+                        format = "QCOW2",
+                        virtualSizeGb = preset.defaultDiskGb,
+                        clusterSizeKb = 64,
+                        preallocation = "off",
+                        lazyRefcounts = true,
+                        targetDirectoryTreeUri = _diskTargetDirectoryUri.value
+                    )
+                }.getOrNull()
+                if (createdDisk != null) {
+                    refreshCreatedLocalDisks()
+                }
+                val isWin = preset.id.startsWith("win")
+                val autoVirtioFile = if (isWin) {
+                    File(File(app.filesDir, "assets"), VmAssetId.VIRTIO_WIN_DRIVER_ISO.fileName)
+                        .takeIf { it.exists() && it.length() > 0L }
+                } else {
+                    null
+                }
+                val recommendedRam = preset.defaultRamMb.coerceAtMost(
+                    (_hostSpecs.value.totalRamMb * 55 / 100).coerceAtLeast(1024)
+                )
+                val entity = VirtualMachineEntity(
+                    name = preset.label,
+                    osFamily = if (isWin) "Windows" else "Linux",
+                    engineType = VirtualizationEngineType.QEMU,
+                    architecture = preset.arch,
+                    cpuCores = preset.defaultCpuCores.coerceAtMost(_hostSpecs.value.cpuCoreCount.coerceAtLeast(2)),
+                    ramLimitMb = recommendedRam,
+                    primaryImageUri = createdDisk?.exportedSafUri ?: createdDisk?.file?.absolutePath ?: "",
+                    primaryImageName = createdDisk?.file?.name ?: "${diskBaseName}.qcow2",
+                    primaryImageFormat = "QCOW2",
+                    primaryImageSizeBytes = createdDisk?.file?.length() ?: 0L,
+                    driverIsoUri = autoVirtioFile?.absolutePath,
+                    driverIsoName = autoVirtioFile?.name,
+                    bootloaderMode = if (preset.uefiBoot) "UEFI_EDK2" else "SEABIOS_LEGACY",
+                    vgaCard = "virtio-gpu-pci",
+                    gpuAccelMode = "VIRTIO_2D",
+                    enable3dAcceleration = false,
+                    virglOpenGlEs = false,
+                    storageController = "virtio-blk",
+                    nicModel = "virtio-net-pci",
+                    usbController = if (preset.arch == QemuCommandBuilder.ARCH_AARCH64 && !isWin) "none" else "qemu-xhci",
+                    hidDeviceMode = if (preset.arch == QemuCommandBuilder.ARCH_AARCH64 && !isWin) "VIRTIO_ONLY" else "VIRTIO_AND_USB",
+                    tpm2Enabled = preset == QemuVmBundleManager.BundleOsPreset.WINDOWS_11_ARM64,
+                    hyperVEnlightenments = isWin,
+                    performancePreset = "TURBO_MAX",
+                    tcgTbSizeMb = 1024,
+                    diskCacheMode = "unsafe",
+                    diskAioMode = "threads",
+                    ioThreadEnabled = true,
+                    virtioMultiQueue = true,
+                    fastTrimDiscard = true,
+                    nativeSpeedMode = true
+                )
+                val insertedId = repository.insertVm(entity).toInt()
+                val savedVm = entity.copy(id = insertedId)
+                QemuVmBundleManager.runPreBootBundlePreflight(app.filesDir, savedVm)
+                QemuVmBundleManager.writeManifestAtomic(app.filesDir, savedVm)
+                processManager.appendLog(
+                    "SYSTEM",
+                    "[QEMU-BUNDLE] Created self-contained bundle vms/vm_$insertedId (${preset.label}, ${preset.defaultDiskGb}GB QCOW2)"
+                )
+                _statusBanner.value = "Created hardened bundle '${preset.shortChipLabel}' (${preset.defaultDiskGb}GB QCOW2). Mount ISO & tap Launch!"
+            } catch (e: Exception) {
+                _statusBanner.value = "Failed to create ${preset.shortChipLabel} bundle: ${e.message}"
             }
         }
     }

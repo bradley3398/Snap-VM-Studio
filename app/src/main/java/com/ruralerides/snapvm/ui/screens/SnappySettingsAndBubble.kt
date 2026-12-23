@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -556,6 +557,7 @@ fun SnappyFloatingCoPilotOverlay(
                         contentDescription = "Dismiss installer tip",
                         tint = Color(0xFF94A3B8),
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(16.dp)
                             .clickable { dismissedInstallerTitle = activeInstallerWindowTitle }
                             .testTag("snappy_dismiss_installer_tip_btn")

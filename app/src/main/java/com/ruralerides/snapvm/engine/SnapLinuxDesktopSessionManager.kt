@@ -1038,7 +1038,16 @@ object SnapLinuxDesktopSessionManager {
         displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN,
         timezoneId: String = SnapLinuxContainerEngine.resolveGuestTzExport(distroRoot)
     ): File {
-        val content = generateDesktopSessionScript(
+        runCatching { SnapLinuxUniversalAdapters.ensureThumbnailerDbusService(distroRoot) }
+        val distroProfile = SnapLinuxUniversalAdapters.detectDistroRuntime(distroRoot)
+        val deAdapter = SnapLinuxUniversalAdapters.resolveDesktopAdapter(desktopProfile.id)
+        val accountProvisionBlock = SnapLinuxUniversalAdapters.buildUserAccountProvisionScript(
+            username = config?.linuxUserName ?: "root",
+            passwordless = config?.passwordlessAccount ?: true,
+            autoFillUsername = config?.autoFillUsername ?: true,
+            profile = distroProfile
+        )
+        val baseContent = generateDesktopSessionScript(
             desktopProfile = desktopProfile,
             config = config,
             enableConkyHud = enableConkyHud,
@@ -1049,6 +1058,22 @@ object SnapLinuxDesktopSessionManager {
             displayNumber = displayNumber,
             timezoneId = timezoneId
         )
+        val universalHeader = buildString {
+            appendLine("# Universal Distro Adapter: ${distroProfile.prettyName} (${distroProfile.family.id}, ${distroProfile.libc.id}, pm=${distroProfile.packageManager.id})")
+            appendLine("# Desktop Adapter: ${deAdapter.displayName}")
+            deAdapter.sessionEnv.forEach { (k, v) -> appendLine("export $k='$v'") }
+            appendLine(accountProvisionBlock)
+        }
+        val content = if (baseContent.startsWith("#!")) {
+            val firstNl = baseContent.indexOf('\n')
+            if (firstNl > 0) {
+                baseContent.substring(0, firstNl + 1) + universalHeader + baseContent.substring(firstNl + 1)
+            } else {
+                baseContent + "\n" + universalHeader
+            }
+        } else {
+            universalHeader + baseContent
+        }
         return RootfsSafeIo.safeWriteRootfsText(
             rootfsDir = distroRoot,
             relativePath = DESKTOP_SESSION_SCRIPT_GUEST_PATH.trimStart('/'),
@@ -1244,6 +1269,23 @@ object SnapLinuxDesktopSessionManager {
                     glibSettingsDir.setWritable(true, true)
                     glibSettingsDir.setExecutable(true, false)
                 }
+
+            // 1b. Universal Distro/DE Adapter + Thumbnailer1 D-Bus service + 6-Check Preflight
+            runCatching {
+                SnapLinuxUniversalAdapters.ensureThumbnailerDbusService(effectiveInstance.rootDir)
+                val preflight = SnapLinuxUniversalAdapters.runSixCheckPreflight(
+                    rootDir = effectiveInstance.rootDir,
+                    desktopProfileId = effectiveConfig.desktopProfileId,
+                    username = effectiveConfig.linuxUserName,
+                    passwordless = effectiveConfig.passwordlessAccount
+                )
+                appendLog(
+                    "[SNAP-UNIVERSAL-PREFLIGHT] distro=${preflight.distroProfile.prettyName} " +
+                        "(${preflight.distroProfile.libc.id}/${preflight.distroProfile.packageManager.id}) " +
+                        "DE=${preflight.desktopDescriptor.displayName} " +
+                        "score=${preflight.passedCount}/${preflight.totalCount} (${preflight.scorePercent}%)"
+                )
+            }
 
             // 2. Start embedded SNAPVM-X11 server from SnapLinux disjoint pool (:10..:19, TCP 6010..6019)
             val guestTmpDir = File(effectiveInstance.rootDir, "tmp").apply { mkdirs() }

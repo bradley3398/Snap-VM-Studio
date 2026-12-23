@@ -250,8 +250,8 @@ fun SnapPciTraceLogSubPanel(
             Text("Live PCI / MMIO Bus Trace (${filtered.size} events)", color = PciCyan, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
             OutlinedButton(
                 onClick = onClearLog,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(28.dp).testTag("pci_clear_trace_btn")
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("pci_clear_trace_btn")
             ) {
                 Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(4.dp))

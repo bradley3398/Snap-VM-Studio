@@ -640,6 +640,9 @@ fun VmDeepInspectorDialog(
     onAutoOptimize: () -> Unit,
     onQmpBalloonReclaim: () -> Unit,
     onQmpWakeup: () -> Unit,
+    onRepairBundle: () -> Unit = {},
+    onRepairDiskLeaks: () -> Unit = {},
+    onResetNvram: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -657,6 +660,18 @@ fun VmDeepInspectorDialog(
     }
     val provisionPreview = remember(vm) {
         SnappyVmFeaturePack.buildCloudInitOrUnattendedPreview(vm)
+    }
+    var bundleRefreshTick by remember { mutableStateOf(0) }
+    val bundleHealth = remember(vm, bundleRefreshTick) {
+        com.ruralerides.snapvm.engine.QemuVmBundleManager.inspectBundleHealth(context.filesDir, vm)
+    }
+    var showSessionLogPreview by remember { mutableStateOf(false) }
+    val sessionLogPreview = remember(vm.id, showSessionLogPreview, bundleRefreshTick) {
+        if (showSessionLogPreview) {
+            com.ruralerides.snapvm.engine.QemuVmBundleManager.readRecentSessionLog(context.filesDir, vm.id, 6_000)
+        } else {
+            ""
+        }
     }
     var portProbeResults by remember(vm.id, vm.portForwardRules) {
         mutableStateOf<List<SnappyVmFeaturePack.PortProbeResult>>(emptyList())
@@ -696,6 +711,106 @@ fun VmDeepInspectorDialog(
                             color = tokens.textPrimary,
                             modifier = Modifier.padding(8.dp)
                         )
+                    }
+                }
+
+                // 0. Self-Contained Bundle Health & 1-Tap Repair
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Bundle Health: ${bundleHealth.scorePercent}%",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    onRepairBundle()
+                                    bundleRefreshTick++
+                                    actionNote = "Healed bundle manifest.json & cleaned runtime sockets."
+                                },
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("vm_inspector_heal_bundle_btn")
+                            ) {
+                                Text("Heal Bundle", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Text(
+                            text = "Path: vms/vm_${vm.id}/ (Log: ${bundleHealth.sessionLogBytes / 1024} KB)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        bundleHealth.findings.forEach { finding ->
+                            val tint = when (finding.severity) {
+                                "ERROR" -> MaterialTheme.colorScheme.error
+                                "WARN" -> Color(0xFFF59E0B)
+                                else -> Color(0xFF10B981)
+                            }
+                            Text(
+                                text = "[${finding.code}] ${finding.message}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tint
+                            )
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (vm.primaryImageUri.startsWith("/") && vm.primaryImageFormat.equals("QCOW2", ignoreCase = true)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onRepairDiskLeaks()
+                                        actionNote = "Started qemu-img check -r leaks on ${vm.primaryImageName}."
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("vm_inspector_repair_disk_btn")
+                                ) {
+                                    Text("Repair Disk (-r leaks)", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onResetNvram()
+                                    bundleRefreshTick++
+                                    actionNote = "Reset per-VM ovmf_vars.fd NVRAM."
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("vm_inspector_reset_nvram_btn")
+                            ) {
+                                Text("Reset NVRAM", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    showSessionLogPreview = !showSessionLogPreview
+                                    bundleRefreshTick++
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("vm_inspector_session_log_btn")
+                            ) {
+                                Text(
+                                    if (showSessionLogPreview) "Hide Session Log" else "Session Log",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                        if (showSessionLogPreview) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF0A0F1A),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = sessionLogPreview.ifBlank { "No qemu-session.log recorded yet for vm_${vm.id}." },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFF93C5FD),
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
                     }
                 }
 

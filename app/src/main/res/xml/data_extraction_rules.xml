@@ -5,15 +5,16 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="vms" />
+        <exclude domain="file" path="wine_rootfs" />
+        <exclude domain="file" path="snaplinux_rootfs" />
+        <exclude domain="file" path="snaplinux_containers" />
+        <exclude domain="file" path="assets_cache" />
+        <exclude domain="file" path="downloads" />
+        <exclude domain="file" path="exports" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="assets_cache" />
+        <exclude domain="file" path="downloads" />
     </device-transfer>
-    -->
 </data-extraction-rules>

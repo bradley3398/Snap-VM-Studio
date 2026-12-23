@@ -1643,6 +1643,9 @@ fun SnapVmStudioApp(
                                 onCreateRealWindowsVm = { gen ->
                                     vmViewModel.createRealWindowsVm(gen)
                                 },
+                                onCreateHardenedBundlePreset = { preset ->
+                                    vmViewModel.createVmFromHardenedPreset(preset)
+                                },
                                 onExportRealFirmwareRomKit = {
                                     realFirmwareRomKitExportLauncher.launch("SnapUEFI_SnapBIOS_EDK2_RomKit.zip")
                                 },
@@ -1748,6 +1751,8 @@ fun SnapVmStudioApp(
                                 onPauseVm = { vmViewModel.pauseActiveVmViaQmp() },
                                 onResumeVm = { vmViewModel.resumeActiveVmViaQmp() },
                                 onStopActiveVm = { vmViewModel.stopActiveVm() },
+                                onForceStopActiveVm = { vmViewModel.stopActiveVm(force = true) },
+                                onResetVmNvram = { vmViewModel.resetVmNvram(it) },
                                 onDeleteVmEntity = { vmViewModel.deleteVm(it) },
                                 onBuildCliPreview = { vmViewModel.buildCliPreview(it) },
                                 onMountIsoForVm = { target ->
@@ -2234,6 +2239,13 @@ fun SnapVmStudioApp(
                 onAutoOptimize = { vmViewModel.autoOptimizeVm(currentTarget) },
                 onQmpBalloonReclaim = { vmViewModel.reclaimGuestRamViaQmpBalloon() },
                 onQmpWakeup = { vmViewModel.systemWakeupViaQmp() },
+                onRepairBundle = { vmViewModel.repairVmBundle(currentTarget) },
+                onRepairDiskLeaks = {
+                    if (currentTarget.primaryImageUri.startsWith("/")) {
+                        vmViewModel.repairLocalQcow2Disk(currentTarget.primaryImageUri, leaksOnly = true)
+                    }
+                },
+                onResetNvram = { vmViewModel.resetVmNvram(currentTarget) },
                 onDismiss = { deepInspectorTargetVm = null }
             )
         }

@@ -110,6 +110,7 @@ struct NativeAudioEngineCtx {
     AAudioStream* inputStream = nullptr;
     int32_t sampleRate = 48000;
     int32_t channels = 2;
+    int32_t captureChannels = 1;
     int32_t framesPerBurst = 192;
     int32_t bufferSizeInFrames = 384;
     bool exclusiveRequested = true;
@@ -249,6 +250,7 @@ struct NativeAudioEngineCtx {
             return false;
         }
         inputStream = stream;
+        captureChannels = std::clamp(ch, 1, 8);
         return true;
     }
 
@@ -372,14 +374,17 @@ Java_com_ruralerides_snapvm_core_audio_SnapAudioJniBridge_nativeReadCapturePcm16
     const int32_t safeMaxBytes = std::min<int32_t>(maxBytes, static_cast<int32_t>(arrayLen));
     std::lock_guard<std::mutex> guard(ctx->captureLock);
     if (!ctx->inputStream) return -1;
-    const int32_t frames = safeMaxBytes / 2;
+    const int32_t capCh = std::clamp(ctx->captureChannels, 1, 8);
+    const int32_t frameBytes = capCh * 2;
+    const int32_t frames = safeMaxBytes / frameBytes;
     if (frames <= 0) return 0;
-    if (ctx->captureScratch.size() < static_cast<size_t>(frames)) {
-        ctx->captureScratch.resize(static_cast<size_t>(frames));
+    const size_t neededSamples = static_cast<size_t>(frames) * static_cast<size_t>(capCh);
+    if (ctx->captureScratch.size() < neededSamples) {
+        ctx->captureScratch.resize(neededSamples);
     }
     const aaudio_result_t readFrames = gAAudio.streamRead(ctx->inputStream, ctx->captureScratch.data(), frames, 20000000LL);
     if (readFrames > 0) {
-        const jsize copyBytes = std::min<jsize>(readFrames * 2, arrayLen);
+        const jsize copyBytes = std::min<jsize>(static_cast<jsize>(readFrames * frameBytes), arrayLen);
         env->SetByteArrayRegion(outBytes, 0, copyBytes, reinterpret_cast<const jbyte*>(ctx->captureScratch.data()));
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
@@ -424,12 +429,13 @@ Java_com_ruralerides_snapvm_core_audio_SnapAudioJniBridge_nativeDrainPcmRingToPl
     JNIEnv*, jclass, jlong handle, jint maxFrames
 ) {
     auto* ctx = reinterpret_cast<NativeAudioEngineCtx*>(handle);
-    if (!ctx || maxFrames <= 0) return -1;
+    if (!ctx || maxFrames <= 0 || maxFrames > 65536) return -1;
     std::lock_guard<std::mutex> guard(ctx->playbackLock);
     if (!ctx->outputStream || !ctx->pcmRing) return 0;
-    const int32_t frameBytes = std::max(2, ctx->channels * 2);
-    const uint32_t maxBytes = static_cast<uint32_t>(maxFrames * frameBytes);
-    ctx->scratch.resize(static_cast<size_t>(maxFrames * ctx->channels));
+    const int32_t ch = std::clamp(ctx->channels, 1, 8);
+    const int32_t frameBytes = ch * 2;
+    const uint32_t maxBytes = static_cast<uint32_t>(maxFrames) * static_cast<uint32_t>(frameBytes);
+    ctx->scratch.resize(static_cast<size_t>(maxFrames) * static_cast<size_t>(ch));
     const uint32_t readBytes = ctx->pcmRing->read(reinterpret_cast<uint8_t*>(ctx->scratch.data()), maxBytes);
     const int32_t frames = static_cast<int32_t>(readBytes) / frameBytes;
     if (frames <= 0) return 0;

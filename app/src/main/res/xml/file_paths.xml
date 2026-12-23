@@ -3,5 +3,6 @@
     <files-path name="exports" path="exports/" />
     <files-path name="screenshots" path="screenshots/" />
     <files-path name="benchmarks" path="benchmarks/" />
+    <files-path name="vm_bundles" path="vms/" />
     <cache-path name="share_cache" path="." />
 </paths>

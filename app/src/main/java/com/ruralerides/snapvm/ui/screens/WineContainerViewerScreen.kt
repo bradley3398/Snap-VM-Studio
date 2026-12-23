@@ -381,9 +381,15 @@ fun WineContainerViewerScreen(
     var capturePhysicalMouse by remember { mutableStateOf(true) }
     var isMouseCaptured by remember { mutableStateOf(false) }
     var wineCaptureHostRef by remember { mutableStateOf<PointerCaptureHostView?>(null) }
-    BackHandler(enabled = isMouseCaptured) {
-        wineCaptureHostRef?.captureController?.releaseCapture()
-        isMouseCaptured = false
+    BackHandler(enabled = isMouseCaptured || showStartMenu || showLogsView) {
+        when {
+            isMouseCaptured -> {
+                wineCaptureHostRef?.captureController?.releaseCapture()
+                isMouseCaptured = false
+            }
+            showStartMenu -> showStartMenu = false
+            showLogsView -> showLogsView = false
+        }
     }
     val activeSandboxSession by SandboxContainerManager.activeSandboxSession.collectAsState()
     val pendingExitSandbox by SandboxContainerManager.pendingExitSandbox.collectAsState()
@@ -1462,9 +1468,7 @@ fun WineContainerViewerScreen(
                                             }
                                             IconButton(
                                                 onClick = onToggleFullscreen,
-                                                modifier = Modifier
-                                                    .size(32.dp)
-                                                    .testTag("wine_viewer_exit_fullscreen_btn")
+                                                modifier = Modifier.testTag("wine_viewer_exit_fullscreen_btn")
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.FullscreenExit,
@@ -1650,7 +1654,7 @@ fun WineContainerViewerScreen(
                                                 )
                                                 IconButton(
                                                     onClick = onDismissSafeModePrompt,
-                                                    modifier = Modifier.size(22.dp).testTag("dismiss_safe_mode_banner")
+                                                    modifier = Modifier.testTag("dismiss_safe_mode_banner")
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.Close,
@@ -1878,7 +1882,7 @@ fun WineContainerViewerScreen(
                                                 )
                                                 IconButton(
                                                     onClick = onDismissMissingDll,
-                                                    modifier = Modifier.size(24.dp).testTag("dismiss_missing_dll_banner")
+                                                    modifier = Modifier.testTag("dismiss_missing_dll_banner")
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.Close,
@@ -1951,7 +1955,7 @@ fun WineContainerViewerScreen(
                                                 )
                                                 IconButton(
                                                     onClick = onDismissDotNetMonoPrompt,
-                                                    modifier = Modifier.size(24.dp).testTag("dismiss_mono_banner")
+                                                    modifier = Modifier.testTag("dismiss_mono_banner")
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.Close,
@@ -4626,6 +4630,7 @@ private fun WineDesktopTaskbar(
                 color = startBg,
                 border = if (startBorderColor != Color.Transparent) BorderStroke(1.dp, startBorderColor) else null,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .height(28.dp)
                     .clickable(onClick = onToggleStartMenu)
                     .testTag("wine_taskbar_start_btn")
@@ -4693,58 +4698,64 @@ private fun WineDesktopTaskbar(
                         else -> Color.White
                     }
                     Box {
-                        Surface(
-                            shape = pillShape,
-                            color = pillBg,
-                            border = BorderStroke(1.dp, pillBorder),
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .height(28.dp)
+                                .minimumInteractiveComponentSize()
+                                .clip(pillShape)
                                 .combinedClickable(
                                     onClick = { onClickWindowPill(win) },
                                     onLongClick = { menuWindowId = win.windowId }
                                 )
                                 .testTag("wine_taskbar_window_${win.windowId}")
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .padding(horizontal = 8.dp)
-                                    .height(28.dp),
-                                verticalArrangement = Arrangement.Center
+                            Surface(
+                                shape = pillShape,
+                                color = pillBg,
+                                border = BorderStroke(1.dp, pillBorder),
+                                modifier = Modifier.height(28.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                Column(
+                                    modifier = Modifier
+                                        .padding(horizontal = 8.dp)
+                                        .height(28.dp),
+                                    verticalArrangement = Arrangement.Center
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(if (isClassic || isWin81) RoundedCornerShape(0.dp) else CircleShape)
-                                            .background(
-                                                when {
-                                                    win.isFocused && !win.isMinimized -> Color(0xFF10B981)
-                                                    win.isMinimized -> Color(0xFF64748B)
-                                                    else -> Color(0xFF38BDF8)
-                                                }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(if (isClassic || isWin81) RoundedCornerShape(0.dp) else CircleShape)
+                                                .background(
+                                                    when {
+                                                        win.isFocused && !win.isMinimized -> Color(0xFF10B981)
+                                                        win.isMinimized -> Color(0xFF64748B)
+                                                        else -> Color(0xFF38BDF8)
+                                                    }
+                                                )
+                                        )
+                                        if (win.isAlwaysOnTop) {
+                                            Icon(
+                                                imageVector = Icons.Default.Star,
+                                                contentDescription = "Always on top",
+                                                tint = Color(0xFFFBBF24),
+                                                modifier = Modifier.size(11.dp)
                                             )
-                                    )
-                                    if (win.isAlwaysOnTop) {
-                                        Icon(
-                                            imageVector = Icons.Default.Star,
-                                            contentDescription = "Always on top",
-                                            tint = Color(0xFFFBBF24),
-                                            modifier = Modifier.size(11.dp)
+                                        }
+                                        Text(
+                                            text = win.title,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (win.isFocused && !win.isMinimized) FontWeight.Bold else FontWeight.Medium,
+                                            fontStyle = if (win.isMinimized) FontStyle.Italic else FontStyle.Normal,
+                                            color = pillTextColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(min = 56.dp, max = 148.dp)
                                         )
                                     }
-                                    Text(
-                                        text = win.title,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (win.isFocused && !win.isMinimized) FontWeight.Bold else FontWeight.Medium,
-                                        fontStyle = if (win.isMinimized) FontStyle.Italic else FontStyle.Normal,
-                                        color = pillTextColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(min = 56.dp, max = 148.dp)
-                                    )
                                 }
                             }
                         }
@@ -4915,6 +4926,7 @@ private fun TaskbarTrayIconButton(
         shape = RoundedCornerShape(6.dp),
         color = if (active) activeTint.copy(alpha = 0.16f) else Color.Transparent,
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .size(30.dp)
             .clickable(onClick = onClick)
             .testTag(testTag)

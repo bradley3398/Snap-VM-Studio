@@ -175,6 +175,7 @@ fun MachinesScreen(
     onRefreshPreFlight: () -> Unit,
     onOpenSetupAndAssets: () -> Unit,
     onCreateRealWindowsVm: (com.ruralerides.snapvm.engine.SnapRealFirmwareEngine.WindowsGeneration) -> Unit = {},
+    onCreateHardenedBundlePreset: (com.ruralerides.snapvm.engine.QemuVmBundleManager.BundleOsPreset) -> Unit = {},
     onExportRealFirmwareRomKit: () -> Unit = {},
     onCreateVm: (CreateVmRequest) -> Unit,
     onUpdateVm: (VirtualMachineEntity) -> Unit,
@@ -191,6 +192,8 @@ fun MachinesScreen(
     onPauseVm: () -> Unit,
     onResumeVm: () -> Unit,
     onStopActiveVm: () -> Unit,
+    onForceStopActiveVm: () -> Unit = onStopActiveVm,
+    onResetVmNvram: (VirtualMachineEntity) -> Unit = {},
     onDeleteVmEntity: (VirtualMachineEntity) -> Unit,
     onBuildCliPreview: (VirtualMachineEntity) -> String,
     onMountIsoForVm: (VirtualMachineEntity) -> Unit,
@@ -348,6 +351,7 @@ fun MachinesScreen(
                 onRefreshPreFlight = onRefreshPreFlight,
                 onOpenSetupAndAssets = onOpenSetupAndAssets,
                 onCreateRealWindowsVm = onCreateRealWindowsVm,
+                onCreateHardenedBundlePreset = onCreateHardenedBundlePreset,
                 onExportRealFirmwareRomKit = onExportRealFirmwareRomKit,
                 onOpenVmCatalogClick = { showVmCatalogSheet = true },
                 onImportCvbiClick = onImportCvbiClick,
@@ -412,8 +416,7 @@ fun MachinesScreen(
                         }
                         if (!cvbiImportProgress.isImporting) {
                             IconButton(
-                                onClick = onDismissCvbiStatus,
-                                modifier = Modifier.size(28.dp)
+                                onClick = onDismissCvbiStatus
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "Dismiss import status", modifier = Modifier.size(16.dp))
                             }
@@ -824,6 +827,8 @@ fun MachinesScreen(
                     onPause = onPauseVm,
                     onResume = onResumeVm,
                     onStop = onStopActiveVm,
+                    onForceStop = onForceStopActiveVm,
+                    onResetNvram = { onResetVmNvram(vm) },
                     onEdit = { editingVmId = vm.id },
                     onClone = { cloneDialogVm = vm },
                     onPinShortcut = { onPinShortcut(vm) },
@@ -1166,6 +1171,7 @@ private fun PreFlightBanner(
     onRefreshPreFlight: () -> Unit,
     onOpenSetupAndAssets: () -> Unit,
     onCreateRealWindowsVm: (com.ruralerides.snapvm.engine.SnapRealFirmwareEngine.WindowsGeneration) -> Unit,
+    onCreateHardenedBundlePreset: (com.ruralerides.snapvm.engine.QemuVmBundleManager.BundleOsPreset) -> Unit = {},
     onExportRealFirmwareRomKit: () -> Unit,
     onOpenVmCatalogClick: () -> Unit,
     onImportCvbiClick: () -> Unit,
@@ -1536,6 +1542,37 @@ private fun PreFlightBanner(
                         )
                     }
                 }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Text(
+                    text = "Self-Contained QEMU Bundles (Isolated ovmf_vars.fd + Atomic manifest.json)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    com.ruralerides.snapvm.engine.QemuVmBundleManager.BundleOsPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { onCreateHardenedBundlePreset(preset) },
+                            label = {
+                                Text(
+                                    text = "+ ${preset.shortChipLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            },
+                            colors = snapVmFilterChipColors(tokens),
+                            border = snapVmFilterChipBorder(tokens, selected = false),
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier.testTag("quick_create_bundle_${preset.id}")
+                        )
+                    }
+                }
             }
         }
     }
@@ -1603,6 +1640,8 @@ private fun VmConfigCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
+    onForceStop: () -> Unit = onStop,
+    onResetNvram: () -> Unit = {},
     onEdit: () -> Unit,
     onClone: () -> Unit,
     onPinShortcut: () -> Unit = {},
@@ -1928,6 +1967,17 @@ private fun VmConfigCard(
                                 },
                                 modifier = Modifier.testTag("vm_errors_button_${vm.id}")
                             )
+                            if (!isWineEnv) {
+                                DropdownMenuItem(
+                                    text = { Text("Reset UEFI NVRAM (ovmf_vars.fd)") },
+                                    leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onResetNvram()
+                                    },
+                                    modifier = Modifier.testTag("reset_nvram_vm_${vm.id}")
+                                )
+                            }
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("Delete VM", color = MaterialTheme.colorScheme.error) },
@@ -1998,7 +2048,7 @@ private fun VmConfigCard(
                         )
                         IconButton(
                             onClick = onEjectIso,
-                            modifier = Modifier.size(22.dp).testTag("eject_iso_vm_${vm.id}")
+                            modifier = Modifier.testTag("eject_iso_vm_${vm.id}")
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Eject ISO", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
                         }
@@ -2047,8 +2097,8 @@ private fun VmConfigCard(
                                 OutlinedButton(
                                     onClick = onAutoOptimize,
                                     shape = RoundedCornerShape(6.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(28.dp).testTag("auto_optimize_vm_${vm.id}")
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("auto_optimize_vm_${vm.id}")
                                 ) {
                                     Text("Fix", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 }
@@ -2265,14 +2315,33 @@ private fun VmConfigCard(
                             contentColor = MaterialTheme.colorScheme.onError
                         ),
                         shape = tokens.buttonShape(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("stop_vm_button_${vm.id}")
                     ) {
                         Icon(Icons.Default.Stop, contentDescription = "Stop QEMU", modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Stop Machine", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Text("Stop", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onForceStop,
+                        shape = tokens.buttonShape(),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("force_stop_vm_button_${vm.id}")
+                    ) {
+                        Text(
+                            "Force Stop",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             } else {

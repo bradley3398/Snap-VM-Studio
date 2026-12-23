@@ -464,6 +464,8 @@ object SnapVmPackageManager {
     }
 
     fun findPerVmNvramFile(context: Context, vm: VirtualMachineEntity): File? {
+        val bundleNvram = QemuVmBundleManager.resolveLayout(context.filesDir, vm.id).nvramVarsFile
+        if (bundleNvram.isFile && bundleNvram.length() > 0L) return bundleNvram
         val nvramDir = File(context.filesDir, "nvram")
         val suffix = when (vm.architecture) {
             QemuCommandBuilder.ARCH_AARCH64 -> "aarch64"
@@ -473,7 +475,6 @@ object SnapVmPackageManager {
         }
         val exact = File(nvramDir, "vm_${vm.id}_${suffix}_vars.fd")
         if (exact.exists() && exact.length() > 0L) return exact
-        // Fallback: resolve/locate any matching per-VM vars.fd
         return nvramDir.listFiles { f ->
             f.isFile && f.name.startsWith("vm_${vm.id}_") && f.name.endsWith("_vars.fd") && f.length() > 0L
         }?.firstOrNull()
@@ -486,14 +487,7 @@ object SnapVmPackageManager {
         tempNvramFile: File?
     ): File? {
         if (tempNvramFile == null || !tempNvramFile.exists() || tempNvramFile.length() <= 0L) return null
-        val suffix = when (architecture) {
-            QemuCommandBuilder.ARCH_AARCH64 -> "aarch64"
-            QemuCommandBuilder.ARCH_X86_64 -> "x86_64"
-            QemuCommandBuilder.ARCH_I386 -> "i386"
-            else -> architecture
-        }
-        val nvramDir = File(context.filesDir, "nvram").apply { mkdirs() }
-        val target = File(nvramDir, "vm_${newVmId}_${suffix}_vars.fd")
+        val target = QemuVmBundleManager.ensureBundleDirectories(context.filesDir, newVmId).nvramVarsFile
         return try {
             tempNvramFile.copyTo(target, overwrite = true)
             tempNvramFile.delete()
@@ -504,6 +498,7 @@ object SnapVmPackageManager {
     }
 
     fun resetPerVmNvramFile(context: Context, vm: VirtualMachineEntity): Boolean {
+        var deletedAny = QemuVmBundleManager.resetBundleNvram(context.filesDir, vm.id)
         val nvramDir = File(context.filesDir, "nvram")
         val suffix = when (vm.architecture) {
             QemuCommandBuilder.ARCH_AARCH64 -> "aarch64"
@@ -511,7 +506,6 @@ object SnapVmPackageManager {
             QemuCommandBuilder.ARCH_I386 -> "i386"
             else -> vm.architecture
         }
-        var deletedAny = false
         val exact = File(nvramDir, "vm_${vm.id}_${suffix}_vars.fd")
         if (exact.exists() && exact.delete()) deletedAny = true
         nvramDir.listFiles { f ->
