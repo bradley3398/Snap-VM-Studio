@@ -58,6 +58,7 @@ object WinlatorSysrootProvisioner {
     const val VKD3D_LIBS_STAMP = ".wine_vkd3d_v1_ok"
     private const val DEBIAN_MIRROR_BASE = "https://deb.debian.org/debian/"
     private const val DEBIAN_PACKAGES_GZ_URL = "${DEBIAN_MIRROR_BASE}dists/bookworm/main/binary-amd64/Packages.gz"
+    internal val QUARANTINED_SYSROOT_SHADOW_SOS = setOf("libc++.so", "liblzma.so")
 
     /**
      * Core + extended x86_64 Debian 12 Bookworm libraries required by Kron4ek Wine 9.21 WoW64:
@@ -1634,12 +1635,17 @@ object WinlatorSysrootProvisioner {
                 )
         }
 
+        val kernel32InSys32 = File(sys32Dir, "kernel32.dll")
         // Fast-path ONLY if version-matched stamp exists, all critical EXEs/DLLs match this exact Wine build, and PE arch matches
         val allCriticalOk = !hasCrossArchPoison &&
             stampFile.exists() &&
             explorerInSys32.isFile && explorerInSys32.length() > 0L && !Files.isSymbolicLink(explorerInSys32.toPath()) &&
             winebootInSys32.isFile && winebootInSys32.length() > 0L && !Files.isSymbolicLink(winebootInSys32.toPath()) &&
+            WineEngineFutureGuard.inspectPeMachine(winebootInSys32) != null &&
             ntdllInSys32.isFile && ntdllInSys32.length() > 0L && !Files.isSymbolicLink(ntdllInSys32.toPath()) &&
+            WineEngineFutureGuard.inspectPeMachine(ntdllInSys32) != null &&
+            kernel32InSys32.isFile && kernel32InSys32.length() > 0L && !Files.isSymbolicLink(kernel32InSys32.toPath()) &&
+            WineEngineFutureGuard.inspectPeMachine(kernel32InSys32) != null &&
             vulkanInSys32.isFile && vulkanInSys32.length() > 0L && !Files.isSymbolicLink(vulkanInSys32.toPath()) &&
             wineVulkanInSys32.isFile && wineVulkanInSys32.length() > 0L && !Files.isSymbolicLink(wineVulkanInSys32.toPath()) &&
             wineX11InSys32.isFile && wineX11InSys32.length() > 0L && !Files.isSymbolicLink(wineX11InSys32.toPath()) &&
@@ -1670,15 +1676,13 @@ object WinlatorSysrootProvisioner {
                     }
                 }
 
-                // Only skip if regular file has matching length AND matching PE machine header
+                // Only skip if regular file has matching length AND valid matching PE machine header
                 val lowName = src.name.lowercase(java.util.Locale.ROOT)
                 val isPeFile = lowName.endsWith(".dll") || lowName.endsWith(".exe") || lowName.endsWith(".drv")
                 val sameLength = dst.isFile && dst.length() == src.length() && !Files.isSymbolicLink(dst.toPath())
-                val sameArch = !isPeFile || !sameLength || (
-                    WineEngineFutureGuard.inspectPeMachine(src)?.let { sm ->
-                        WineEngineFutureGuard.inspectPeMachine(dst) == sm
-                    } ?: true
-                )
+                val dstPeMachine = if (isPeFile && sameLength) WineEngineFutureGuard.inspectPeMachine(dst) else null
+                val srcPeMachine = if (isPeFile && sameLength) WineEngineFutureGuard.inspectPeMachine(src) else null
+                val sameArch = !isPeFile || !sameLength || (dstPeMachine != null && (srcPeMachine == null || dstPeMachine == srcPeMachine))
                 if (sameLength && sameArch) {
                     continue
                 }
@@ -2460,6 +2464,7 @@ object WinlatorSysrootProvisioner {
                         }.getOrDefault("/" + entry.name)
                         if (!relNormalized.contains("/usr/lib/")) return@forEach
                         val name = entry.name
+                        if (name in QUARANTINED_SYSROOT_SHADOW_SOS) return@forEach
                         val isSo = name.endsWith(".so") || name.contains(".so.")
                         if (!isSo) return@forEach
                         libEntries.add(Triple(entry, isSymlink, name))
@@ -2661,11 +2666,14 @@ object WinlatorSysrootProvisioner {
             // On Android 14+ (SDK 34+), /system/lib64/liblog.so links against platform /system/lib64/libc++.so;
             // shadowing libc++.so with NDK libc++_shared.so breaks winex11.so & GStreamer with missing std::__1::basic_string::assign.
         )
-        // Proactively remove any legacy libc++.so symlink/shadow previously provisioned inside sysrootDir.
-        runCatching {
-            val shadowCxx = File(sysrootDir, "libc++.so")
-            if (shadowCxx.exists() || Files.isSymbolicLink(shadowCxx.toPath())) {
-                Files.deleteIfExists(shadowCxx.toPath())
+        // Proactively remove legacy libc++.so / liblzma.so unversioned shadows inside sysrootDir.
+        // Android /system/lib64/{libc++.so,liblzma.so} must never be shadowed; liblzma.so.5 remains intact.
+        QUARANTINED_SYSROOT_SHADOW_SOS.forEach { shadowName ->
+            runCatching {
+                val shadowFile = File(sysrootDir, shadowName)
+                if (shadowFile.exists() || Files.isSymbolicLink(shadowFile.toPath())) {
+                    Files.deleteIfExists(shadowFile.toPath())
+                }
             }
         }
         val hasLibGl = File(sysrootDir, "libGL.so.1").let { it.exists() && it.length() > 0L }
@@ -2763,6 +2771,7 @@ object WinlatorSysrootProvisioner {
                             }.getOrDefault("/" + entry.name)
                             if (!relNormalized.contains("/usr/lib/")) return@forEach
                             val name = entry.name
+                            if (name in QUARANTINED_SYSROOT_SHADOW_SOS) return@forEach
                             if (!name.endsWith(".so") && !name.contains(".so.")) return@forEach
                             libEntries.add(Triple(entry, isSymlink, name))
                         }
@@ -2980,10 +2989,12 @@ object WinlatorSysrootProvisioner {
             "libc++_shared.so" to listOf("libc++_shared.so"),
             "libSvtAv1Enc.so" to listOf("libSvtAv1Enc.so.2", "libSvtAv1Enc.so.3", "libSvtAv1Enc.so")
         )
-        runCatching {
-            val shadowCxx = File(sysLibDir, "libc++.so")
-            if (shadowCxx.exists() || Files.isSymbolicLink(shadowCxx.toPath())) {
-                Files.deleteIfExists(shadowCxx.toPath())
+        QUARANTINED_SYSROOT_SHADOW_SOS.forEach { shadowName ->
+            runCatching {
+                val shadowFile = File(sysLibDir, shadowName)
+                if (shadowFile.exists() || Files.isSymbolicLink(shadowFile.toPath())) {
+                    Files.deleteIfExists(shadowFile.toPath())
+                }
             }
         }
         for ((nativeName, aliases) in bundledAliasMap) {

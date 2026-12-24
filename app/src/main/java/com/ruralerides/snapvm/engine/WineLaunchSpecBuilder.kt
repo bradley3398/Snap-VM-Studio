@@ -689,6 +689,7 @@ object WineLaunchSpecBuilder {
             env["PROTON_NO_ESYNC"] = "1"
             env["PROTON_NO_FSYNC"] = "1"
             env["PROTON_NO_NTSYNC"] = "1"
+            env["PROTON_NO_KERNEL_NTSYNC"] = "1"
         }
         val baseWineDebug = wineDebug.ifBlank { WINE_DEBUG_QUIET_DEFAULT }
         env["WINEDEBUG"] = resolveEffectiveWineDebug(

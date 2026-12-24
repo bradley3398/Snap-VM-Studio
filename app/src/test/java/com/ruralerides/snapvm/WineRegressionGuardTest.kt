@@ -2460,7 +2460,257 @@ class WineRegressionGuardTest {
         assertTrue(dllPath.contains("lib/wine"))
         assertTrue(dllPath.contains("lib64/wine"))
     }
+
+    private fun buildMinimalPeX64Bytes(marker: String = "PE64"): ByteArray {
+        val bytes = ByteArray(128)
+        bytes[0] = 'M'.code.toByte()
+        bytes[1] = 'Z'.code.toByte()
+        // e_lfanew = 64 (0x40) at 0x3C
+        bytes[0x3C] = 0x40
+        // PE\0\0 at 0x40
+        bytes[0x40] = 'P'.code.toByte()
+        bytes[0x41] = 'E'.code.toByte()
+        // IMAGE_FILE_MACHINE_AMD64 = 0x8664 little-endian
+        bytes[0x44] = 0x64
+        bytes[0x45] = 0x86.toByte()
+        val m = marker.toByteArray(Charsets.UTF_8)
+        m.copyInto(bytes, destinationOffset = 0x50, endIndex = minOf(m.size, bytes.size - 0x50))
+        return bytes
+    }
+
+    private fun buildMinimalElf64Bytes(machine: Int): ByteArray {
+        val bytes = ByteArray(64)
+        bytes[0] = 0x7F
+        bytes[1] = 'E'.code.toByte()
+        bytes[2] = 'L'.code.toByte()
+        bytes[3] = 'F'.code.toByte()
+        bytes[4] = 2 // ELFCLASS64
+        bytes[5] = 1 // ELFDATA2LSB
+        bytes[6] = 1 // EV_CURRENT
+        bytes[18] = (machine and 0xFF).toByte()
+        bytes[19] = ((machine ushr 8) and 0xFF).toByte()
+        return bytes
+    }
+
+    @Test
+    fun `Fix A prevents liblzma_so xz-utils resync loop while preserving BionicSoRepositoryManager contract`() {
+        assertEquals(
+            "xz-utils",
+            com.ruralerides.snapvm.engine.BionicSoRepositoryManager.mapSonameToTermuxPackage("liblzma.so")
+        )
+        assertEquals(
+            "xz-utils",
+            com.ruralerides.snapvm.engine.BionicSoRepositoryManager.mapSonameToTermuxPackage("liblzma.so.5")
+        )
+
+        val filesDir = tempFolder.newFolder("fix_a_sysroot")
+        val sysLib = File(filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+        val lzmaShadow = File(sysLib, "liblzma.so").apply { writeText("liblzma.so.5") }
+        val cxxShadow = File(sysLib, "libc++.so").apply { writeText("libc++_shared.so") }
+        val lzma5 = File(sysLib, "liblzma.so.5").apply { writeBytes(buildMinimalElf64Bytes(0xB7)) }
+
+        // Only liblzma.so + libc++.so were purged -> must NOT schedule xz-utils re-download!
+        val skipped = com.ruralerides.snapvm.engine.WineContainerProcessManager.resolvePackagesToResyncAfterSysrootPurge(
+            purgedSos = listOf("liblzma.so", "libc++.so"),
+            sysLibAfterRepair = sysLib
+        )
+        assertTrue("Expected no package resync for quarantined shadows, got $skipped", skipped.isEmpty())
+
+        // If liblzma.so.5 is genuinely missing after repair, xz-utils is still scheduled
+        lzma5.delete()
+        val needed = com.ruralerides.snapvm.engine.WineContainerProcessManager.resolvePackagesToResyncAfterSysrootPurge(
+            purgedSos = listOf("liblzma.so", "liblzma.so.5"),
+            sysLibAfterRepair = sysLib
+        )
+        assertEquals(listOf("xz-utils"), needed)
+
+        // repairBionicExpatAndFontconfigLinks proactively cleans unversioned liblzma.so & libc++.so shadows
+        val nativeLibDir = tempFolder.newFolder("fix_a_native")
+        com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(
+            filesDir = filesDir,
+            nativeLibraryDir = nativeLibDir.absolutePath
+        )
+        assertFalse("Unversioned liblzma.so shadow must be removed", lzmaShadow.exists())
+        assertFalse("Unversioned libc++.so shadow must be removed", cxxShadow.exists())
+    }
+
+    @Test
+    fun `Fix B preserves Proton 11 diag channels and early err lines against NtWriteFile SUCCESS flood`() {
+        val proton11Root = tempFolder.newFolder("bionic_proton_11_x86_64")
+        assertEquals(
+            "err+all,warn+process,trace+process,warn+module,+ntdll,+file,+seh",
+            com.ruralerides.snapvm.engine.WineContainerProcessManager.resolveWinebootFailureDiagDebugChannels(proton11Root)
+        )
+
+        assertTrue(
+            com.ruralerides.snapvm.engine.WineContainerProcessManager.isNoisyWinebootTraceSuccessLine(
+                "0024:trace:file:NtWriteFile = SUCCESS (109)"
+            )
+        )
+        assertFalse(
+            com.ruralerides.snapvm.engine.WineContainerProcessManager.isNoisyWinebootTraceSuccessLine(
+                "0024:err:environ:run_wineboot failed to start wineboot 1"
+            )
+        )
+
+        val buf = mutableListOf<String>()
+        com.ruralerides.snapvm.engine.WineContainerProcessManager.captureBoundedWinebootDiagLine(
+            buf,
+            "0024:err:environ:run_wineboot failed to start wineboot 1"
+        )
+        com.ruralerides.snapvm.engine.WineContainerProcessManager.captureBoundedWinebootDiagLine(
+            buf,
+            "0024:err:module:import_dll Library ntdll.dll failed"
+        )
+        for (i in 1..320) {
+            val line = "0024:warn:file:noise_$i"
+            if (!com.ruralerides.snapvm.engine.WineContainerProcessManager.isNoisyWinebootTraceSuccessLine(line)) {
+                com.ruralerides.snapvm.engine.WineContainerProcessManager.captureBoundedWinebootDiagLine(buf, line)
+            }
+        }
+        val snap = com.ruralerides.snapvm.engine.WineContainerProcessManager.snapshotHeadAndTail(buf)
+        assertTrue(
+            "Early err: line must be retained in head reserve",
+            snap.contains("0024:err:environ:run_wineboot failed to start wineboot 1")
+        )
+
+        val headline = com.ruralerides.snapvm.engine.WineContainerProcessManager.selectWinebootFailureHeadline(
+            diagSnap = listOf(
+                "0024:err:environ:run_wineboot failed to start wineboot 1",
+                "ShellExecuteEx failed0024:trace:file:NtWriteFile = SUCCESS (109)"
+            ),
+            bootLinesSnap = emptyList(),
+            fallbackExitCode = -1
+        )
+        assertEquals("0024:err:environ:run_wineboot failed to start wineboot 1", headline)
+
+        val fallbackSanitized = com.ruralerides.snapvm.engine.WineContainerProcessManager.selectWinebootFailureHeadline(
+            diagSnap = listOf("ShellExecuteEx failed0024:trace:file:NtWriteFile = SUCCESS (109)"),
+            bootLinesSnap = emptyList(),
+            fallbackExitCode = -1
+        )
+        assertEquals("ShellExecuteEx failed", fallbackSanitized)
+    }
+
+    @Test
+    fun `Fix C gates Turnip ICD wiring off on Mali NON_ADRENO and on for Adreno 7xx`() {
+        val filesDir = tempFolder.newFolder("fix_c_files")
+        val prefixMali = File(filesDir, "prefix_mali")
+        val prefixAdreno = File(filesDir, "prefix_adreno")
+        val turnipPack = File(filesDir, "wine_turnip_vk").apply { mkdirs() }
+        File(turnipPack, "libvulkan_freedreno.so").writeBytes(buildMinimalElf64Bytes(0xB7))
+
+        val maliCfg = WineContainerConfig(
+            containerId = 1,
+            name = "Mali",
+            graphicsDriver = com.ruralerides.snapvm.engine.WineGraphicsDriverOption.MALI_PANVK_ZINK
+        )
+        val maliRes = com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
+            filesDir = filesDir,
+            nativeLibraryDir = "",
+            prefixDir = prefixMali,
+            config = maliCfg,
+            resolvedRuntime = null,
+            gpuFamilyOverride = com.ruralerides.snapvm.engine.AdrenoGpuFamily.NON_ADRENO
+        )
+        assertFalse("Mali / NON_ADRENO must not wire Turnip ICD", maliRes.turnipIcdWired)
+        assertTrue(maliRes.logSummary.contains("turnipIcd=false"))
+
+        val adrenoCfg = WineContainerConfig(
+            containerId = 2,
+            name = "Adreno",
+            graphicsDriver = com.ruralerides.snapvm.engine.WineGraphicsDriverOption.TURNIP_ADRENO
+        )
+        val adrenoRes = com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
+            filesDir = filesDir,
+            nativeLibraryDir = "",
+            prefixDir = prefixAdreno,
+            config = adrenoCfg,
+            resolvedRuntime = null,
+            gpuFamilyOverride = com.ruralerides.snapvm.engine.AdrenoGpuFamily.ADRENO_7XX
+        )
+        assertTrue("Adreno 7xx with Turnip driver must wire Turnip ICD", adrenoRes.turnipIcdWired)
+        assertTrue(adrenoRes.logSummary.contains("turnipIcd=true"))
+    }
+
+    @Test
+    fun `Fix D resolves forward tar LF_LINK hardlinks, Proton 11 bin_wine loader, explicit wineboot path, and PROTON_NO_KERNEL_NTSYNC`() {
+        val destDir = tempFolder.newFolder("fix_d_tar_hardlink")
+        val targetPe = buildMinimalPeX64Bytes("WINEBOOT_REAL")
+        val tarBytes = java.io.ByteArrayOutputStream().use { baos ->
+            org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(baos).use { tos ->
+                val putEntry = org.apache.commons.compress.archivers.ArchiveOutputStream::class.java.getMethod(
+                    "putArchiveEntry",
+                    org.apache.commons.compress.archivers.ArchiveEntry::class.java
+                )
+                // Forward hardlink written BEFORE its target entry
+                val linkEntry = org.apache.commons.compress.archivers.tar.TarArchiveEntry(
+                    "lib/wine/x86_64-windows/wineboot.exe",
+                    org.apache.commons.compress.archivers.tar.TarArchiveEntry.LF_LINK
+                ).apply {
+                    linkName = "bin/wineboot_target.exe"
+                }
+                putEntry.invoke(tos, linkEntry)
+                tos.closeArchiveEntry()
+
+                // Regular target entry written AFTER the hardlink
+                val targetEntry = org.apache.commons.compress.archivers.tar.TarArchiveEntry("bin/wineboot_target.exe").apply {
+                    size = targetPe.size.toLong()
+                    mode = 0x1ED
+                }
+                putEntry.invoke(tos, targetEntry)
+                tos.write(targetPe)
+                tos.closeArchiveEntry()
+                tos.finish()
+            }
+            baos.toByteArray()
+        }
+        com.ruralerides.snapvm.engine.VmAssetDownloadManager.unpackTarStreamToDirectory(
+            tarBytes.inputStream(),
+            destDir
+        )
+        val extractedHardlink = File(destDir, "lib/wine/x86_64-windows/wineboot.exe")
+        assertTrue("Forward hardlink must exist after 2-pass extraction", extractedHardlink.isFile)
+        assertArrayEquals("Forward hardlink must contain real PE bytes, not target filename text", targetPe, extractedHardlink.readBytes())
+        assertEquals(
+            com.ruralerides.snapvm.engine.WineEngineFutureGuard.PE_MACHINE_AMD64,
+            com.ruralerides.snapvm.engine.WineEngineFutureGuard.inspectPeMachine(extractedHardlink)
+        )
+
+        // Proton 11 bin/wine loader preference & explicit C:\windows\system32\wineboot.exe target
+        val proton11Root = tempFolder.newFolder("bionic_proton_11_x86_64").apply {
+            File(this, "bin").mkdirs()
+            File(this, "lib/wine/x86_64-unix").mkdirs()
+            File(this, "bin/wine").writeBytes(buildMinimalElf64Bytes(0x3E))
+            File(this, "bin/wine64").writeBytes(buildMinimalElf64Bytes(0x3E))
+        }
+        val resolvedLoader = com.ruralerides.snapvm.engine.WineEngineFutureGuard.resolveWineBinary(proton11Root)
+        assertEquals("bin/wine must be preferred on Proton 11 Unified WoW64", "wine", resolvedLoader?.name)
+
+        val prefixDir = tempFolder.newFolder("fix_d_prefix")
+        assertEquals(
+            "wineboot.exe",
+            com.ruralerides.snapvm.engine.WineContainerProcessManager.resolveWinebootCommandTarget(prefixDir)
+        )
+        File(prefixDir, "drive_c/windows/system32").mkdirs()
+        File(prefixDir, "drive_c/windows/system32/wineboot.exe").writeBytes(targetPe)
+        assertEquals(
+            "C:\\windows\\system32\\wineboot.exe",
+            com.ruralerides.snapvm.engine.WineContainerProcessManager.resolveWinebootCommandTarget(prefixDir)
+        )
+
+        val env = WineLaunchSpecBuilder.buildWineProcessEnv(
+            baseEnv = emptyMap(),
+            filesDir = tempFolder.newFolder("fix_d_files"),
+            wineRootfs = proton11Root,
+            nativeLibraryDir = "",
+            prefixDir = prefixDir,
+            isWinebootInit = true
+        )
+        assertEquals("1", env["PROTON_NO_KERNEL_NTSYNC"])
+    }
 }
+
 
 
 

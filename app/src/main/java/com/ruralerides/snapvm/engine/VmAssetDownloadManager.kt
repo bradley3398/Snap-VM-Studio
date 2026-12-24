@@ -4241,6 +4241,7 @@ class VmAssetDownloadManager(
             var extractedCount = 0
 
             val tarIn = if (rawStream is TarArchiveInputStream) rawStream else TarArchiveInputStream(rawStream)
+            val deferredHardlinks = mutableListOf<Triple<File, String, Int>>()
             while (true) {
                 val entry = tarIn.nextTarEntry ?: break
 
@@ -4322,25 +4323,7 @@ class VmAssetDownloadManager(
                         cleanTarget = cleanTarget.substring(2)
                     }
                     cleanTarget = cleanTarget.trimStart('/')
-                    val targetFile = File(canonicalDest, cleanTarget)
-                    val copied = if (targetFile.exists() && targetFile.isFile) {
-                        runCatching {
-                            targetFile.copyTo(outFile, overwrite = true)
-                            true
-                        }.getOrElse { e ->
-                            println("HARDLINK COPY FAILED for ${outFile}: $e")
-                            false
-                        }
-                    } else {
-                        runCatching {
-                            outFile.writeText(cleanTarget, Charsets.UTF_8)
-                            true
-                        }.getOrElse { e ->
-                            println("HARDLINK FALLBACK FAILED for ${outFile}: $e")
-                            false
-                        }
-                    }
-                    if (copied) extractedCount++
+                    deferredHardlinks.add(Triple(outFile, cleanTarget, entry.mode))
                     continue
                 }
 
@@ -4356,6 +4339,34 @@ class VmAssetDownloadManager(
                     runCatching { outFile.setExecutable(true, false) }
                 }
                 extractedCount++
+            }
+
+            // Second pass: resolve all deferred tar hardlinks (handles both backward & forward hardlink entries cleanly)
+            for ((outFile, cleanTarget, mode) in deferredHardlinks) {
+                if (cleanTarget.isBlank() || cleanTarget.split('/').any { it == ".." }) continue
+                val targetFile = File(canonicalDest, cleanTarget)
+                val targetCanon = runCatching { targetFile.canonicalFile }.getOrNull()
+                val targetInside = targetCanon != null &&
+                    (targetCanon == canonicalDest || targetCanon.path.startsWith(canonicalDest.path + File.separator))
+                if (!targetInside) continue
+                if (outFile.exists() || java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
+                    runCatching { outFile.delete() }
+                }
+                val copied = if (targetFile.exists() && targetFile.isFile) {
+                    runCatching {
+                        targetFile.copyTo(outFile, overwrite = true)
+                        if ((mode and 0x49) != 0 || mode == 0 || targetFile.canExecute() || cleanTarget.startsWith("bin/") || cleanTarget.endsWith(".so")) {
+                            outFile.setExecutable(true, false)
+                        }
+                        true
+                    }.getOrElse { e ->
+                        println("HARDLINK COPY FAILED for $outFile -> $targetFile: $e")
+                        false
+                    }
+                } else {
+                    false
+                }
+                if (copied) extractedCount++
             }
 
             return inspectExtractedPvmDirectory(destDir).copy(extractedFileCount = extractedCount)

@@ -249,8 +249,13 @@ object WineEngineFutureGuard {
                 (wine64.length() == wine.length() && wine64.length() <= 64L * 1024L * 1024L &&
                     runCatching { wine64.readBytes().contentEquals(wine.readBytes()) }.getOrDefault(false))
             )
-        val candidates = (if (wine64IsAliasToWine) listOf(wine, wine64) else listOf(wine64, wine))
-            .filter { it.exists() && isValidElfMagic(it) }
+        val isUnifiedWow64Proton11 = wineRoot.name.contains("proton_11", ignoreCase = true) ||
+            wineRoot.name.contains("proton-11", ignoreCase = true)
+        val candidates = (if (wine64IsAliasToWine || (isUnifiedWow64Proton11 && wine.exists() && isValidElfMagic(wine))) {
+            listOf(wine, wine64)
+        } else {
+            listOf(wine64, wine)
+        }).filter { it.exists() && isValidElfMagic(it) }
 
         // Prefer x86_64 binary if present so Box64 / FEX x86_64 translation executes cleanly
         val x64 = candidates.firstOrNull { getElfMachine(it) == ELF_MACHINE_X86_64 }
@@ -1725,7 +1730,8 @@ object WineEngineFutureGuard {
             else -> if (wine64Bin.exists() && wine64Bin.readText().startsWith("#!")) "SCRIPT" else "NONE"
         }
         val hasPreloader = preloader.exists()
-        val loaderPath = (if (wine64Bin.exists()) wine64Bin else wineBin).absolutePath
+        val resolvedLoader = resolveWineBinary(wineRoot)
+        val loaderPath = (resolvedLoader ?: (if (wine64Bin.exists()) wine64Bin else wineBin)).absolutePath
         val isArm64 = wineMachine == ELF_MACHINE_AARCH64 || archStr == "ARM64"
         val wrapped = !isArm64
 

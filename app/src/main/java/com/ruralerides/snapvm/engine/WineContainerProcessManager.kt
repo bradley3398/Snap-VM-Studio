@@ -577,13 +577,10 @@ class WineContainerProcessManager(
                 WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, nativeLibDir)
             }
             val sysLibAfterRepair = File(context.filesDir, "bionic_arm64_sysroot/usr/lib")
-            val packagesToResync = purgedBrokenSos
-                .filterNot { soName ->
-                    val restored = File(sysLibAfterRepair, soName)
-                    restored.exists() && restored.length() > 0L
-                }
-                .mapNotNull { soName -> BionicSoRepositoryManager.mapSonameToTermuxPackage(soName) }
-                .distinct()
+            val packagesToResync = resolvePackagesToResyncAfterSysrootPurge(
+                purgedSos = purgedBrokenSos,
+                sysLibAfterRepair = sysLibAfterRepair
+            )
             if (packagesToResync.isNotEmpty()) {
                 appendLog(
                     "SYSTEM",
@@ -2445,10 +2442,9 @@ class WineContainerProcessManager(
                 val preloaderElf = WineEngineFutureGuard.isValidElfMagic(preloader)
                 val wine64PreloaderElf = WineEngineFutureGuard.isValidElfMagic(wine64Preloader)
                 val preloaderAliasesWine = isPreloaderAliasToWineBinary(preloader, wineElfInit)
-                if (isX86_64InitWine && preloaderAliasesWine) {
-                    // When wine-preloader is a symlink directly to bin/wine, exec_wineloader() passing
-                    // [wine-preloader, bin/wine, C:\windows\system32\wineboot.exe, --init] confuses Box64
-                    // and causes run_wineboot failed to start wineboot 1. Bypass preloader exec cleanly.
+                if (isX86_64InitWine && (preloaderAliasesWine || !preloaderElf || isProton11Runtime(wineRootfs))) {
+                    // When wine-preloader aliases bin/wine or under Bionic Proton 11 Unified WoW64,
+                    // preloader execv indirection breaks under Box64 and triggers run_wineboot failed to start wineboot 1.
                     initEnv["WINELOADERNOEXEC"] = "1"
                 }
                 val winebootPeMachine = if (winebootExe.exists() && winebootExe.length() > 0L) {
@@ -2461,7 +2457,7 @@ class WineContainerProcessManager(
                     "SYSTEM",
                     "[WINE-INIT-AUDIT] Runtime: ${wineRootfs.name} | wineboot.exe exists=${winebootExe.exists()} (size=${winebootExe.length()}B, validPe=$winebootValidPe, peMachine=${winebootPeMachine?.let { "0x${it.toString(16)}" } ?: "none"}) | wine-preloader elf=$preloaderElf (symlink=${java.nio.file.Files.isSymbolicLink(preloader.toPath())}, aliasesWine=$preloaderAliasesWine) | wine64-preloader elf=$wine64PreloaderElf (symlink=${java.nio.file.Files.isSymbolicLink(wine64Preloader.toPath())})"
                 )
-                val keysToCheck = listOf("WINELOADER", "WINELOADERNOEXEC", "BOX64_BOX64", "WINEESYNC", "WINEFSYNC", "LD_LIBRARY_PATH", "BOX64_LD_LIBRARY_PATH", "BOX64_DYNAREC_STRONGMEM", "PATHEXT")
+                val keysToCheck = listOf("WINELOADER", "WINELOADERNOEXEC", "BOX64_BOX64", "WINEESYNC", "WINEFSYNC", "PROTON_NO_KERNEL_NTSYNC", "LD_LIBRARY_PATH", "BOX64_LD_LIBRARY_PATH", "BOX64_DYNAREC_STRONGMEM", "PATHEXT")
                 val envSummary = keysToCheck.joinToString(" | ") { k -> "$k=${initEnv[k] ?: "missing"}" }
                 appendLog("SYSTEM", "[WINE-INIT-ENV-SUMMARY] $envSummary")
 
@@ -2472,7 +2468,8 @@ class WineContainerProcessManager(
                 val zValid = zSym.exists() && (zSym.isDirectory || java.nio.file.Files.isSymbolicLink(zSym.toPath()))
                 appendLog("SYSTEM", "[WINE-PREFIX-AUDIT] WINEPREFIX=${prefixDir.absolutePath} | dosdevices/c: valid=$cValid | dosdevices/z: valid=$zValid")
 
-                val bootArgs = buildArchRoutedWineCommand(translatorBin, wineElfInit, listOf("wineboot.exe", "--init"))
+                val winebootCommandTarget = resolveWinebootCommandTarget(prefixDir)
+                val bootArgs = buildArchRoutedWineCommand(translatorBin, wineElfInit, listOf(winebootCommandTarget, "--init"))
                 appendLog(
                     "SYSTEM",
                     "[WINE-INIT] Running wineboot.exe --init (STRONGMEM=${initEnv["BOX64_DYNAREC_STRONGMEM"]} | WINEDLLPATH=${initEnv["WINEDLLPATH"]} | BOX64_LD=${initEnv["BOX64_LD_LIBRARY_PATH"] ?: "none"})..."
@@ -2627,7 +2624,8 @@ class WineContainerProcessManager(
                         filesDir = context.filesDir
                     )
                     diagEnv["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
-                    val diagArgs = buildArchRoutedWineCommand(translatorBin, wineElfDiag, listOf("wineboot.exe", "--init"))
+                    val diagTarget = resolveWinebootCommandTarget(prefixDir)
+                    val diagArgs = buildArchRoutedWineCommand(translatorBin, wineElfDiag, listOf(diagTarget, "--init"))
                     val hasPreloader = File(wineRootfs, "bin/wine-preloader").exists()
                     val hasWine = File(wineRootfs, "bin/wine").exists()
                     val hasWine64 = File(wineRootfs, "bin/wine64").exists()
@@ -2649,8 +2647,11 @@ class WineContainerProcessManager(
                                 var l: String?
                                 while (r.readLine().also { l = it } != null) {
                                     val clean = stripAnsiControlSequences(l ?: "").trimEnd()
-                                    if (clean.isNotEmpty() && !isBox64DynarecNoise(clean)) {
-                                        addBoundedCapturedLine(diagLines, clean, 200)
+                                    if (clean.isNotEmpty() &&
+                                        !isBox64DynarecNoise(clean) &&
+                                        !isNoisyWinebootTraceSuccessLine(clean)
+                                    ) {
+                                        captureBoundedWinebootDiagLine(diagLines, clean)
                                     }
                                 }
                             }
@@ -2674,7 +2675,7 @@ class WineContainerProcessManager(
                         capturedOutput = diagLines
                     )
                 }
-                val diagSnap = snapshotCapturedTail(diagLines, 120)
+                val diagSnap = snapshotHeadAndTail(diagLines)
                 if (diagSnap.isNotEmpty()) {
                     appendLog("STDERR", "[WINE-INIT-DIAG] ($diagDebugChannels exit=$diagExitCode):\n" + diagSnap.joinToString("\n"))
                 }
@@ -2682,9 +2683,11 @@ class WineContainerProcessManager(
                 if (!postHealthy) {
                     val stubBytes = systemRegFile.takeIf { it.isFile }?.length() ?: 0L
                     cleanupFailedWinebootPrefixStub(prefixDir)
-                    val headline = diagSnap.lastOrNull {
-                        it.contains("err:", true) || it.contains("wineboot", true) || it.contains("failed", true)
-                    } ?: bootLinesSnap.lastOrNull() ?: "wineboot exited with code ${diagExitCode ?: bootExitCode ?: -1}"
+                    val headline = selectWinebootFailureHeadline(
+                        diagSnap = diagSnap,
+                        bootLinesSnap = bootLinesSnap,
+                        fallbackExitCode = diagExitCode ?: bootExitCode ?: -1
+                    )
                     val errMsg = "wineboot --init failed (${stubBytes}B system.reg stub removed; ${wineRootfs.name}): $headline"
                     _wineErrorBanner.value = errMsg
                     appendLog("STDERR", "[WINE-INIT-CLEANUP] Removed incomplete ${stubBytes}B system.reg stub in ${prefixDir.name}; aborting explorer.exe launch.")
@@ -4561,6 +4564,133 @@ class WineContainerProcessManager(
          * (`proton-11.0-3-x86_64`) explicitly captures `+loaddll,+process,+environ,+wineboot` so any
          * missing shared library or binary triggering `run_wineboot failed to start wineboot 1` is surfaced.
          */
+        internal val QUARANTINED_SYSTEM_SHADOW_SOS = setOf("libc++.so", "liblzma.so")
+
+        /**
+         * Resolves Termux Bionic packages to re-sync after [purgeBrokenBionicSysrootLibraries],
+         * excluding unversioned Android system shadows (`libc++.so`, `liblzma.so`) so every launch
+         * does not endlessly purge and re-download `xz-utils` when `liblzma.so.5` is already present.
+         */
+        fun resolvePackagesToResyncAfterSysrootPurge(
+            purgedSos: List<String>,
+            sysLibAfterRepair: File
+        ): List<String> {
+            return purgedSos
+                .filterNot { soName ->
+                    if (soName in QUARANTINED_SYSTEM_SHADOW_SOS) {
+                        true
+                    } else {
+                        val restored = File(sysLibAfterRepair, soName)
+                        restored.exists() && restored.length() > 0L
+                    }
+                }
+                .mapNotNull { soName -> BionicSoRepositoryManager.mapSonameToTermuxPackage(soName) }
+                .distinct()
+        }
+
+        /**
+         * Returns `"C:\\windows\\system32\\wineboot.exe"` whenever the prefix already holds a valid
+         * PE `wineboot.exe`, avoiding relative CWD lookups from `$WINEPREFIX` before `system.reg` exists.
+         */
+        fun resolveWinebootCommandTarget(prefixDir: File): String {
+            val sys32Wineboot = File(prefixDir, "drive_c/windows/system32/wineboot.exe")
+            return if (sys32Wineboot.isFile &&
+                sys32Wineboot.length() > 0L &&
+                WineEngineFutureGuard.inspectPeMachine(sys32Wineboot) != null
+            ) {
+                "C:\\windows\\system32\\wineboot.exe"
+            } else {
+                "wineboot.exe"
+            }
+        }
+
+        /**
+         * Filters high-volume `:trace:file:` / `:trace:ntdll:` success chatter (such as
+         * `NtWriteFile = SUCCESS`) that otherwise evicts early `err:` / `run_wineboot` errors.
+         */
+        fun isNoisyWinebootTraceSuccessLine(line: String): Boolean {
+            val low = line.lowercase(Locale.ROOT)
+            val isSuccessStatus = low.contains("= success") ||
+                low.contains("status_success") ||
+                low.contains("= 00000000") ||
+                low.contains("ntwritefile") ||
+                low.contains("ntreadfile")
+            if (!isSuccessStatus) return false
+            return low.contains(":trace:file:") ||
+                low.contains(":trace:ntdll:") ||
+                low.startsWith("trace:file:") ||
+                low.startsWith("trace:ntdll:")
+        }
+
+        /**
+         * Retains the first [headReserve] lines verbatim (early startup & `err:` lines) plus the
+         * trailing window up to [totalCap] lines so ring eviction never discards root causes.
+         */
+        fun captureBoundedWinebootDiagLine(
+            buf: MutableList<String>,
+            line: String,
+            headReserve: Int = 80,
+            totalCap: Int = 280
+        ) {
+            synchronized(buf) {
+                if (buf.size < totalCap) {
+                    buf.add(line)
+                } else if (headReserve in 1 until buf.size) {
+                    buf.removeAt(headReserve)
+                    buf.add(line)
+                } else {
+                    buf.removeAt(0)
+                    buf.add(line)
+                }
+            }
+        }
+
+        fun snapshotHeadAndTail(
+            buf: List<String>,
+            headCount: Int = 60,
+            tailCount: Int = 120
+        ): List<String> = synchronized(buf) {
+            if (buf.size <= headCount + tailCount) {
+                buf.toList()
+            } else {
+                val head = buf.take(headCount)
+                val tail = buf.takeLast(tailCount)
+                head + listOf("[... omitted ${buf.size - headCount - tailCount} middle diagnostic lines ...]") + tail
+            }
+        }
+
+        private val INLINE_WINE_TRACE_SUFFIX_REGEX = Regex("""\s*[0-9a-fA-F]{4}:trace:(?:file|ntdll):.*$""")
+
+        /**
+         * Selects the clearest root-cause headline from captured `wineboot --init` output,
+         * prioritizing explicit `:err:` / `run_wineboot` / `failed` lines and stripping any
+         * concatenated `:trace:file:` / `:trace:ntdll:` carriage-return artifacts.
+         */
+        fun selectWinebootFailureHeadline(
+            diagSnap: List<String>,
+            bootLinesSnap: List<String>,
+            fallbackExitCode: Int
+        ): String {
+            fun sanitize(s: String): String =
+                s.replace(INLINE_WINE_TRACE_SUFFIX_REGEX, "").trim()
+
+            val allCandidates = (diagSnap + bootLinesSnap)
+                .map(::sanitize)
+                .filter { it.isNotEmpty() && !isNoisyWinebootTraceSuccessLine(it) }
+
+            val errLine = allCandidates.firstOrNull {
+                val low = it.lowercase(Locale.ROOT)
+                low.contains(":err:") || low.contains("run_wineboot") || low.contains("dlopen") || low.contains("cannot locate symbol")
+            }
+            if (errLine != null) return errLine
+
+            val warnOrFail = allCandidates.lastOrNull {
+                val low = it.lowercase(Locale.ROOT)
+                low.contains("failed") || low.contains("fault") || low.contains("wineboot") || low.contains("error")
+            }
+            return warnOrFail ?: allCandidates.lastOrNull() ?: "wineboot exited with code $fallbackExitCode"
+        }
+
         fun resolveWinebootFailureDiagDebugChannels(wineRootfs: File?): String {
             return if (isProton11Runtime(wineRootfs)) {
                 "err+all,warn+process,trace+process,warn+module,+ntdll,+file,+seh"

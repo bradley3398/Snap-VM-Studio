@@ -440,7 +440,8 @@ object WineFileWiringAndCustomImport {
         nativeLibraryDir: String,
         prefixDir: File,
         config: WineContainerConfig,
-        resolvedRuntime: Box64WineRootfsHelper.ResolvedContainerRuntime?
+        resolvedRuntime: Box64WineRootfsHelper.ResolvedContainerRuntime?,
+        gpuFamilyOverride: AdrenoGpuFamily? = null
     ): WineAutoWireResult {
         prefixDir.mkdirs()
         val sys32 = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
@@ -600,22 +601,33 @@ object WineFileWiringAndCustomImport {
             }
         }
 
-        // 5. Verify Turnip A8xx / A7xx ICD JSON wiring
+        // 5. Verify Turnip A8xx / A7xx ICD JSON wiring ONLY on Turnip-capable Adreno GPUs
         var turnipWired = false
-        listOf("wine_turnip_a8xx" to "turnip_a8xx_pack", "wine_turnip_vk" to "turnip_adreno_pack").forEach { (dirName, packId) ->
-            val dir = File(filesDir, dirName)
-            if (dir.isDirectory) {
-                val primarySo = dir.walkTopDown().firstOrNull { it.isFile && it.name.endsWith(".so", true) }
-                if (primarySo != null) {
-                    runCatching {
-                        TurnipDriverManager.writeFreedrenoIcdJson(dir, primarySo)
-                        val gpuDir = File(TurnipDriverManager.gpuDriversRootDir(filesDir), packId).apply { mkdirs() }
-                        val targetSo = File(gpuDir, primarySo.name)
-                        if (!targetSo.exists() || targetSo.length() != primarySo.length()) {
-                            primarySo.copyTo(targetSo, overwrite = true)
+        val effectiveGpuFamily = gpuFamilyOverride ?: VulkanDriverManager.probeHostGpu(allowEglProbe = false).family
+        val nonTurnipDriverSelected = config.graphicsDriver in setOf(
+            WineGraphicsDriverOption.MALI_PANVK_ZINK,
+            WineGraphicsDriverOption.VORTEK_UNIVERSAL,
+            WineGraphicsDriverOption.XCLIPSE_RDNA_VULKAN,
+            WineGraphicsDriverOption.ADRENO_PROPRIETARY_VK,
+            WineGraphicsDriverOption.VIRGL_OPENGL,
+            WineGraphicsDriverOption.LLVMPIPE_CPU
+        )
+        if (effectiveGpuFamily.supportsTurnip && !nonTurnipDriverSelected) {
+            listOf("wine_turnip_a8xx" to "turnip_a8xx_pack", "wine_turnip_vk" to "turnip_adreno_pack").forEach { (dirName, packId) ->
+                val dir = File(filesDir, dirName)
+                if (dir.isDirectory) {
+                    val primarySo = dir.walkTopDown().firstOrNull { it.isFile && it.name.endsWith(".so", true) }
+                    if (primarySo != null) {
+                        runCatching {
+                            TurnipDriverManager.writeFreedrenoIcdJson(dir, primarySo)
+                            val gpuDir = File(TurnipDriverManager.gpuDriversRootDir(filesDir), packId).apply { mkdirs() }
+                            val targetSo = File(gpuDir, primarySo.name)
+                            if (!targetSo.exists() || targetSo.length() != primarySo.length()) {
+                                primarySo.copyTo(targetSo, overwrite = true)
+                            }
+                            TurnipDriverManager.writeFreedrenoIcdJson(gpuDir, targetSo)
+                            turnipWired = true
                         }
-                        TurnipDriverManager.writeFreedrenoIcdJson(gpuDir, targetSo)
-                        turnipWired = true
                     }
                 }
             }

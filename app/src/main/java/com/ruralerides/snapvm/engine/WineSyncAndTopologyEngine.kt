@@ -169,6 +169,7 @@ object WineSyncAndTopologyEngine {
         env.remove("WINE_NTSYNC")
         env.remove("WINENTSYNC")
         env.remove("PROTON_NO_NTSYNC")
+        env.remove("PROTON_NO_KERNEL_NTSYNC")
         env.remove("WINEFSYNC")
         env.remove("WINEESYNC")
         env.remove("PROTON_NO_FSYNC")
@@ -189,10 +190,12 @@ object WineSyncAndTopologyEngine {
                 env["WINE_NTSYNC"] = "0"
                 env["WINENTSYNC"] = "0"
                 env["PROTON_NO_NTSYNC"] = "1"
+                env["PROTON_NO_KERNEL_NTSYNC"] = "1"
             }
             ActiveSyncMode.ESYNC -> {
                 env["PROTON_NO_FSYNC"] = "1"
                 env["PROTON_NO_NTSYNC"] = "1"
+                env["PROTON_NO_KERNEL_NTSYNC"] = "1"
                 env["WINE_NTSYNC"] = "0"
                 env["WINENTSYNC"] = "0"
                 env["WINEFSYNC"] = "0"
@@ -202,6 +205,7 @@ object WineSyncAndTopologyEngine {
                 env["PROTON_NO_FSYNC"] = "1"
                 env["PROTON_NO_ESYNC"] = "1"
                 env["PROTON_NO_NTSYNC"] = "1"
+                env["PROTON_NO_KERNEL_NTSYNC"] = "1"
                 env["WINEFSYNC"] = "0"
                 env["WINEESYNC"] = "0"
                 env["WINE_NTSYNC"] = "0"
@@ -212,6 +216,7 @@ object WineSyncAndTopologyEngine {
             env["WINENTSYNC"] = "0"
             env["WINE_NTSYNC"] = "0"
             env["PROTON_NO_NTSYNC"] = "1"
+            env["PROTON_NO_KERNEL_NTSYNC"] = "1"
         }
 
         if (probe.activeMode == ActiveSyncMode.NTSYNC ||

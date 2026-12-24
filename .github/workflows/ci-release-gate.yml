@@ -142,17 +142,29 @@ jobs:
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: ignore
 
-      - name: Assemble Debug APK (16 KB Page Alignment Check)
+      - name: Assemble Debug & AndroidTest APKs (16 KB Page Alignment Check)
         env:
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
         run: |
-          "$GRADLE_CMD" :app:assembleDebug --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
+          "$GRADLE_CMD" :app:assembleDebug :app:assembleDebugAndroidTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          test -f app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
       - name: Verify 16 KB ELF Segment Alignment (0x4000) & Permanent Cert in Built APK
         run: |
-          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          APK_PATH=app/build/outputs/apk/debug/app-debug.apk
           echo "Inspecting APK: $APK_PATH"
           bash scripts/check_16kb_alignment.sh "$APK_PATH"
           bash scripts/verify_apk_fingerprint.sh "$APK_PATH" app/signing-fingerprint.txt
+
+      - name: Upload Debug & AndroidTest APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapvm-studio-debug-apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 14
