@@ -1,6 +1,7 @@
 package com.ruralerides.snapvm.engine
 
 import android.graphics.Bitmap
+import android.graphics.Color
 import java.io.File
 import java.io.FileDescriptor
 import java.io.RandomAccessFile
@@ -15,11 +16,16 @@ import java.util.concurrent.atomic.AtomicLong
  * Modular `MIT-SHM` 1.2 shared-memory extension engine for [WinlatorXServer].
  *
  * Supports:
- * - `X_ShmQueryVersion` (minor 0) -> 1.2 with `sharedPixmaps = true`
- * - `X_ShmAttach` (minor 1) & `X_ShmDetach` (minor 2)
- * - `X_ShmPutImage` (minor 3) -> zero-socket-copy pixel blit from mapped shared memory + `ShmCompletion` event
+ * - `X_ShmQueryVersion` (minor 0) -> 1.2 with `sharedPixmaps = false` (matching XWayland/Glamor so
+ *   Cairo 1.18 / GTK3 / Qt use explicit `X_ShmPutImage` dirty-rect uploads instead of assuming
+ *   server-side Android Bitmaps are directly CPU-mapped)
+ * - `X_ShmAttach` (minor 1) -> returns X11 `BadAccess` if SysV `shmid` cannot be mapped so clients
+ *   cleanly fall back to `X_ShmCreateSegment` or core `PutImage`
+ * - `X_ShmDetach` (minor 2)
+ * - `X_ShmPutImage` (minor 3) -> zero-socket-copy pixel blit (depth 24/32/8/1) + `ShmCompletion` event
  * - `X_ShmGetImage` (minor 4) -> direct framebuffer copy into mapped shared memory
- * - `X_ShmCreatePixmap` (minor 5) -> creates an X11 pixmap populated from a shared-memory segment
+ * - `X_ShmCreatePixmap` (minor 5) -> creates a live-synced SHM-backed X11 pixmap (refreshed from the
+ *   mapped buffer on read so late client writes are always visible)
  * - `X_ShmAttachFd` (minor 6) -> maps a client-supplied file descriptor passed via Unix `SCM_RIGHTS`
  * - `X_ShmCreateSegment` (minor 7) -> allocates a server-backed temp shm file and returns its FD to the client
  */
@@ -30,7 +36,9 @@ internal class XShmEngine(
     private val blitPixelsToDrawable: (drawableId: Int, pixels: IntArray, w: Int, h: Int, dstX: Int, dstY: Int) -> Unit,
     private val resolveDrawableBitmap: (Int) -> Bitmap?,
     private val registerPixmap: (pixmapId: Int, width: Int, height: Int, depth: Int, bitmap: Bitmap) -> Unit,
-    private val sendShmCompletionEvent: (WinlatorXServer.X11ClientSession, ByteArray) -> Unit
+    private val sendShmCompletionEvent: (WinlatorXServer.X11ClientSession, ByteArray) -> Unit,
+    private val shmErrorBase: Int = WinlatorXServer.SHM_ERROR_BASE,
+    private val registerShmPixmap: ((pixmapId: Int, width: Int, height: Int, depth: Int, bitmap: Bitmap, segId: Int, offset: Int) -> Unit)? = null
 ) {
 
     data class ShmSegment(
@@ -92,8 +100,25 @@ internal class XShmEngine(
     }
 
     /**
+     * Synchronizes the latest client-written bytes from a live SHM segment into an `X_ShmCreatePixmap`
+     * bitmap before the server composites or copies from it.
+     */
+    fun syncPixmapFromShm(
+        segId: Int,
+        offset: Int,
+        width: Int,
+        height: Int,
+        depth: Int,
+        bitmap: Bitmap
+    ): Boolean {
+        if (bitmap.isRecycled || width <= 0 || height <= 0) return false
+        val seg = segments[segId] ?: return false
+        return copySegmentToBitmap(seg, offset, width, height, depth, bitmap)
+    }
+
+    /**
      * Dispatches a `MIT-SHM` request (`opcode == SHM_OPCODE`, `minor == dataByte`).
-     * Returns a pair `(replyBytes?, optionalFdToSend?)`.
+     * Returns a pair `(replyOrErrorBytes?, optionalFdToSend?)`.
      */
     fun handleRequest(
         client: WinlatorXServer.X11ClientSession,
@@ -105,8 +130,8 @@ internal class XShmEngine(
         val order = client.byteOrder
         val bb = ByteBuffer.wrap(body).order(order)
         return when (minorOpcode) {
-            0 -> { // X_ShmQueryVersion -> 1.2
-                val reply = allocateReply(order, 32, seq, dataByte = 1) // sharedPixmaps = true
+            0 -> { // X_ShmQueryVersion -> 1.2 (sharedPixmaps = false so Cairo/GTK3 uses explicit X_ShmPutImage sync)
+                val reply = allocateReply(order, 32, seq, dataByte = 0) // sharedPixmaps = false
                 reply.putShort(8, 1) // major = 1
                 reply.putShort(10, 2) // minor = 2
                 reply.putShort(12, 0) // uid
@@ -115,19 +140,27 @@ internal class XShmEngine(
                 reply.array() to null
             }
 
-            1 -> { // X_ShmAttach (shmid)
-                if (body.size >= 8) {
-                    val segId = bb.int
-                    val shmId = bb.int
-                    val readOnly = if (bb.remaining() >= 1) bb.get().toInt() != 0 else false
-                    // On Android/PRoot, SysV shmid isn't directly mappable from Java; attach if a file
-                    // matching /dev/shm/snapvm_shm_<id> exists, otherwise keep segment unregistered cleanly.
-                    val candidate = shmBaseDir?.let { File(it, "snapvm_shm_$shmId") }
-                    if (candidate != null && candidate.isFile && candidate.length() > 0L) {
-                        attachFileSegment(segId, candidate, readOnly, deleteOnClose = false, ownerClientId = client.clientId)
-                    }
+            1 -> { // X_ShmAttach (SysV shmid)
+                if (body.size < 8) {
+                    return buildX11Error(order, errorCode = 16 /* BadLength */, seq = seq, badResourceId = 0, minorOpcode = 1) to null
                 }
-                null to null
+                val segId = bb.int
+                val shmId = bb.int
+                val readOnly = if (bb.remaining() >= 1) bb.get().toInt() != 0 else false
+                // On Android/PRoot, SysV shmid isn't directly mappable from Java; attach if a file
+                // matching /dev/shm/snapvm_shm_<id> exists, otherwise return BadAccess so Cairo/GDK/Qt
+                // immediately detects SysV unavailability and falls back to X_ShmCreateSegment or PutImage.
+                val candidate = shmBaseDir?.let { File(it, "snapvm_shm_$shmId") }
+                val attached = if (candidate != null && candidate.isFile && candidate.length() > 0L) {
+                    attachFileSegment(segId, candidate, readOnly, deleteOnClose = false, ownerClientId = client.clientId) != null
+                } else {
+                    false
+                }
+                if (!attached) {
+                    buildX11Error(order, errorCode = 10 /* BadAccess */, seq = seq, badResourceId = segId, minorOpcode = 1) to null
+                } else {
+                    null to null
+                }
             }
 
             2 -> { // X_ShmDetach
@@ -138,8 +171,7 @@ internal class XShmEngine(
             }
 
             3 -> { // X_ShmPutImage
-                handleShmPutImage(client, bb)
-                null to null
+                handleShmPutImage(client, bb, seq) to null
             }
 
             4 -> { // X_ShmGetImage
@@ -147,32 +179,45 @@ internal class XShmEngine(
             }
 
             5 -> { // X_ShmCreatePixmap
-                handleShmCreatePixmap(client, bb)
-                null to null
+                handleShmCreatePixmap(client, bb, seq) to null
             }
 
             6 -> { // X_ShmAttachFd (MIT-SHM 1.2)
-                if (body.size >= 4) {
-                    val segId = bb.int
-                    val readOnly = if (bb.remaining() >= 1) bb.get().toInt() != 0 else false
-                    val fd = receivedFds?.firstOrNull()
-                    if (fd != null && fd.valid()) {
-                        attachFileDescriptorSegment(segId, fd, readOnly, ownerClientId = client.clientId)
-                    }
+                if (body.size < 4) {
+                    return buildX11Error(order, errorCode = 16 /* BadLength */, seq = seq, badResourceId = 0, minorOpcode = 6) to null
                 }
-                null to null
+                val segId = bb.int
+                val readOnly = if (bb.remaining() >= 1) bb.get().toInt() != 0 else false
+                val fd = receivedFds?.firstOrNull()
+                val attached = if (fd != null && fd.valid()) {
+                    attachFileDescriptorSegment(segId, fd, readOnly, ownerClientId = client.clientId)
+                } else {
+                    false
+                }
+                if (!attached) {
+                    buildX11Error(order, errorCode = 10 /* BadAccess */, seq = seq, badResourceId = segId, minorOpcode = 6) to null
+                } else {
+                    null to null
+                }
             }
 
             7 -> { // X_ShmCreateSegment (MIT-SHM 1.2)
-                if (body.size >= 8) {
-                    val segId = bb.int
-                    val size = bb.int.coerceIn(4096, 64 * 1024 * 1024)
-                    val readOnly = if (bb.remaining() >= 1) bb.get().toInt() != 0 else false
-                    val created = createBackingSegment(segId, size, readOnly, ownerClientId = client.clientId)
-                    val reply = allocateReply(order, 32, seq, dataByte = if (created != null) 1 else 0) // nfd = 1
+                if (body.size < 8) {
+                    return buildX11Error(order, errorCode = 16 /* BadLength */, seq = seq, badResourceId = 0, minorOpcode = 7) to null
+                }
+                val segId = bb.int
+                val size = bb.int.coerceIn(4096, 64 * 1024 * 1024)
+                val readOnly = if (bb.remaining() >= 1) bb.get().toInt() != 0 else false
+                // SCM_RIGHTS FD passing requires a real Unix LocalSocket; never reply nfd=1 without a valid FD.
+                if (client.localSocket == null) {
+                    return buildX11Error(order, errorCode = 10 /* BadAccess */, seq = seq, badResourceId = segId, minorOpcode = 7) to null
+                }
+                val created = createBackingSegment(segId, size, readOnly, ownerClientId = client.clientId)
+                if (created != null && created.valid()) {
+                    val reply = allocateReply(order, 32, seq, dataByte = 1) // nfd = 1
                     reply.array() to created
                 } else {
-                    allocateReply(order, 32, seq, dataByte = 0).array() to null
+                    buildX11Error(order, errorCode = 10 /* BadAccess */, seq = seq, badResourceId = segId, minorOpcode = 7) to null
                 }
             }
 
@@ -207,8 +252,8 @@ internal class XShmEngine(
         }.getOrNull()
     }
 
-    private fun attachFileDescriptorSegment(segId: Int, fd: FileDescriptor, readOnly: Boolean, ownerClientId: Int = -1) {
-        runCatching {
+    private fun attachFileDescriptorSegment(segId: Int, fd: FileDescriptor, readOnly: Boolean, ownerClientId: Int = -1): Boolean {
+        return runCatching {
             val stream = java.io.FileInputStream(fd)
             val channel = stream.channel
             val size = channel.size().coerceIn(1L, 64L * 1024L * 1024L)
@@ -222,7 +267,8 @@ internal class XShmEngine(
                 ownerClientId = ownerClientId
             )
             stream.close()
-        }
+            true
+        }.getOrDefault(false)
     }
 
     private fun createBackingSegment(segId: Int, size: Int, readOnly: Boolean, ownerClientId: Int = -1): FileDescriptor? {
@@ -246,8 +292,8 @@ internal class XShmEngine(
         }.getOrNull()
     }
 
-    private fun handleShmPutImage(client: WinlatorXServer.X11ClientSession, bb: ByteBuffer) {
-        if (bb.remaining() < 36) return
+    private fun handleShmPutImage(client: WinlatorXServer.X11ClientSession, bb: ByteBuffer, seq: Int): ByteArray? {
+        if (bb.remaining() < 36) return null
         val drawableId = bb.int
         bb.int // gc
         val totalW = (bb.short.toInt() and 0xFFFF).coerceIn(1, 4096)
@@ -259,14 +305,16 @@ internal class XShmEngine(
         val dstX = bb.short.toInt()
         val dstY = bb.short.toInt()
         val depth = bb.get().toInt() and 0xFF
-        val format = bb.get().toInt() and 0xFF // 2 = ZPixmap
+        val format = bb.get().toInt() and 0xFF // 0=XYBitmap, 1=XYPixmap, 2=ZPixmap
         val sendEvent = bb.get().toInt() != 0
         bb.get() // pad
         val segId = bb.int
         val offset = bb.int.coerceAtLeast(0)
 
         val seg = segments[segId]
-        if (seg != null && format == 2 && (depth == 24 || depth == 32)) {
+            ?: return buildX11Error(client.byteOrder, errorCode = shmErrorBase, seq = seq, badResourceId = segId, minorOpcode = 3)
+
+        if (format == 2 && (depth == 24 || depth == 32)) {
             val strideBytes = totalW.toLong() * 4L
             val neededEnd = offset.toLong() + (srcY + srcH - 1).toLong() * strideBytes + (srcX + srcW).toLong() * 4L
             if (neededEnd in 1L..seg.sizeBytes.toLong()) {
@@ -329,6 +377,44 @@ internal class XShmEngine(
                 shmBlitsCounter.incrementAndGet()
                 blitPixelsToDrawable(drawableId, pixels, srcW, srcH, dstX, dstY)
             }
+        } else if (format == 2 && depth == 8) {
+            val stride = ((totalW + 3) / 4) * 4
+            val neededEnd = offset.toLong() + (srcY + srcH - 1).toLong() * stride.toLong() + (srcX + srcW).toLong()
+            if (neededEnd in 1L..seg.sizeBytes.toLong()) {
+                val pixels = client.acquirePutImageBuffer(srcW * srcH)
+                val dup = seg.buffer.duplicate()
+                var outIdx = 0
+                for (row in 0 until srcH) {
+                    val rowOff = offset + (srcY + row) * stride + srcX
+                    for (col in 0 until srcW) {
+                        val a = dup.get(rowOff + col).toInt() and 0xFF
+                        pixels[outIdx++] = (a shl 24) or 0x00FFFFFF
+                    }
+                }
+                shmBlitsCounter.incrementAndGet()
+                blitPixelsToDrawable(drawableId, pixels, srcW, srcH, dstX, dstY)
+            }
+        } else if ((format == 0 || format == 1) && depth == 1) {
+            val stride = ((totalW + 31) / 32) * 4
+            val neededEnd = offset.toLong() + (srcY + srcH).toLong() * stride.toLong()
+            if (neededEnd in 1L..seg.sizeBytes.toLong()) {
+                val pixels = client.acquirePutImageBuffer(srcW * srcH)
+                val dup = seg.buffer.duplicate()
+                val lsbFirst = client.byteOrder == ByteOrder.LITTLE_ENDIAN
+                var outIdx = 0
+                for (row in 0 until srcH) {
+                    val rowOff = offset + (srcY + row) * stride
+                    for (col in 0 until srcW) {
+                        val bitIndex = srcX + col
+                        val byteVal = dup.get(rowOff + (bitIndex ushr 3)).toInt() and 0xFF
+                        val bitPos = if (lsbFirst) (bitIndex and 7) else (7 - (bitIndex and 7))
+                        val set = ((byteVal ushr bitPos) and 1) != 0
+                        pixels[outIdx++] = if (set) Color.WHITE else Color.TRANSPARENT
+                    }
+                }
+                shmBlitsCounter.incrementAndGet()
+                blitPixelsToDrawable(drawableId, pixels, srcW, srcH, dstX, dstY)
+            }
         }
 
         if (sendEvent) {
@@ -344,6 +430,7 @@ internal class XShmEngine(
             ev.putInt(offset)
             sendShmCompletionEvent(client, ev.array())
         }
+        return null
     }
 
     private fun handleShmGetImage(client: WinlatorXServer.X11ClientSession, bb: ByteBuffer, seq: Int): ByteArray {
@@ -362,10 +449,11 @@ internal class XShmEngine(
         val offset = bb.int.coerceAtLeast(0)
 
         val seg = segments[segId]
+            ?: return buildX11Error(order, errorCode = shmErrorBase, seq = seq, badResourceId = segId, minorOpcode = 4)
         val srcBmp = resolveDrawableBitmap(drawableId)?.takeUnless { it.isRecycled }
         var writtenBytes = 0
         val neededBytes = w.toLong() * h.toLong() * 4L
-        if (seg != null && !seg.readOnly && srcBmp != null && offset.toLong() + neededBytes <= seg.sizeBytes.toLong()) {
+        if (!seg.readOnly && srcBmp != null && offset.toLong() + neededBytes <= seg.sizeBytes.toLong()) {
             val count = w * h
             val pixels = client.acquirePutImageBuffer(count)
             val safeX = x.coerceIn(0, (srcBmp.width - 1).coerceAtLeast(0))
@@ -386,8 +474,8 @@ internal class XShmEngine(
         return reply.array()
     }
 
-    private fun handleShmCreatePixmap(client: WinlatorXServer.X11ClientSession, bb: ByteBuffer) {
-        if (bb.remaining() < 24) return
+    private fun handleShmCreatePixmap(client: WinlatorXServer.X11ClientSession, bb: ByteBuffer, seq: Int): ByteArray? {
+        if (bb.remaining() < 24) return null
         val pid = bb.int
         bb.int // drawable
         val w = (bb.short.toInt() and 0xFFFF).coerceIn(1, 4096)
@@ -397,12 +485,33 @@ internal class XShmEngine(
         val segId = bb.int
         val offset = bb.int.coerceAtLeast(0)
 
-        val bmp = runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return
         val seg = segments[segId]
-        val neededBytes = w.toLong() * h.toLong() * 4L
-        if (seg != null && (depth == 24 || depth == 32) && offset.toLong() + neededBytes <= seg.sizeBytes.toLong()) {
+            ?: return buildX11Error(client.byteOrder, errorCode = shmErrorBase, seq = seq, badResourceId = segId, minorOpcode = 5)
+        val bmp = runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
+        copySegmentToBitmap(seg, offset, w, h, depth, bmp)
+        val safeDepth = depth.coerceAtLeast(1)
+        val shmRegistrar = registerShmPixmap
+        if (shmRegistrar != null) {
+            shmRegistrar(pid, w, h, safeDepth, bmp, segId, offset)
+        } else {
+            registerPixmap(pid, w, h, safeDepth, bmp)
+        }
+        return null
+    }
+
+    private fun copySegmentToBitmap(
+        seg: ShmSegment,
+        offset: Int,
+        w: Int,
+        h: Int,
+        depth: Int,
+        bmp: Bitmap
+    ): Boolean {
+        if (depth == 24 || depth == 32) {
+            val neededBytes = w.toLong() * h.toLong() * 4L
+            if (offset.toLong() + neededBytes > seg.sizeBytes.toLong()) return false
             val count = w * h
-            val pixels = client.acquirePutImageBuffer(count)
+            val pixels = IntArray(count)
             val dup = seg.buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             var pos = offset
             if (depth == 24) {
@@ -423,8 +532,42 @@ internal class XShmEngine(
                 }
             }
             bmp.setPixels(pixels, 0, w, 0, 0, w, h)
+            return true
+        } else if (depth == 8) {
+            val stride = ((w + 3) / 4) * 4
+            val neededBytes = h.toLong() * stride.toLong()
+            if (offset.toLong() + neededBytes > seg.sizeBytes.toLong()) return false
+            val pixels = IntArray(w * h)
+            val dup = seg.buffer.duplicate()
+            var outIdx = 0
+            for (row in 0 until h) {
+                val rowOff = offset + row * stride
+                for (col in 0 until w) {
+                    val a = dup.get(rowOff + col).toInt() and 0xFF
+                    pixels[outIdx++] = (a shl 24) or 0x00FFFFFF
+                }
+            }
+            bmp.setPixels(pixels, 0, w, 0, 0, w, h)
+            return true
         }
-        registerPixmap(pid, w, h, depth.coerceAtLeast(1), bmp)
+        return false
+    }
+
+    private fun buildX11Error(
+        order: ByteOrder,
+        errorCode: Int,
+        seq: Int,
+        badResourceId: Int,
+        minorOpcode: Int
+    ): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(order)
+        bb.put(0, 0) // X11 Error packet
+        bb.put(1, (errorCode and 0xFF).toByte())
+        bb.putShort(2, (seq and 0xFFFF).toShort())
+        bb.putInt(4, badResourceId)
+        bb.putShort(8, (minorOpcode and 0xFFFF).toShort())
+        bb.put(10, (shmMajorOpcode and 0xFF).toByte())
+        return bb.array()
     }
 
     private fun allocateReply(order: ByteOrder, totalBytes: Int, seq: Int, dataByte: Int): ByteBuffer {

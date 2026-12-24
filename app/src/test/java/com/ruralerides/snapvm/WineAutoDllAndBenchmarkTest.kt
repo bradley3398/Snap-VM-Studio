@@ -23,7 +23,7 @@ import java.nio.ByteOrder
 import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [36])
 class WineAutoDllAndBenchmarkTest {
 
     private fun tempDir(prefix: String): File =

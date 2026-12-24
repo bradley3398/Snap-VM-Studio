@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ruralerides.snapvm.engine.PureFullscreenGestureEngine
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
+import com.ruralerides.snapvm.engine.VncClient
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import kotlinx.coroutines.delay
 
@@ -140,7 +141,7 @@ fun SnapLinuxBootSplashOverlay(
                             fontSize = 17.sp
                         )
                         Text(
-                            text = "${session.desktopProfile.label} • ${session.screenWidth}×${session.screenHeight} @ ${session.dpi} DPI",
+                            text = "${session.desktopProfile.label} • ${session.activeDisplayBackend.label} • ${session.screenWidth}×${session.screenHeight} @ ${session.dpi} DPI",
                             color = Color(0xFF94A3B8),
                             fontSize = 12.sp
                         )
@@ -472,12 +473,13 @@ fun SnapLinuxEarlyCrashRecoveryOverlay(
 
 /**
  * Section 6: Toggleable Translucent Virtual Gamepad & Macro Overlay (off by default in Pure Fullscreen).
- * Dispatches real X11 KeySym press/release events to [xServer].
+ * Dispatches real X11 KeySym press/release events to either native X.Org [vncClient] or embedded [xServer].
  */
 @Composable
 fun SnapLinuxVirtualGamepadOverlay(
     profile: PureFullscreenGestureEngine.GamepadOverlayProfile,
     xServer: WinlatorXServer?,
+    vncClient: VncClient? = null,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -494,11 +496,11 @@ fun SnapLinuxVirtualGamepadOverlay(
         ) {
             val left = profile.leftPadButtons
             if (left.size >= 4) {
-                GamepadKeyPill(left[0], xServer)
+                GamepadKeyPill(left[0], xServer, vncClient)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GamepadKeyPill(left[1], xServer)
-                    GamepadKeyPill(left[2], xServer)
-                    GamepadKeyPill(left[3], xServer)
+                    GamepadKeyPill(left[1], xServer, vncClient)
+                    GamepadKeyPill(left[2], xServer, vncClient)
+                    GamepadKeyPill(left[3], xServer, vncClient)
                 }
             }
         }
@@ -511,10 +513,10 @@ fun SnapLinuxVirtualGamepadOverlay(
         ) {
             val right = profile.rightActionButtons
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                right.take(2).forEach { btn -> GamepadKeyPill(btn, xServer) }
+                right.take(2).forEach { btn -> GamepadKeyPill(btn, xServer, vncClient) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                right.drop(2).take(2).forEach { btn -> GamepadKeyPill(btn, xServer) }
+                right.drop(2).take(2).forEach { btn -> GamepadKeyPill(btn, xServer, vncClient) }
             }
         }
     }
@@ -523,7 +525,8 @@ fun SnapLinuxVirtualGamepadOverlay(
 @Composable
 private fun GamepadKeyPill(
     button: PureFullscreenGestureEngine.MacroKeyButton,
-    xServer: WinlatorXServer?
+    xServer: WinlatorXServer?,
+    vncClient: VncClient? = null
 ) {
     var pressed by remember { mutableStateOf(false) }
     Surface(
@@ -532,15 +535,23 @@ private fun GamepadKeyPill(
         border = BorderStroke(1.dp, if (pressed) Color(0xFF38BDF8) else Color(0xAA334155)),
         modifier = Modifier
             .size(width = 62.dp, height = 50.dp)
-            .pointerInput(button.id, xServer) {
+            .pointerInput(button.id, xServer, vncClient) {
                 awaitPointerEventScope {
                     while (true) {
                         awaitFirstDown(requireUnconsumed = false)
                         pressed = true
-                        PureFullscreenGestureEngine.dispatchMacroButton(xServer, button, down = true)
+                        if (vncClient != null) {
+                            PureFullscreenGestureEngine.dispatchMacroButton(vncClient, button, down = true)
+                        } else {
+                            PureFullscreenGestureEngine.dispatchMacroButton(xServer, button, down = true)
+                        }
                         waitForUpOrCancellation()
                         pressed = false
-                        PureFullscreenGestureEngine.dispatchMacroButton(xServer, button, down = false)
+                        if (vncClient != null) {
+                            PureFullscreenGestureEngine.dispatchMacroButton(vncClient, button, down = false)
+                        } else {
+                            PureFullscreenGestureEngine.dispatchMacroButton(xServer, button, down = false)
+                        }
                     }
                 }
             }

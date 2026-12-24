@@ -1089,7 +1089,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkb-data",
                 "hicolor-icon-theme", "adwaita-icon-theme", "librsvg2-common", "libgdk-pixbuf2.0-bin",
                 "fontconfig", "fonts-dejavu-core", "fonts-liberation", "ca-certificates",
-                "x11-xserver-utils", "procps", "psmisc", "xclip"
+                "x11-xserver-utils", "tigervnc-standalone-server", "procps", "psmisc", "xclip"
             )
             val qtXcbGlue = listOf(
                 "breeze-icon-theme", "libxcb-cursor0", "libxcb-icccm4", "libxcb-image0",
@@ -1129,7 +1129,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkeyboard-config",
                 "hicolor-icon-theme", "adwaita-icon-theme", "librsvg", "gdk-pixbuf",
                 "fontconfig", "font-dejavu", "font-liberation", "ca-certificates",
-                "xrdb", "xrandr", "procps", "psmisc", "xclip", "bash"
+                "xrdb", "xrandr", "tigervnc", "procps", "psmisc", "xclip", "bash"
             )
             val qtXcbGlue = listOf(
                 "breeze-icons", "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms",
@@ -1167,7 +1167,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "dbus", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkeyboard-config",
                 "hicolor-icon-theme", "adwaita-icon-theme", "librsvg", "gdk-pixbuf2",
                 "fontconfig", "ttf-dejavu", "ttf-liberation", "ca-certificates",
-                "xorg-xrdb", "xorg-xrandr", "procps-ng", "psmisc", "xclip"
+                "xorg-xrdb", "xorg-xrandr", "tigervnc", "procps-ng", "psmisc", "xclip"
             )
             val qtXcbGlue = listOf(
                 "breeze-icons", "xcb-util-cursor", "xcb-util-wm", "xcb-util-image",
@@ -1202,7 +1202,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkeyboard-config",
                 "hicolor-icon-theme", "adwaita-icon-theme", "librsvg2", "gdk-pixbuf2",
                 "fontconfig", "dejavu-sans-fonts", "liberation-fonts", "ca-certificates",
-                "xrdb", "xrandr", "procps-ng", "psmisc", "xclip"
+                "xrdb", "xrandr", "tigervnc-server-minimal", "procps-ng", "psmisc", "xclip"
             )
             val qtXcbGlue = listOf(
                 "breeze-icon-theme", "xcb-util-cursor", "xcb-util-wm", "xcb-util-image",
@@ -1308,6 +1308,80 @@ object SnapLinuxHardeningAndProvisionEngine {
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget", "python3", "zenity", "wmctrl", "xdotool"
         )
     }
+
+    const val QUICK_XORG_VNC_INSTALL_GUEST_PATH = "/usr/local/bin/snap-install-xorg-vnc.sh"
+
+    /**
+     * Checks whether the guest rootfs already contains a real upstream X.Org VNC server binary
+     * (`Xtigervnc` or `Xvnc`).
+     */
+    fun hasNativeXorgVncBinary(distroRoot: File): Boolean =
+        SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "Xtigervnc") ||
+            SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "Xvnc")
+
+    /**
+     * Returns the official distro package name providing upstream X.Org `Xtigervnc`/`Xvnc`.
+     */
+    fun nativeXorgVncPackageName(pm: SnapLinuxContainerEngine.PackageManagerKind): String = when (pm) {
+        SnapLinuxContainerEngine.PackageManagerKind.APT -> "tigervnc-standalone-server"
+        SnapLinuxContainerEngine.PackageManagerKind.APK -> "tigervnc"
+        SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> "tigervnc"
+        SnapLinuxContainerEngine.PackageManagerKind.DNF -> "tigervnc-server-minimal"
+    }
+
+    /**
+     * Lightweight 1-package installer script used to upgrade already-provisioned Warm Boot
+     * containers to the real upstream C X.Org (`Xtigervnc`/`Xvnc`) server without re-running full DE setup.
+     */
+    fun generateQuickXorgVncInstallScript(pm: SnapLinuxContainerEngine.PackageManagerKind): String = buildString {
+        append("#!/bin/sh\n")
+        append("# SnapVM Studio — Lightweight Native X.Org (Xtigervnc/Xvnc) Server Provisioner\n")
+        append("set +e\n")
+        append("export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n")
+        append("if command -v Xtigervnc >/dev/null 2>&1 || command -v Xvnc >/dev/null 2>&1; then\n")
+        append("    echo \"[XORG-NATIVE] Xtigervnc/Xvnc already installed.\"\n")
+        append("    exit 0\n")
+        append("fi\n")
+        append("echo \"[SNAP-STAGE:3] Installing Native X.Org Server (${nativeXorgVncPackageName(pm)})...\"\n")
+        when (pm) {
+            SnapLinuxContainerEngine.PackageManagerKind.APT -> {
+                append("export DEBIAN_FRONTEND=noninteractive\n")
+                append("export DEBCONF_NONINTERACTIVE_SEEN=true\n")
+                append("export APT_LISTCHANGES_FRONTEND=none\n")
+                append("mkdir -p /var/cache/apt/archives/partial /tmp /var/tmp /usr/sbin /etc/dpkg/dpkg.cfg.d 2>/dev/null || true\n")
+                append("printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d && chmod 0755 /usr/sbin/policy-rc.d 2>/dev/null || true\n")
+                append("dpkg --configure -a --force-confdef --force-confold </dev/null >/dev/null 2>&1 || true\n")
+                append("apt-get update -o Acquire::Retries=2 </dev/null || true\n")
+                append("apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold tigervnc-standalone-server x11-xserver-utils </dev/null\n")
+            }
+            SnapLinuxContainerEngine.PackageManagerKind.APK -> {
+                append("apk update || true\n")
+                append("apk add --no-cache tigervnc xrdb xrandr\n")
+            }
+            SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> {
+                append("pacman -Sy --noconfirm --needed tigervnc xorg-xrdb xorg-xrandr\n")
+            }
+            SnapLinuxContainerEngine.PackageManagerKind.DNF -> {
+                append("dnf install -y --setopt=install_weak_deps=False tigervnc-server-minimal xrdb xrandr\n")
+            }
+        }
+        append("if command -v Xtigervnc >/dev/null 2>&1 || command -v Xvnc >/dev/null 2>&1; then\n")
+        append("    echo \"[XORG-NATIVE] Upstream X.Org server ready: \$(command -v Xtigervnc || command -v Xvnc)\"\n")
+        append("    exit 0\n")
+        append("fi\n")
+        append("echo \"[XORG-NATIVE WARN] Native X.Org package unavailable — will fall back to Embedded SNAPVM-X11.\"\n")
+        append("exit 1\n")
+    }
+
+    fun writeQuickXorgVncInstallScript(
+        distroRoot: File,
+        pm: SnapLinuxContainerEngine.PackageManagerKind
+    ): File = RootfsSafeIo.safeWriteRootfsText(
+        rootfsDir = distroRoot,
+        relativePath = QUICK_XORG_VNC_INSTALL_GUEST_PATH.trimStart('/'),
+        content = generateQuickXorgVncInstallScript(pm),
+        executable = true
+    )
 
     /**
      * POSIX `/bin/sh` snippet running all mandatory desktop cache rebuilds after package installation.

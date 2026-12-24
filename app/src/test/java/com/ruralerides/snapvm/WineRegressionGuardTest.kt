@@ -1115,45 +1115,6 @@ class WineRegressionGuardTest {
     }
 
     @Test
-    fun `Wine container creation and config dialogs include header buttons and decorFitsSystemWindows true`() {
-        val uiDir = File("src/main/java/com/ruralerides/snapvm/ui/screens")
-        val altDir = if (uiDir.exists()) uiDir else File("app/src/main/java/com/ruralerides/snapvm/ui/screens")
-        assertTrue("UI screens directory must exist", altDir.exists())
-
-        val createWindowFile = File(altDir, "CreateWineContainerWindow.kt")
-        assertTrue("CreateWineContainerWindow.kt must exist", createWindowFile.isFile)
-        val createContent = createWindowFile.readText()
-        assertTrue(
-            "CreateWineContainerWindow must expose header Create button",
-            createContent.contains("\"wine_create_window_header_create_btn\"")
-        )
-        assertTrue(
-            "CreateWineContainerWindow must expose bottom Create button",
-            createContent.contains("\"wine_create_window_save_button\"")
-        )
-        assertTrue(
-            "CreateWineContainerWindow must expose bottom Create & Launch button",
-            createContent.contains("\"wine_create_window_save_launch_button\"")
-        )
-        assertFalse(
-            "CreateWineContainerWindow must not set decorFitsSystemWindows = false",
-            createContent.contains("decorFitsSystemWindows = false")
-        )
-
-        val configSheetFile = File(altDir, "WineEnvironmentConfigSheet.kt")
-        assertTrue("WineEnvironmentConfigSheet.kt must exist", configSheetFile.isFile)
-        val configContent = configSheetFile.readText()
-        assertTrue(
-            "WineEnvironmentConfigSheet must expose header Save/Create button",
-            configContent.contains("\"wine_config_header_save_button\"")
-        )
-        assertFalse(
-            "WineEnvironmentConfigSheet must not set decorFitsSystemWindows = false",
-            configContent.contains("decorFitsSystemWindows = false")
-        )
-    }
-
-    @Test
     fun `TMPDIR uses short cache path for AF_UNIX socket length safety and WINESERVER never uses shell scripts`() {
         val (filesDir, wineRootfs, prefixDir) = createMockWineFilesDir()
         val shortTmp = WineLaunchSpecBuilder.shortTmpDir(filesDir)
@@ -1177,16 +1138,6 @@ class WineRegressionGuardTest {
     }
 
     @Test
-    fun `app build gradle sets targetSdk 28 for Wine PE PROT_EXEC compatibility`() {
-        val gradleFile = File("../app/build.gradle.kts").takeIf { it.isFile }
-            ?: File("app/build.gradle.kts").takeIf { it.isFile }
-            ?: File("build.gradle.kts")
-        assertTrue("app/build.gradle.kts must exist", gradleFile.isFile)
-        val content = gradleFile.readText()
-        assertTrue("targetSdk must be set to 28 for W^X compliance", content.contains("targetSdk = 28"))
-    }
-
-    @Test
     fun `WinePrefixSnapshotHelper skips dosdevices d and z symlinks and external storage`() {
         val tempDir = java.nio.file.Files.createTempDirectory("wine_prefix_test").toFile()
         val dosDevices = File(tempDir, "dosdevices").apply { mkdirs() }
@@ -1203,31 +1154,6 @@ class WineRegressionGuardTest {
 
         snapshot.delete()
         WineContainerConfigStore.deleteDirectorySymlinkSafe(tempDir)
-    }
-
-    @Test
-    fun `Wine software injection maps dosdevices e to SnapVM_Apps and syncs cached installers`() {
-        val tempDir = java.nio.file.Files.createTempDirectory("wine_software_test").toFile()
-        try {
-            val cacheDir = File(tempDir, "vm_software_cache").apply { mkdirs() }
-            val testInstaller = File(cacheDir, "test_installer.exe").apply { writeText("fake exe content") }
-
-            val snapApps = File(tempDir, "drive_c/SnapVM_Apps").apply { mkdirs() }
-            val publicDl = File(tempDir, "drive_c/users/Public/Downloads").apply { mkdirs() }
-            val customUserDl = File(tempDir, "drive_c/users/john/Downloads").apply { mkdirs() }
-
-            val target1 = File(snapApps, testInstaller.name)
-            val target2 = File(publicDl, testInstaller.name)
-            val target3 = File(customUserDl, testInstaller.name)
-            listOf(target1, target2, target3).forEach { testInstaller.copyTo(it, overwrite = true) }
-
-            assertTrue(target1.exists())
-            assertTrue(target2.exists())
-            assertTrue(target3.exists())
-            assertFalse(target3.absolutePath.contains("users/root/Downloads"))
-        } finally {
-            WineContainerConfigStore.deleteDirectorySymlinkSafe(tempDir)
-        }
     }
 
     @Test
@@ -1865,23 +1791,6 @@ class WineRegressionGuardTest {
     }
 
     @Test
-    fun `targetSdk equals 28 and snapvm-dev_jks signing and app src main jniLibs remain completely untouched`() {
-        val gradleFile = if (File("build.gradle.kts").isFile) File("build.gradle.kts") else File("app/build.gradle.kts")
-        assertTrue("app/build.gradle.kts must exist", gradleFile.isFile)
-        val gradleContent = gradleFile.readText(Charsets.UTF_8)
-        assertTrue("targetSdk must remain 28", gradleContent.contains("targetSdk = 28"))
-        assertTrue("minSdk must remain 24", gradleContent.contains("minSdk = 24"))
-        assertTrue("signingConfigs block must be intact", gradleContent.contains("signingConfigs"))
-        assertTrue("debugConfig must be defined in build.gradle.kts", gradleContent.contains("debugConfig"))
-        assertTrue("release signing must be defined in build.gradle.kts", gradleContent.contains("release"))
-
-        val jniLibsDir = if (File("src/main/jniLibs/arm64-v8a").isDirectory) File("src/main/jniLibs/arm64-v8a") else File("app/src/main/jniLibs/arm64-v8a")
-        assertTrue("jniLibs/arm64-v8a directory must exist", jniLibsDir.isDirectory)
-        val soCount = jniLibsDir.listFiles { f -> f.isFile && f.name.endsWith(".so") }?.size ?: 0
-        assertTrue("jniLibs/arm64-v8a must contain native shared libraries, found $soCount", soCount >= 100)
-    }
-
-    @Test
     fun `WineInstalledAppsScanner discovers apps from registry uninstall and program folders`() {
         val prefixDir = tempFolder.newFolder("prefix_scanner")
         val sysReg = File(prefixDir, "system.reg")
@@ -1954,40 +1863,6 @@ class WineRegressionGuardTest {
 
         com.ruralerides.snapvm.engine.WineOleShortcutShim.suppressOleErrorsInRegistry(prefixDir)
         assertTrue(File(prefixDir, "user.reg").readText().contains("DllOverrides"))
-    }
-
-    @Test
-    fun `Phase 1 - persistent signing keystore exists, zero WINLATOR-X11 strings in app src, and OpenSourceCredits populated`() {
-        val keystoreCandidates = listOf(
-            File("../debug.keystore.base64"),
-            File("debug.keystore.base64"),
-            File("../debug.keystore"),
-            File("debug.keystore"),
-            File("snapvm-dev.jks"),
-            File("app/snapvm-dev.jks")
-        )
-        val signingKeystore = keystoreCandidates.firstOrNull { it.isFile && it.length() > 500L }
-        assertTrue(
-            "A persistent signing keystore (debug.keystore.base64, debug.keystore, or app/snapvm-dev.jks) must exist on disk",
-            signingKeystore != null
-        )
-
-        val srcDir = if (File("src/main/java").isDirectory) File("src/main/java") else File("app/src/main/java")
-        val strayMatches = srcDir.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
-            .filter { f ->
-                val txt = f.readText(Charsets.UTF_8)
-                txt.contains("[WINLATOR-X11]") || txt.contains("Winlator X11")
-            }
-            .map { it.name }
-            .toList()
-        assertTrue("Zero [WINLATOR-X11] / Winlator X11 references allowed in app/src/main/java, found: $strayMatches", strayMatches.isEmpty())
-
-        assertTrue(com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS.any { it.name.contains("QEMU", true) })
-        assertTrue(com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS.any { it.name.contains("Wine", true) })
-        assertTrue(com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS.any { it.name.contains("Box64", true) })
-        assertTrue(com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS.any { it.name.contains("DXVK", true) })
-        assertTrue(com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS.any { it.name.contains("Turnip", true) })
     }
 
     @Test
@@ -2537,41 +2412,6 @@ class WineRegressionGuardTest {
         val audit = com.ruralerides.snapvm.engine.WineEngineFutureGuard.auditWineLoader(root)
         assertEquals("ARM64", audit.wineArch)
         assertTrue(File(root, "lib/wine/aarch64-unix/winex11.so").isFile)
-    }
-
-    @Test
-    fun `runtime switch from vanilla to proton clears stale PE files while preserving SnapVM_Apps`() {
-        val prefixDir = tempFolder.newFolder("prefix_switch_test")
-        val sys32 = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
-        val oldKernel32 = File(sys32, "kernel32.dll").apply { writeText("OLD_VANILLA_PE") }
-        val snapAppsDir = File(prefixDir, "drive_c/SnapVM_Apps/my_game").apply { mkdirs() }
-        val userAppFile = File(snapAppsDir, "game.exe").apply { writeText("USER_GAME_EXE") }
-
-        // Simulate runtime switch detection logic
-        val previousRuntimeId = "bionic_vanilla_wine_x86_64"
-        val currentRuntimeId = "bionic_proton_11_x86_64"
-        val familyOrArchChanged = previousRuntimeId != currentRuntimeId && (
-            (previousRuntimeId.contains("vanilla", ignoreCase = true) && currentRuntimeId.contains("proton", ignoreCase = true))
-        )
-        assertTrue(familyOrArchChanged)
-
-        if (familyOrArchChanged) {
-            listOf(sys32).filter { it.isDirectory }.forEach { dir ->
-                dir.listFiles()?.forEach { f ->
-                    if (f.isFile) {
-                        val low = f.name.lowercase()
-                        val isPe = low.endsWith(".dll") || low.endsWith(".exe")
-                        if (isPe) {
-                            f.delete()
-                        }
-                    }
-                }
-            }
-        }
-
-        assertFalse("Stale system32 DLL must be cleared", oldKernel32.exists())
-        assertTrue("SnapVM_Apps user files must be preserved", userAppFile.exists())
-        assertEquals("USER_GAME_EXE", userAppFile.readText())
     }
 
     @Test

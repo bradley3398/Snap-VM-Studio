@@ -70,6 +70,7 @@ import com.ruralerides.snapvm.engine.SnapApiBridgeServer
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
 import com.ruralerides.snapvm.engine.SnapLinuxFastSnapshotEngine
 import com.ruralerides.snapvm.engine.SnapShellEngine
+import com.ruralerides.snapvm.engine.VncClient
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -94,6 +95,7 @@ enum class SnapLinuxBridgeTab(val label: String) {
 fun SnapLinuxBridgeSheet(
     initialTab: SnapLinuxBridgeTab,
     xServer: WinlatorXServer?,
+    vncClient: VncClient? = null,
     containerDir: File?,
     autoSyncClipboard: Boolean,
     onToggleAutoSyncClipboard: (Boolean) -> Unit,
@@ -120,7 +122,8 @@ fun SnapLinuxBridgeSheet(
 
     suspend fun refreshAll() {
         androidClip = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
-        linuxClip = xServer?.getLatestClipboardText().orEmpty()
+        linuxClip = vncClient?.guestClipboardText?.value?.takeIf { it.isNotEmpty() }
+            ?: xServer?.getLatestClipboardText().orEmpty()
         val (files, loadedCheckpoints) = withContext(Dispatchers.IO) {
             val fList = sharedDir.listFiles()
                 ?.filter { it.isFile }
@@ -293,13 +296,14 @@ fun SnapLinuxBridgeSheet(
                             onPushAndPaste = {
                                 val text = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
                                 androidClip = text
-                                if (text.isNotEmpty() && xServer != null) {
-                                    xServer.setHostClipboardText(text)
+                                val hasBackend = vncClient != null || xServer != null || SnapLinuxDesktopSessionManager.hasActiveDisplayBackend()
+                                if (text.isNotEmpty() && hasBackend) {
+                                    SnapLinuxDesktopSessionManager.setHostClipboardText(text)
                                     // Send Control_L + v chord into focused Linux app
-                                    xServer.injectKeyEvent(0xFFE3, true)
-                                    xServer.injectKeyEvent(0x0076, true)
-                                    xServer.injectKeyEvent(0x0076, false)
-                                    xServer.injectKeyEvent(0xFFE3, false)
+                                    SnapLinuxDesktopSessionManager.injectKeyEvent(0xFFE3, true)
+                                    SnapLinuxDesktopSessionManager.injectKeyEvent(0x0076, true)
+                                    SnapLinuxDesktopSessionManager.injectKeyEvent(0x0076, false)
+                                    SnapLinuxDesktopSessionManager.injectKeyEvent(0xFFE3, false)
                                     statusBanner = "Synced ${text.length} chars & sent Ctrl+V to Linux."
                                 } else {
                                     statusBanner = "Android clipboard is currently empty."
@@ -308,8 +312,9 @@ fun SnapLinuxBridgeSheet(
                             onTypeToLinux = {
                                 val text = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
                                 androidClip = text
-                                if (text.isNotEmpty() && xServer != null) {
-                                    xServer.setHostClipboardText(text)
+                                val hasBackend = vncClient != null || xServer != null || SnapLinuxDesktopSessionManager.hasActiveDisplayBackend()
+                                if (text.isNotEmpty() && hasBackend) {
+                                    SnapLinuxDesktopSessionManager.setHostClipboardText(text)
                                     val clipped = text.take(512)
                                     clipped.forEach { ch ->
                                         val sym = when (ch) {
@@ -319,10 +324,10 @@ fun SnapLinuxBridgeSheet(
                                         }
                                         if (sym != 0) {
                                             val needsShift = ch in 'A'..'Z' || ch in "!@#$%^&*()_+{}|:\"<>?~"
-                                            if (needsShift) xServer.injectKeyEvent(0xFFE1, true)
-                                            xServer.injectKeyEvent(sym, true)
-                                            xServer.injectKeyEvent(sym, false)
-                                            if (needsShift) xServer.injectKeyEvent(0xFFE1, false)
+                                            if (needsShift) SnapLinuxDesktopSessionManager.injectKeyEvent(0xFFE1, true)
+                                            SnapLinuxDesktopSessionManager.injectKeyEvent(sym, true)
+                                            SnapLinuxDesktopSessionManager.injectKeyEvent(sym, false)
+                                            if (needsShift) SnapLinuxDesktopSessionManager.injectKeyEvent(0xFFE1, false)
                                         }
                                     }
                                     statusBanner = "Typed ${clipped.length} chars into focused Linux window."
@@ -331,7 +336,8 @@ fun SnapLinuxBridgeSheet(
                                 }
                             },
                             onPullFromLinux = {
-                                val latest = xServer?.getLatestClipboardText().orEmpty()
+                                val latest = vncClient?.guestClipboardText?.value?.takeIf { it.isNotEmpty() }
+                                    ?: xServer?.getLatestClipboardText().orEmpty()
                                 linuxClip = latest
                                 if (latest.isNotEmpty()) {
                                     SnapApiBridgeServer.writeClipboardText(context, latest)
@@ -356,7 +362,7 @@ fun SnapLinuxBridgeSheet(
                             onCopyGuestPath = { file ->
                                 val guestPath = "/root/SnapShared/${file.name}"
                                 SnapApiBridgeServer.writeClipboardText(context, guestPath)
-                                xServer?.setHostClipboardText(guestPath)
+                                SnapLinuxDesktopSessionManager.setHostClipboardText(guestPath)
                                 statusBanner = "Copied path: $guestPath"
                             },
                             onDelete = { file ->

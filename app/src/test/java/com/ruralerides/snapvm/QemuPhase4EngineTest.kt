@@ -30,7 +30,7 @@ import java.nio.file.Files
  * (`QemuPhase4EngineTest`).
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class QemuPhase4EngineTest {
 
     private fun sampleArm64Vm(diskPath: String): VirtualMachineEntity = VirtualMachineEntity(

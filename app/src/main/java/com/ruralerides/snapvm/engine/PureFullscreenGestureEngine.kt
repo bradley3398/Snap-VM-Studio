@@ -216,4 +216,20 @@ object PureFullscreenGestureEngine {
             ordered.forEach { sym -> xServer.injectKeyEvent(sym, down) }
         }
     }
+
+    /**
+     * Dispatches a macro button press/release directly into a live RFB [VncClient]
+     * (used by SnapLinux Native X.Org `Xtigervnc`/`Xvnc` sessions).
+     */
+    fun dispatchMacroButton(vncClient: VncClient?, button: MacroKeyButton, down: Boolean) {
+        if (vncClient == null || button.keySyms.isEmpty()) return
+        if (!button.isHoldable) {
+            if (!down) return
+            button.keySyms.forEach { sym -> vncClient.sendKeyEvent(sym, true) }
+            button.keySyms.asReversed().forEach { sym -> vncClient.sendKeyEvent(sym, false) }
+        } else {
+            val ordered = if (down) button.keySyms else button.keySyms.asReversed()
+            ordered.forEach { sym -> vncClient.sendKeyEvent(sym, down) }
+        }
+    }
 }

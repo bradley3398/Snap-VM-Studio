@@ -80,6 +80,9 @@ object SnapLinuxDesktopSessionManager {
         val isSnapAiDiagnosing: Boolean = false,
         val displayNumber: Int = 10,
         val tcpPort: Int = 6010,
+        val vncPort: Int = 5910,
+        val activeDisplayBackend: SnapLinuxContainerConfigStore.LinuxDisplayBackend =
+            SnapLinuxContainerConfigStore.LinuxDisplayBackend.XORG_NATIVE_VNC,
         val activePackageManager: SnapLinuxContainerEngine.PackageManagerKind = SnapLinuxContainerEngine.PackageManagerKind.APT,
         val logs: List<String> = emptyList()
     )
@@ -114,6 +117,16 @@ object SnapLinuxDesktopSessionManager {
 
     private val _activeXServerFlow = MutableStateFlow<WinlatorXServer?>(null)
     val activeXServerFlow: StateFlow<WinlatorXServer?> = _activeXServerFlow.asStateFlow()
+
+    @Volatile
+    var activeVncClient: VncClient? = null
+        private set
+
+    private val _activeVncClientFlow = MutableStateFlow<VncClient?>(null)
+    val activeVncClientFlow: StateFlow<VncClient?> = _activeVncClientFlow.asStateFlow()
+
+    private var vncObserverJob: Job? = null
+    private var vncFrameListener: VncClient.NativeFrameListener? = null
 
     @Volatile
     var activeInstance: SnapLinuxContainerEngine.InstalledSnapLinuxInstance? = null
@@ -201,8 +214,10 @@ object SnapLinuxDesktopSessionManager {
         }
     }
 
+    fun hasActiveDisplayBackend(): Boolean = activeXServer != null || activeVncClient != null
+
     fun openViewer() {
-        if (activeXServer != null) {
+        if (hasActiveDisplayBackend()) {
             val autoFs = _state.value.activeConfig?.autoFullscreenLandscape == true
             _state.value = _state.value.copy(
                 isViewerOpen = true,
@@ -251,6 +266,113 @@ object SnapLinuxDesktopSessionManager {
 
     fun releaseAllX11Modifiers() {
         runCatching { activeXServer?.releaseAllModifierKeys() }
+        runCatching { activeVncClient?.releaseAllModifierKeys() }
+    }
+
+    fun injectPointerEvent(x: Int, y: Int, buttonMask: Int) {
+        val vnc = activeVncClient
+        if (vnc != null) {
+            vnc.sendPointerEvent(buttonMask, x, y)
+        } else {
+            activeXServer?.injectPointerEvent(x, y, buttonMask)
+        }
+    }
+
+    fun injectRelativePointerDelta(
+        dx: Float,
+        dy: Float,
+        buttonMask: Int,
+        clampedX: Int,
+        clampedY: Int
+    ) {
+        val vnc = activeVncClient
+        if (vnc != null) {
+            vnc.sendPointerEvent(buttonMask, clampedX, clampedY)
+        } else {
+            activeXServer?.injectRelativePointerDelta(dx = dx, dy = dy, buttonMask = buttonMask)
+        }
+    }
+
+    fun injectPointerClick(
+        x: Int,
+        y: Int,
+        buttonMask: Int,
+        settleMs: Long = 14L,
+        holdMs: Long = 22L
+    ) {
+        val vnc = activeVncClient
+        if (vnc != null) {
+            vnc.sendPointerClick(x = x, y = y, buttonMask = buttonMask, settleMs = settleMs, holdMs = holdMs)
+        } else {
+            activeXServer?.injectPointerClick(x, y, buttonMask, settleMs = settleMs, holdMs = holdMs)
+        }
+    }
+
+    fun injectPointerButtonState(buttonMask: Int, pressed: Boolean) {
+        val vnc = activeVncClient
+        if (vnc != null) {
+            vnc.setPointerButtonState(buttonMask, pressed)
+        } else {
+            activeXServer?.injectPointerButtonState(buttonMask, pressed)
+        }
+    }
+
+    fun injectX11Button(x11Button: Int, pressed: Boolean, x: Int, y: Int) {
+        val vnc = activeVncClient
+        if (vnc != null) {
+            val rfbBit = when (x11Button) {
+                1 -> 1
+                2 -> 2
+                3 -> 4
+                else -> 0
+            }
+            if (rfbBit != 0) {
+                vnc.sendPointerEvent(0, x, y)
+                vnc.setPointerButtonState(rfbBit, pressed)
+            }
+        } else {
+            activeXServer?.injectX11Button(x11Button = x11Button, pressed = pressed, x = x, y = y)
+        }
+    }
+
+    fun injectScrollWheel(x: Int, y: Int, verticalSteps: Int, horizontalSteps: Int = 0) {
+        val vnc = activeVncClient
+        if (vnc != null) {
+            vnc.sendScrollWheel(x = x, y = y, verticalSteps = verticalSteps, horizontalSteps = horizontalSteps)
+        } else {
+            activeXServer?.injectScrollWheel(x, y, verticalSteps = verticalSteps, horizontalSteps = horizontalSteps)
+        }
+    }
+
+    fun releaseAllPointerButtons() {
+        activeVncClient?.releaseAllPointerButtons()
+        activeXServer?.releaseAllPointerButtons()
+    }
+
+    fun injectKeyEvent(keysym: Int, down: Boolean) {
+        val vnc = activeVncClient
+        if (vnc != null) {
+            vnc.sendKeyEvent(keysym, down)
+        } else {
+            activeXServer?.injectKeyEvent(keysym, down)
+        }
+    }
+
+    fun setHostClipboardText(text: String) {
+        activeVncClient?.sendClientCutText(text)
+        activeXServer?.setHostClipboardText(text)
+    }
+
+    fun copyCurrentFramebuffer(): android.graphics.Bitmap? =
+        activeVncClient?.copyCurrentFramebuffer() ?: activeXServer?.copyCurrentFramebuffer()
+
+    fun requestLiveResize(width: Int, height: Int) {
+        val vnc = activeVncClient
+        if (vnc != null) {
+            vnc.sendSetDesktopSize(width, height)
+        } else {
+            activeXServer?.scheduleDebouncedResizeScreen(width, height, settleWindowMs = 300L)
+        }
     }
 
     fun onPureFullscreenBackPressed(): Boolean {
@@ -404,10 +526,16 @@ object SnapLinuxDesktopSessionManager {
         scaleFactor: Float = config?.hidpiScale ?: (dpi / 96f).coerceIn(1.0f, 2.5f),
         displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN,
         timezoneId: String = java.util.TimeZone.getDefault().id,
-        preferUnixSocket: Boolean = false
+        preferUnixSocket: Boolean = false,
+        useNativeXorgVnc: Boolean = false,
+        vncPort: Int = 5900 + displayNumber,
+        screenWidth: Int = config?.screenWidth ?: 1280,
+        screenHeight: Int = config?.screenHeight ?: 720
     ): String {
-        val resolvedDisplay = if (preferUnixSocket) ":$displayNumber" else "127.0.0.1:$displayNumber"
-        val disableShmFlag = if (preferUnixSocket) "0" else "1"
+        val resolvedDisplay = if (useNativeXorgVnc || preferUnixSocket) ":$displayNumber" else "127.0.0.1:$displayNumber"
+        val disableShmFlag = if (useNativeXorgVnc || preferUnixSocket) "0" else "1"
+        val safeW = screenWidth.coerceIn(480, 3840) and 1.inv()
+        val safeH = screenHeight.coerceIn(480, 2160) and 1.inv()
         val safeDpi = dpi.coerceIn(96, 240)
         val intScale = if (scaleFactor >= 1.75f) 2 else 1
         val invDpiScale = String.format(java.util.Locale.US, "%.3f", 1.0f / intScale.toFloat())
@@ -624,6 +752,14 @@ object SnapLinuxDesktopSessionManager {
                 append("        LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfdesktop --disable-wm-check --sm-client-disable >/tmp/xfdesktop.log 2>&1 &\n")
                 append("        DESKTOP_PID=\$!\n")
                 append("    fi\n")
+                append("    if [ -s /tmp/xfdesktop.log ]; then\n")
+                append("        _desk_errs=\"\$(grep -iE 'critical|error|failed|pixbuf|couldn.t|unable' /tmp/xfdesktop.log 2>/dev/null | head -n 5 || true)\"\n")
+                append("        [ -n \"\$_desk_errs\" ] && echo \"[SnapLinux WARN] xfdesktop diagnostics: \$_desk_errs\"\n")
+                append("    fi\n")
+                append("    if [ -s /tmp/xfce4-panel.log ]; then\n")
+                append("        _panel_errs=\"\$(grep -iE 'critical|error|failed|pixbuf|couldn.t|unable' /tmp/xfce4-panel.log 2>/dev/null | head -n 5 || true)\"\n")
+                append("        [ -n \"\$_panel_errs\" ] && echo \"[SnapLinux WARN] xfce4-panel diagnostics: \$_panel_errs\"\n")
+                append("    fi\n")
                 append("    WM_ALIVE=0\n")
                 append("    PANEL_ALIVE=0\n")
                 append("    if kill -0 \"\$WM_PID\" 2>/dev/null; then WM_ALIVE=1; fi\n")
@@ -634,7 +770,7 @@ object SnapLinuxDesktopSessionManager {
                 append("    fi\n")
                 append("    # Keep session alive in foreground with crash-loop-capped auto-respawn (max 5 restarts, 1s cooldown, clean stop on exit)\n")
                 append("    _SNAP_STOPPING=0\n")
-                append("    trap '_SNAP_STOPPING=1; kill \"\$WM_PID\" \"\$PANEL_PID\" \"\$DESKTOP_PID\" \"\$XFCONFD_PID\" 2>/dev/null || true; exit 0' INT TERM HUP\n")
+                append("    trap '_SNAP_STOPPING=1; kill \"\$WM_PID\" \"\$PANEL_PID\" \"\$DESKTOP_PID\" \"\$XFCONFD_PID\" \"\${XORG_VNC_PID:-}\" \"\${SYS_DBUS_PID:-}\" \"\${SESSION_DBUS_PID:-}\" 2>/dev/null || true; rm -f /tmp/.X11-unix/X$displayNumber /tmp/.X$displayNumber-lock /run/dbus/system_bus_socket /tmp/runtime-root/bus 2>/dev/null || true; exit 0' INT TERM HUP EXIT\n")
                 append("    _wm_respawns=0\n")
                 append("    _panel_respawns=0\n")
                 append("    _desktop_respawns=0\n")
@@ -988,7 +1124,7 @@ object SnapLinuxDesktopSessionManager {
             append("SNAPDBUS\n")
             append("    dbus-daemon --config-file=/tmp/snapvm-system-dbus.conf --nofork --nopidfile >/dev/null 2>&1 &\n")
             append("    SYS_DBUS_PID=\$!\n")
-            append("    trap '[ -n \"\${SYS_DBUS_PID:-}\" ] && kill \"\$SYS_DBUS_PID\" 2>/dev/null || true; [ -n \"\${SESSION_DBUS_PID:-}\" ] && kill \"\$SESSION_DBUS_PID\" 2>/dev/null || true; rm -f /run/dbus/system_bus_socket /tmp/runtime-root/bus 2>/dev/null || true' EXIT INT TERM\n")
+            append("    trap '[ -n \"\${XORG_VNC_PID:-}\" ] && kill \"\$XORG_VNC_PID\" 2>/dev/null || true; [ -n \"\${SYS_DBUS_PID:-}\" ] && kill \"\$SYS_DBUS_PID\" 2>/dev/null || true; [ -n \"\${SESSION_DBUS_PID:-}\" ] && kill \"\$SESSION_DBUS_PID\" 2>/dev/null || true; rm -f /tmp/.X11-unix/X$displayNumber /tmp/.X$displayNumber-lock /run/dbus/system_bus_socket /tmp/runtime-root/bus 2>/dev/null || true' EXIT INT TERM\n")
             append("    _sys_dbus_wait=0\n")
             append("    while [ \"\$_sys_dbus_wait\" -lt 20 ]; do\n")
             append("        [ -S /run/dbus/system_bus_socket ] && break\n")
@@ -1006,6 +1142,41 @@ object SnapLinuxDesktopSessionManager {
             append("elif [ -n \"\${DBUS_SESSION_BUS_ADDRESS:-}\" ]; then\n")
             append("    export DBUS_SYSTEM_BUS_ADDRESS=\"\$DBUS_SESSION_BUS_ADDRESS\"\n")
             append("fi\n")
+            if (useNativeXorgVnc) {
+                append("XORG_VNC_PID=\"\"\n")
+                append("XORG_BIN=\"\$(command -v Xtigervnc 2>/dev/null || command -v Xvnc 2>/dev/null || true)\"\n")
+                append("if [ -z \"\$XORG_BIN\" ] || [ ! -x \"\$XORG_BIN\" ]; then\n")
+                append("    echo \"[XORG-NATIVE ERROR] Neither Xtigervnc nor Xvnc is installed in guest rootfs.\"\n")
+                append("    exit 1\n")
+                append("fi\n")
+                append("rm -f /tmp/.X$displayNumber-lock /tmp/.X11-unix/X$displayNumber 2>/dev/null || true\n")
+                append("mkdir -p /tmp/.X11-unix 2>/dev/null || true\n")
+                append("chmod 1777 /tmp /tmp/.X11-unix 2>/dev/null || true\n")
+                append("echo \"[XORG-NATIVE] Launching real upstream X.Org (\$XORG_BIN :$displayNumber, RFB 127.0.0.1:$vncPort, ${safeW}x${safeH} @ ${safeDpi} DPI)...\"\n")
+                append("\"\$XORG_BIN\" :$displayNumber -rfbport $vncPort -localhost -SecurityTypes None -geometry ${safeW}x${safeH} -dpi $safeDpi -depth 24 -AlwaysShared -AcceptSetDesktopSize=1 -pn -nolisten tcp -noreset >/tmp/xorg-vnc.log 2>&1 &\n")
+                append("XORG_VNC_PID=\$!\n")
+                append("sleep 0.35\n")
+                append("if ! kill -0 \"\$XORG_VNC_PID\" 2>/dev/null; then\n")
+                append("    echo \"[XORG-NATIVE WARN] Retrying X.Org with compatibility flags; initial log:\"\n")
+                append("    cat /tmp/xorg-vnc.log 2>/dev/null | head -n 12 || true\n")
+                append("    rm -f /tmp/.X$displayNumber-lock /tmp/.X11-unix/X$displayNumber 2>/dev/null || true\n")
+                append("    \"\$XORG_BIN\" :$displayNumber -rfbport $vncPort -localhost -SecurityTypes None -geometry ${safeW}x${safeH} -depth 24 -AlwaysShared -nolisten tcp >/tmp/xorg-vnc.log 2>&1 &\n")
+                append("    XORG_VNC_PID=\$!\n")
+                append("fi\n")
+                append("_xorg_wait=0\n")
+                append("while [ \"\$_xorg_wait\" -lt 30 ]; do\n")
+                append("    if [ -S /tmp/.X11-unix/X$displayNumber ]; then break; fi\n")
+                append("    if ! kill -0 \"\$XORG_VNC_PID\" 2>/dev/null; then break; fi\n")
+                append("    sleep 0.2\n")
+                append("    _xorg_wait=\$((_xorg_wait + 1))\n")
+                append("done\n")
+                append("if ! kill -0 \"\$XORG_VNC_PID\" 2>/dev/null || [ ! -S /tmp/.X11-unix/X$displayNumber ]; then\n")
+                append("    echo \"[XORG-NATIVE ERROR] Upstream X.Org failed to initialize DISPLAY=:$displayNumber:\"\n")
+                append("    cat /tmp/xorg-vnc.log 2>/dev/null | head -n 20 || true\n")
+                append("    exit 1\n")
+                append("fi\n")
+                append("echo \"[XORG-NATIVE] X.Org Server online (PID=\$XORG_VNC_PID, DISPLAY=:$displayNumber, RFB=127.0.0.1:$vncPort)\"\n")
+            }
             append("if [ -f /root/.Xresources ] && command -v xrdb >/dev/null 2>&1; then\n")
             append("    xrdb -merge /root/.Xresources 2>/dev/null || true\n")
             append("fi\n")
@@ -1022,20 +1193,22 @@ object SnapLinuxDesktopSessionManager {
             append("if [ -x /usr/local/bin/snap-boot-check ]; then\n")
             append("    (sleep 3 && /usr/local/bin/snap-boot-check >/dev/null 2>&1) &\n")
             append("fi\n\n")
-            append("# Bounded TCP readiness wait for 127.0.0.1:$displayNumber before launching DE\n")
-            append("SNAP_X11_PORT=\$((6000 + $displayNumber))\n")
-            append("_snap_wait_i=0\n")
-            append("while [ \"\$_snap_wait_i\" -lt 20 ]; do\n")
-            append("    if command -v nc >/dev/null 2>&1; then\n")
-            append("        nc -z -w 1 127.0.0.1 \"\$SNAP_X11_PORT\" 2>/dev/null && break\n")
-            append("    elif command -v python3 >/dev/null 2>&1; then\n")
-            append("        python3 -c \"import socket,sys; s=socket.socket(); s.settimeout(0.2); r=s.connect_ex(('127.0.0.1',\$SNAP_X11_PORT)); s.close(); sys.exit(r)\" 2>/dev/null && break\n")
-            append("    else\n")
-            append("        break\n")
-            append("    fi\n")
-            append("    _snap_wait_i=\$((_snap_wait_i + 1))\n")
-            append("    sleep 0.2\n")
-            append("done\n\n")
+            if (!useNativeXorgVnc) {
+                append("# Bounded TCP readiness wait for 127.0.0.1:$displayNumber before launching DE\n")
+                append("SNAP_X11_PORT=\$((6000 + $displayNumber))\n")
+                append("_snap_wait_i=0\n")
+                append("while [ \"\$_snap_wait_i\" -lt 20 ]; do\n")
+                append("    if command -v nc >/dev/null 2>&1; then\n")
+                append("        nc -z -w 1 127.0.0.1 \"\$SNAP_X11_PORT\" 2>/dev/null && break\n")
+                append("    elif command -v python3 >/dev/null 2>&1; then\n")
+                append("        python3 -c \"import socket,sys; s=socket.socket(); s.settimeout(0.2); r=s.connect_ex(('127.0.0.1',\$SNAP_X11_PORT)); s.close(); sys.exit(r)\" 2>/dev/null && break\n")
+                append("    else\n")
+                append("        break\n")
+                append("    fi\n")
+                append("    _snap_wait_i=\$((_snap_wait_i + 1))\n")
+                append("    sleep 0.2\n")
+                append("done\n\n")
+            }
             append(deLaunchBlock)
         }
         return script.replace("\r\n", "\n").replace("\r", "\n")
@@ -1076,7 +1249,11 @@ object SnapLinuxDesktopSessionManager {
         scaleFactor: Float = config?.hidpiScale ?: (dpi / 96f).coerceIn(1.0f, 2.5f),
         displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN,
         timezoneId: String = SnapLinuxContainerEngine.resolveGuestTzExport(distroRoot),
-        preferUnixSocket: Boolean = false
+        preferUnixSocket: Boolean = false,
+        useNativeXorgVnc: Boolean = false,
+        vncPort: Int = 5900 + displayNumber,
+        screenWidth: Int = config?.screenWidth ?: 1280,
+        screenHeight: Int = config?.screenHeight ?: 720
     ): File {
         runCatching { SnapLinuxUniversalAdapters.ensureThumbnailerDbusService(distroRoot) }
         val distroProfile = SnapLinuxUniversalAdapters.detectDistroRuntime(distroRoot)
@@ -1097,7 +1274,11 @@ object SnapLinuxDesktopSessionManager {
             scaleFactor = scaleFactor,
             displayNumber = displayNumber,
             timezoneId = timezoneId,
-            preferUnixSocket = preferUnixSocket
+            preferUnixSocket = preferUnixSocket,
+            useNativeXorgVnc = useNativeXorgVnc,
+            vncPort = vncPort,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight
         )
         val universalHeader = buildString {
             appendLine("# Universal Distro Adapter: ${distroProfile.prettyName} (${distroProfile.family.id}, ${distroProfile.libc.id}, pm=${distroProfile.packageManager.id})")
@@ -1328,135 +1509,11 @@ object SnapLinuxDesktopSessionManager {
                 )
             }
 
-            // 2. Start embedded SNAPVM-X11 server from SnapLinux disjoint pool (:10..:19, TCP 6010..6019)
-            val guestTmpDir = File(effectiveInstance.rootDir, "tmp").apply { mkdirs() }
-            var xServer: WinlatorXServer? = null
-            var linuxLease: SnapDisplayPortPool.DisplayLease? = null
-            var lastX11BindErr = ""
-            for (attempt in 1..4) {
-                val candidateLease = if (attempt == 1) {
-                    SnapDisplayPortPool.acquireLinuxDisplay(context.cacheDir, effectiveInstance.containerId)
-                } else {
-                    SnapDisplayPortPool.advanceLinuxDisplay(context.cacheDir, effectiveInstance.containerId)
-                } ?: run {
-                    lastX11BindErr = "No free SnapLinux X11 display slot in :10–:19 (TCP 6010–6019)."
-                    break
-                }
-                val privateSocketTmp = candidateLease.privateSocketTmpDir
-                    ?: SnapDisplayPortPool.linuxSocketDir(context.cacheDir, effectiveInstance.containerId)
-                val guestWallpaperFile = File(
-                    effectiveInstance.rootDir,
-                    SnapOsThemeAndBrandingEngine.LINUX_WALLPAPER_GUEST_PATH.trimStart('/')
-                ).takeIf { it.isFile && it.length() > 54L }
-                val candidateServer = WinlatorXServer(
-                    screenWidth = effectiveConfig.screenWidth,
-                    screenHeight = effectiveConfig.screenHeight,
-                    displayNumber = candidateLease.displayNumber,
-                    containerName = "${effectiveInstance.displayTitle} • SnapOS",
-                    ownerName = AppBrandConfig.CREATOR_NAME,
-                    wallpaperBmpFile = guestWallpaperFile,
-                    onLog = { level, msg ->
-                        if (level == "E" ||
-                            level == "W" ||
-                            level == "STDERR" ||
-                            msg.contains("connected", ignoreCase = true) ||
-                            msg.contains("listening", ignoreCase = true) ||
-                            msg.contains("Mapped window", ignoreCase = true) ||
-                            msg.contains("External WM", ignoreCase = true) ||
-                            msg.contains("First live", ignoreCase = true) ||
-                            msg.contains("First CopyArea", ignoreCase = true) ||
-                            msg.contains("First PolyFillRectangle", ignoreCase = true) ||
-                            msg.contains("Live RANDR", ignoreCase = true) ||
-                            msg.contains("SNAPVM-X11-DIAG", ignoreCase = true)
-                        ) {
-                            appendLog(if (msg.startsWith("[SNAPVM-X11")) msg else "[SNAPVM-X11] $msg")
-                        }
-                    },
-                    onClientConnected = { clientId ->
-                        var nextCount = 0
-                        _state.update { cur ->
-                            nextCount = cur.clientCount + 1
-                            cur.copy(
-                                clientCount = nextCount,
-                                phase = DesktopPhase.RUNNING,
-                                bootStageIndex = 5,
-                                bootStageLabel = "Connecting Desktop Frame",
-                                statusMessage = "${effectiveInstance.displayTitle} Live ($nextCount X11 clients • ${candidateLease.badgeLabel} • ${effectiveConfig.resolutionLabel})"
-                            )
-                        }
-                    },
-                    clipboardTextProvider = { SnapApiBridgeServer.readClipboardText(context) },
-                    onClipboardTextCopied = { txt -> SnapApiBridgeServer.writeClipboardText(context, txt) },
-                    tmpDirsForSocketCleanup = listOf(guestTmpDir, privateSocketTmp),
-                    filesystemUnixTmpDir = privateSocketTmp,
-                    enableHostWindowDecorations = false
-                )
-                if (candidateServer.start() && candidateServer.isTcpListening()) {
-                    xServer = candidateServer
-                    linuxLease = candidateLease
-                    break
-                } else {
-                    lastX11BindErr = "Failed to bind SNAPVM-X11 server on 127.0.0.1:${candidateServer.tcpPort}"
-                    appendLog("[SNAPVM-X11] $lastX11BindErr — advancing to next free SnapLinux display slot...")
-                    runCatching { candidateServer.stop() }
-                }
-            }
-            if (xServer == null || linuxLease == null) {
-                val errMsg = lastX11BindErr.ifBlank { "Failed to bind SNAPVM-X11 server in pool :10–:19." }
-                _state.value = _state.value.copy(
-                    phase = DesktopPhase.ERROR,
-                    earlyCrashDetected = true,
-                    lastErrorSummary = errMsg,
-                    statusMessage = errMsg
-                )
-                appendLog("[SNAPVM-X11 ERROR] $errMsg")
-                return@launch
-            }
-            activeXServer = xServer
-            _activeXServerFlow.value = xServer
-            activeDisplayLease = linuxLease
-            SnapDisplayPortPool.registerActiveSession(
-                engine = SnapDisplayPortPool.EngineKind.LINUX,
-                ownerId = effectiveInstance.containerId,
-                title = effectiveInstance.displayTitle,
-                endpointLabel = linuxLease.badgeLabel
-            )
-            _state.value = _state.value.copy(
-                displayNumber = linuxLease.displayNumber,
-                tcpPort = linuxLease.tcpPort
-            )
-            var x11Ready = xServer.waitForTcpReady(timeoutMs = 4500L)
-            if (!x11Ready) {
-                appendLog("[SNAPVM-X11] Listener check on ${xServer.displayEnvValue} (TCP ${xServer.tcpPort}) timed out — retrying once...")
-                kotlinx.coroutines.delay(250L)
-                x11Ready = xServer.waitForTcpReady(timeoutMs = 2000L)
-            }
-            if (!x11Ready) {
-                val errMsg = "SNAPVM-X11 listener did not become ready on ${xServer.displayEnvValue} (TCP ${xServer.tcpPort}). Aborting PRoot launch."
-                appendLog("[SNAPVM-X11 ERROR] $errMsg")
-                _state.value = _state.value.copy(
-                    phase = DesktopPhase.ERROR,
-                    earlyCrashDetected = true,
-                    lastErrorSummary = errMsg,
-                    statusMessage = errMsg
-                )
-                stopInternal(clearLogs = false)
-                return@launch
-            }
-            // Watch mappedWindows StateFlow to complete True First-Frame Handshake
-            launch {
-                xServer.mappedWindows.collect { mapped ->
-                    if (mapped.isNotEmpty() && !_state.value.hasFirstMappedFrame) {
-                        markFirstMappedFrameReceived()
-                    }
-                }
-            }
-            appendLog("[SNAPVM-X11] Verified listening on DISPLAY=${xServer.displayEnvValue} (TCP ${xServer.tcpPort}, ready=true, ${effectiveConfig.resolutionLabel})")
-
-            // 3. Provision ARM64 proot binary (Stage 2)
+            // 2. Provision ARM64 proot binary & verify core rootfs shell (Stage 2)
             _state.value = _state.value.copy(
                 bootStageIndex = 2,
-                bootStageLabel = "Verifying ARM64 PRoot"
+                bootStageLabel = "Verifying ARM64 PRoot",
+                activeDisplayBackend = effectiveConfig.displayBackend
             )
             val prootRes = SnapLinuxContainerEngine.ensureArm64ProotBinary(context) { line ->
                 appendLog(line)
@@ -1471,7 +1528,7 @@ object SnapLinuxDesktopSessionManager {
                 return@launch
             }
 
-            // 3b. Pre-launch Rootfs Integrity Guard — fail fast with actionable guidance if rootfs archive was incomplete
+            // 2b. Pre-launch Rootfs Integrity Guard — fail fast with actionable guidance if rootfs archive was incomplete
             val rootfsHasCoreShell = SnapLinuxContainerEngine.hasGuestBinary(effectiveInstance.rootDir, "sh") ||
                 SnapLinuxContainerEngine.hasGuestBinary(effectiveInstance.rootDir, "bash") ||
                 SnapLinuxContainerEngine.hasGuestBinary(effectiveInstance.rootDir, "busybox")
@@ -1696,16 +1753,238 @@ object SnapLinuxDesktopSessionManager {
                 )
             }
 
+            // 5b. Resolve Display Server Backend:
+            // Prefer real upstream C X.Org (Xtigervnc/Xvnc) + SnapVM RFB VncClient when configured,
+            // with automatic 1-package upgrade on existing Warm Boot containers and seamless fallback
+            // to Embedded SNAPVM-X11 when offline or explicitly selected.
+            val wantsNativeXorg = effectiveConfig.displayBackend == SnapLinuxContainerConfigStore.LinuxDisplayBackend.XORG_NATIVE_VNC &&
+                desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY
+            if (wantsNativeXorg && !SnapLinuxHardeningAndProvisionEngine.hasNativeXorgVncBinary(effectiveInstance.rootDir)) {
+                val upgradePm = SnapLinuxContainerEngine.detectPackageManager(
+                    effectiveInstance.rootDir,
+                    effectiveInstance.distro.pkgManager
+                )
+                appendLog("[XORG-NATIVE] Upgrading container with real upstream X.Org (${SnapLinuxHardeningAndProvisionEngine.nativeXorgVncPackageName(upgradePm)})...")
+                _state.value = _state.value.copy(
+                    phase = DesktopPhase.INSTALLING_DESKTOP,
+                    bootStageIndex = 3,
+                    bootStageLabel = "Installing Native X.Org (${upgradePm.binary})",
+                    statusMessage = "Installing real upstream X.Org Server (${SnapLinuxHardeningAndProvisionEngine.nativeXorgVncPackageName(upgradePm)})..."
+                )
+                runCatching {
+                    SnapLinuxHardeningAndProvisionEngine.writeQuickXorgVncInstallScript(
+                        distroRoot = effectiveInstance.rootDir,
+                        pm = upgradePm
+                    )
+                    SnapLinuxContainerEngine.runProotScriptFileStreaming(
+                        context = context,
+                        distroRoot = effectiveInstance.rootDir,
+                        guestScriptPath = SnapLinuxHardeningAndProvisionEngine.QUICK_XORG_VNC_INSTALL_GUEST_PATH,
+                        processTag = "snaplinux_xorg_vnc_upgrade",
+                        config = effectiveConfig,
+                        isAdrenoGpu = isAdreno
+                    ) { line ->
+                        appendLog(line)
+                    }
+                }
+            }
+
+            val useNativeXorgVnc = wantsNativeXorg &&
+                SnapLinuxHardeningAndProvisionEngine.hasNativeXorgVncBinary(effectiveInstance.rootDir)
+            if (wantsNativeXorg && !useNativeXorgVnc) {
+                appendLog("[XORG-NATIVE] Upstream Xtigervnc/Xvnc unavailable (offline or repo unreachable) — seamlessly falling back to Embedded SNAPVM-X11.")
+            }
+
+            val guestTmpDir = File(effectiveInstance.rootDir, "tmp").apply { mkdirs() }
+            var xServer: WinlatorXServer? = null
+            var linuxLease: SnapDisplayPortPool.DisplayLease? = null
+            var rfbPort = 5910
+
+            if (useNativeXorgVnc) {
+                var lastSlotErr = ""
+                for (attempt in 1..6) {
+                    val candidateLease = if (attempt == 1) {
+                        SnapDisplayPortPool.acquireLinuxDisplay(context.cacheDir, effectiveInstance.containerId)
+                    } else {
+                        SnapDisplayPortPool.advanceLinuxDisplay(context.cacheDir, effectiveInstance.containerId)
+                    } ?: run {
+                        lastSlotErr = "No free SnapLinux display slot in :10–:19."
+                        break
+                    }
+                    val candidateRfb = 5900 + candidateLease.displayNumber
+                    if (SnapDisplayPortPool.isLoopbackTcpPortFree(candidateRfb)) {
+                        linuxLease = candidateLease
+                        rfbPort = candidateRfb
+                        break
+                    } else {
+                        lastSlotErr = "RFB port 127.0.0.1:$candidateRfb busy — advancing slot..."
+                        appendLog("[XORG-NATIVE] $lastSlotErr")
+                    }
+                }
+                if (linuxLease == null) {
+                    val errMsg = lastSlotErr.ifBlank { "No free RFB port in 5910–5919 for Native X.Org." }
+                    _state.value = _state.value.copy(
+                        phase = DesktopPhase.ERROR,
+                        earlyCrashDetected = true,
+                        lastErrorSummary = errMsg,
+                        statusMessage = errMsg
+                    )
+                    appendLog("[XORG-NATIVE ERROR] $errMsg")
+                    return@launch
+                }
+                activeDisplayLease = linuxLease
+                SnapDisplayPortPool.registerActiveSession(
+                    engine = SnapDisplayPortPool.EngineKind.LINUX,
+                    ownerId = effectiveInstance.containerId,
+                    title = effectiveInstance.displayTitle,
+                    endpointLabel = "X.Org :${linuxLease.displayNumber} (RFB $rfbPort)"
+                )
+                _state.value = _state.value.copy(
+                    displayNumber = linuxLease.displayNumber,
+                    tcpPort = linuxLease.tcpPort,
+                    vncPort = rfbPort,
+                    activeDisplayBackend = SnapLinuxContainerConfigStore.LinuxDisplayBackend.XORG_NATIVE_VNC
+                )
+                appendLog("[XORG-NATIVE] Reserved real upstream X.Org slot DISPLAY=:${linuxLease.displayNumber} (RFB 127.0.0.1:$rfbPort, ${effectiveConfig.resolutionLabel} @ ${effectiveConfig.dpi} DPI)")
+            } else {
+                var lastX11BindErr = ""
+                for (attempt in 1..4) {
+                    val candidateLease = if (attempt == 1) {
+                        SnapDisplayPortPool.acquireLinuxDisplay(context.cacheDir, effectiveInstance.containerId)
+                    } else {
+                        SnapDisplayPortPool.advanceLinuxDisplay(context.cacheDir, effectiveInstance.containerId)
+                    } ?: run {
+                        lastX11BindErr = "No free SnapLinux X11 display slot in :10–:19 (TCP 6010–6019)."
+                        break
+                    }
+                    val privateSocketTmp = candidateLease.privateSocketTmpDir
+                        ?: SnapDisplayPortPool.linuxSocketDir(context.cacheDir, effectiveInstance.containerId)
+                    val guestWallpaperFile = File(
+                        effectiveInstance.rootDir,
+                        SnapOsThemeAndBrandingEngine.LINUX_WALLPAPER_GUEST_PATH.trimStart('/')
+                    ).takeIf { it.isFile && it.length() > 54L }
+                    val candidateServer = WinlatorXServer(
+                        screenWidth = effectiveConfig.screenWidth,
+                        screenHeight = effectiveConfig.screenHeight,
+                        displayNumber = candidateLease.displayNumber,
+                        containerName = "${effectiveInstance.displayTitle} • SnapOS",
+                        ownerName = AppBrandConfig.CREATOR_NAME,
+                        wallpaperBmpFile = guestWallpaperFile,
+                        onLog = { level, msg ->
+                            if (level == "E" ||
+                                level == "W" ||
+                                level == "STDERR" ||
+                                msg.contains("connected", ignoreCase = true) ||
+                                msg.contains("listening", ignoreCase = true) ||
+                                msg.contains("Mapped window", ignoreCase = true) ||
+                                msg.contains("External WM", ignoreCase = true) ||
+                                msg.contains("First live", ignoreCase = true) ||
+                                msg.contains("First CopyArea", ignoreCase = true) ||
+                                msg.contains("First PolyFillRectangle", ignoreCase = true) ||
+                                msg.contains("Live RANDR", ignoreCase = true) ||
+                                msg.contains("SNAPVM-X11-DIAG", ignoreCase = true)
+                            ) {
+                                appendLog(if (msg.startsWith("[SNAPVM-X11")) msg else "[SNAPVM-X11] $msg")
+                            }
+                        },
+                        onClientConnected = { _ ->
+                            var nextCount = 0
+                            _state.update { cur ->
+                                nextCount = cur.clientCount + 1
+                                cur.copy(
+                                    clientCount = nextCount,
+                                    phase = DesktopPhase.RUNNING,
+                                    bootStageIndex = 5,
+                                    bootStageLabel = "Connecting Desktop Frame",
+                                    statusMessage = "${effectiveInstance.displayTitle} Live ($nextCount X11 clients • ${candidateLease.badgeLabel} • ${effectiveConfig.resolutionLabel})"
+                                )
+                            }
+                        },
+                        clipboardTextProvider = { SnapApiBridgeServer.readClipboardText(context) },
+                        onClipboardTextCopied = { txt -> SnapApiBridgeServer.writeClipboardText(context, txt) },
+                        tmpDirsForSocketCleanup = listOf(guestTmpDir, privateSocketTmp),
+                        filesystemUnixTmpDir = privateSocketTmp,
+                        enableHostWindowDecorations = false
+                    )
+                    if (candidateServer.start() && candidateServer.isTcpListening()) {
+                        xServer = candidateServer
+                        linuxLease = candidateLease
+                        break
+                    } else {
+                        lastX11BindErr = "Failed to bind SNAPVM-X11 server on 127.0.0.1:${candidateServer.tcpPort}"
+                        appendLog("[SNAPVM-X11] $lastX11BindErr — advancing to next free SnapLinux display slot...")
+                        runCatching { candidateServer.stop() }
+                    }
+                }
+                if (xServer == null || linuxLease == null) {
+                    val errMsg = lastX11BindErr.ifBlank { "Failed to bind SNAPVM-X11 server in pool :10–:19." }
+                    _state.value = _state.value.copy(
+                        phase = DesktopPhase.ERROR,
+                        earlyCrashDetected = true,
+                        lastErrorSummary = errMsg,
+                        statusMessage = errMsg
+                    )
+                    appendLog("[SNAPVM-X11 ERROR] $errMsg")
+                    return@launch
+                }
+                activeXServer = xServer
+                _activeXServerFlow.value = xServer
+                activeDisplayLease = linuxLease
+                SnapDisplayPortPool.registerActiveSession(
+                    engine = SnapDisplayPortPool.EngineKind.LINUX,
+                    ownerId = effectiveInstance.containerId,
+                    title = effectiveInstance.displayTitle,
+                    endpointLabel = linuxLease.badgeLabel
+                )
+                _state.value = _state.value.copy(
+                    displayNumber = linuxLease.displayNumber,
+                    tcpPort = linuxLease.tcpPort,
+                    activeDisplayBackend = SnapLinuxContainerConfigStore.LinuxDisplayBackend.EMBEDDED_X11
+                )
+                var x11Ready = xServer.waitForTcpReady(timeoutMs = 4500L)
+                if (!x11Ready) {
+                    appendLog("[SNAPVM-X11] Listener check on ${xServer.displayEnvValue} (TCP ${xServer.tcpPort}) timed out — retrying once...")
+                    kotlinx.coroutines.delay(250L)
+                    x11Ready = xServer.waitForTcpReady(timeoutMs = 2000L)
+                }
+                if (!x11Ready) {
+                    val errMsg = "SNAPVM-X11 listener did not become ready on ${xServer.displayEnvValue} (TCP ${xServer.tcpPort}). Aborting PRoot launch."
+                    appendLog("[SNAPVM-X11 ERROR] $errMsg")
+                    _state.value = _state.value.copy(
+                        phase = DesktopPhase.ERROR,
+                        earlyCrashDetected = true,
+                        lastErrorSummary = errMsg,
+                        statusMessage = errMsg
+                    )
+                    stopInternal(clearLogs = false)
+                    return@launch
+                }
+                launch {
+                    xServer.mappedWindows.collect { mapped ->
+                        if (mapped.isNotEmpty() && !_state.value.hasFirstMappedFrame) {
+                            markFirstMappedFrameReceived()
+                        }
+                    }
+                }
+                appendLog("[SNAPVM-X11] Verified listening on DISPLAY=${xServer.displayEnvValue} (TCP ${xServer.tcpPort}, ready=true, ${effectiveConfig.resolutionLabel})")
+            }
+
             // 6. Write standalone snap-desktop-session.sh & launch inside PRoot targeting dynamic leased DISPLAY
             val boundDisplay = linuxLease.displayNumber
-            val unixSocketReady = xServer.isAbstractUnixListening() || xServer.isFilesystemUnixListening()
+            val unixSocketReady = useNativeXorgVnc ||
+                (xServer?.isAbstractUnixListening() == true || xServer?.isFilesystemUnixListening() == true)
             val boundDisplayEnv = if (unixSocketReady) ":$boundDisplay" else linuxLease.displayEnvTcp
             val deviceTimezone = SnapLinuxContainerEngine.resolveGuestTzExport(effectiveInstance.rootDir)
+            val transportTag = when {
+                useNativeXorgVnc -> "X.Org Native RFB :$boundDisplay / $rfbPort"
+                unixSocketReady -> "MIT-SHM Unix"
+                else -> "TCP"
+            }
             _state.value = _state.value.copy(
                 phase = DesktopPhase.LAUNCHING_SESSION,
                 bootStageIndex = 5,
-                bootStageLabel = "Connecting Desktop Frame",
-                statusMessage = "Booting ${desktopProfile.label} (${effectiveConfig.desktopLayout.label}) on DISPLAY=$boundDisplayEnv${if (unixSocketReady) " (MIT-SHM Unix)" else " (TCP)"}..."
+                bootStageLabel = if (useNativeXorgVnc) "Connecting X.Org Frame" else "Connecting Desktop Frame",
+                statusMessage = "Booting ${desktopProfile.label} (${effectiveConfig.desktopLayout.label}) on DISPLAY=$boundDisplayEnv ($transportTag)..."
             )
             // Always ensure LXQt has an explicit window manager configured
             if (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4) {
@@ -1736,7 +2015,11 @@ object SnapLinuxDesktopSessionManager {
                 scaleFactor = effectiveConfig.hidpiScale,
                 displayNumber = boundDisplay,
                 timezoneId = deviceTimezone,
-                preferUnixSocket = unixSocketReady
+                preferUnixSocket = unixSocketReady,
+                useNativeXorgVnc = useNativeXorgVnc,
+                vncPort = rfbPort,
+                screenWidth = effectiveConfig.screenWidth,
+                screenHeight = effectiveConfig.screenHeight
             )
             val extraEnv = linkedMapOf(
                 "DISPLAY" to boundDisplayEnv,
@@ -1779,7 +2062,6 @@ object SnapLinuxDesktopSessionManager {
                 "DBUS_VERBOSE" to "0",
                 "GTK_USE_PORTAL" to "0",
                 "GSETTINGS_BACKEND" to "keyfile",
-                "GDK_DISABLE_SHM" to "1",
                 "TMPDIR" to "/tmp",
                 "GIO_USE_PORTAL" to "0",
                 "GVFS_DISABLE_FUSE" to "1",
@@ -1821,7 +2103,7 @@ object SnapLinuxDesktopSessionManager {
                     prootCmd = cmd
                 )
             )
-            appendLog("[SnapLinux] Executing $DESKTOP_SESSION_SCRIPT_GUEST_PATH (${desktopProfile.startCommand}, DISPLAY=$boundDisplayEnv, gpu=${effectiveConfig.gpuBackend.id}, safeMode=${effectiveConfig.safeModeForced})")
+            appendLog("[SnapLinux] Executing $DESKTOP_SESSION_SCRIPT_GUEST_PATH (${desktopProfile.startCommand}, DISPLAY=$boundDisplayEnv, backend=${if (useNativeXorgVnc) "xorg_native" else "embedded_x11"}, gpu=${effectiveConfig.gpuBackend.id}, safeMode=${effectiveConfig.safeModeForced})")
             val sessionExecStartMs = System.currentTimeMillis()
 
             var launchedProc: Process? = null
@@ -1836,17 +2118,77 @@ object SnapLinuxDesktopSessionManager {
                 val wid = "snaplinux_desktop_${effectiveInstance.containerId}_${System.currentTimeMillis()}"
                 launchedWid = wid
                 watchdogId = wid
+                val watchedPort = if (useNativeXorgVnc) rfbPort else (xServer?.tcpPort ?: linuxLease.tcpPort)
                 SessionProcessWatchdog.register(
                     id = wid,
                     domain = SessionProcessWatchdog.EngineDomain.SNAPLINUX,
                     label = "SnapLinux Desktop (${effectiveInstance.displayTitle})",
                     process = proc,
-                    loopbackPorts = listOf(xServer.tcpPort, 4713)
+                    loopbackPorts = listOf(watchedPort, 4713)
                 )
+                if (useNativeXorgVnc) {
+                    val vncClient = VncClient(scope)
+                    // 32-bit TrueColor ARGB_8888 over localhost Raw/CopyRect for razor-sharp X.Org desktop rendering
+                    vncClient.setTurboVideoMode(false)
+                    activeVncClient = vncClient
+                    _activeVncClientFlow.value = vncClient
+                    val frameCb = VncClient.NativeFrameListener { _, fw, fh ->
+                        if (!_state.value.hasFirstMappedFrame && fw > 0 && fh > 0) {
+                            markFirstMappedFrameReceived()
+                        }
+                    }
+                    vncFrameListener = frameCb
+                    vncClient.addNativeFrameListener(frameCb)
+                    vncObserverJob?.cancel()
+                    vncObserverJob = launch {
+                        launch {
+                            vncClient.connectionState.collect { st ->
+                                when (st) {
+                                    is VncConnectionState.Connected -> {
+                                        _state.update { cur ->
+                                            cur.copy(
+                                                clientCount = cur.clientCount.coerceAtLeast(1),
+                                                phase = DesktopPhase.RUNNING,
+                                                screenWidth = st.width,
+                                                screenHeight = st.height,
+                                                bootStageIndex = 5,
+                                                bootStageLabel = "X.Org Native Live",
+                                                statusMessage = "${effectiveInstance.displayTitle} Live (X.Org Native :$boundDisplay • ${st.width}×${st.height})"
+                                            )
+                                        }
+                                        appendLog("[XORG-NATIVE] Connected RFB 3.8 TrueColor to 127.0.0.1:$rfbPort (${st.width}×${st.height}, desktop='${st.desktopName}')")
+                                    }
+                                    is VncConnectionState.Error -> {
+                                        if (!stopRequested && sessionGeneration.get() == myGeneration) {
+                                            appendLog("[XORG-NATIVE WARN] RFB stream notice: ${st.message}")
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                        launch {
+                            vncClient.guestClipboardText.collect { clipTxt ->
+                                if (!clipTxt.isNullOrEmpty() && _state.value.autoSyncClipboard) {
+                                    runCatching { SnapApiBridgeServer.writeClipboardText(context, clipTxt) }
+                                }
+                            }
+                        }
+                    }
+                    vncClient.connect(
+                        host = "127.0.0.1",
+                        port = rfbPort,
+                        retryDurationMs = 15_000L
+                    )
+                }
                 activeLaunchContainerIds.remove(effectiveInstance.containerId)
                 _state.value = _state.value.copy(
                     phase = DesktopPhase.RUNNING,
-                    statusMessage = "${effectiveInstance.displayTitle} (${desktopProfile.label}) active on SNAPVM-X11"
+                    statusMessage = if (useNativeXorgVnc) {
+                        "${effectiveInstance.displayTitle} (${desktopProfile.label}) active on X.Org Native (:$boundDisplay)"
+                    } else {
+                        "${effectiveInstance.displayTitle} (${desktopProfile.label}) active on SNAPVM-X11"
+                    }
                 )
                 val tailOut = StringBuilder()
                 var streamInterruptedIntentionally = false
@@ -2183,10 +2525,12 @@ object SnapLinuxDesktopSessionManager {
                 )
                 val savedInst = savedRes.getOrNull() ?: return@launch
                 activeInstance = savedInst
+                val backendChanged = savedInst.config.displayBackend != _state.value.activeDisplayBackend
                 val resChanged = savedInst.config.screenWidth != _state.value.screenWidth ||
                     savedInst.config.screenHeight != _state.value.screenHeight ||
                     savedInst.config.dpi != _state.value.dpi ||
-                    savedInst.config.safeModeForced != _state.value.safeModeActive
+                    savedInst.config.safeModeForced != _state.value.safeModeActive ||
+                    backendChanged
 
                 _state.value = _state.value.copy(
                     activeDistroName = savedInst.displayTitle,
@@ -2194,15 +2538,20 @@ object SnapLinuxDesktopSessionManager {
                     desktopLayout = savedInst.config.desktopLayout,
                     safeModeActive = savedInst.config.safeModeForced,
                     activeConfig = savedInst.config,
-                    needsRestartForDisplay = if (restartNow) false else (resChanged || _state.value.needsRestartForDisplay)
+                    needsRestartForDisplay = if (restartNow || backendChanged) false else (resChanged || _state.value.needsRestartForDisplay)
                 )
-                appendLog("[SnapLinux-Config] Saved config.json (${savedInst.config.resolutionLabel}, ${savedInst.config.dpi} DPI, ${savedInst.config.desktopLayout.label}).")
+                appendLog("[SnapLinux-Config] Saved config.json (${savedInst.config.displayBackend.label}, ${savedInst.config.resolutionLabel}, ${savedInst.config.dpi} DPI, ${savedInst.config.desktopLayout.label}).")
 
-                if (restartNow) {
+                if (restartNow || backendChanged) {
                     deployDesktop(context = context, distro = savedInst, forceRestart = true)
                 } else {
                     // Live hot-apply layout & xrandr hint inside running PRoot without dropping open apps
-                    val activeDisp = activeDisplayLease?.displayEnvTcp ?: "127.0.0.1:${_state.value.displayNumber}"
+                    val activeDisp = if (_state.value.activeDisplayBackend == SnapLinuxContainerConfigStore.LinuxDisplayBackend.XORG_NATIVE_VNC) {
+                        ":${_state.value.displayNumber}"
+                    } else {
+                        activeDisplayLease?.displayEnvTcp ?: "127.0.0.1:${_state.value.displayNumber}"
+                    }
+                    activeVncClient?.sendSetDesktopSize(savedInst.config.screenWidth, savedInst.config.screenHeight)
                     val liveCmd = buildString {
                         append("export DISPLAY=$activeDisp; ")
                         append("if command -v xrandr >/dev/null 2>&1; then xrandr --fb ${savedInst.config.screenWidth}x${savedInst.config.screenHeight} 2>/dev/null || true; fi; ")
@@ -2252,7 +2601,11 @@ object SnapLinuxDesktopSessionManager {
         }
         scope.launch {
             try {
-                val activeDisp = activeDisplayLease?.displayEnvTcp ?: "127.0.0.1:${_state.value.displayNumber}"
+                val activeDisp = if (_state.value.activeDisplayBackend == SnapLinuxContainerConfigStore.LinuxDisplayBackend.XORG_NATIVE_VNC) {
+                    ":${_state.value.displayNumber}"
+                } else {
+                    activeDisplayLease?.displayEnvTcp ?: "127.0.0.1:${_state.value.displayNumber}"
+                }
                 val cmd = "export DISPLAY=$activeDisp; " +
                     "if command -v sct >/dev/null 2>&1; then sct $clamped 2>/dev/null || true; " +
                     "elif command -v xrandr >/dev/null 2>&1; then xrandr --output default --gamma $gamma 2>/dev/null || true; fi"
@@ -2280,24 +2633,47 @@ object SnapLinuxDesktopSessionManager {
     }
 
     /**
-     * Live Auto-Fit Resolution for Portrait & Landscape: resizes the running `WinlatorXServer`
-     * framebuffer and broadcasts `RANDR` `RRScreenChangeNotify` + `RRCrtcChangeNotify` so XFCE/LXQt
-     * and open Linux windows adapt seamlessly to portrait or landscape without restarting!
+     * Live Auto-Fit Resolution for Portrait & Landscape: resizes the active display server
+     * (via RFB `SetDesktopSize` -> X.Org RandR 1.5 for `Xtigervnc`, or `WinlatorXServer.resizeScreen`)
+     * so XFCE/LXQt and open Linux windows adapt seamlessly to portrait or landscape without restarting!
      */
     fun applyAutoFitResolution(viewportWidthPx: Int, viewportHeightPx: Int) {
-        val srv = activeXServer ?: return
+        val vnc = activeVncClient
+        val srv = activeXServer
+        if (vnc == null && srv == null) return
         if (!_state.value.autoFitOrientation) return
         val (targetW, targetH) = SnapLinuxContainerConfigStore.computeAutoFitResolution(
             viewportWidthPx = viewportWidthPx,
             viewportHeightPx = viewportHeightPx
         )
-        if (srv.screenWidth == targetW && srv.screenHeight == targetH) return
+        val (curW, curH) = if (vnc != null) {
+            val sz = vnc.currentFramebufferSize()
+            if (sz.first > 0 && sz.second > 0) sz else (_state.value.screenWidth to _state.value.screenHeight)
+        } else {
+            srv!!.screenWidth to srv.screenHeight
+        }
+        if (curW == targetW && curH == targetH) return
         autoFitResizeJob?.cancel()
         autoFitResizeJob = scope.launch {
-            // Short settle window (viewer already debounces 220ms) so portrait<->landscape resizes crisply once
             kotlinx.coroutines.delay(120L)
-            val currentSrv = activeXServer ?: return@launch
             if (!_state.value.autoFitOrientation) return@launch
+            val liveVnc = activeVncClient
+            if (liveVnc != null) {
+                val (lw, lh) = liveVnc.currentFramebufferSize()
+                if (lw == targetW && lh == targetH) return@launch
+                if (liveVnc.sendSetDesktopSize(targetW, targetH)) {
+                    _state.update { cur ->
+                        cur.copy(
+                            screenWidth = targetW,
+                            screenHeight = targetH,
+                            needsRestartForDisplay = false
+                        )
+                    }
+                    appendLog("[XORG-NATIVE] Auto-Fit RFB SetDesktopSize -> ${targetW}×${targetH} (${if (targetH > targetW) "Portrait" else "Landscape"})")
+                }
+                return@launch
+            }
+            val currentSrv = activeXServer ?: return@launch
             if (currentSrv.screenWidth == targetW && currentSrv.screenHeight == targetH) return@launch
             val changed = currentSrv.resizeScreen(targetW, targetH)
             if (changed) {
@@ -2477,6 +2853,20 @@ object SnapLinuxDesktopSessionManager {
         }
         watchdogId?.let { SessionProcessWatchdog.unregister(it) }
         watchdogId = null
+
+        vncObserverJob?.cancel()
+        vncObserverJob = null
+        val vnc = activeVncClient
+        activeVncClient = null
+        _activeVncClientFlow.value = null
+        val prevFrameListener = vncFrameListener
+        vncFrameListener = null
+        if (vnc != null) {
+            if (prevFrameListener != null) {
+                runCatching { vnc.removeNativeFrameListener(prevFrameListener) }
+            }
+            runCatching { vnc.disconnect(clearFramebuffer = true) }
+        }
 
         val srv = activeXServer
         activeXServer = null

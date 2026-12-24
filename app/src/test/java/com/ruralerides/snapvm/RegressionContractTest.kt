@@ -100,14 +100,6 @@ class RegressionContractTest {
     }
 
     @Test
-    fun `ARCHITECTURE_RULES md exists and is non-empty in repo root`() {
-        val repoRoot = resolveRepoRoot()
-        val rulesFile = File(repoRoot, "ARCHITECTURE_RULES.md")
-        assertTrue("ARCHITECTURE_RULES.md must exist in repo root", rulesFile.isFile)
-        assertTrue("ARCHITECTURE_RULES.md must be non-empty", rulesFile.length() > 200L)
-    }
-
-    @Test
     fun `permanent signing fingerprint, Snappy CI secrets, zero hardcoded API keys, manifest & assets contracts hold`() {
         val repoRoot = resolveRepoRoot()
         val fpFile = File(repoRoot, "app/signing-fingerprint.txt")

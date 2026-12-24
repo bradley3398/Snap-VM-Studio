@@ -25,9 +25,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class UniversalAutoConfigEngineTest {
 
     // 1. Galaxy S25+ (Snapdragon 8 Elite / Adreno 830 / 12 GB RAM / All-Big 2+6 Oryon)

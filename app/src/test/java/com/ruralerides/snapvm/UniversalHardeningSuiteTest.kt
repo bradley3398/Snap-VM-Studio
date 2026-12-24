@@ -24,7 +24,7 @@ import java.nio.file.Files
 import java.util.Base64
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class UniversalHardeningSuiteTest {
 
     // -------------------------------------------------------------------------

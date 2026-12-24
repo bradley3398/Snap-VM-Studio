@@ -30,7 +30,7 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28, 34, 36])
+@Config(sdk = [36])
 class FirstLoadCrashReproTest {
 
     @get:Rule

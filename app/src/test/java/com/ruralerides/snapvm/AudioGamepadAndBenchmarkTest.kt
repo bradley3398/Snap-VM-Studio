@@ -20,7 +20,7 @@ import java.nio.ByteOrder
 import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class AudioGamepadAndBenchmarkTest {
 
     @Test

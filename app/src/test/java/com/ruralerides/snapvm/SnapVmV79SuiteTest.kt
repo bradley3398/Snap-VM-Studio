@@ -327,16 +327,19 @@ class SnapVmV79SuiteTest {
 
     @Test
     fun `Linux provisioning script recovers corrupted dpkg padding files and masks Thumbnailer1`() {
-        val repoRoot = listOf(File(".."), File(".")).firstOrNull { File(it, "settings.gradle.kts").isFile }
-        if (repoRoot != null) {
-            val provSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/SnapLinuxHardeningAndProvisionEngine.kt").readText()
-            assertTrue("snap_recover_dpkg must detect #padding corruption", provSrc.contains("#padding|newline in field name"))
-            assertTrue("snap_recover_dpkg must clear /var/lib/dpkg/updates/*", provSrc.contains("rm -f /var/lib/dpkg/updates/*"))
+        val aptScript = com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "debian_13",
+            pm = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.PackageManagerKind.APT,
+            desktopProfile = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertTrue("Provisioning script must detect #padding corruption", aptScript.contains("#padding|newline in field name"))
+        assertTrue("Provisioning script must clear /var/lib/dpkg/updates/*", aptScript.contains("rm -f /var/lib/dpkg/updates/*"))
 
-            val sessSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/SnapLinuxDesktopSessionManager.kt").readText()
-            assertTrue("Session script must mask system Thumbnailer1.service", sessSrc.contains("/usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service"))
-            assertTrue("Session script must disable thunar thumbnailing", sessSrc.contains("THUMBNAIL_MODE_NEVER"))
-        }
+        val sessionScript = com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertTrue("Session script must mask system Thumbnailer1.service", sessionScript.contains("org.freedesktop.thumbnails.Thumbnailer1.service"))
+        assertTrue("Session script must disable thunar thumbnailing", sessionScript.contains("THUMBNAIL_MODE_NEVER"))
     }
 
     @Test

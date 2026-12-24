@@ -123,12 +123,31 @@ class VncClient(private val scope: CoroutineScope) {
     private val _activeButtonMask = MutableStateFlow(0)
     val activeButtonMask: StateFlow<Int> = _activeButtonMask.asStateFlow()
 
+    @Volatile
+    private var extendedDesktopSizeSupported: Boolean = false
+    @Volatile
+    private var primaryScreenId: Int = 0
+    @Volatile
+    private var primaryScreenFlags: Int = 0
+    private val totalFramesCounter = java.util.concurrent.atomic.AtomicLong(0L)
+
+    val totalFrames: Long
+        get() = totalFramesCounter.get()
+
+    fun supportsExtendedDesktopSize(): Boolean = extendedDesktopSizeSupported
+
     fun currentFramebufferSize(): Pair<Int, Int> {
         val bounds = fbBounds
         return bounds.width to bounds.height
     }
 
     fun latestNativeBitmap(): Bitmap? = latestNativeBitmapRef.get()
+
+    fun copyCurrentFramebuffer(): Bitmap? {
+        val src = latestNativeBitmapRef.get() ?: return null
+        if (src.isRecycled || src.width <= 0 || src.height <= 0) return null
+        return runCatching { src.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+    }
 
     fun addNativeFrameListener(listener: NativeFrameListener) {
         if (!nativeFrameListeners.contains(listener)) {
@@ -514,7 +533,8 @@ class VncClient(private val scope: CoroutineScope) {
                 // waste CPU compressing pixels over memory pipes; on remote LAN prefer Zlib first.
                 val encodings = choosePreferredEncodings(
                     useRgb565 = useRgb565,
-                    isLocalIpc = isLocalIpcEndpoint(host = host, unixSocketPath = unixSocketPath)
+                    isLocalIpc = isLocalIpcEndpoint(host = host, unixSocketPath = unixSocketPath),
+                    enableExtendedDesktopSize = true
                 )
                 synchronized(outputWriteLock) {
                     output.writeByte(2) // Message Type 2: SetEncodings
@@ -816,7 +836,24 @@ class VncClient(private val scope: CoroutineScope) {
                                         }
                                     }
 
-                                    -223 -> { // DesktopSize pseudo-encoding (only reallocate when dimensions actually change)
+                                    -223, -308 -> { // DesktopSize (-223) or ExtendedDesktopSize (-308) pseudo-encoding
+                                        if (encoding == -308) {
+                                            val numScreens = input.readUnsignedByte()
+                                            skipFully(input, 3L)
+                                            for (sIdx in 0 until numScreens) {
+                                                val sId = input.readInt()
+                                                input.readUnsignedShort() // x
+                                                input.readUnsignedShort() // y
+                                                input.readUnsignedShort() // w
+                                                input.readUnsignedShort() // h
+                                                val sFlags = input.readInt()
+                                                if (sIdx == 0) {
+                                                    primaryScreenId = sId
+                                                    primaryScreenFlags = sFlags
+                                                }
+                                            }
+                                            extendedDesktopSizeSupported = true
+                                        }
                                         val newW = rw.coerceIn(64, 4096)
                                         val newH = rh.coerceIn(64, 4096)
                                         if (newW != width || newH != height) {
@@ -880,6 +917,7 @@ class VncClient(private val scope: CoroutineScope) {
                                         targetBmp.setPixels(argb32Pixels, 0, width, 0, 0, width, height)
                                     }
                                     latestNativeBitmapRef.set(targetBmp)
+                                    totalFramesCounter.incrementAndGet()
                                     frameRecorderCallback?.invoke(targetBmp)
                                     bufIdx = (bufIdx + 1) % bmps.size
 
@@ -1021,7 +1059,7 @@ class VncClient(private val scope: CoroutineScope) {
 
         val effectiveMask = buttonMask or heldHardwareButtonMask
         val isButtonTransition = effectiveMask != lastSentButtonMask
-        val isScrollEvent = (effectiveMask and 0b11000) != 0
+        val isScrollEvent = (effectiveMask and 0b1111000) != 0
 
         if (isButtonTransition || isScrollEvent) {
             lastSentButtonMask = effectiveMask
@@ -1070,6 +1108,118 @@ class VncClient(private val scope: CoroutineScope) {
         out.writeByte(buttonMask)
         out.writeShort(x)
         out.writeShort(y)
+    }
+
+    /**
+     * Dispatches a complete move -> settle -> press -> hold -> release click sequence over RFB.
+     */
+    fun sendPointerClick(
+        x: Int,
+        y: Int,
+        buttonMask: Int,
+        settleMs: Long = 14L,
+        holdMs: Long = 22L
+    ) {
+        SnapVmAdaptiveGovernor.notifyUserInput()
+        val ch = writeChannel ?: return
+        val bounds = fbBounds
+        val (clampedX, clampedY) = clampPointerCoordinates(x, y, bounds.width, bounds.height)
+        lastPointerX = clampedX
+        lastPointerY = clampedY
+        val pressMask = (buttonMask or heldHardwareButtonMask) and 0x7F
+        val releaseMask = heldHardwareButtonMask and buttonMask.inv() and 0x7F
+        ch.trySend { out ->
+            synchronized(outputWriteLock) {
+                writePointerPacket(out, releaseMask, clampedX, clampedY)
+                out.flush()
+            }
+            if (settleMs > 0L) delay(settleMs)
+            synchronized(outputWriteLock) {
+                writePointerPacket(out, pressMask, clampedX, clampedY)
+                out.flush()
+            }
+            if (holdMs > 0L) delay(holdMs)
+            synchronized(outputWriteLock) {
+                writePointerPacket(out, releaseMask, clampedX, clampedY)
+                out.flush()
+            }
+        }
+    }
+
+    /**
+     * Sends RFB scroll wheel pulses (bit 3 = up/X11 btn 4, bit 4 = down/btn 5, bit 5 = left/btn 6, bit 6 = right/btn 7).
+     */
+    fun sendScrollWheel(x: Int, y: Int, verticalSteps: Int, horizontalSteps: Int = 0) {
+        if (verticalSteps == 0 && horizontalSteps == 0) return
+        SnapVmAdaptiveGovernor.notifyUserInput()
+        val ch = writeChannel ?: return
+        val bounds = fbBounds
+        val (clampedX, clampedY) = clampPointerCoordinates(x, y, bounds.width, bounds.height)
+        lastPointerX = clampedX
+        lastPointerY = clampedY
+        val baseMask = heldHardwareButtonMask and 0b111
+        ch.trySend { out ->
+            val vCount = kotlin.math.abs(verticalSteps).coerceAtMost(12)
+            val vBit = if (verticalSteps > 0) 0x08 else 0x10
+            repeat(vCount) {
+                synchronized(outputWriteLock) {
+                    writePointerPacket(out, baseMask or vBit, clampedX, clampedY)
+                    writePointerPacket(out, baseMask, clampedX, clampedY)
+                    out.flush()
+                }
+            }
+            val hCount = kotlin.math.abs(horizontalSteps).coerceAtMost(12)
+            val hBit = if (horizontalSteps > 0) 0x20 else 0x40
+            repeat(hCount) {
+                synchronized(outputWriteLock) {
+                    writePointerPacket(out, baseMask or hBit, clampedX, clampedY)
+                    writePointerPacket(out, baseMask, clampedX, clampedY)
+                    out.flush()
+                }
+            }
+        }
+    }
+
+    fun releaseAllPointerButtons() {
+        heldHardwareButtonMask = 0
+        lastSentButtonMask = 0
+        _activeButtonMask.value = 0
+        sendPointerEvent(0, lastPointerX, lastPointerY)
+    }
+
+    fun releaseAllModifierKeys() {
+        val ch = writeChannel ?: return
+        val modSyms = intArrayOf(0xFFE1, 0xFFE2, 0xFFE3, 0xFFE4, 0xFFE9, 0xFFEA, 0xFFEB, 0xFFEC)
+        ch.trySend { out ->
+            synchronized(outputWriteLock) {
+                for (sym in modSyms) {
+                    writeKeyPacket(out, sym, false)
+                }
+                out.flush()
+            }
+        }
+    }
+
+    /**
+     * Sends RFB SetDesktopSize (message type 251) to dynamically resize an upstream Xtigervnc/Xvnc
+     * X.Org RandR 1.5 display without restarting the session.
+     */
+    fun sendSetDesktopSize(targetWidth: Int, targetHeight: Int): Boolean {
+        val ch = writeChannel ?: return false
+        val w = targetWidth.coerceIn(480, 3840) and 1.inv()
+        val h = targetHeight.coerceIn(480, 2160) and 1.inv()
+        val packet = buildSetDesktopSizePacket(
+            width = w,
+            height = h,
+            screenId = primaryScreenId,
+            screenFlags = primaryScreenFlags
+        )
+        return ch.trySend { out ->
+            synchronized(outputWriteLock) {
+                out.write(packet)
+                out.flush()
+            }
+        }.isSuccess
     }
 
     fun sendKeyEvent(keysym: Int, down: Boolean) {
@@ -1190,6 +1340,7 @@ class VncClient(private val scope: CoroutineScope) {
                 _framebuffer.value = null
             }
             _currentFps.value = 0
+            extendedDesktopSizeSupported = false
             _connectionState.value = VncConnectionState.Disconnected
         }
         if (oldTcp != null || oldUnix != null) {
@@ -1295,12 +1446,44 @@ class VncClient(private val scope: CoroutineScope) {
                 normalized == "[::1]"
         }
 
-        fun choosePreferredEncodings(useRgb565: Boolean, isLocalIpc: Boolean): IntArray {
-            return when {
+        fun choosePreferredEncodings(
+            useRgb565: Boolean,
+            isLocalIpc: Boolean,
+            enableExtendedDesktopSize: Boolean = false
+        ): IntArray {
+            val base = when {
                 useRgb565 -> intArrayOf(1, 0, -223, -224)
                 isLocalIpc -> intArrayOf(1, 0, 6, -223, -224)
                 else -> intArrayOf(1, 6, 0, -223, -224)
             }
+            return if (enableExtendedDesktopSize) base + (-308) else base
+        }
+
+        /**
+         * Encodes a standard 24-byte RFB SetDesktopSize (msg type 251) request for a single screen.
+         */
+        fun buildSetDesktopSizePacket(
+            width: Int,
+            height: Int,
+            screenId: Int = 0,
+            screenFlags: Int = 0
+        ): ByteArray {
+            val w = width.coerceIn(64, 4096)
+            val h = height.coerceIn(64, 4096)
+            val buf = ByteBuffer.allocate(24)
+            buf.put(251.toByte()) // Message Type 251: SetDesktopSize
+            buf.put(0.toByte())   // padding
+            buf.putShort(w.toShort())
+            buf.putShort(h.toShort())
+            buf.put(1.toByte())   // number-of-screens
+            buf.put(0.toByte())   // padding
+            buf.putInt(screenId)
+            buf.putShort(0)       // x-position
+            buf.putShort(0)       // y-position
+            buf.putShort(w.toShort())
+            buf.putShort(h.toShort())
+            buf.putInt(screenFlags)
+            return buf.array()
         }
 
         /**

@@ -109,6 +109,7 @@ fun SnapLinuxContainerConfigSheet(
     var desktopProfileId by remember { mutableStateOf(initialConfig.desktopProfileId) }
 
     // Display & Sharpness
+    var displayBackend by remember { mutableStateOf(initialConfig.displayBackend) }
     var resolutionPresetId by remember { mutableStateOf(initialConfig.resolutionPresetId) }
     var customWidthText by remember { mutableStateOf(initialConfig.screenWidth.toString()) }
     var customHeightText by remember { mutableStateOf(initialConfig.screenHeight.toString()) }
@@ -217,6 +218,7 @@ fun SnapLinuxContainerConfigSheet(
             screenHeight = parsedH,
             dpi = dpi,
             scalingMode = scalingMode,
+            displayBackend = displayBackend,
             vsyncEnabled = vsyncEnabled,
             autoFullscreenLandscape = autoFullscreenLandscape,
             desktopLayout = desktopLayout,
@@ -573,7 +575,32 @@ fun SnapLinuxContainerConfigSheet(
 
                     // 2. Display & Sharpness
                     item {
-                        ConfigSectionBlock("2. Display & Sharpness (SNAPVM-X11)", accent, cardBg, border) {
+                        ConfigSectionBlock("2. Display Server & Sharpness", accent, cardBg, border) {
+                            Text("Display Server Engine", color = Color(0xFF94A3B8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SnapLinuxContainerConfigStore.LinuxDisplayBackend.entries.forEach { backend ->
+                                    val selected = backend == displayBackend
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { displayBackend = backend },
+                                        label = { Text(backend.label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("linux_config_display_backend_${backend.id}"),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = accent.copy(alpha = 0.22f),
+                                            selectedLabelColor = accent
+                                        )
+                                    )
+                                }
+                            }
+                            Text(
+                                text = displayBackend.subtitle,
+                                color = Color(0xFF94A3B8),
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+                            )
                             Text("Screen Resolution", color = Color(0xFF94A3B8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(4.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

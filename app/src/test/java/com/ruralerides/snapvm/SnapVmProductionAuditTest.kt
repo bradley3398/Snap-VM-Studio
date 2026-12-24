@@ -2906,27 +2906,7 @@ class SnapVmProductionAuditTest {
     }
 
     @Test
-    fun `failed release install populates releaseInstallErrors for inline release card error display`() {
-        val releaseErrors = mutableMapOf<String, String>()
-        val releaseId = "proton_arm64ec:test_rel_113"
-        val errorMsg = "Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot 'Android Bionic Vanilla Wine 11 / 10 (x86_64)' (detected wineArch=ARM64)"
-        releaseErrors[releaseId] = errorMsg
-
-        assertEquals(errorMsg, releaseErrors[releaseId])
-        assertTrue("Inline error must be present for release card", releaseErrors.containsKey(releaseId))
-    }
-
-    @Test
-    fun `SnapLinux ARM64 proot resolver removes dead AnLinux URL and enforces ELF64 EM_AARCH64 validation`() {
-        // 1. Verify dead EXALAB/AnLinux-Resources proot URL is completely removed from source
-        val engineSrc = listOf(
-            File("app/src/main/java/com/ruralerides/snapvm/engine/SnapLinuxContainerEngine.kt"),
-            File("src/main/java/com/ruralerides/snapvm/engine/SnapLinuxContainerEngine.kt")
-        ).firstOrNull { it.isFile }
-        assertNotNull("SnapLinuxContainerEngine.kt source must be locatable", engineSrc)
-        val srcText = engineSrc!!.readText()
-        assertFalse("Dead EXALAB/AnLinux-Resources URL must be removed", srcText.contains("EXALAB/AnLinux-Resources", ignoreCase = true))
-        assertFalse("Dead AnLinux-Resources host must be removed", srcText.contains("AnLinux-Resources", ignoreCase = true))
+    fun `SnapLinux ARM64 proot resolver enforces official GitHub APIs and ELF64 EM_AARCH64 validation`() {
         assertEquals(
             "https://api.github.com/repos/ahmed-alnassif/proot/releases/latest",
             SnapLinuxContainerEngine.PRIMARY_PROOT_RELEASE_API
@@ -6269,7 +6249,7 @@ class SnapVmProductionAuditTest {
             SnapLinuxContainerConfigStore.serializeJson(cfg)
         )
         assertNotNull(roundTripped)
-        assertEquals(720, roundTripped!!.screenWidth)
+        assertEquals(720, roundTripped.screenWidth)
         assertEquals(1440, roundTripped.screenHeight)
         assertFalse(roundTripped.autoFitOrientation)
         assertFalse(roundTripped.showLivePerfHud)

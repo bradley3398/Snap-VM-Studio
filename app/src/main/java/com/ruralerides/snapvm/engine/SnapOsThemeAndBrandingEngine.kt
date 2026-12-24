@@ -861,7 +861,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // Standard GTK/Freedesktop stock action SVGs (eliminates Geany, Thunar, Mousepad & XFCE missing-icon warnings)
         fun actionSvg(inner: String): String =
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#E2E8F0\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">$inner</svg>\n"
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#E2E8F0\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">$inner</svg>\n"
 
         val stockActions = mapOf(
             "document-new" to actionSvg("<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\" stroke=\"#0EA5E9\"/><polyline points=\"14 2 14 8 20 8\" stroke=\"#0EA5E9\"/><line x1=\"12\" y1=\"11\" x2=\"12\" y2=\"17\" stroke=\"#10B981\"/><line x1=\"9\" y1=\"14\" x2=\"15\" y2=\"14\" stroke=\"#10B981\"/>"),
@@ -902,7 +902,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // Folders
         val folderSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
               <path d="M6 16a6 6 0 0 1 6-6h15l5 6h20a6 6 0 0 1 6 6v26a6 6 0 0 1-6 6H12a6 6 0 0 1-6-6z" fill="#121821" stroke="#0EA5E9" stroke-width="2.5"/>
               <path d="M6 24h52v24a6 6 0 0 1-6 6H12a6 6 0 0 1-6-6z" fill="#0E2233" stroke="#10B981" stroke-width="2"/>
             </svg>
@@ -914,7 +914,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // Terminal / SnapShell
         val termSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
               <rect x="4" y="8" width="56" height="48" rx="10" fill="#0B0F14" stroke="#0EA5E9" stroke-width="2.5"/>
               <path d="M16 24l10 8-10 8" fill="none" stroke="#10B981" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
               <line x1="30" y1="40" x2="46" y2="40" stroke="#0EA5E9" stroke-width="4" stroke-linecap="round"/>
@@ -926,7 +926,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // Web Browser
         val browserSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
               <circle cx="32" cy="32" r="26" fill="#0B0F14" stroke="#0EA5E9" stroke-width="3"/>
               <ellipse cx="32" cy="32" rx="12" ry="25" fill="none" stroke="#10B981" stroke-width="2.5"/>
               <line x1="8" y1="32" x2="56" y2="32" stroke="#0EA5E9" stroke-width="2.5"/>
@@ -939,7 +939,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // App Store / SnapStore
         val storeSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
               <rect x="8" y="16" width="48" height="40" rx="8" fill="#121821" stroke="#10B981" stroke-width="2.5"/>
               <path d="M22 18v-4a10 10 0 0 1 20 0v4" fill="none" stroke="#0EA5E9" stroke-width="3" stroke-linecap="round"/>
               <path d="M24 36l6 6 12-12" fill="none" stroke="#10B981" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -950,7 +950,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // Local AI / SnapAI
         val aiSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
               <rect x="6" y="6" width="52" height="52" rx="14" fill="#0B0F14" stroke="#0EA5E9" stroke-width="2.5"/>
               <circle cx="32" cy="32" r="10" fill="#10B981"/>
               <circle cx="18" cy="18" r="4" fill="#0EA5E9"/>
@@ -964,7 +964,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // Settings
         val settingsSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
               <circle cx="32" cy="32" r="22" fill="#121821" stroke="#0EA5E9" stroke-width="4" stroke-dasharray="8 4"/>
               <circle cx="32" cy="32" r="9" fill="#0B0F14" stroke="#10B981" stroke-width="3"/>
             </svg>
@@ -973,7 +973,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // Wine / Proton Bridge
         val wineSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
               <rect x="8" y="8" width="21" height="21" rx="4" fill="#0EA5E9"/>
               <rect x="35" y="8" width="21" height="21" rx="4" fill="#10B981"/>
               <rect x="8" y="35" width="21" height="21" rx="4" fill="#10B981"/>
@@ -984,7 +984,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // Rural Erides Icon
         val ruralSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
               <rect width="64" height="64" rx="14" fill="${theme.bgHex}" stroke="#0EA5E9" stroke-width="2.5"/>
               <path d="M14 44 L26 20 L36 34 L48 18" fill="none" stroke="#10B981" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
               <circle cx="48" cy="18" r="5" fill="#0EA5E9"/>
@@ -995,7 +995,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // Steam Gaming Icon
         val steamSvg = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
               <circle cx="32" cy="32" r="26" fill="#0B0F14" stroke="#0EA5E9" stroke-width="3"/>
               <circle cx="40" cy="24" r="9" fill="none" stroke="#10B981" stroke-width="3.5"/>
               <circle cx="24" cy="40" r="6" fill="#0EA5E9"/>

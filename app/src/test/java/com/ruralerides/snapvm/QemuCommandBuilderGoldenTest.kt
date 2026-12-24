@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * Pass 11.6 — QEMU Command Builder Golden Regression Suite (`QemuCommandBuilderGoldenTest`).
@@ -18,6 +19,7 @@ import org.robolectric.RobolectricTestRunner
  * 3. Protected Microdroid / Linux VirtIO profiles (`virtio-balloon-pci`, `virtio-rng-pci`)
  */
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class QemuCommandBuilderGoldenTest {
 
     @Test

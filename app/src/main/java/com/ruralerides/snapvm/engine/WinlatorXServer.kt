@@ -257,7 +257,19 @@ class WinlatorXServer(
         registerPixmap = { pixmapId, width, height, depth, bitmap ->
             pixmaps[pixmapId] = XPixmap(pixmapId, width, height, depth, bitmap)
         },
-        sendShmCompletionEvent = { client, event32 -> client.sendEvent(event32) }
+        sendShmCompletionEvent = { client, event32 -> client.sendEvent(event32) },
+        shmErrorBase = SHM_ERROR_BASE,
+        registerShmPixmap = { pixmapId, width, height, depth, bitmap, segId, offset ->
+            pixmaps[pixmapId] = XPixmap(
+                id = pixmapId,
+                width = width,
+                height = height,
+                depth = depth,
+                bitmap = bitmap,
+                shmSegId = segId,
+                shmOffset = offset
+            )
+        }
     )
 
     internal fun attachShmBufferForTest(segId: Int, buffer: ByteBuffer) {
@@ -537,7 +549,9 @@ class WinlatorXServer(
         val height: Int,
         val depth: Int,
         val bitmap: Bitmap,
-        var cachedCanvas: Canvas? = null
+        var cachedCanvas: Canvas? = null,
+        val shmSegId: Int = 0,
+        val shmOffset: Int = 0
     )
 
     data class XGraphicsContext(
@@ -5494,8 +5508,18 @@ class WinlatorXServer(
                     val removed = pixmaps.remove(pid)
                     val srcBmp = removed?.bitmap?.takeUnless { it.isRecycled }
                     if (srcBmp != null) {
-                        // X11 Core Protocol: freeing a Pixmap that is still referenced as a window's
-                        // background-pixmap MUST retain its pixels for that window (critical for xfwm4 titlebars!).
+                        if (removed.shmSegId != 0) {
+                            xShmEngine.syncPixmapFromShm(
+                                removed.shmSegId,
+                                removed.shmOffset,
+                                removed.width,
+                                removed.height,
+                                removed.depth,
+                                srcBmp
+                            )
+                        }
+                        // X11/XRender spec: retain pixmap pixels for both window background-pixmaps and live XRender Pictures.
+                        xRenderEngine.retainBitmapForFreedPixmap(pid, srcBmp)
                         for (win in windows.values) {
                             if (win.backgroundPixmap == pid) {
                                 win.backgroundPixmapBitmap?.let { oldBg ->
@@ -6785,7 +6809,10 @@ class WinlatorXServer(
                 val receivedFds = runCatching { client.localSocket?.ancillaryFileDescriptors }.getOrNull()
                 val (replyBytes, fdToSend) = xShmEngine.handleRequest(client, dataByte, body, seq, receivedFds)
                 if (replyBytes != null) {
-                    if (fdToSend != null) {
+                    if (replyBytes.isNotEmpty() && replyBytes[0] == 0.toByte()) {
+                        // X11 Error packet (e.g. BadAccess on SysV X_ShmAttach or BadShmSeg)
+                        client.send(replyBytes)
+                    } else if (fdToSend != null) {
                         val lenWords = ((replyBytes.size - 32).coerceAtLeast(0)) / 4
                         client.recordReply(opcode, seq, lenWords, replyBytes.size)
                         client.sendWithOptionalFd(replyBytes, fdToSend)
@@ -7595,7 +7622,13 @@ class WinlatorXServer(
 
     private fun resolveDrawableBitmap(drawableId: Int): Bitmap? {
         if (drawableId == ROOT_WINDOW_ID) return framebuffer.takeUnless { it.isRecycled }
-        pixmaps[drawableId]?.let { return it.bitmap.takeUnless { bmp -> bmp.isRecycled } }
+        pixmaps[drawableId]?.let { pix ->
+            val bmp = pix.bitmap.takeUnless { it.isRecycled } ?: return null
+            if (pix.shmSegId != 0) {
+                xShmEngine.syncPixmapFromShm(pix.shmSegId, pix.shmOffset, pix.width, pix.height, pix.depth, bmp)
+            }
+            return bmp
+        }
         val win = windows[drawableId] ?: return null
         synchronized(fbLock) {
             val cur = win.backingBitmap

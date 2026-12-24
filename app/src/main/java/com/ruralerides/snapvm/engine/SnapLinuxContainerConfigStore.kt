@@ -27,6 +27,24 @@ object SnapLinuxContainerConfigStore {
         }
     }
 
+    enum class LinuxDisplayBackend(val id: String, val label: String, val subtitle: String) {
+        XORG_NATIVE_VNC(
+            id = "xorg_native",
+            label = "X.Org Native (Xtigervnc)",
+            subtitle = "Real upstream C X.Org Server — full Pixman, XRender, MIT-SHM, RandR & GTK3/Qt6"
+        ),
+        EMBEDDED_X11(
+            id = "embedded_x11",
+            label = "Embedded X11 (Direct)",
+            subtitle = "Built-in SNAPVM-X11 server — zero guest packages, works fully offline"
+        );
+
+        companion object {
+            fun fromId(raw: String?): LinuxDisplayBackend =
+                entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: XORG_NATIVE_VNC
+        }
+    }
+
     enum class LinuxGpuBackend(val id: String, val label: String) {
         AUTO("auto", "Auto (UniversalDeviceProfiler)"),
         TURNIP_ZINK("turnip_zink", "Turnip + Zink (Adreno)"),
@@ -126,6 +144,7 @@ object SnapLinuxContainerConfigStore {
         val screenHeight: Int = 720,
         val dpi: Int = 120,
         val scalingMode: DisplayScalingMode = DisplayScalingMode.ASPECT_FIT,
+        val displayBackend: LinuxDisplayBackend = LinuxDisplayBackend.XORG_NATIVE_VNC,
         val vsyncEnabled: Boolean = true,
         val autoFullscreenLandscape: Boolean = false,
         val autoFitOrientation: Boolean = true,
@@ -341,6 +360,7 @@ object SnapLinuxContainerConfigStore {
         appendLine("  \"screenHeight\": ${c.screenHeight.coerceIn(480, 2160)},")
         appendLine("  \"dpi\": ${c.dpi.coerceIn(96, 240)},")
         appendLine("  \"scalingMode\": \"${esc(c.scalingMode.id)}\",")
+        appendLine("  \"displayBackend\": \"${esc(c.displayBackend.id)}\",")
         appendLine("  \"vsyncEnabled\": ${c.vsyncEnabled},")
         appendLine("  \"autoFullscreenLandscape\": ${c.autoFullscreenLandscape},")
         appendLine("  \"autoFitOrientation\": ${c.autoFitOrientation},")
@@ -409,6 +429,7 @@ object SnapLinuxContainerConfigStore {
             screenHeight = intVal("screenHeight", 720).coerceIn(480, 2160),
             dpi = intVal("dpi", 120).coerceIn(96, 240),
             scalingMode = DisplayScalingMode.fromId(str("scalingMode", DisplayScalingMode.ASPECT_FIT.id)),
+            displayBackend = LinuxDisplayBackend.fromId(str("displayBackend", LinuxDisplayBackend.XORG_NATIVE_VNC.id)),
             vsyncEnabled = boolVal("vsyncEnabled", true),
             autoFullscreenLandscape = boolVal("autoFullscreenLandscape", false),
             autoFitOrientation = boolVal("autoFitOrientation", true),

@@ -66,7 +66,8 @@ internal class XRenderEngine(
         var gradientStops: FloatArray? = null,
         var gradientColors: IntArray? = null,
         var filterName: String = "nearest",
-        var transformMatrix: Matrix? = null
+        var transformMatrix: Matrix? = null,
+        var retainedBitmap: Bitmap? = null
     )
 
     data class XGlyph(
@@ -106,6 +107,10 @@ internal class XRenderEngine(
     fun totalRenderOps(): Long = renderOpsCounter.get()
 
     fun clear() {
+        pictures.values.forEach { pic ->
+            pic.retainedBitmap?.let { if (!it.isRecycled) it.recycle() }
+            pic.retainedBitmap = null
+        }
         pictures.clear()
         glyphSets.values.forEach { set ->
             set.glyphs.values.forEach { g ->
@@ -114,6 +119,27 @@ internal class XRenderEngine(
             set.glyphs.clear()
         }
         glyphSets.clear()
+    }
+
+    /**
+     * Per the XRender spec, a Picture holds a reference to its backing Pixmap until `RenderFreePicture`.
+     * Snapshot [srcBmp] onto any active Picture referencing [pixmapId] before `FreePixmap` recycles it.
+     */
+    fun retainBitmapForFreedPixmap(pixmapId: Int, srcBmp: Bitmap) {
+        if (srcBmp.isRecycled) return
+        for (pic in pictures.values) {
+            if (pic.kind == PictureKind.DRAWABLE && pic.drawableId == pixmapId) {
+                val copy = runCatching { srcBmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: continue
+                pic.retainedBitmap?.let { old -> if (!old.isRecycled) old.recycle() }
+                pic.retainedBitmap = copy
+            }
+        }
+    }
+
+    private fun resolvePictureBitmap(pic: XPicture): Bitmap? {
+        if (pic.kind != PictureKind.DRAWABLE) return null
+        return resolveDrawableBitmap(pic.drawableId)?.takeUnless { it.isRecycled }
+            ?: pic.retainedBitmap?.takeUnless { it.isRecycled }
     }
 
     /**
@@ -178,7 +204,12 @@ internal class XRenderEngine(
                 null
             }
             7 -> { // RenderFreePicture
-                if (body.size >= 4) pictures.remove(bb.int)
+                if (body.size >= 4) {
+                    pictures.remove(bb.int)?.let { removed ->
+                        removed.retainedBitmap?.let { if (!it.isRecycled) it.recycle() }
+                        removed.retainedBitmap = null
+                    }
+                }
                 null
             }
             8 -> { // RenderComposite
@@ -484,7 +515,7 @@ internal class XRenderEngine(
                 }
                 return
             }
-            val maskBmp = if (maskPic.kind == PictureKind.DRAWABLE) resolveDrawableBitmap(maskPic.drawableId) else null
+            val maskBmp = resolvePictureBitmap(maskPic)
             if (maskBmp != null && !maskBmp.isRecycled) {
                 val paint = scratchPaint.get()!!.apply {
                     reset()
@@ -543,9 +574,9 @@ internal class XRenderEngine(
 
         // Drawable source -> Drawable destination (with optional repeat tiling, filter, and optional mask)
         if (srcPic.kind == PictureKind.DRAWABLE) {
-            val srcBmp = resolveDrawableBitmap(srcPic.drawableId) ?: return
+            val srcBmp = resolvePictureBitmap(srcPic) ?: return
             if (srcBmp.isRecycled) return
-            val maskBmp = if (maskPic?.kind == PictureKind.DRAWABLE) resolveDrawableBitmap(maskPic.drawableId) else null
+            val maskBmp = maskPic?.let { resolvePictureBitmap(it) }
             val maskSolidAlpha = if (maskPic?.kind == PictureKind.SOLID_FILL) Color.alpha(maskPic.solidColor) else 255
             val srcIsOpaqueRgb24 = srcPic.formatId == PICTFORMAT_RGB24 || isOpaqueDrawable(srcPic.drawableId)
             val forceDstOpaque = maskBmp == null && maskSolidAlpha == 255 &&
@@ -903,7 +934,7 @@ internal class XRenderEngine(
             PictureKind.SOLID_FILL -> normalizeColorForTarget(srcPic.solidColor, dstPic)
             PictureKind.DRAWABLE -> {
                 // Cairo/GTK3/Xft commonly passes a 1x1 repeated Pixmap picture as the text foreground color
-                val srcBmp = resolveDrawableBitmap(srcPic.drawableId)?.takeUnless { it.isRecycled }
+                val srcBmp = resolvePictureBitmap(srcPic)
                 val sampled = if (srcBmp != null && srcBmp.width > 0 && srcBmp.height > 0) {
                     val sx = if (srcBmp.width == 1) 0 else srcX.coerceIn(0, srcBmp.width - 1)
                     val sy = if (srcBmp.height == 1) 0 else srcY.coerceIn(0, srcBmp.height - 1)
@@ -1021,7 +1052,7 @@ internal class XRenderEngine(
                 }
             }
             PictureKind.DRAWABLE -> {
-                val bmp = resolveDrawableBitmap(srcPic.drawableId)?.takeUnless { it.isRecycled } ?: return null
+                val bmp = resolvePictureBitmap(srcPic) ?: return null
                 val tileMode = when (srcPic.repeatMode) {
                     1 -> Shader.TileMode.REPEAT
                     3 -> Shader.TileMode.MIRROR

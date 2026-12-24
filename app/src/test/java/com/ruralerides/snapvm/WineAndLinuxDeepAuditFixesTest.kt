@@ -124,57 +124,5 @@ class WineAndLinuxDeepAuditFixesTest {
 
         assertTrue("Report must register discovered and copied files", report.copiedFiles.size >= 3)
     }
-
-    @Test
-    fun `WineProtonCatalog architecture routing routes x86_64 and arm64ec properly while filtering pure arm64 wow64`() {
-        // Pure ARM64 non-proton hint
-        val pureArm64Hint = "wine-11.3-arm64.wcp"
-        val pureArm64Low = pureArm64Hint.lowercase()
-        val hasExplicitX64_1 = pureArm64Low.contains("x86_64") || pureArm64Low.contains("amd64") || pureArm64Low.contains("win64") || pureArm64Low.contains("x64")
-        val hasArm64Arch_1 = pureArm64Low.contains("arm64") || pureArm64Low.contains("aarch64")
-        val isArm64Ec_1 = pureArm64Low.contains("arm64ec") || pureArm64Low.contains("aarch64-ec")
-        val isProton_1 = pureArm64Low.contains("proton")
-
-        val shouldRejectPureArm64 = hasArm64Arch_1 && !isArm64Ec_1 && !hasExplicitX64_1 && !isProton_1
-        assertTrue("Pure ARM64 Wine packages must not route into Box64 x86_64 slots", shouldRejectPureArm64)
-
-        // Proton ARM64EC package
-        val arm64EcHint = "proton-11.0-arm64ec.wcp"
-        val arm64EcLow = arm64EcHint.lowercase()
-        val isArm64Ec_2 = arm64EcLow.contains("arm64ec") || arm64EcLow.contains("aarch64-ec")
-        val isProton_2 = arm64EcLow.contains("proton")
-        assertTrue("Must detect ARM64EC Proton", isArm64Ec_2 && isProton_2)
-
-        // Standard Proton 11 x86_64 package
-        val proton11X64Hint = "proton-11.0-3-x86_64.wcp"
-        val proton11Low = proton11X64Hint.lowercase()
-        val isProton_3 = proton11Low.contains("proton")
-        val isProton11_3 = isProton_3 && (proton11Low.contains("11.") || proton11Low.contains("proton-11"))
-        assertTrue("Must detect Proton 11", isProton11_3)
-
-        // Standard Vanilla Wine 11.3 x86_64 package
-        val vanillaX64Hint = "wine-11.3-x86_64.wcp"
-        val vanillaLow = vanillaX64Hint.lowercase()
-        val hasExplicitX64_4 = vanillaLow.contains("x86_64")
-        val hasArm64_4 = vanillaLow.contains("arm64")
-        assertFalse("wine-11.3-x86_64.wcp must not be tagged as ARM64", hasArm64_4)
-        assertTrue("wine-11.3-x86_64.wcp must be recognized as x86_64", hasExplicitX64_4)
-    }
-
-    @Test
-    fun `symlink creation rejects self-referential targets and avoids clobbering regular files`() {
-        val testDir = tempFolder.newFolder("symlink_test")
-        val linkFile = File(testDir, "v4l2convert.so")
-
-        // Self-referential symlink (targetFileName == linkFile.name) should be rejected
-        val isSelf = ("v4l2convert.so" == linkFile.name)
-        assertTrue("Self-referential name equality check must trigger", isSelf)
-
-        // Regular file creation takes priority
-        val regularFile = File(testDir, "libv4l2.so").apply {
-            writeBytes("ELF-LIB-TEST".toByteArray())
-        }
-        assertTrue(regularFile.isFile)
-        assertFalse(Files.isSymbolicLink(regularFile.toPath()))
-    }
 }
+

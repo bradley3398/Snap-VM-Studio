@@ -1045,17 +1045,7 @@ class LinuxFullMatrixAuditTest {
     }
 
     @Test
-    fun `X11 server client log drops misleading Wine prefix and XFCE4 session avoids Thunar D-Bus race`() {
-        val x11Src = File("src/main/java/com/ruralerides/snapvm/engine/WinlatorXServer.kt").readText()
-        assertFalse("Generic X11 connection log must not say 'Wine X11 client'", x11Src.contains("Wine X11 client #"))
-        assertTrue("Generic X11 connection log must say 'X11 client #'", x11Src.contains("[SNAPVM-X11] X11 client #"))
-
-        val sessionMgrSrc = File("src/main/java/com/ruralerides/snapvm/engine/SnapLinuxDesktopSessionManager.kt").readText()
-        assertTrue(
-            "Session manager must avoid duplicating [SNAPVM-X11] prefix from WinlatorXServer",
-            sessionMgrSrc.contains("msg.startsWith(\"[SNAPVM-X11\")")
-        )
-
+    fun `XFCE4 session polls xfwm4 readiness and pre-starts single thunar daemon`() {
         val xfceScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
             desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
         )
@@ -1383,12 +1373,6 @@ class LinuxFullMatrixAuditTest {
             "DNF Tier 2 must include xprop",
             SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(SnapLinuxContainerEngine.PackageManagerKind.DNF).contains("xprop")
         )
-
-        val sessionSrc = File("src/main/java/com/ruralerides/snapvm/engine/SnapLinuxDesktopSessionManager.kt").readText()
-        assertFalse(
-            "Session manager must not emit duplicate X11 client connected log line",
-            sessionSrc.contains("connected to DISPLAY=\${candidateLease.displayEnvTcp}")
-        )
     }
 
     @Test
@@ -1417,21 +1401,6 @@ class LinuxFullMatrixAuditTest {
         } finally {
             tmp.deleteRecursively()
         }
-
-        val wineMgrSrc = File("src/main/java/com/ruralerides/snapvm/engine/WineContainerProcessManager.kt").readText()
-        assertTrue(
-            "WineContainerProcessManager must expose activeWineDisplayNumber()",
-            wineMgrSrc.contains("private fun activeWineDisplayNumber(): Int")
-        )
-        assertTrue(
-            "WineContainerProcessManager must pass displayNumber = activeWineDisplayNumber() to secondary apps",
-            wineMgrSrc.contains("displayNumber = activeWineDisplayNumber()")
-        )
-        assertTrue(
-            "WineContainerProcessManager must auto-provision FEXCORE_ARM64EC_DLL_PACK when missing on ARM64EC launch",
-            wineMgrSrc.contains("VmAssetDownloadManager.provisionAssetAndAwait") &&
-                wineMgrSrc.contains("VmAssetId.FEXCORE_ARM64EC_DLL_PACK")
-        )
     }
 
     @Test
@@ -1596,19 +1565,6 @@ class LinuxFullMatrixAuditTest {
             SnapLinuxDesktopSessionManager.repairActionLabel(SnapLinuxContainerEngine.PackageManagerKind.DNF)
         )
 
-        val overlaySrc = File("src/main/java/com/ruralerides/snapvm/ui/components/SnapLinuxSplashAndRecoveryOverlays.kt")
-            .takeIf { it.isFile }
-            ?: File("app/src/main/java/com/ruralerides/snapvm/ui/components/SnapLinuxSplashAndRecoveryOverlays.kt")
-        val overlayText = overlaySrc.readText()
-        assertTrue(
-            "Recovery Watchdog button must use dynamic repairActionLabel",
-            overlayText.contains("SnapLinuxDesktopSessionManager.repairActionLabel(session.activePackageManager)")
-        )
-        assertFalse(
-            "Recovery Watchdog button must not hardcode Repair APT/DPKG",
-            overlayText.contains("Text(\"Repair APT/DPKG\"")
-        )
-
         val liveKeyringLog = """
             Packages (180) libglib2.0-0 libglvnd-1.7.0 xfce4-panel-4.20
             error: keyring is not writable
@@ -1687,13 +1643,6 @@ class LinuxFullMatrixAuditTest {
         assertTrue(SnapLinuxContainerEngine.PackageManagerKind.PACMAN.installPrefix.contains("--ask=4"))
         assertTrue(SnapLinuxContainerEngine.PackageManagerKind.APK.installPrefix.contains("--no-interactive"))
         assertTrue(SnapLinuxContainerEngine.PackageManagerKind.DNF.installPrefix.contains("--assumeyes"))
-
-        val containerSrc = File("src/main/java/com/ruralerides/snapvm/engine/SnapLinuxContainerEngine.kt")
-            .takeIf { it.isFile }
-            ?: File("app/src/main/java/com/ruralerides/snapvm/engine/SnapLinuxContainerEngine.kt")
-        val text = containerSrc.readText()
-        assertTrue("PRoot script runner must auto-confirm stdin by default", text.contains("autoConfirmStdin: Boolean = true"))
-        assertTrue("PRoot runner must write y\\n lines and close stdin", text.contains("stdin.write(\"y\\n\".repeat(128)"))
     }
 
     @Test

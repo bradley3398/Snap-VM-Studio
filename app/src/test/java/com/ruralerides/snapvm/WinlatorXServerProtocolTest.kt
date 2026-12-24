@@ -724,10 +724,10 @@ class WinlatorXServerProtocolTest {
                 assertEquals(WinlatorXServer.SHM_OPCODE, r1.header32[9].toInt() and 0xFF)
                 assertEquals(WinlatorXServer.SHM_EVENT_BASE, r1.header32[10].toInt() and 0xFF)
 
-                // seq=2: ShmQueryVersion -> 1.2 with sharedPixmaps=1
+                // seq=2: ShmQueryVersion -> 1.2 with sharedPixmaps=0 (forces explicit X_ShmPutImage sync in Cairo/GTK3)
                 writeRequest(out, opcode = WinlatorXServer.SHM_OPCODE, dataByte = 0)
                 val r2 = readNextReply(dis, expectedSeq = 2)
-                assertEquals(1, r2.dataByte)
+                assertEquals(0, r2.dataByte)
                 val r2Hdr = ByteBuffer.wrap(r2.header32).order(ByteOrder.LITTLE_ENDIAN)
                 assertEquals(1, r2Hdr.getShort(8).toInt())
                 assertEquals(2, r2Hdr.getShort(10).toInt())
@@ -1505,6 +1505,124 @@ class WinlatorXServerProtocolTest {
                     "Displaced WM_S0 owner Client A must receive SelectionClear (29), got=${drainA.observedEvents}",
                     drainA.observedEvents.contains(29)
                 )
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
+
+    @Test
+    fun `MIT-SHM returns BadAccess on unavailable SysV ShmAttach and live-syncs late writes to ShmCreatePixmap`() {
+        val xServer = WinlatorXServer(
+            screenWidth = 128,
+            screenHeight = 128,
+            displayNumber = findFreeDisplayOffset(),
+            enableHostWindowDecorations = false
+        ).apply {
+            allowMitShmOverTcpForTest = true
+        }
+        assertTrue(xServer.start())
+        try {
+            Socket("127.0.0.1", xServer.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                val xidBase = performX11Handshake(out, dis)
+
+                val badSegId = xidBase or 1
+                // seq=1: X_ShmAttach with nonexistent SysV shmid must return X11 BadAccess error (type=0, code=10)
+                val attachBody = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(badSegId)
+                    putInt(987654)
+                    put(0); put(0); put(0); put(0)
+                }
+                writeRequest(out, opcode = WinlatorXServer.SHM_OPCODE, dataByte = 1, body = attachBody.array())
+                val errPkt = ByteArray(32)
+                dis.readFully(errPkt)
+                assertEquals("Expected X11 Error packet (type=0) for failed SysV ShmAttach", 0, errPkt[0].toInt() and 0xFF)
+                assertEquals("Expected BadAccess (10) error code", 10, errPkt[1].toInt() and 0xFF)
+                val errBb = ByteBuffer.wrap(errPkt).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(1, errBb.getShort(2).toInt() and 0xFFFF)
+                assertEquals(badSegId, errBb.getInt(4))
+
+                // Now verify live ShmCreatePixmap sync: allocate zero-filled SHM buffer BEFORE X_ShmCreatePixmap,
+                // then write visible teal pixels AFTER X_ShmCreatePixmap (as Cairo 1.18 does), and XRenderComposite onto window.
+                val winId = xidBase or 2
+                val liveSegId = xidBase or 3
+                val shmPixId = xidBase or 4
+                val srcPicId = xidBase or 5
+                val dstPicId = xidBase or 6
+
+                // seq=2: CreateWindow 32x32 + seq=3: MapWindow
+                val cwBody = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putShort(0); putShort(0); putShort(32); putShort(32)
+                    putShort(0); putShort(1); putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID); putInt(0)
+                }
+                writeRequest(out, opcode = 1, dataByte = 24, body = cwBody.array())
+                writeRequest(out, opcode = 8, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(winId).array())
+
+                val shmBuf = ByteBuffer.allocate(16 * 16 * 4).order(ByteOrder.LITTLE_ENDIAN)
+                xServer.attachShmBufferForTest(liveSegId, shmBuf)
+
+                // seq=4: X_ShmCreatePixmap while buffer is STILL ALL ZEROS
+                val createShmPix = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(shmPixId); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putShort(16); putShort(16)
+                    put(24); put(0); put(0); put(0)
+                    putInt(liveSegId); putInt(0)
+                }
+                writeRequest(out, opcode = WinlatorXServer.SHM_OPCODE, dataByte = 5, body = createShmPix.array())
+                // seq=5: barrier GetInputFocus so ShmCreatePixmap completes while buffer is still zeroed
+                writeRequest(out, opcode = 43, dataByte = 0)
+                readNextReply(dis, expectedSeq = 5)
+
+                // Client now writes bright #10B981 (B=0x81, G=0xB9, R=0x10) into shared memory AFTER ShmCreatePixmap!
+                shmBuf.clear()
+                repeat(16 * 16) {
+                    shmBuf.put(0x81.toByte())
+                    shmBuf.put(0xB9.toByte())
+                    shmBuf.put(0x10.toByte())
+                    shmBuf.put(0xFF.toByte())
+                }
+
+                // seq=6: RenderCreatePicture(srcPicId, shmPixId, PICTFORMAT_RGB24)
+                val mkSrcPic = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(srcPicId); putInt(shmPixId); putInt(0x00000102); putInt(0)
+                }
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 4, body = mkSrcPic.array())
+
+                // seq=7: RenderCreatePicture(dstPicId, winId, PICTFORMAT_RGB24)
+                val mkDstPic = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(dstPicId); putInt(winId); putInt(0x00000102); putInt(0)
+                }
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 4, body = mkDstPic.array())
+
+                // seq=8: FreePixmap(shmPixId) BEFORE RenderComposite (verifies XRender Picture retains live synced pixels!)
+                writeRequest(out, opcode = 54, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(shmPixId).array())
+
+                // seq=9: RenderComposite(PictOpSrc=1, srcPicId, 0, dstPicId, 0, 0, 0, 0, 4, 4, 16, 16)
+                val comp = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put(1); put(0); put(0); put(0)
+                    putInt(srcPicId); putInt(0); putInt(dstPicId)
+                    putShort(0); putShort(0); putShort(0); putShort(0)
+                    putShort(4); putShort(4); putShort(16); putShort(16)
+                }
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 8, body = comp.array())
+
+                // seq=10: GetImage(winId, x=8, y=8, w=1, h=1) -> must read #10B981 (NOT black #000000!)
+                val getImg = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putShort(8); putShort(8); putShort(1); putShort(1); putInt(-1)
+                }
+                writeRequest(out, opcode = 73, dataByte = 2, body = getImg.array())
+                val imgReply = readNextReply(dis, expectedSeq = 10)
+                assertTrue("Expected 4-byte ZPixmap pixel from GetImage", imgReply.payload.size >= 4)
+                val b = imgReply.payload[0].toInt() and 0xFF
+                val g = imgReply.payload[1].toInt() and 0xFF
+                val r = imgReply.payload[2].toInt() and 0xFF
+                assertEquals("Red channel must reflect late SHM write & FreePixmap retention", 0x10, r)
+                assertEquals("Green channel must reflect late SHM write & FreePixmap retention", 0xB9, g)
+                assertEquals("Blue channel must reflect late SHM write & FreePixmap retention", 0x81, b)
             }
         } finally {
             xServer.stop()
