@@ -457,7 +457,18 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val snapSmpCores: StateFlow<List<SnapSmpCoreState>> = snapSmpScheduler.cores
     val snapNvmeMetrics: StateFlow<SnapNvmeQueueMetrics> = snapNvmeController.metrics
 
-    private val _snapAccelHostCaps = MutableStateFlow(SnapNativeLauncherExporter.probeHostAcceleration(application))
+    private val _snapAccelHostCaps = MutableStateFlow(
+        runCatching { SnapNativeLauncherExporter.probeHostAcceleration(application) }.getOrElse {
+            SnapAccelHostCapabilities(
+                isArm64Host = true,
+                avfFeaturePresent = false,
+                kvmDevicePresent = false,
+                hostCpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+                recommendedBackend = SnapAccelBackend.SNAPJIT_SMP_TURBO,
+                probeSummary = "Fallback SnapJIT host capability profile"
+            )
+        }
+    )
     val snapAccelHostCaps: StateFlow<SnapAccelHostCapabilities> = _snapAccelHostCaps.asStateFlow()
 
     private val _snapGpuDriverProfile = MutableStateFlow(snapUefiController.uiState.value.committedConfig.gpuDriverProfile)
@@ -500,28 +511,48 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             isScanning = true,
             hasRunColdStartScan = true
         )
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = StartupSystemScanner.runLiveScan(
-                context = getApplication<Application>(),
-                ioDispatcher = Dispatchers.IO,
-                onStageUpdate = { updatedStage ->
-                    _startupScanState.update { current ->
-                        val nextStages = current.stages.map { existing ->
-                            if (existing.id == updatedStage.id) updatedStage else existing
-                        }
-                        current.copy(stages = nextStages)
-                    }
-                }
-            )
+        val scanExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            android.util.Log.e("VmManagerViewModel", "Recovered from startup scan error", throwable)
             _startupScanState.update { current ->
                 current.copy(
                     isScanning = false,
                     isCompleted = true,
-                    hasRunColdStartScan = true,
-                    stages = result.stages,
-                    totalDurationMs = result.totalDurationMs,
-                    ranEntirelyOffMainThread = result.ranEntirelyOffMainThread
+                    hasRunColdStartScan = true
                 )
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO + scanExceptionHandler) {
+            val result = runCatching {
+                StartupSystemScanner.runLiveScan(
+                    context = getApplication<Application>(),
+                    ioDispatcher = Dispatchers.IO,
+                    onStageUpdate = { updatedStage ->
+                        _startupScanState.update { current ->
+                            val nextStages = current.stages.map { existing ->
+                                if (existing.id == updatedStage.id) updatedStage else existing
+                            }
+                            current.copy(stages = nextStages)
+                        }
+                    }
+                )
+            }.getOrNull()
+            _startupScanState.update { current ->
+                if (result != null) {
+                    current.copy(
+                        isScanning = false,
+                        isCompleted = true,
+                        hasRunColdStartScan = true,
+                        stages = result.stages,
+                        totalDurationMs = result.totalDurationMs,
+                        ranEntirelyOffMainThread = result.ranEntirelyOffMainThread
+                    )
+                } else {
+                    current.copy(
+                        isScanning = false,
+                        isCompleted = true,
+                        hasRunColdStartScan = true
+                    )
+                }
             }
         }
     }
@@ -559,7 +590,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val selectedWineVmId: StateFlow<Int?> = _selectedWineVmId.asStateFlow()
 
     private val _selectedBionicWineRuntime = MutableStateFlow(
-        Box64WineRootfsHelper.getSelectedBionicRuntime(application)
+        runCatching { Box64WineRootfsHelper.getSelectedBionicRuntime(application) }
+            .getOrDefault(BionicWineRuntimeOption.PROTON_11_ARM64EC)
     )
     val selectedBionicWineRuntime: StateFlow<BionicWineRuntimeOption> = _selectedBionicWineRuntime.asStateFlow()
 
@@ -2400,18 +2432,25 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         snapPciBus.setGpuDriverProfile(_snapGpuDriverProfile.value)
         runCatching { refreshWin11Readiness() }
         runCatching { registerDisplayListener() }
-        viewModelScope.launch(Dispatchers.IO) {
+        val vmInitExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            android.util.Log.e("VmManagerViewModel", "Recovered from background coroutine error", throwable)
+            _statusBanner.value = "Recovered from background error: ${throwable.message ?: throwable.javaClass.simpleName}"
+        }
+
+        viewModelScope.launch(Dispatchers.IO + vmInitExceptionHandler) {
             runCatching { refreshExternalDisplays() }
             runCatching { refreshUsbDevices() }
         }
-        viewModelScope.launch(Dispatchers.Default) {
-            if (_snapDriverSourceFiles.value.isEmpty()) {
-                _snapDriverSourceFiles.value = SnapDriversSourceSuite.generateAllSourceFiles()
+        viewModelScope.launch(Dispatchers.Default + vmInitExceptionHandler) {
+            runCatching {
+                if (_snapDriverSourceFiles.value.isEmpty()) {
+                    _snapDriverSourceFiles.value = SnapDriversSourceSuite.generateAllSourceFiles()
+                }
             }
         }
 
         // Zero-Drop Auto-Reconnecting VNC Watchdog: recovers cleanly from transient Android socket glitches while QEMU is booting or running.
-        viewModelScope.launch {
+        viewModelScope.launch(vmInitExceptionHandler) {
             val retryDelaysMs = listOf(450L, 900L, 1500L, 2500L, 3500L)
             var consecutiveAutoReconnects = 0
             vncClient.connectionState.collect { state ->
@@ -2445,11 +2484,6 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        val vmInitExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
-            android.util.Log.e("VmManagerViewModel", "Recovered from background coroutine error", throwable)
-            _statusBanner.value = "Recovered from background error: ${throwable.message ?: throwable.javaClass.simpleName}"
-        }
-
         viewModelScope.launch(Dispatchers.IO + vmInitExceptionHandler) {
             if (_appUpdateAutoCheckEnabled.value) {
                 runCatching { checkForAppUpdates(userInitiated = false) }
@@ -2471,11 +2505,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             runCatching { _qemuFileInventory.value = QemuFirmwareManager.listAllExtractedQemuFiles(application) }
             runCatching { SystemToolsRunner.clearTempAudioAndScreenshots(application) }
             runCatching { _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(application) }
-            // Automatic GPU detection & zero-setup Adreno Turnip auto-installer
+            // Automatic GPU detection & zero-setup Adreno Turnip auto-installer (non-EGL during cold start to avoid HWUI contention)
             runCatching {
-                val probe = VulkanDriverManager.probeHostGpu(allowEglProbe = true)
+                val probe = VulkanDriverManager.probeHostGpu(allowEglProbe = false)
                 _hostGpuProbe.value = probe
-                _turnipTuDebugSysmem.value = VulkanDriverManager.isTuDebugSysmemEnabled(application, allowEglProbe = true)
+                _turnipTuDebugSysmem.value = VulkanDriverManager.isTuDebugSysmemEnabled(application, allowEglProbe = false)
                 val installedDrivers = VulkanDriverManager.listInstalledDrivers(application)
                 _installedTurnipDrivers.value = installedDrivers
                 _activeTurnipDriverId.value = VulkanDriverManager.getActiveDriverId(application)
@@ -2553,7 +2587,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         // Auto-exit Display Console container back to Machines tab when the guest OS shuts down
-        viewModelScope.launch(Dispatchers.Main) {
+        viewModelScope.launch(Dispatchers.Main + vmInitExceptionHandler) {
             var previousState = processManager.processState.value
             processManager.processState.collect { currentState ->
                 val wasActive = previousState == QemuProcessState.RUNNING ||
@@ -2586,7 +2620,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         // Auto-dismiss status toast banner after 3 seconds
-        viewModelScope.launch(Dispatchers.Main) {
+        viewModelScope.launch(Dispatchers.Main + vmInitExceptionHandler) {
             _statusBanner.collectLatest { banner ->
                 if (banner != null) {
                     delay(3000L)
@@ -2599,21 +2633,26 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun startRealProcTelemetryPolling() {
-        viewModelScope.launch(Dispatchers.IO) {
+        val telemetryExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            android.util.Log.w("VmManagerViewModel", "Recovered from telemetry polling error", throwable)
+        }
+        viewModelScope.launch(Dispatchers.IO + telemetryExceptionHandler) {
             while (isActive) {
-                val specs = procReader.readHostSpecs()
-                _hostSpecs.value = specs
+                runCatching {
+                    val specs = procReader.readHostSpecs()
+                    _hostSpecs.value = specs
 
-                val pid = processManager.activePid.value
-                val vm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }
-                val cores = vm?.cpuCores ?: specs.cpuCoreCount
+                    val pid = processManager.activePid.value
+                    val vm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }
+                    val cores = vm?.cpuCores ?: specs.cpuCoreCount
 
-                _processTelemetry.value = procReader.sampleProcessTelemetry(
-                    pid = pid,
-                    allocatedCores = cores,
-                    previousHistory = _processTelemetry.value
-                )
-                evaluateThermalThrottling(specs, vm)
+                    _processTelemetry.value = procReader.sampleProcessTelemetry(
+                        pid = pid,
+                        allocatedCores = cores,
+                        previousHistory = _processTelemetry.value
+                    )
+                    evaluateThermalThrottling(specs, vm)
+                }
                 delay(1000L)
             }
         }

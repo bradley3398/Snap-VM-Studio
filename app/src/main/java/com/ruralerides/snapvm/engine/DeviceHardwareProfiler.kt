@@ -436,51 +436,93 @@ object DeviceHardwareProfiler {
         }
     }
 
+    private val eglProbeLock = Any()
+    @Volatile
+    private var eglProbeAttempted: Boolean = false
+    @Volatile
+    private var cachedEglRendererVendor: Pair<String, String>? = null
+
     private fun queryEglRendererAndVendor(socModel: String): Pair<String, String> {
-        runCatching {
-            val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-            if (display != EGL14.EGL_NO_DISPLAY) {
-                val version = IntArray(2)
-                if (EGL14.eglInitialize(display, version, 0, version, 1)) {
-                    val configAttribs = intArrayOf(
-                        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                        EGL14.EGL_NONE
-                    )
-                    val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
-                    val numConfigs = IntArray(1)
-                    if (EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0) &&
-                        numConfigs[0] > 0
-                    ) {
-                        val surfaceAttribs = intArrayOf(
-                            EGL14.EGL_WIDTH, 1,
-                            EGL14.EGL_HEIGHT, 1,
+        // Prefer kernel KGSL sysfs first so Qualcomm devices never touch process-wide EGL_DEFAULT_DISPLAY
+        val kgslModel = runCatching {
+            val f = File("/sys/class/kgsl/kgsl-3d0/gpu_model")
+            if (f.exists() && f.canRead()) f.readText().trim().takeIf { it.isNotBlank() } else null
+        }.getOrNull()
+        if (!kgslModel.isNullOrBlank()) {
+            return kgslModel to "Qualcomm"
+        }
+
+        val eglPair = synchronized(eglProbeLock) {
+            if (eglProbeAttempted) return@synchronized cachedEglRendererVendor
+            var found: Pair<String, String>? = null
+            var display: android.opengl.EGLDisplay? = null
+            var surface: android.opengl.EGLSurface? = null
+            var ctx: android.opengl.EGLContext? = null
+            try {
+                display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                if (display != null && display != EGL14.EGL_NO_DISPLAY) {
+                    val version = IntArray(2)
+                    if (EGL14.eglInitialize(display, version, 0, version, 1)) {
+                        val configAttribs = intArrayOf(
+                            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
                             EGL14.EGL_NONE
                         )
-                        val surface = EGL14.eglCreatePbufferSurface(display, configs[0], surfaceAttribs, 0)
-                        val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
-                        val ctx = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
-                        if (EGL14.eglMakeCurrent(display, surface, surface, ctx)) {
-                            val renderer = GLES20.glGetString(GLES20.GL_RENDERER).orEmpty()
-                            val vendor = GLES20.glGetString(GLES20.GL_VENDOR).orEmpty()
-                            EGL14.eglMakeCurrent(
-                                display,
-                                EGL14.EGL_NO_SURFACE,
-                                EGL14.EGL_NO_SURFACE,
-                                EGL14.EGL_NO_CONTEXT
+                        val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
+                        val numConfigs = IntArray(1)
+                        if (EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0) &&
+                            numConfigs[0] > 0 && configs[0] != null
+                        ) {
+                            val surfaceAttribs = intArrayOf(
+                                EGL14.EGL_WIDTH, 1,
+                                EGL14.EGL_HEIGHT, 1,
+                                EGL14.EGL_NONE
                             )
-                            EGL14.eglDestroySurface(display, surface)
-                            EGL14.eglDestroyContext(display, ctx)
-                            EGL14.eglTerminate(display)
-                            if (renderer.isNotBlank()) {
-                                return renderer to vendor.ifBlank { "GPU Vendor" }
+                            surface = EGL14.eglCreatePbufferSurface(display, configs[0], surfaceAttribs, 0)
+                            val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+                            ctx = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+                            if (surface != null && surface != EGL14.EGL_NO_SURFACE &&
+                                ctx != null && ctx != EGL14.EGL_NO_CONTEXT &&
+                                EGL14.eglMakeCurrent(display, surface, surface, ctx)
+                            ) {
+                                val renderer = GLES20.glGetString(GLES20.GL_RENDERER).orEmpty()
+                                val vendor = GLES20.glGetString(GLES20.GL_VENDOR).orEmpty()
+                                if (renderer.isNotBlank()) {
+                                    found = renderer to vendor.ifBlank { "GPU Vendor" }
+                                }
                             }
                         }
                     }
-                    EGL14.eglTerminate(display)
                 }
+            } catch (_: Throwable) {
+                found = null
+            } finally {
+                // CRITICAL: NEVER call EGL14.eglTerminate(EGL_DEFAULT_DISPLAY); doing so destroys
+                // Android HWUI's process-wide EGLDisplay and triggers native SIGABRT/SIGSEGV crashes.
+                if (display != null && display != EGL14.EGL_NO_DISPLAY) {
+                    runCatching {
+                        EGL14.eglMakeCurrent(
+                            display,
+                            EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_CONTEXT
+                        )
+                    }
+                    if (surface != null && surface != EGL14.EGL_NO_SURFACE) {
+                        runCatching { EGL14.eglDestroySurface(display, surface) }
+                    }
+                    if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) {
+                        runCatching { EGL14.eglDestroyContext(display, ctx) }
+                    }
+                }
+                runCatching { EGL14.eglReleaseThread() }
+                cachedEglRendererVendor = found
+                eglProbeAttempted = true
             }
+            found
         }
+        if (eglPair != null) return eglPair
+
         val socLower = socModel.lowercase()
         return when {
             socLower.contains("sm8750") || socLower.contains("8 elite") -> "Adreno (TM) 830" to "Qualcomm"

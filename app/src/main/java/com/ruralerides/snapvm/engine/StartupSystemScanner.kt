@@ -205,7 +205,7 @@ object StartupSystemScanner {
     }
 
     private fun probeGpuAnd16KbReadiness(context: Context): Triple<StartupScanStatus, String, String> {
-        val gpuProbe = VulkanDriverManager.probeHostGpu()
+        val gpuProbe = VulkanDriverManager.probeHostGpu(allowEglProbe = false)
         val turnipDrivers = VulkanDriverManager.listInstalledDrivers(context)
         val snapDrivers = SnapGpuDriverManager.listInstalledDrivers(context.filesDir)
         val hostPageSize = runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrDefault(4096L)

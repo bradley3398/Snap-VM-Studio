@@ -101,17 +101,31 @@ object VulkanDriverManager {
         .followRedirects(true)
         .build()
 
+    private val eglProbeLock = Any()
+    @Volatile
+    private var eglProbeAttempted: Boolean = false
+    @Volatile
+    private var cachedEglRenderer: String? = null
+
     fun probeHostGpu(allowEglProbe: Boolean = true): HostGpuProbeResult {
-        val eglRenderer = if (allowEglProbe) queryEglGlRendererString() else null
         val kgslModel = readKgslGpuModel()
         val boardPlatform = runCatching { VulkanCapabilityProber.readSystemProperty("ro.board.platform") }.getOrNull()
         val propSoc = runCatching { VulkanCapabilityProber.readSystemProperty("ro.soc.model") }.getOrNull()
+        val vulkanHardware = runCatching { VulkanCapabilityProber.readSystemProperty("ro.hardware.vulkan") }.getOrNull()
+        // Prefer kernel/system GPU identification first so we avoid touching EGL_DEFAULT_DISPLAY
+        // unless caller explicitly requests EGL and sysfs/KGSL did not provide a model string.
+        val eglRenderer = if (allowEglProbe && kgslModel.isNullOrBlank()) {
+            queryEglGlRendererString()
+        } else {
+            null
+        }
         val allSignals = listOfNotNull(
             eglRenderer?.takeIf { it.isNotBlank() },
             kgslModel?.takeIf { it.isNotBlank() },
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) } else null,
             propSoc,
             boardPlatform,
+            vulkanHardware,
             Build.BOARD.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) },
             Build.HARDWARE.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) }
         ).distinct()
@@ -705,47 +719,66 @@ object VulkanDriverManager {
     }
 
     internal fun queryEglGlRendererString(): String? {
-        return try {
-            val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-            if (dpy == null || dpy == EGL14.EGL_NO_DISPLAY) return null
-            val version = IntArray(2)
-            if (!EGL14.eglInitialize(dpy, version, 0, version, 1)) return null
-            val cfgAttribs = intArrayOf(
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                EGL14.EGL_NONE
-            )
-            val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
-            val numConfig = IntArray(1)
-            if (!EGL14.eglChooseConfig(dpy, cfgAttribs, 0, configs, 0, 1, numConfig, 0) ||
-                numConfig[0] == 0 || configs[0] == null
-            ) {
-                runCatching { EGL14.eglTerminate(dpy) }
-                return null
-            }
-            val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
-            val ctx = EGL14.eglCreateContext(dpy, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
-            val pbufAttribs = intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE)
-            val surf = EGL14.eglCreatePbufferSurface(dpy, configs[0], pbufAttribs, 0)
+        if (eglProbeAttempted) return cachedEglRenderer
+        return synchronized(eglProbeLock) {
+            if (eglProbeAttempted) return@synchronized cachedEglRenderer
             var renderer: String? = null
-            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT && surf != null && surf != EGL14.EGL_NO_SURFACE) {
-                if (EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) {
-                    renderer = GLES20.glGetString(GLES20.GL_RENDERER)
+            var dpy: android.opengl.EGLDisplay? = null
+            var ctx: android.opengl.EGLContext? = null
+            var surf: android.opengl.EGLSurface? = null
+            try {
+                dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                if (dpy == null || dpy == EGL14.EGL_NO_DISPLAY) {
+                    eglProbeAttempted = true
+                    return@synchronized null
                 }
+                val version = IntArray(2)
+                if (!EGL14.eglInitialize(dpy, version, 0, version, 1)) {
+                    eglProbeAttempted = true
+                    return@synchronized null
+                }
+                val cfgAttribs = intArrayOf(
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_NONE
+                )
+                val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
+                val numConfig = IntArray(1)
+                if (EGL14.eglChooseConfig(dpy, cfgAttribs, 0, configs, 0, 1, numConfig, 0) &&
+                    numConfig[0] > 0 && configs[0] != null
+                ) {
+                    val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+                    ctx = EGL14.eglCreateContext(dpy, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+                    val pbufAttribs = intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE)
+                    surf = EGL14.eglCreatePbufferSurface(dpy, configs[0], pbufAttribs, 0)
+                    if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT && surf != null && surf != EGL14.EGL_NO_SURFACE) {
+                        if (EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) {
+                            renderer = GLES20.glGetString(GLES20.GL_RENDERER)?.takeIf { it.isNotBlank() }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                renderer = null
+            } finally {
+                // CRITICAL: NEVER call EGL14.eglTerminate(EGL_DEFAULT_DISPLAY)!
+                // EGL_DEFAULT_DISPLAY is shared process-wide with Android HWUI / Compose RenderThread;
+                // terminating it from a worker thread tears down HWUI and crashes the app natively.
+                if (dpy != null && dpy != EGL14.EGL_NO_DISPLAY) {
+                    runCatching {
+                        EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    }
+                    if (surf != null && surf != EGL14.EGL_NO_SURFACE) {
+                        runCatching { EGL14.eglDestroySurface(dpy, surf) }
+                    }
+                    if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) {
+                        runCatching { EGL14.eglDestroyContext(dpy, ctx) }
+                    }
+                }
+                runCatching { EGL14.eglReleaseThread() }
+                cachedEglRenderer = renderer
+                eglProbeAttempted = true
             }
-            runCatching {
-                EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-            }
-            if (surf != null && surf != EGL14.EGL_NO_SURFACE) {
-                runCatching { EGL14.eglDestroySurface(dpy, surf) }
-            }
-            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) {
-                runCatching { EGL14.eglDestroyContext(dpy, ctx) }
-            }
-            runCatching { EGL14.eglTerminate(dpy) }
             renderer
-        } catch (_: Throwable) {
-            null
         }
     }
 }

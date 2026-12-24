@@ -183,4 +183,92 @@ class FirstLoadCrashReproTest {
         app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
         app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
     }
+
+    @Test
+    fun concurrentStartupGpuAndSystemScanProbes_completeSafelyWithoutCrashing() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val results = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+        val threads = (0 until 4).map { idx ->
+            Thread {
+                val ok = runCatching {
+                    val gpu = VulkanDriverManager.probeHostGpu(allowEglProbe = idx % 2 == 0)
+                    assertTrue(gpu.rendererString.isNotBlank())
+                    val profile = com.ruralerides.snapvm.engine.DeviceHardwareProfiler.getOrProbeProfile(app, forceRescan = true)
+                    assertTrue(profile.glRenderer.isNotBlank())
+                    val glPair = com.ruralerides.snapvm.engine.UniversalDeviceProfiler.probeGlStringsSafely()
+                    assertNotNull(glPair.first)
+                    assertNotNull(glPair.second)
+                    true
+                }.getOrDefault(false)
+                results.add(ok)
+            }.apply { start() }
+        }
+        threads.forEach { it.join(5000L) }
+        assertEquals(4, results.size)
+        assertTrue("All concurrent GPU probes should succeed safely", results.all { it })
+
+        val scanResult = kotlinx.coroutines.runBlocking {
+            com.ruralerides.snapvm.engine.StartupSystemScanner.runLiveScan(app)
+        }
+        assertTrue(scanResult.stages.isNotEmpty())
+        assertTrue(scanResult.ranEntirelyOffMainThread)
+    }
+
+    @Test
+    fun coldLoad_withExistingAndCorruptLinuxContainerConfigs_doesNotCrash() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        CrashRecoveryStore.clearLastCrashReport(app)
+        app.getSharedPreferences("snapvm_studio_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("show_welcome_on_launch", false)
+            .commit()
+
+        val containersRoot = java.io.File(app.filesDir, "snaplinux_containers").apply { mkdirs() }
+        val legacyDir = java.io.File(containersRoot, "debian_trixie_test").apply { mkdirs() }
+        java.io.File(legacyDir, "config.json").writeText(
+            """{"id":"debian_trixie_test","distroId":"debian","name":"Debian Trixie","desktopEnvironment":"XFCE4"}"""
+        )
+        val corruptDir = java.io.File(containersRoot, "corrupt_container_test").apply { mkdirs() }
+        java.io.File(corruptDir, "config.json").writeText("{not valid json")
+
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                dismissSplashAndWait("nav_tab_machines")
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val crashReport = CrashRecoveryStore.peekLastCrashReport(app)
+            assertNull("Expected no crash report with legacy/corrupt Linux configs, got:\n$crashReport", crashReport)
+        } finally {
+            legacyDir.deleteRecursively()
+            corruptDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun engineGpuProbers_neverTerminateSharedProcessEglDisplay() {
+        val engineDir = listOf(
+            java.io.File("src/main/java/com/ruralerides/snapvm/engine"),
+            java.io.File("app/src/main/java/com/ruralerides/snapvm/engine")
+        ).firstOrNull { it.isDirectory }
+        assertNotNull("Expected engine source directory to exist", engineDir)
+
+        val eglProberFiles = listOf(
+            "VulkanDriverManager.kt",
+            "DeviceHardwareProfiler.kt",
+            "UniversalDeviceProfiler.kt"
+        )
+        val eglTerminateCallRegex = Regex("""(?<!//)\bEGL14\.eglTerminate\s*\(""")
+        eglProberFiles.forEach { fileName ->
+            val srcFile = java.io.File(engineDir!!, fileName)
+            assertTrue("Expected $fileName to exist", srcFile.isFile)
+            val nonCommentCode = srcFile.readLines()
+                .filterNot { it.trimStart().startsWith("//") || it.trimStart().startsWith("*") }
+                .joinToString("\n")
+            assertFalse(
+                "$fileName must never call EGL14.eglTerminate() on shared EGL_DEFAULT_DISPLAY",
+                eglTerminateCallRegex.containsMatchIn(nonCommentCode)
+            )
+        }
+    }
 }
+

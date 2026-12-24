@@ -426,51 +426,94 @@ object UniversalDeviceProfiler {
         }.getOrDefault(8192L)
     }
 
+    private val eglProbeLock = Any()
+
+    @Volatile
+    private var eglProbeAttempted: Boolean = false
+
     @Volatile
     private var cachedGlStrings: Pair<String, String>? = null
 
     internal fun probeGlStringsSafely(): Pair<String, String> {
         cachedGlStrings?.let { return it }
-        val result = runCatching {
-            val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-            if (dpy == EGL14.EGL_NO_DISPLAY) return@runCatching "Unknown" to "Unknown"
-            val version = IntArray(2)
-            if (!EGL14.eglInitialize(dpy, version, 0, version, 1)) return@runCatching "Unknown" to "Unknown"
-            val attribs = intArrayOf(
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                EGL14.EGL_NONE
-            )
-            val configs = arrayOfNulls<EGLConfig>(1)
-            val numConfig = IntArray(1)
-            EGL14.eglChooseConfig(dpy, attribs, 0, configs, 0, 1, numConfig, 0)
-            val cfg = configs[0] ?: run {
-                EGL14.eglTerminate(dpy)
-                return@runCatching "Unknown" to "Unknown"
-            }
-            val ctx = EGL14.eglCreateContext(
-                dpy, cfg, EGL14.EGL_NO_CONTEXT,
-                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
-            )
-            val surf = EGL14.eglCreatePbufferSurface(
-                dpy, cfg,
-                intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0
-            )
+        val kgslModel = runCatching {
+            val f = File("/sys/class/kgsl/kgsl-3d0/gpu_model")
+            if (f.exists() && f.canRead()) f.readText().trim().takeIf { it.isNotBlank() } else null
+        }.getOrNull()
+        if (!kgslModel.isNullOrBlank()) {
+            val resolved = "Qualcomm" to kgslModel
+            cachedGlStrings = resolved
+            eglProbeAttempted = true
+            return resolved
+        }
+        if (eglProbeAttempted) return cachedGlStrings ?: ("Unknown" to "Unknown")
+
+        return synchronized(eglProbeLock) {
+            cachedGlStrings?.let { return@synchronized it }
+            if (eglProbeAttempted) return@synchronized ("Unknown" to "Unknown")
             var vendor = "Unknown"
             var renderer = "Unknown"
-            if (EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) {
-                vendor = GLES20.glGetString(GLES20.GL_VENDOR).orEmpty().ifBlank { "Unknown" }
-                renderer = GLES20.glGetString(GLES20.GL_RENDERER).orEmpty().ifBlank { "Unknown" }
-                EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            var dpy: android.opengl.EGLDisplay? = null
+            var ctx: android.opengl.EGLContext? = null
+            var surf: android.opengl.EGLSurface? = null
+            try {
+                dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                if (dpy != null && dpy != EGL14.EGL_NO_DISPLAY) {
+                    val version = IntArray(2)
+                    if (EGL14.eglInitialize(dpy, version, 0, version, 1)) {
+                        val attribs = intArrayOf(
+                            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                            EGL14.EGL_NONE
+                        )
+                        val configs = arrayOfNulls<EGLConfig>(1)
+                        val numConfig = IntArray(1)
+                        if (EGL14.eglChooseConfig(dpy, attribs, 0, configs, 0, 1, numConfig, 0) &&
+                            numConfig[0] > 0 && configs[0] != null
+                        ) {
+                            val cfg = configs[0]!!
+                            ctx = EGL14.eglCreateContext(
+                                dpy, cfg, EGL14.EGL_NO_CONTEXT,
+                                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+                            )
+                            surf = EGL14.eglCreatePbufferSurface(
+                                dpy, cfg,
+                                intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0
+                            )
+                            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT &&
+                                surf != null && surf != EGL14.EGL_NO_SURFACE &&
+                                EGL14.eglMakeCurrent(dpy, surf, surf, ctx)
+                            ) {
+                                vendor = GLES20.glGetString(GLES20.GL_VENDOR).orEmpty().ifBlank { "Unknown" }
+                                renderer = GLES20.glGetString(GLES20.GL_RENDERER).orEmpty().ifBlank { "Unknown" }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                vendor = "Unknown"
+                renderer = "Unknown"
+            } finally {
+                // CRITICAL: NEVER call EGL14.eglTerminate(EGL_DEFAULT_DISPLAY); it corrupts Android HWUI.
+                if (dpy != null && dpy != EGL14.EGL_NO_DISPLAY) {
+                    runCatching {
+                        EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    }
+                    if (surf != null && surf != EGL14.EGL_NO_SURFACE) {
+                        runCatching { EGL14.eglDestroySurface(dpy, surf) }
+                    }
+                    if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) {
+                        runCatching { EGL14.eglDestroyContext(dpy, ctx) }
+                    }
+                }
+                runCatching { EGL14.eglReleaseThread() }
+                val result = vendor to renderer
+                if (result.first != "Unknown" || result.second != "Unknown") {
+                    cachedGlStrings = result
+                }
+                eglProbeAttempted = true
             }
-            EGL14.eglDestroySurface(dpy, surf)
-            EGL14.eglDestroyContext(dpy, ctx)
-            EGL14.eglTerminate(dpy)
-            vendor to renderer
-        }.getOrDefault("Unknown" to "Unknown")
-        if (result.first != "Unknown" || result.second != "Unknown") {
-            cachedGlStrings = result
+            cachedGlStrings ?: (vendor to renderer)
         }
-        return result
     }
 }

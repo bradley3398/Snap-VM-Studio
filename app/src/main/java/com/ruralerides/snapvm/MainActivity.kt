@@ -235,7 +235,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        com.ruralerides.snapvm.engine.QemuProcessManager.trimUiCachesOnMemoryPressure(this, level)
+        runCatching { com.ruralerides.snapvm.engine.QemuProcessManager.trimUiCachesOnMemoryPressure(this, level) }
     }
 
     private fun handleIncomingWindowsFileIntent(incoming: Intent?) {
@@ -318,23 +318,27 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val splashScreen = installSplashScreen()
-        splashScreen.setOnExitAnimationListener { splashProvider ->
-            runCatching {
-                val splashView = splashProvider.view
-                splashView.animate()
-                    .alpha(0f)
-                    .scaleX(1.04f)
-                    .scaleY(1.04f)
-                    .setDuration(220L)
-                    .withEndAction { runCatching { splashProvider.remove() } }
-                    .start()
-            }.onFailure {
-                runCatching { splashProvider.remove() }
+        runCatching {
+            val splashScreen = installSplashScreen()
+            splashScreen.setOnExitAnimationListener { splashProvider ->
+                runCatching {
+                    val splashView = splashProvider.view
+                    splashView.animate()
+                        .alpha(0f)
+                        .scaleX(1.04f)
+                        .scaleY(1.04f)
+                        .setDuration(220L)
+                        .withEndAction { runCatching { splashProvider.remove() } }
+                        .start()
+                }.onFailure {
+                    runCatching { splashProvider.remove() }
+                }
             }
+        }.onFailure {
+            runCatching { setTheme(R.style.Theme_MyApplication) }
         }
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { window.isNavigationBarContrastEnforced = false }
         }
@@ -347,10 +351,12 @@ class MainActivity : FragmentActivity() {
         // Automatically sweep orphaned <cacheDir>/sandbox_* folders left behind by a force-close
         val appCacheDir = cacheDir
         lifecycleScope.launch(Dispatchers.IO) {
-            com.ruralerides.snapvm.engine.SandboxContainerManager.sweepOrphanedSandboxes(appCacheDir)
+            runCatching {
+                com.ruralerides.snapvm.engine.SandboxContainerManager.sweepOrphanedSandboxes(appCacheDir)
+            }
         }
-        handleLaunchShortcutIntent(intent)
-        handleIncomingWindowsFileIntent(intent)
+        runCatching { handleLaunchShortcutIntent(intent) }
+        runCatching { handleIncomingWindowsFileIntent(intent) }
         setContent {
             val osTheme by vmViewModel.osTheme.collectAsStateWithLifecycle()
             val startupScanState by vmViewModel.startupScanState.collectAsStateWithLifecycle()
@@ -819,13 +825,13 @@ fun SnapVmStudioApp(
         if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
                 window.setSustainedPerformanceMode(vmActive && sustainedPerformanceMode)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
         if (window != null && Build.VERSION.SDK_INT >= 35) {
             try {
                 window.isFrameRatePowerSavingsBalanced = arrSyncEnabled
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
         if (window != null) {
