@@ -883,6 +883,7 @@ object SnapLinuxDesktopSessionManager {
             append("X-XFCE-CommandsWithParameter=/usr/local/bin/firefox \"%s\"\n")
             append("SNAPWEB\n")
             append("chmod 0755 /root/Desktop/*.desktop /usr/share/applications/*.desktop /root/.config/xfce4/panel/launcher-*/*.desktop /root/.local/share/xfce4/helpers/*.desktop 2>/dev/null || true\n")
+            append("[ -f /usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service ] && mv -f /usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service /usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service.snapvm-disabled 2>/dev/null || true\n")
             append("for _p in org.freedesktop.portal.Documents org.freedesktop.portal.Desktop org.freedesktop.impl.portal.desktop.gtk org.a11y.Bus org.freedesktop.thumbnails.Thumbnailer1 org.freedesktop.thumbnails.Cache1 org.freedesktop.thumbnails.Manager1 org.xfce.Tumbler.Thumbnailer1 org.xfce.Tumbler.Cache1 org.xfce.Tumbler.Manager1 org.freedesktop.PackageKit; do\n")
             append("    [ -f \"/usr/share/dbus-1/services/\${_p}.service\" ] && mv -f \"/usr/share/dbus-1/services/\${_p}.service\" \"/usr/share/dbus-1/services/\${_p}.service.snapvm-disabled\" 2>/dev/null || true\n")
             append("    [ -f \"/usr/local/share/dbus-1/services/\${_p}.service\" ] && mv -f \"/usr/local/share/dbus-1/services/\${_p}.service\" \"/usr/local/share/dbus-1/services/\${_p}.service.snapvm-disabled\" 2>/dev/null || true\n")
