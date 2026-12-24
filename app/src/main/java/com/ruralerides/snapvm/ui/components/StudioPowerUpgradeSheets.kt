@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm.ui.components
 
+import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -130,27 +131,43 @@ fun WinePowerInspectorSheet(
     var refreshTick by remember { mutableIntStateOf(0) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
-    var config by remember(vm.id, refreshTick) {
-        mutableStateOf(WineContainerConfigStore.loadOrCreate(context, vm))
+    var config by remember(vm.id) {
+        mutableStateOf(
+            WineContainerConfig.presetFor(
+                containerId = vm.id,
+                name = vm.name.ifBlank { "Wine Container" },
+                envType = WineEnvironmentType.SOFTWARE
+            )
+        )
     }
-    var currentWinVer by remember(vm.id, prefixDir, refreshTick) {
-        mutableStateOf(SnappyVmFeaturePack.readWineWindowsVersion(prefixDir, config))
-    }
-    var currentDpi by remember(vm.id, prefixDir, refreshTick) {
-        mutableFloatStateOf(SnappyVmFeaturePack.readWineVirtualDesktopDpi(prefixDir, config).toFloat())
-    }
+    var currentWinVer by remember(vm.id) { mutableStateOf("win10") }
+    var currentDpi by remember(vm.id) { mutableFloatStateOf(96f) }
+    var diskUsage by remember(prefixDir) { mutableStateOf<SnappyVmFeaturePack.PrefixDiskUsage?>(null) }
+    var regBackups by remember(prefixDir) { mutableStateOf<List<SnappyVmFeaturePack.RegBackupEntry>>(emptyList()) }
+    var fontAudit by remember(prefixDir) { mutableStateOf<SnappyVmFeaturePack.FontAuditReport?>(null) }
+    var crashHistory by remember(filesDir, vm.id) { mutableStateOf<List<SnappyVmFeaturePack.WineCrashRecord>>(emptyList()) }
 
-    val diskUsage = remember(prefixDir, refreshTick) {
-        SnappyVmFeaturePack.analyzeWinePrefixDiskUsage(prefixDir)
-    }
-    val regBackups = remember(prefixDir, refreshTick) {
-        SnappyVmFeaturePack.listWineRegistryBackups(prefixDir)
-    }
-    val fontAudit = remember(prefixDir, refreshTick) {
-        SnappyVmFeaturePack.auditWineInstalledFonts(prefixDir)
-    }
-    val crashHistory = remember(filesDir, vm.id, refreshTick) {
-        SnappyVmFeaturePack.loadWineCrashHistory(filesDir, vm.id)
+    androidx.compose.runtime.LaunchedEffect(vm.id, prefixDir, refreshTick) {
+        val loaded = withContext(Dispatchers.IO) {
+            val cfg = WineContainerConfigStore.loadOrCreate(context, vm)
+            val winVer = SnappyVmFeaturePack.readWineWindowsVersion(prefixDir, cfg)
+            val dpi = SnappyVmFeaturePack.readWineVirtualDesktopDpi(prefixDir, cfg).toFloat()
+            val usage = SnappyVmFeaturePack.analyzeWinePrefixDiskUsage(prefixDir)
+            val backups = SnappyVmFeaturePack.listWineRegistryBackups(prefixDir)
+            val fonts = SnappyVmFeaturePack.auditWineInstalledFonts(prefixDir)
+            val crashes = SnappyVmFeaturePack.loadWineCrashHistory(filesDir, vm.id)
+            listOf(cfg, winVer, dpi, usage, backups, fonts, crashes)
+        }
+        @Suppress("UNCHECKED_CAST")
+        run {
+            config = loaded[0] as WineContainerConfig
+            currentWinVer = loaded[1] as String
+            currentDpi = loaded[2] as Float
+            diskUsage = loaded[3] as? SnappyVmFeaturePack.PrefixDiskUsage
+            regBackups = (loaded[4] as? List<*>)?.filterIsInstance<SnappyVmFeaturePack.RegBackupEntry>().orEmpty()
+            fontAudit = loaded[5] as? SnappyVmFeaturePack.FontAuditReport
+            crashHistory = (loaded[6] as? List<*>)?.filterIsInstance<SnappyVmFeaturePack.WineCrashRecord>().orEmpty()
+        }
     }
 
     var envKeyDraft by remember { mutableStateOf("") }
@@ -228,11 +245,11 @@ fun WinePowerInspectorSheet(
                     text = String.format(
                         Locale.US,
                         "Total: %.1f MB • Programs: %s • Users: %s • Windows: %s • Shader/Temp: %.1f MB",
-                        diskUsage.totalMb(),
-                        DiskImageParser.formatSize(diskUsage.programFilesBytes),
-                        DiskImageParser.formatSize(diskUsage.usersBytes),
-                        DiskImageParser.formatSize(diskUsage.windowsBytes),
-                        diskUsage.shaderAndTempMb()
+                        diskUsage?.totalMb() ?: 0.0,
+                        DiskImageParser.formatSize(diskUsage?.programFilesBytes ?: 0L),
+                        DiskImageParser.formatSize(diskUsage?.usersBytes ?: 0L),
+                        DiskImageParser.formatSize(diskUsage?.windowsBytes ?: 0L),
+                        diskUsage?.shaderAndTempMb() ?: 0.0
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = tokens.textSecondary
@@ -545,7 +562,7 @@ fun WinePowerInspectorSheet(
                     Icon(Icons.Default.FontDownload, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
                     Text("Drives & Font Readiness", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = tokens.textPrimary)
                 }
-                Text(fontAudit.summary, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                Text(fontAudit?.summary ?: "Checking fonts...", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)

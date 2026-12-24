@@ -50,7 +50,7 @@ object SnapLinuxUniversalAdapters {
             binaryName = "apt-get",
             updateCommand = "apt-get update -o Acquire::Retries=3",
             installCommandPrefix = "DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold",
-            repairCommand = "DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold && DEBIAN_FRONTEND=noninteractive apt-get -f install -y",
+            repairCommand = "DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold </dev/null; DEBIAN_FRONTEND=noninteractive apt-get -f install -y </dev/null",
             nonInteractiveEnv = mapOf(
                 "DEBIAN_FRONTEND" to "noninteractive",
                 "DEBCONF_NONINTERACTIVE_SEEN" to "true",

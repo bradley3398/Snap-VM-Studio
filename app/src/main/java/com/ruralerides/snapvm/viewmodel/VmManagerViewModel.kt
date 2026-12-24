@@ -9720,11 +9720,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun downloadSpecificRuntimeVersion(
         release: com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption
     ) {
+        if (_installingReleaseId.value == release.id) {
+            return
+        }
         if (com.ruralerides.snapvm.engine.VmAssetDownloadManager.activeExtractionSlots.contains(release.targetSlot)) {
-            val busyMsg = "Runtime slot ${release.targetSlot.label} is currently busy installing."
-            wineProcessManager.appendLog("STDERR", "[RUNTIME-CATALOG] FAILED (lock: $busyMsg)")
+            val busyMsg = "Runtime slot ${release.targetSlot.label} is already installing — please wait."
             _statusBanner.value = busyMsg
-            _releaseInstallErrors.value = _releaseInstallErrors.value + (release.id to busyMsg)
             return
         }
         _installingReleaseId.value = release.id

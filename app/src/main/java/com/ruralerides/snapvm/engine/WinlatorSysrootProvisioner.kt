@@ -2446,8 +2446,11 @@ object WinlatorSysrootProvisioner {
                     }
 
                     // Match ANY tar entry whose path contains `/usr/lib/` (e.g. `data/data/com.termux/files/usr/lib/...`
-                    // or `usr/lib/...`) and extract all `.so` and `.so.*` regular files and symlinks flat into `usr/lib/`.
+                    // or `usr/lib/...`) and extract regular `.so`/`.so.*` files FIRST, then non-self symlinks
+                    // flat into `usr/lib/` so subdir targets like `usr/lib/libv4l/v4l2convert.so` aren't clobbered
+                    // by top-level symlinks (`v4l2convert.so -> libv4l/v4l2convert.so`).
                     val stageRootPath = stageDir.toPath().toAbsolutePath().normalize()
+                    val libEntries = mutableListOf<Triple<File, Boolean, String>>()
                     stageDir.walkTopDown().forEach { entry ->
                         val entryPath = entry.toPath()
                         val isSymlink = Files.isSymbolicLink(entryPath)
@@ -2459,26 +2462,33 @@ object WinlatorSysrootProvisioner {
                         val name = entry.name
                         val isSo = name.endsWith(".so") || name.contains(".so.")
                         if (!isSo) return@forEach
-
+                        libEntries.add(Triple(entry, isSymlink, name))
+                    }
+                    // 1. Copy regular .so files first
+                    libEntries.asSequence().filter { !it.second && it.first.length() > 0L }.forEach { (entry, _, name) ->
                         val dest = File(sysrootDir, name)
-                        if (isSymlink) {
-                            val rawTarget = runCatching { Files.readSymbolicLink(entryPath).toString() }.getOrNull()
-                            if (!rawTarget.isNullOrBlank()) {
-                                val cleanTarget = File(rawTarget).name
+                        if (dest.exists() || Files.isSymbolicLink(dest.toPath())) {
+                            runCatching { Files.deleteIfExists(dest.toPath()) }
+                        }
+                        entry.copyTo(dest, overwrite = true)
+                        runCatching { dest.setReadable(true, false) }
+                        runCatching { dest.setExecutable(true, false) }
+                        unpackedCount++
+                    }
+                    // 2. Materialize symlinks only if they don't overwrite a real file with a self-loop
+                    libEntries.asSequence().filter { it.second }.forEach { (entry, _, name) ->
+                        val dest = File(sysrootDir, name)
+                        val rawTarget = runCatching { Files.readSymbolicLink(entry.toPath()).toString() }.getOrNull()
+                        if (!rawTarget.isNullOrBlank()) {
+                            val cleanTarget = File(rawTarget).name
+                            val destIsRealFile = !Files.isSymbolicLink(dest.toPath()) && dest.isFile && dest.length() > 0L
+                            if (cleanTarget.isNotBlank() && cleanTarget != name && !destIsRealFile) {
                                 if (dest.exists() || Files.isSymbolicLink(dest.toPath())) {
                                     runCatching { Files.deleteIfExists(dest.toPath()) }
                                 }
                                 createRelativeSymlinkOrCopy(dest, cleanTarget, sysrootDir)
                                 unpackedCount++
                             }
-                        } else if (entry.length() > 0L) {
-                            if (dest.exists() || Files.isSymbolicLink(dest.toPath())) {
-                                runCatching { Files.deleteIfExists(dest.toPath()) }
-                            }
-                            entry.copyTo(dest, overwrite = true)
-                            runCatching { dest.setReadable(true, false) }
-                            runCatching { dest.setExecutable(true, false) }
-                            unpackedCount++
                         }
                     }
                 } finally {
@@ -2743,6 +2753,7 @@ object WinlatorSysrootProvisioner {
                     val diag = unpackDebDataWithDiagnostics(debFile, stageDir)
                     if (diag.extractedFileCount > 0) {
                         val stageRootPath = stageDir.toPath().toAbsolutePath().normalize()
+                        val libEntries = mutableListOf<Triple<File, Boolean, String>>()
                         stageDir.walkTopDown().forEach { entry ->
                             val entryPath = entry.toPath()
                             val isSymlink = Files.isSymbolicLink(entryPath)
@@ -2753,19 +2764,26 @@ object WinlatorSysrootProvisioner {
                             if (!relNormalized.contains("/usr/lib/")) return@forEach
                             val name = entry.name
                             if (!name.endsWith(".so") && !name.contains(".so.")) return@forEach
+                            libEntries.add(Triple(entry, isSymlink, name))
+                        }
+                        libEntries.asSequence().filter { !it.second && it.first.length() > 0L }.forEach { (entry, _, name) ->
                             val dest = File(sysrootDir, name)
-                            if (isSymlink) {
-                                val rawTarget = runCatching { Files.readSymbolicLink(entryPath).toString() }.getOrNull()
-                                if (!rawTarget.isNullOrBlank()) {
+                            runCatching { Files.deleteIfExists(dest.toPath()) }
+                            entry.copyTo(dest, overwrite = true)
+                            runCatching { dest.setReadable(true, false); dest.setExecutable(true, false) }
+                            extracted++
+                        }
+                        libEntries.asSequence().filter { it.second }.forEach { (entry, _, name) ->
+                            val dest = File(sysrootDir, name)
+                            val rawTarget = runCatching { Files.readSymbolicLink(entry.toPath()).toString() }.getOrNull()
+                            if (!rawTarget.isNullOrBlank()) {
+                                val cleanTarget = File(rawTarget).name
+                                val destIsRealFile = !Files.isSymbolicLink(dest.toPath()) && dest.isFile && dest.length() > 0L
+                                if (cleanTarget.isNotBlank() && cleanTarget != name && !destIsRealFile) {
                                     runCatching { Files.deleteIfExists(dest.toPath()) }
-                                    createRelativeSymlinkOrCopy(dest, File(rawTarget).name, sysrootDir)
+                                    createRelativeSymlinkOrCopy(dest, cleanTarget, sysrootDir)
                                     extracted++
                                 }
-                            } else if (entry.length() > 0L) {
-                                runCatching { Files.deleteIfExists(dest.toPath()) }
-                                entry.copyTo(dest, overwrite = true)
-                                runCatching { dest.setReadable(true, false); dest.setExecutable(true, false) }
-                                extracted++
                             }
                         }
                     }
@@ -3753,6 +3771,7 @@ object WinlatorSysrootProvisioner {
     }
 
     private fun createRelativeSymlinkOrCopy(linkFile: File, targetFileName: String, libDir: File) {
+        if (targetFileName == linkFile.name) return
         val created = runCatching {
             Os.symlink(targetFileName, linkFile.absolutePath)
             Files.isSymbolicLink(linkFile.toPath())

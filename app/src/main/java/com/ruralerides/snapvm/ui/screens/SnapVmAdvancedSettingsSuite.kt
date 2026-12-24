@@ -37,12 +37,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -139,12 +141,30 @@ fun SnapVmAdvancedSettingsSuite(
             }
         }
     }
-    val wineRoot = remember(context) { Box64WineRootfsHelper.findWineRootfs(context) }
-    val vkCaps = remember(context) { VulkanCapabilityProber.probeHostCapabilities(context) }
-    val bcnPolicy = remember(vkCaps) { VulkanCapabilityProber.computeBcnWrapperPolicy(vkCaps.gpuFamily) }
-    val syncProbe = remember { WineSyncAndTopologyEngine.probeKernelSync() }
-    val cpuTopo = remember { WineSyncAndTopologyEngine.probeCpuTopology() }
-    val crashReportsCount = remember(context) { SnapVmCrashShield.listCrashReports(context.filesDir).size }
+    var wineRoot by remember(context) { mutableStateOf<File?>(null) }
+    var vkCaps by remember(context) { mutableStateOf<VulkanCapabilityProber.VulkanCapabilities?>(null) }
+    var syncProbe by remember { mutableStateOf<WineSyncAndTopologyEngine.SyncProbeResult?>(null) }
+    var cpuTopo by remember { mutableStateOf<WineSyncAndTopologyEngine.CpuTopologyResult?>(null) }
+    var crashReportsCount by remember(context) { mutableStateOf(0) }
+    LaunchedEffect(context) {
+        val probed = withContext(Dispatchers.IO) {
+            listOf(
+                Box64WineRootfsHelper.findWineRootfs(context),
+                VulkanCapabilityProber.probeHostCapabilities(context),
+                WineSyncAndTopologyEngine.probeKernelSync(),
+                WineSyncAndTopologyEngine.probeCpuTopology(),
+                SnapVmCrashShield.listCrashReports(context.filesDir).size
+            )
+        }
+        wineRoot = probed[0] as? File
+        vkCaps = probed[1] as? VulkanCapabilityProber.VulkanCapabilities
+        syncProbe = probed[2] as? WineSyncAndTopologyEngine.SyncProbeResult
+        cpuTopo = probed[3] as? WineSyncAndTopologyEngine.CpuTopologyResult
+        crashReportsCount = (probed[4] as? Int) ?: 0
+    }
+    val bcnPolicy = remember(vkCaps) {
+        vkCaps?.let { VulkanCapabilityProber.computeBcnWrapperPolicy(it.gpuFamily) }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -390,9 +410,9 @@ fun SnapVmAdvancedSettingsSuite(
                     Text(
                         text = "Runtime: $runtimeLabel\n" +
                             "Translator / HODLL: ${hodllProbe.activeTranslatorLabel}\n" +
-                            "Kernel Sync: ${syncProbe.activeMode.label} (${syncProbe.reason})\n" +
-                            "CPU Topology: ${cpuTopo.summary}\n" +
-                            "GPU & BCn Gate: ${vkCaps.gpuFamily.label} (Vulkan ${vkCaps.vulkanApiMajor}.${vkCaps.vulkanApiMinor}) • ${bcnPolicy.summary}\n" +
+                            "Kernel Sync: ${syncProbe?.activeMode?.label ?: "Probing..."} (${syncProbe?.reason ?: ""})\n" +
+                            "CPU Topology: ${cpuTopo?.summary ?: "Probing..."}\n" +
+                            "GPU & BCn Gate: ${vkCaps?.gpuFamily?.label ?: "Unknown"} (Vulkan ${vkCaps?.vulkanApiMajor ?: 1}.${vkCaps?.vulkanApiMinor ?: 0}) • ${bcnPolicy?.summary ?: ""}\n" +
                             "Hibernated App PIDs: ${hibernatedList.size}",
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.textSecondary
@@ -532,20 +552,30 @@ fun SnapVmAdvancedSettingsSuite(
                             }
                         }
 
-                        val manifests = remember(prefixDir, statusNotice) {
-                            com.ruralerides.snapvm.engine.AppInstallDiffTracker.listInstalledManifests(prefixDir)
+                        var manifests by remember(prefixDir) {
+                            mutableStateOf<List<com.ruralerides.snapvm.engine.AppInstallDiffTracker.InstalledAppManifest>>(emptyList())
                         }
-                        val restorePoints = remember(prefixDir, statusNotice) {
-                            com.ruralerides.snapvm.engine.ContainerSnapshotManager.listRestorePoints(prefixDir)
+                        var restorePoints by remember(prefixDir) {
+                            mutableStateOf<List<com.ruralerides.snapvm.engine.ContainerSnapshotManager.RestorePoint>>(emptyList())
                         }
-                        val builtinSuiteGroups = remember(prefixDir, isAdvancedMode) {
-                            val wineRoot = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findReadyWineRootfs(context)
-                            val apps = com.ruralerides.snapvm.engine.WineBuiltinSuiteRegistry.discoverAvailableApps(
-                                prefixDir = prefixDir,
-                                wineRoot = wineRoot,
-                                includeAdvancedMode = isAdvancedMode
-                            )
-                            com.ruralerides.snapvm.engine.WineBuiltinSuiteRegistry.groupByCategory(apps)
+                        var builtinSuiteGroups by remember(prefixDir, isAdvancedMode) {
+                            mutableStateOf<Map<com.ruralerides.snapvm.engine.WineBuiltinSuiteRegistry.SuiteGroup, List<com.ruralerides.snapvm.engine.WineBuiltinSuiteRegistry.BuiltinWineApp>>>(emptyMap())
+                        }
+                        LaunchedEffect(prefixDir, isAdvancedMode, statusNotice) {
+                            val scanned = withContext(Dispatchers.IO) {
+                                val m = com.ruralerides.snapvm.engine.AppInstallDiffTracker.listInstalledManifests(prefixDir)
+                                val r = com.ruralerides.snapvm.engine.ContainerSnapshotManager.listRestorePoints(prefixDir)
+                                val wRoot = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findReadyWineRootfs(context)
+                                val apps = com.ruralerides.snapvm.engine.WineBuiltinSuiteRegistry.discoverAvailableApps(
+                                    prefixDir = prefixDir,
+                                    wineRoot = wRoot,
+                                    includeAdvancedMode = isAdvancedMode
+                                )
+                                Triple(m, r, com.ruralerides.snapvm.engine.WineBuiltinSuiteRegistry.groupByCategory(apps))
+                            }
+                            manifests = scanned.first
+                            restorePoints = scanned.second
+                            builtinSuiteGroups = scanned.third
                         }
                         val totalBuiltins = builtinSuiteGroups.values.sumOf { it.size }
                         Text(

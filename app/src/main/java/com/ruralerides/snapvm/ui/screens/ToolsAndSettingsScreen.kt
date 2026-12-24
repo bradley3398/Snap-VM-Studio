@@ -813,7 +813,11 @@ private fun ToolsSectionContent(
             }
             if (showCat("VM Health & Fleet")) {
                 item {
-                    val wineReady = remember(context) { Box64WineRootfsHelper.isWineRuntimeReady(context) }
+                    val wineReady by androidx.compose.runtime.produceState(initialValue = false, context) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            Box64WineRootfsHelper.isWineRuntimeReady(context)
+                        }
+                    }
                     val readinessRows = remember(preFlightStatus, wineReady, turnipReady, apiStatus) {
                         SnappyVmFeaturePack.buildSubsystemReadinessReport(
                             preFlight = preFlightStatus,

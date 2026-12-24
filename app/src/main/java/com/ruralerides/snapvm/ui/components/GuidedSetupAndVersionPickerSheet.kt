@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm.ui.components
 
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -107,14 +108,36 @@ fun GuidedDeviceSetupSheet(
     var chosenRelease by remember { mutableStateOf<WineProtonReleaseOption?>(null) }
     var createNewContainer by remember { mutableStateOf(true) }
 
-    val hwProfile = remember(hostSpecs) {
-        UniversalCompatibilityMatrix.probeHostHardware(context)
+    var hwProfile by remember(hostSpecs) {
+        mutableStateOf(UniversalCompatibilityMatrix.probeHostHardware(context))
+    }
+    LaunchedEffect(context, hostSpecs) {
+        hwProfile = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            UniversalCompatibilityMatrix.probeHostHardware(context)
+        }
     }
     val plan = remember(hostSpecs, hwProfile, selectedGoal) {
         WineProtonCatalogAndGuidedSetup.buildGuidedSetupPlan(hostSpecs, hwProfile, selectedGoal)
     }
     var selectedExtraAssets by remember(plan.goal) {
         mutableStateOf(plan.recommendedDownloads.map { it.assetId }.toSet())
+    }
+
+    val managedPhases = remember(managedAssets) {
+        managedAssets.values.map { it.phase }
+    }
+    val installedSlotsSnapshot by androidx.compose.runtime.produceState(
+        initialValue = emptyMap<BionicWineRuntimeOption, Pair<Boolean, String?>>(),
+        key1 = context,
+        key2 = managedPhases
+    ) {
+        value = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            BionicWineRuntimeOption.entries.associateWith { slot ->
+                val installed = Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
+                val verLabel = Box64WineRootfsHelper.getInstalledVersionLabel(context, slot)
+                installed to verLabel
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -268,8 +291,9 @@ fun GuidedDeviceSetupSheet(
                         color = tokens.textPrimary
                     )
                     BionicWineRuntimeOption.entries.forEach { slot ->
-                        val installed = Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
-                        val versionTag = Box64WineRootfsHelper.getInstalledVersionLabel(context, slot)
+                        val slotInfo = installedSlotsSnapshot[slot]
+                        val installed = slotInfo?.first == true
+                        val versionTag = slotInfo?.second
                         val isActive = selectedRuntime == slot
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -1072,6 +1096,23 @@ fun WineProtonVersionPickerSheet(
     var selectedTrack by remember { mutableStateOf(RuntimeTrack.PROTON_VANILLA) }
     var expandedSeriesKeys by remember(selectedTrack) { mutableStateOf(emptySet<String>()) }
 
+    val managedPhases = remember(managedAssets) {
+        managedAssets.values.map { it.phase }
+    }
+    val installedSlotsSnapshot by androidx.compose.runtime.produceState(
+        initialValue = emptyMap<BionicWineRuntimeOption, Pair<Boolean, String?>>(),
+        key1 = context,
+        key2 = managedPhases
+    ) {
+        value = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            BionicWineRuntimeOption.entries.associateWith { slot ->
+                val installed = Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
+                val verLabel = Box64WineRootfsHelper.getInstalledVersionLabel(context, slot)
+                installed to verLabel
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (liveVersions.isEmpty() && !isLoadingVersions) {
             onRefreshVersions()
@@ -1154,8 +1195,9 @@ fun WineProtonVersionPickerSheet(
                 }
             }
             relatedSlots.forEach { slot ->
-                val installed = Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
-                val verLabel = Box64WineRootfsHelper.getInstalledVersionLabel(context, slot)
+                val slotInfo = installedSlotsSnapshot[slot]
+                val installed = slotInfo?.first == true
+                val verLabel = slotInfo?.second
                 val isActive = selectedRuntime == slot
                 Surface(
                     shape = RoundedCornerShape(10.dp),

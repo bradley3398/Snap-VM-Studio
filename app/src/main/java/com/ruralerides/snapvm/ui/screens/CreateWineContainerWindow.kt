@@ -1,5 +1,8 @@
 package com.ruralerides.snapvm.ui.screens
 
+import com.ruralerides.snapvm.engine.DeviceHardwareProfile
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -157,12 +160,22 @@ fun CreateWineContainerWindow(
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
     var universalProfile by remember { mutableStateOf<UniversalDeviceProfiler.UniversalDeviceProfile?>(null) }
-    LaunchedEffect(context) {
-        universalProfile = runCatching { UniversalDeviceProfiler.probeDevice(context) }.getOrNull()
+    var profile by remember(context) { mutableStateOf<DeviceHardwareProfile?>(null) }
+    var hwProfile by remember(hostSpecs) {
+        mutableStateOf(UniversalCompatibilityMatrix.probeHostHardware(context))
     }
-    var profile by remember(context) {
-        mutableStateOf(runCatching { DeviceHardwareProfiler.getOrProbeProfile(context) }.getOrNull())
+    LaunchedEffect(context, hostSpecs) {
+        val (uProf, dProf, hProf) = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val u = runCatching { UniversalDeviceProfiler.probeDevice(context) }.getOrNull()
+            val d = runCatching { DeviceHardwareProfiler.getOrProbeProfile(context) }.getOrNull()
+            val h = UniversalCompatibilityMatrix.probeHostHardware(context)
+            Triple(u, d, h)
+        }
+        universalProfile = uProf
+        profile = dProf
+        hwProfile = hProf
     }
     var config by remember(draftVm.name, draftVm.wineEnvironmentType) {
         mutableStateOf(
@@ -170,7 +183,7 @@ fun CreateWineContainerWindow(
                 containerId = 0,
                 name = draftVm.name.ifBlank { WineEnvironmentType.SOFTWARE.presetTitle },
                 envType = WineEnvironmentType.fromId(draftVm.wineEnvironmentType.ifBlank { WineEnvironmentType.SOFTWARE.id }),
-                profile = profile
+                profile = null
             )
         )
     }
@@ -182,7 +195,6 @@ fun CreateWineContainerWindow(
         }
     }
     var selectedGoal by remember(initialGoal) { mutableStateOf(initialGoal) }
-    val hwProfile = remember(hostSpecs) { UniversalCompatibilityMatrix.probeHostHardware(context) }
     val guidedPlan = remember(hostSpecs, hwProfile, selectedGoal) {
         WineProtonCatalogAndGuidedSetup.buildGuidedSetupPlan(hostSpecs, hwProfile, selectedGoal)
     }
@@ -211,12 +223,26 @@ fun CreateWineContainerWindow(
         BionicWineRuntimeOption.PROTON_11_ARM64EC -> VmAssetId.PROTON_11_ARM64EC_ROOTFS
     }
     val activeSlotDownloadState = managedAssets[chosenSlotAssetId] ?: wineDownloadState
-    val isWineRuntimeInstalled = remember(activeSlotDownloadState?.phase, managedAssets, chosenSlot, context) {
-        Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, chosenSlot) ||
-            Box64WineRootfsHelper.isWineRuntimeReady(context)
+    val installedSlotsSnapshot by androidx.compose.runtime.produceState(
+        initialValue = emptySet<BionicWineRuntimeOption>(),
+        key1 = context,
+        key2 = activeSlotDownloadState?.phase
+    ) {
+        value = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            BionicWineRuntimeOption.entries.filter { slot ->
+                Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
+            }.toSet()
+        }
     }
-    val isSysrootInstalled = remember(winlatorSysrootState?.phase, context) {
-        Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
+    val isWineRuntimeInstalled = chosenSlot in installedSlotsSnapshot || (wineDownloadState?.phase == AssetDownloadPhase.VERIFIED_READY)
+    val isSysrootInstalled by androidx.compose.runtime.produceState(
+        initialValue = false,
+        key1 = context,
+        key2 = winlatorSysrootState?.phase
+    ) {
+        value = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
+        }
     }
     val hostCoreCount = hostSpecs.cpuCoreCount.coerceIn(4, 16)
     val liveAutoTunePreview = remember(profile, config.environmentType) {
@@ -615,7 +641,7 @@ fun CreateWineContainerWindow(
                                         BionicWineRuntimeOption.entries.forEach { slot ->
                                             val isRec = slot == guidedPlan.recommendedSlot
                                             val isSelected = chosenSlot == slot
-                                            val installed = Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
+                                            val installed = slot in installedSlotsSnapshot
                                             val shortName = when (slot) {
                                                 BionicWineRuntimeOption.VANILLA_WINE -> "Vanilla Wine"
                                                 BionicWineRuntimeOption.PROTON_9_0 -> "Proton 10/9.0"
@@ -887,13 +913,18 @@ fun CreateWineContainerWindow(
                                     autoTuneStatusMessage = WineDeviceAutoDetector.detectOptimalProfile(profile, envType).rationale
                                 },
                                 onAutoDetectDevice = {
-                                    val freshProfile = runCatching {
-                                        DeviceHardwareProfiler.getOrProbeProfile(context, forceRescan = true)
-                                    }.getOrNull()
-                                    profile = freshProfile
-                                    val (tuned, report) = WineDeviceAutoDetector.applyAutoDetectedProfile(config, freshProfile)
-                                    config = tuned
-                                    autoTuneStatusMessage = report.rationale
+                                    autoTuneStatusMessage = "Auto-detecting device capabilities..."
+                                    coroutineScope.launch {
+                                        val freshProfile = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            runCatching {
+                                                DeviceHardwareProfiler.getOrProbeProfile(context, forceRescan = true)
+                                            }.getOrNull()
+                                        }
+                                        profile = freshProfile
+                                        val (tuned, report) = WineDeviceAutoDetector.applyAutoDetectedProfile(config, freshProfile)
+                                        config = tuned
+                                        autoTuneStatusMessage = report.rationale
+                                    }
                                 },
                                 onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
                                 onCancelWineDownload = { onCancelAssetDownload(chosenSlotAssetId) },
@@ -1103,7 +1134,7 @@ private fun DownloadSourceRow(
                     onClick = onCancel,
                     shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 40.dp)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Cancel", style = MaterialTheme.typography.labelSmall)
                 }
@@ -1113,7 +1144,7 @@ private fun DownloadSourceRow(
                     shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .heightIn(min = 42.dp)
+                        .heightIn(min = 48.dp)
                         .testTag(buttonTag)
                 ) {
                     Icon(

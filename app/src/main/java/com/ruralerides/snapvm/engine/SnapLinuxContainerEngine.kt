@@ -74,7 +74,7 @@ object SnapLinuxContainerEngine {
             binary = "apt-get",
             updateCmd = "apt-get update",
             installPrefix = "DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold",
-            repairCmd = "DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold && DEBIAN_FRONTEND=noninteractive apt-get -f install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+            repairCmd = "DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold </dev/null; DEBIAN_FRONTEND=noninteractive apt-get -f install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold </dev/null"
         ),
         PACMAN(
             binary = "pacman",
@@ -1733,7 +1733,9 @@ object SnapLinuxContainerEngine {
             addAll(guestCommand)
         }
 
-        val prootL2sDir = File(prootTmp, "l2s_$shmKey").apply { mkdirs() }
+        // Termux proot-distro standard: keep PROOT_L2S_DIR inside distroRoot/.l2s so detranslate_path
+        // maps link2symlink targets to /.l2s/.l2s.* inside the guest rootfs (fixes dpkg hardlinks & groupadd locks).
+        val prootL2sDir = File(distroRoot, ".l2s").apply { mkdirs() }
         val useNoSeccomp = overrideForceNoSeccomp || config == null || config.forceNoSeccomp
         val hostEnv = linkedMapOf(
             "PROOT_TMP_DIR" to prootTmp.absolutePath,

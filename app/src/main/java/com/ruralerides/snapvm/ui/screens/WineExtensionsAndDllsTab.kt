@@ -114,8 +114,8 @@ internal fun WineExtensionsAndDllsTab(
     LaunchedEffect(vmId, scanRefreshNonce, showLiveBinariesSection) {
         if (!showLiveBinariesSection) return@LaunchedEffect
         val prefixDir = if (vmId > 0) File(context.filesDir, "wine_prefix_vm_$vmId") else null
-        val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
         val (dlls, exes) = withContext(Dispatchers.IO) {
+            val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
             WineDllCatalog.scanInstalledDllFiles(prefixDir, wineRootfs) to
                 WineBuiltinExeCatalog.scanWineSystemExecutables(prefixDir, wineRootfs)
         }
@@ -349,8 +349,9 @@ internal fun WineExtensionsAndDllsTab(
                         extInstallStatus = "Auditing active runtime & filling missing essentials..."
                         val cid = vmId.coerceAtLeast(1)
                         val prefixDir = File(context.filesDir, "wine_prefix_vm_$cid").apply { mkdirs() }
-                        val wineRoot = Box64WineRootfsHelper.findReadyWineRootfs(context)
-                        val audit = wineRoot?.let { withContext(Dispatchers.IO) { ProtonRuntimeAuditor.auditRuntime(it) } }
+                        val audit = withContext(Dispatchers.IO) {
+                            Box64WineRootfsHelper.findReadyWineRootfs(context)?.let { ProtonRuntimeAuditor.auditRuntime(it) }
+                        }
                         val targetIds = buildList {
                             add("vcredist_aio")
                             add("vcredist_x86")

@@ -474,103 +474,131 @@ fun WineContainerViewerScreen(
         }
     }
 
-    val activeWineAccount = remember(activeVm.id, configRefreshTick, showSoftKeyboardBar, showMoreControlsMenu, showFullscreenMoreMenu) {
-        val cfg = runCatching { WineContainerConfigStore.loadOrCreate(context, activeVm) }.getOrNull()
-        if (cfg != null) WineUserAccountManager.resolveAccount(cfg) else WineUserAccountManager.loadDefaultAccount(context)
+    val activeWineAccount by androidx.compose.runtime.produceState(
+        initialValue = WineUserAccountManager.loadDefaultAccount(context),
+        key1 = activeVm.id,
+        key2 = configRefreshTick
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val cfg = runCatching { WineContainerConfigStore.loadOrCreate(context, activeVm) }.getOrNull()
+            if (cfg != null) WineUserAccountManager.resolveAccount(cfg) else WineUserAccountManager.loadDefaultAccount(context)
+        }
     }
 
     // Probe live Wine readiness using the exact same resolver as the launch pipeline
-    val readiness = remember(activeVm.id, processState, nativeLibraryDir, configRefreshTick) {
-        val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(context, activeVm) }.getOrNull()
-        val resolvedTranslator = com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.resolveTranslator(
-            nativeLibraryDir = nativeLibraryDir,
-            filesDir = context.filesDir,
-            preference = wineCfg?.translatorEngine ?: com.ruralerides.snapvm.engine.WineTranslatorOption.AUTO
-        )
-        val translatorReady = resolvedTranslator != null
-        val translatorLabel = when (resolvedTranslator?.kind) {
-            com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.TranslatorKind.BOX64 ->
-                "${resolvedTranslator.binary.name} (Android Bionic Box64)"
-            com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU ->
-                "${resolvedTranslator.binary.name} (Android Bionic FEX-Emu)"
-            com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64 ->
-                "${resolvedTranslator.binary.name} (Bundled W^X Userspace)"
-            null -> {
-                val downloadedBox64 = File(File(context.filesDir, "engines"), "libbox64.so")
-                if (downloadedBox64.exists()) {
-                    val (_, probeReason) = com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator.probeTranslatorExecutable(
-                        binary = downloadedBox64,
-                        nativeLibraryDir = nativeLibraryDir,
-                        filesDir = context.filesDir
-                    )
-                    probeReason
-                } else {
-                    "Not Installed"
+    val readiness by androidx.compose.runtime.produceState(
+        initialValue = WineViewerReadiness(
+            translatorReady = false,
+            translatorLabel = "Probing...",
+            wineRuntimeReady = false,
+            wineRuntimeName = "Probing...",
+            sysrootReady = false,
+            sysrootDetail = "Probing...",
+            audioReady = false,
+            audioDetail = "Probing...",
+            graphicsReady = false,
+            graphicsDetail = "Probing...",
+            desktopReady = false,
+            desktopDetail = "Probing...",
+            config = null
+        ),
+        activeVm.id,
+        processState,
+        nativeLibraryDir,
+        configRefreshTick
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(context, activeVm) }.getOrNull()
+            val resolvedTranslator = com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.resolveTranslator(
+                nativeLibraryDir = nativeLibraryDir,
+                filesDir = context.filesDir,
+                preference = wineCfg?.translatorEngine ?: com.ruralerides.snapvm.engine.WineTranslatorOption.AUTO
+            )
+            val translatorReady = resolvedTranslator != null
+            val translatorLabel = when (resolvedTranslator?.kind) {
+                com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.TranslatorKind.BOX64 ->
+                    "${resolvedTranslator.binary.name} (Android Bionic Box64)"
+                com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU ->
+                    "${resolvedTranslator.binary.name} (Android Bionic FEX-Emu)"
+                com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64 ->
+                    "${resolvedTranslator.binary.name} (Bundled W^X Userspace)"
+                null -> {
+                    val downloadedBox64 = File(File(context.filesDir, "engines"), "libbox64.so")
+                    if (downloadedBox64.exists()) {
+                        val (_, probeReason) = com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator.probeTranslatorExecutable(
+                            binary = downloadedBox64,
+                            nativeLibraryDir = nativeLibraryDir,
+                            filesDir = context.filesDir
+                        )
+                        probeReason
+                    } else {
+                        "Not Installed"
+                    }
                 }
             }
-        }
-        val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
-        val bionicSysrootReady = WinlatorSysrootProvisioner.isBionicArm64SysrootInstalled(context.filesDir) &&
-            Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
-        val sysrootDetail = if (bionicSysrootReady) {
-            "Installed (Android Bionic ARM64 X11 / Fontconfig / TLS)"
-        } else {
-            "Not Installed — install in Wine → Binaries before launching"
-        }
-        val detectedAudio = buildList {
-            if (wineRootfs != null) {
-                if (File(wineRootfs, "lib/wine/x86_64-unix/winepulse.so").exists() ||
-                    File(wineRootfs, "lib/wine/x86_64-windows/winepulse.drv").exists()
-                ) add("winepulse.drv")
-                if (File(wineRootfs, "lib/wine/x86_64-unix/winealsa.so").exists() ||
-                    File(wineRootfs, "lib/wine/x86_64-windows/winealsa.drv").exists()
-                ) add("winealsa.drv")
-                if (File(wineRootfs, "lib/wine/x86_64-windows/msacm32.dll").exists()) add("msacm32.dll")
-            }
-        }
-        val detectedGraphics = buildList {
-            if (wineRootfs != null) {
-                if (File(wineRootfs, "lib/wine/x86_64-unix/winex11.so").exists() ||
-                    File(wineRootfs, "lib/wine/x86_64-windows/winex11.drv").exists()
-                ) add("winex11.drv")
-                if (File(wineRootfs, "lib/wine/x86_64-windows/vulkan-1.dll").exists()) add("vulkan-1.dll")
-                if (File(wineRootfs, "lib/wine/x86_64-windows/d3d11.dll").exists()) add("d3d11.dll")
-            }
-        }
-        val prefixDir = File(context.filesDir, "wine_prefix_vm_${activeVm.id}")
-        val wallpaperFile = listOf(
-            File(prefixDir, "drive_c/windows/snapvm_cyber_wallpaper.bmp"),
-            File(context.filesDir, "wine_assets/snapvm_cyber_wallpaper.bmp")
-        ).firstOrNull { it.exists() && it.length() > 54L }
-        val systemRegExists = File(prefixDir, "system.reg").let { it.exists() && it.length() > 4096L }
-        WineViewerReadiness(
-            translatorReady = translatorReady,
-            translatorLabel = translatorLabel,
-            wineRuntimeReady = wineRootfs != null,
-            wineRuntimeName = wineRootfs?.name ?: "Not Installed",
-            sysrootReady = bionicSysrootReady,
-            sysrootDetail = sysrootDetail,
-            audioReady = detectedAudio.isNotEmpty(),
-            audioDetail = if (detectedAudio.isNotEmpty()) {
-                "Verified on disk (${detectedAudio.joinToString(", ")})"
+            val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
+            val bionicSysrootReady = WinlatorSysrootProvisioner.isBionicArm64SysrootInstalled(context.filesDir) &&
+                Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
+            val sysrootDetail = if (bionicSysrootReady) {
+                "Installed (Android Bionic ARM64 X11 / Fontconfig / TLS)"
             } else {
-                "Waiting for Proton 11 / 10 runtime installation"
-            },
-            graphicsReady = detectedGraphics.contains("winex11.drv"),
-            graphicsDetail = if (detectedGraphics.isNotEmpty()) {
-                "Verified on disk (${detectedGraphics.joinToString(", ")})"
-            } else {
-                "Waiting for Proton 11 / 10 winex11.drv installation"
-            },
-            desktopReady = wallpaperFile != null || systemRegExists,
-            desktopDetail = when {
-                wallpaperFile != null && systemRegExists -> "Prefix initialized + Branded Wallpaper BMP ready"
-                wallpaperFile != null -> "Branded Wallpaper BMP ready (prefix initializes on first boot)"
-                systemRegExists -> "Prefix initialized (explorer.exe virtual desktop ready)"
-                else -> "Initializes automatically on first container launch"
-            },
-            config = wineCfg
-        )
+                "Not Installed — install in Wine → Binaries before launching"
+            }
+            val detectedAudio = buildList {
+                if (wineRootfs != null) {
+                    if (File(wineRootfs, "lib/wine/x86_64-unix/winepulse.so").exists() ||
+                        File(wineRootfs, "lib/wine/x86_64-windows/winepulse.drv").exists()
+                    ) add("winepulse.drv")
+                    if (File(wineRootfs, "lib/wine/x86_64-unix/winealsa.so").exists() ||
+                        File(wineRootfs, "lib/wine/x86_64-windows/winealsa.drv").exists()
+                    ) add("winealsa.drv")
+                    if (File(wineRootfs, "lib/wine/x86_64-windows/msacm32.dll").exists()) add("msacm32.dll")
+                }
+            }
+            val detectedGraphics = buildList {
+                if (wineRootfs != null) {
+                    if (File(wineRootfs, "lib/wine/x86_64-unix/winex11.so").exists() ||
+                        File(wineRootfs, "lib/wine/x86_64-windows/winex11.drv").exists()
+                    ) add("winex11.drv")
+                    if (File(wineRootfs, "lib/wine/x86_64-windows/vulkan-1.dll").exists()) add("vulkan-1.dll")
+                    if (File(wineRootfs, "lib/wine/x86_64-windows/d3d11.dll").exists()) add("d3d11.dll")
+                }
+            }
+            val prefixDir = File(context.filesDir, "wine_prefix_vm_${activeVm.id}")
+            val wallpaperFile = listOf(
+                File(prefixDir, "drive_c/windows/snapvm_cyber_wallpaper.bmp"),
+                File(context.filesDir, "wine_assets/snapvm_cyber_wallpaper.bmp")
+            ).firstOrNull { it.exists() && it.length() > 54L }
+            val systemRegExists = File(prefixDir, "system.reg").let { it.exists() && it.length() > 4096L }
+            WineViewerReadiness(
+                translatorReady = translatorReady,
+                translatorLabel = translatorLabel,
+                wineRuntimeReady = wineRootfs != null,
+                wineRuntimeName = wineRootfs?.name ?: "Not Installed",
+                sysrootReady = bionicSysrootReady,
+                sysrootDetail = sysrootDetail,
+                audioReady = detectedAudio.isNotEmpty(),
+                audioDetail = if (detectedAudio.isNotEmpty()) {
+                    "Verified on disk (${detectedAudio.joinToString(", ")})"
+                } else {
+                    "Waiting for Proton 11 / 10 runtime installation"
+                },
+                graphicsReady = detectedGraphics.contains("winex11.drv"),
+                graphicsDetail = if (detectedGraphics.isNotEmpty()) {
+                    "Verified on disk (${detectedGraphics.joinToString(", ")})"
+                } else {
+                    "Waiting for Proton 11 / 10 winex11.drv installation"
+                },
+                desktopReady = wallpaperFile != null || systemRegExists,
+                desktopDetail = when {
+                    wallpaperFile != null && systemRegExists -> "Prefix initialized + Branded Wallpaper BMP ready"
+                    wallpaperFile != null -> "Branded Wallpaper BMP ready (prefix initializes on first boot)"
+                    systemRegExists -> "Prefix initialized (explorer.exe virtual desktop ready)"
+                    else -> "Initializes automatically on first container launch"
+                },
+                config = wineCfg
+            )
+        }
     }
     var hudDisplayMode by remember(activeVm.id) {
         mutableStateOf(

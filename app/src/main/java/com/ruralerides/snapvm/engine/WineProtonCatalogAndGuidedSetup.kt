@@ -399,7 +399,13 @@ object WineProtonCatalogAndGuidedSetup {
             return
         }
 
+        val hasExplicitX64 = lowHint.contains("x86_64") || lowHint.contains("amd64") || lowHint.contains("win64") || lowHint.contains("x64")
+        val hasArm64Arch = lowHint.contains("arm64") || lowHint.contains("aarch64")
         val isArm64Ec = lowHint.contains("arm64ec") || lowHint.contains("aarch64-ec")
+        if (hasArm64Arch && !isArm64Ec && !hasExplicitX64) {
+            // Pure ARM64 WoW64 builds must never enter an x86_64 Box64 slot; route to ARM64EC only if Proton
+            if (!lowHint.contains("proton")) return
+        }
         val isProton = lowHint.contains("proton")
         val isProton11 = isProton && (lowHint.contains("11.") || lowHint.contains("proton-11") || lowHint.contains("proton11"))
 
@@ -407,7 +413,7 @@ object WineProtonCatalogAndGuidedSetup {
         val slot: BionicWineRuntimeOption
         val assetId: VmAssetId
         when {
-            isArm64Ec -> {
+            isArm64Ec || (hasArm64Arch && !hasExplicitX64 && isProton) -> {
                 track = RuntimeTrack.PROTON_ARM64EC
                 slot = BionicWineRuntimeOption.PROTON_11_ARM64EC
                 assetId = VmAssetId.PROTON_11_ARM64EC_ROOTFS

@@ -181,6 +181,7 @@ class LinuxContainerRuntime(
         env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         env["TMPDIR"] = "/tmp"
         env["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
+        env["PROOT_L2S_DIR"] = File(mergedDir, ".l2s").apply { mkdirs() }.absolutePath
         if (profile.enableSeccompWorkaround) {
             env["PROOT_NO_SECCOMP"] = "1"
         }

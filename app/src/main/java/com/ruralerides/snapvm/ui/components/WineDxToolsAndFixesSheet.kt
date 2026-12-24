@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm.ui.components
 
+import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -116,7 +117,13 @@ fun WineDxToolsAndFixesSheet(
     var selectedTab by remember { mutableIntStateOf(0) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var config by remember(vm.id) {
-        mutableStateOf(WineContainerConfigStore.loadOrCreate(context, vm))
+        mutableStateOf(
+            WineContainerConfig.presetFor(
+                containerId = vm.id,
+                name = vm.name.ifBlank { "Wine Container" },
+                envType = WineEnvironmentType.SOFTWARE
+            )
+        )
     }
     var snapshot by remember(vm.id) { mutableStateOf<WineFixesAndDxToolkit.DxDiagSnapshot?>(null) }
     var lastActionStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }

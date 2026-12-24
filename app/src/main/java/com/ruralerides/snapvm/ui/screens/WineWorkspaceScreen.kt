@@ -837,8 +837,15 @@ private fun WineContainersListTab(
         val (_, f2) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeLibraryDir, context.filesDir, "libfex_emu.so")
         b1 || b2 || f1 || f2
     }
-    val wineInstalled = remember(winePhase, vanillaWinePhase, context) {
-        Box64WineRootfsHelper.isWineRuntimeReady(context)
+    val wineInstalled by produceState(
+        initialValue = false,
+        key1 = winePhase,
+        key2 = vanillaWinePhase,
+        key3 = context
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            Box64WineRootfsHelper.isWineRuntimeReady(context)
+        }
     }
 
     LazyColumn(
@@ -1153,32 +1160,31 @@ private fun WineContainerCard(
                             VmAssetId.PROTON_11_ARM64EC_ROOTFS
                         ).map { managedAssets[it]?.phase }
                     }
-                    val resolvedRuntimeInfo = remember(
-                        cardCtx,
-                        vm.id,
-                        vm.primaryImageName,
-                        vm.displayResolution,
-                        vm.adrenoDriverMode,
-                        pinnedRefreshTick,
-                        assetPhaseKey
+                    val resolvedRuntimeInfo by produceState(
+                        initialValue = Triple("Detecting...", false, false),
+                        key1 = vm.id,
+                        key2 = pinnedRefreshTick,
+                        key3 = assetPhaseKey
                     ) {
-                        val cfg = WineContainerConfigStore.loadOrCreate(cardCtx, vm)
-                        val resolved = Box64WineRootfsHelper.resolveRuntimeForContainer(cardCtx, cfg)
-                        val pinnedSlot = cfg.resolvedPinnedRuntimeOption()
-                        val displayVer = when {
-                            resolved != null -> {
-                                val installedVer = Box64WineRootfsHelper.getInstalledVersionLabel(cardCtx, resolved.slot)
-                                    ?: com.ruralerides.snapvm.engine.ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(resolved.rootfsDir)
-                                if (resolved.didFallback) {
-                                    "Fallback: ${resolved.slot.label} ($installedVer)"
-                                } else {
-                                    "${resolved.slot.label} • ${cfg.preferredRuntimeVersionLabel.ifBlank { installedVer }}"
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            val cfg = WineContainerConfigStore.loadOrCreate(cardCtx, vm)
+                            val resolved = Box64WineRootfsHelper.resolveRuntimeForContainer(cardCtx, cfg)
+                            val pinnedSlot = cfg.resolvedPinnedRuntimeOption()
+                            val displayVer = when {
+                                resolved != null -> {
+                                    val installedVer = Box64WineRootfsHelper.getInstalledVersionLabel(cardCtx, resolved.slot)
+                                        ?: com.ruralerides.snapvm.engine.ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(resolved.rootfsDir)
+                                    if (resolved.didFallback) {
+                                        "Fallback: ${resolved.slot.label} ($installedVer)"
+                                    } else {
+                                        "${resolved.slot.label} • ${cfg.preferredRuntimeVersionLabel.ifBlank { installedVer }}"
+                                    }
                                 }
+                                pinnedSlot != null -> "${pinnedSlot.label} (Not Installed)"
+                                else -> "Runtime Not Installed"
                             }
-                            pinnedSlot != null -> "${pinnedSlot.label} (Not Installed)"
-                            else -> "Runtime Not Installed"
+                            Triple(displayVer, resolved != null && !resolved.didFallback, resolved?.didFallback == true)
                         }
-                        Triple(displayVer, resolved != null && !resolved.didFallback, resolved?.didFallback == true)
                     }
                     val runtimeBadgeColor = when {
                         resolvedRuntimeInfo.second -> Color(0xFF10B981)
@@ -3280,8 +3286,10 @@ private fun WineSettingsTab(
             val prefixDir = remember(context, containerVm.id) {
                 File(context.filesDir, "wine_prefix_vm_${containerVm.id}")
             }
-            val cfg = remember(context, containerVm.id) {
-                runCatching { WineContainerConfigStore.loadOrCreate(context, containerVm) }.getOrNull()
+            val cfg by produceState<WineContainerConfig?>(initialValue = null, key1 = containerVm.id) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { WineContainerConfigStore.loadOrCreate(context, containerVm) }.getOrNull()
+                }
             }
             WineSmokeTestCard(
                 vm = containerVm,

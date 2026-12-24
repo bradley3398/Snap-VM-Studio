@@ -2516,6 +2516,9 @@ object WineContainerConfigStore {
         scanDirs.add(File(filesDir, "downloads"))
         scanDirs.add(File(filesDir, "shared_downloads"))
         scanDirs.add(File(filesDir, "wine_software"))
+        scanDirs.add(File(filesDir, "wine_software_cache"))
+        scanDirs.add(File(filesDir, "wine_rootfs/share/wine/mono"))
+        scanDirs.add(File(filesDir, "wine_rootfs/share/wine/gecko"))
 
         // Deduplicate by lowercase filename, keeping the container's own file or largest/newest copy
         val discoveredByLowerName = LinkedHashMap<String, File>()
@@ -2660,22 +2663,29 @@ object WineContainerConfigStore {
         // 1b. Write Branded SnapVM App-Icon Wallpaper BMP matching exact container resolution + Branded Theme REG
         val (wallW, wallH) = QemuCommandBuilder.parseResolution(config.screenSize.ifBlank { "1280x720" })
         val wallpaperFile = File(wallpaperDir, "snapvm_cyber_wallpaper.bmp")
-        runCatching {
-            val bmpBytes = if (config.brandedAppIconWallpaperEnabled) {
-                MicrodroidEl2RootfsBridge.generateBrandedWineWallpaperBmp(
-                    context = context,
-                    width = wallW,
-                    height = wallH,
-                    ownerName = config.wallpaperOwnerName
-                )
-            } else {
-                MicrodroidEl2RootfsBridge.generateSnapVmCyberWallpaperBmp(width = 320, height = 180)
+        val wallpaperStampFile = File(wallpaperDir, ".snapvm_wallpaper.stamp")
+        val desiredStamp = "${config.brandedAppIconWallpaperEnabled}:${wallW}x${wallH}:${config.wallpaperOwnerName.trim()}"
+        val currentStamp = runCatching { if (wallpaperStampFile.isFile) wallpaperStampFile.readText() else null }.getOrNull()
+        if (!wallpaperFile.isFile || wallpaperFile.length() <= 54L || currentStamp != desiredStamp) {
+            runCatching {
+                val bmpBytes = if (config.brandedAppIconWallpaperEnabled) {
+                    MicrodroidEl2RootfsBridge.generateBrandedWineWallpaperBmp(
+                        context = context,
+                        width = wallW,
+                        height = wallH,
+                        ownerName = config.wallpaperOwnerName
+                    )
+                } else {
+                    MicrodroidEl2RootfsBridge.generateSnapVmCyberWallpaperBmp(width = 320, height = 180)
+                }
+                wallpaperFile.writeBytes(bmpBytes)
+                wallpaperStampFile.writeText(desiredStamp)
             }
-            wallpaperFile.writeBytes(bmpBytes)
         }
         val themeRegContent = MicrodroidEl2RootfsBridge.generateSnapVmWineThemeReg(config.wineDesktopTheme)
-        runCatching {
-            File(softwareHubDir, "snapvm_cyber_theme.reg").writeText(themeRegContent)
+        val themeRegFile = File(softwareHubDir, "snapvm_cyber_theme.reg")
+        if (!themeRegFile.isFile || runCatching { themeRegFile.readText() }.getOrNull() != themeRegContent) {
+            runCatching { themeRegFile.writeText(themeRegContent) }
         }
 
         // 2. Write dxvk.conf (matching Winlator DXVKConfigDialog)

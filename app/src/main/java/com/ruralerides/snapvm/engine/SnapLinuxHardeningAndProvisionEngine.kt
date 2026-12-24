@@ -38,14 +38,21 @@ object SnapLinuxHardeningAndProvisionEngine {
     const val APT_PROOT_CONF_REL = "etc/apt/apt.conf.d/99snap-proot"
     const val POLICY_RC_D_REL = "usr/sbin/policy-rc.d"
     const val DPKG_NODOC_REL = "etc/dpkg/dpkg.cfg.d/99snap-nodoc"
+    const val DPKG_PROOT_CONF_REL = "etc/dpkg/dpkg.cfg.d/99snap-proot"
 
     val PROOT_HOSTILE_POSTINST_SCRIPTS: List<String> = listOf(
         "udisks2.postinst",
         "udev.postinst",
         "systemd.postinst",
         "initramfs-tools.postinst",
+        "initramfs-tools-core.postinst",
         "man-db.postinst",
-        "fuse.postinst"
+        "fuse.postinst",
+        "fuse3.postinst",
+        "avahi-daemon.postinst",
+        "rtkit.postinst",
+        "plymouth.postinst",
+        "plymouth-label.postinst"
     )
 
     const val DEBIAN_PRIMARY_MIRROR = "http://deb.debian.org/debian"
@@ -707,11 +714,15 @@ object SnapLinuxHardeningAndProvisionEngine {
                 writeUnixFile(File(sbinDir, "policy-rc.d"), buildPolicyRcDScript(), executable = true)
             }
 
-            // Skip slow man-db & doc indexing during provisioning
+            // Skip slow man-db & doc indexing AND force non-interactive conffile preservation even on direct dpkg calls
             val dpkgCfgDir = File(distroRoot, "etc/dpkg/dpkg.cfg.d").apply { mkdirs() }
             writeUnixFile(
                 File(dpkgCfgDir, "99snap-nodoc"),
                 "path-exclude=/usr/share/man/*\npath-exclude=/usr/share/doc/*/changelog*\n"
+            )
+            writeUnixFile(
+                File(dpkgCfgDir, "99snap-proot"),
+                "force-confdef\nforce-confold\n"
             )
 
             // Remove conflicting DEB822 debian.sources / ubuntu.sources before writing clean sources.list
@@ -725,16 +736,38 @@ object SnapLinuxHardeningAndProvisionEngine {
             val aptDir = File(distroRoot, "etc/apt").apply { mkdirs() }
             writeUnixFile(File(aptDir, "sources.list"), buildCleanAptSourcesList(distroId, distroRoot))
             File(distroRoot, "var/cache/apt/archives/partial").mkdirs()
+            File(distroRoot, ".l2s").mkdirs()
 
-            // Clear stale offline dpkg/apt lock files left behind by interrupted provisioning runs
+            // Clear stale offline dpkg/apt/shadow locks and dangling pre-fix l2s_* symlinks from interrupted runs
             listOf(
                 "var/lib/dpkg/lock",
                 "var/lib/dpkg/lock-frontend",
                 "var/lib/apt/lists/lock",
-                "var/cache/apt/archives/lock"
+                "var/cache/apt/archives/lock",
+                "etc/group.lock",
+                "etc/gshadow.lock",
+                "etc/passwd.lock",
+                "etc/shadow.lock",
+                "etc/.pwd.lock"
             ).forEach { relLock ->
-                val lockFile = File(distroRoot, relLock)
-                if (lockFile.exists()) runCatching { lockFile.delete() }
+                val lockPath = File(distroRoot, relLock).toPath()
+                if (Files.isSymbolicLink(lockPath) || Files.exists(lockPath)) {
+                    runCatching { Files.deleteIfExists(lockPath) }
+                }
+            }
+            listOf("usr/bin", "bin", "sbin", "usr/sbin", "usr/lib/klibc/bin").forEach { binRel ->
+                val binDir = File(distroRoot, binRel)
+                if (binDir.isDirectory && !Files.isSymbolicLink(binDir.toPath())) {
+                    binDir.listFiles()?.forEach { entry ->
+                        val p = entry.toPath()
+                        if (Files.isSymbolicLink(p) && !Files.exists(p)) {
+                            val target = runCatching { Files.readSymbolicLink(p).toString() }.getOrDefault("")
+                            if (target.contains("proot_tmp/l2s_") || entry.name.endsWith(".dpkg-new") || entry.name.endsWith(".dpkg-tmp")) {
+                                runCatching { Files.deleteIfExists(p) }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1368,43 +1401,60 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n\n")
 
                 append("echo \"[SNAP-STAGE:1] Preparing APT, DNS & self-healing locks...\"\n")
-                append("mkdir -p /var/cache/apt/archives/partial /tmp /var/tmp /dev/shm /usr/sbin /root/.config/glib-2.0/settings\n")
+                append("mkdir -p /.l2s /var/cache/apt/archives/partial /tmp /var/tmp /dev/shm /usr/sbin /etc/dpkg/dpkg.cfg.d /root/.config/glib-2.0/settings\n")
                 append("chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true\n")
                 append("chmod 0755 /root/.config/glib-2.0/settings 2>/dev/null || true\n")
-                append("printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d && chmod 0755 /usr/sbin/policy-rc.d 2>/dev/null || true\n\n")
+                append("printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d && chmod 0755 /usr/sbin/policy-rc.d 2>/dev/null || true\n")
+                append("printf 'force-confdef\\nforce-confold\\n' > /etc/dpkg/dpkg.cfg.d/99snap-proot 2>/dev/null || true\n\n")
+
+                append("APT_UPDATE_OK=0\n")
+                append("DPKG_OPTS=\"--force-confdef --force-confold\"\n")
+                append("APT_OPTS=\"-y -o Acquire::Retries=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold\"\n\n")
 
                 append("snap_recover_dpkg() {\n")
-                append("    _dpkg_out=\"\$(dpkg --configure -a 2>&1)\"\n")
+                append("    rm -f /etc/group.lock /etc/gshadow.lock /etc/passwd.lock /etc/shadow.lock /etc/.pwd.lock 2>/dev/null || true\n")
+                append("    _dpkg_out=\"\$(dpkg --configure -a \$DPKG_OPTS </dev/null 2>&1)\"\n")
                 append("    _dpkg_rc=\$?\n")
                 append("    if [ -n \"\$_dpkg_out\" ]; then printf '%s\\n' \"\$_dpkg_out\"; fi\n")
-                append("    if [ \"\$_dpkg_rc\" -eq 0 ]; then return 0; fi\n")
+                append("    if [ \"\$_dpkg_rc\" -eq 0 ] && [ -z \"\$(dpkg --audit 2>/dev/null)\" ]; then return 0; fi\n")
                 append("    if printf '%s' \"\$_dpkg_out\" | grep -qE \"#padding|newline in field name|parsing file '/var/lib/dpkg/updates/|failed to remove my own update file\"; then\n")
                 append("        echo \"[SnapLinux WARN] Purging corrupted /var/lib/dpkg/updates/* journal files (PRoot #padding recovery)...\"\n")
                 append("        rm -f /var/lib/dpkg/updates/* 2>/dev/null || true\n")
                 append("        mkdir -p /var/lib/dpkg/updates 2>/dev/null || true\n")
-                append("        if dpkg --configure -a 2>&1; then return 0; fi\n")
+                append("        if dpkg --configure -a \$DPKG_OPTS </dev/null 2>&1 && [ -z \"\$(dpkg --audit 2>/dev/null)\" ]; then return 0; fi\n")
                 append("    fi\n")
                 append("    for _s in ${PROOT_HOSTILE_POSTINST_SCRIPTS.joinToString(" ")}; do\n")
-                append("        _p=\"/var/lib/dpkg/info/\$_s\"\n")
-                append("        if [ -f \"\$_p\" ]; then\n")
-                append("            echo \"[SnapLinux WARN] Neutralizing PRoot-hostile maintainer script: \$_s\"\n")
-                append("            printf '#!/bin/sh\\nexit 0\\n' > \"\$_p\" && chmod 0755 \"\$_p\" 2>/dev/null || true\n")
-                append("        fi\n")
+                append("        _base=\"\${_s%.postinst}\"\n")
+                append("        for _p in \"/var/lib/dpkg/info/\$_s\" /var/lib/dpkg/info/\"\$_base\":*.postinst; do\n")
+                append("            if [ -f \"\$_p\" ]; then\n")
+                append("                echo \"[SnapLinux WARN] Neutralizing PRoot-hostile maintainer script: \$_p\"\n")
+                append("                printf '#!/bin/sh\\nexit 0\\n' > \"\$_p\" && chmod 0755 \"\$_p\" 2>/dev/null || true\n")
+                append("            fi\n")
+                append("        done\n")
                 append("    done\n")
                 append("    _attempt=1\n")
                 append("    while [ \"\$_attempt\" -le 3 ]; do\n")
-                append("        _retry_out=\"\$(dpkg --configure -a 2>&1)\"\n")
+                append("        rm -f /etc/group.lock /etc/gshadow.lock /etc/passwd.lock /etc/shadow.lock /etc/.pwd.lock 2>/dev/null || true\n")
+                append("        _retry_out=\"\$(dpkg --configure -a \$DPKG_OPTS </dev/null 2>&1)\"\n")
                 append("        _retry_rc=\$?\n")
                 append("        if [ -n \"\$_retry_out\" ]; then printf '%s\\n' \"\$_retry_out\"; fi\n")
                 append("        if [ \"\$_retry_rc\" -ne 0 ] && printf '%s' \"\$_retry_out\" | grep -qE \"#padding|newline in field name|parsing file '/var/lib/dpkg/updates/|failed to remove my own update file\"; then\n")
                 append("            rm -f /var/lib/dpkg/updates/* 2>/dev/null || true\n")
                 append("            mkdir -p /var/lib/dpkg/updates 2>/dev/null || true\n")
-                append("            dpkg --configure -a 2>&1 || true\n")
+                append("            dpkg --configure -a \$DPKG_OPTS </dev/null 2>&1 || true\n")
                 append("        fi\n")
-                append("        if dpkg --configure -a 2>&1 && apt-get install -f -y -o Acquire::Retries=3 -o Dpkg::Options::=\"--force-confdef\" -o Dpkg::Options::=\"--force-confold\" 2>&1; then\n")
+                append("        _reinst_pkgs=\"\$(dpkg-query -W -f='\${Package} \${db:Status-Status}\\n' 2>/dev/null | awk '\$2==\"half-installed\" {print \$1}' | tr '\\n' ' ')\"\n")
+                append("        if [ -n \"\$_reinst_pkgs\" ] && [ \"\${APT_UPDATE_OK:-0}\" = \"1\" ]; then\n")
+                append("            echo \"[SnapLinux WARN] Reinstalling half-installed packages: \$_reinst_pkgs\"\n")
+                append("            apt-get install \$APT_OPTS --reinstall \$_reinst_pkgs </dev/null 2>&1 || true\n")
+                append("        fi\n")
+                append("        if [ \"\$_retry_rc\" -ne 0 ] || [ -n \"\$(dpkg --audit 2>/dev/null)\" ]; then\n")
+                append("            apt-get install -f \$APT_OPTS </dev/null 2>&1 || true\n")
+                append("        fi\n")
+                append("        if dpkg --configure -a \$DPKG_OPTS </dev/null 2>&1 && [ -z \"\$(dpkg --audit 2>/dev/null)\" ]; then\n")
                 append("            return 0\n")
                 append("        fi\n")
-                append("        sleep \$_attempt\n")
+                append("        sleep \"\$_attempt\"\n")
                 append("        _attempt=\$((_attempt + 1))\n")
                 append("    done\n")
                 append("    return 1\n")
@@ -1417,8 +1467,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("snap_recover_dpkg || true\n\n")
 
                 append("# Update APT indices with automatic mirror fallback for Debian\n")
-                append("APT_UPDATE_OK=0\n")
-                append("if apt-get update 2>&1; then\n")
+                append("if apt-get update </dev/null 2>&1; then\n")
                 append("    APT_UPDATE_OK=1\n")
                 append("else\n")
                 val isDebian = !distroId.lowercase(Locale.ROOT).contains("ubuntu") &&
@@ -1435,14 +1484,14 @@ object SnapLinuxHardeningAndProvisionEngine {
                         append("deb $mirror $debianSuite-updates main contrib non-free-firmware\n")
                         append("deb http://security.debian.org/debian-security $debianSuite-security main contrib non-free-firmware\n")
                         append("SNAP_EOF\n")
-                        append("        if apt-get update 2>&1; then\n")
+                        append("        if apt-get update </dev/null 2>&1; then\n")
                         append("            APT_UPDATE_OK=1\n")
                         append("        fi\n")
                         append("    fi\n")
                     }
                 } else {
                     append("    echo \"[SnapLinux WARN] Retrying apt-get update after DNS sync...\"\n")
-                    append("    if apt-get update --fix-missing 2>&1; then\n")
+                    append("    if apt-get update --fix-missing </dev/null 2>&1; then\n")
                     append("        APT_UPDATE_OK=1\n")
                     append("    fi\n")
                 }
@@ -1451,6 +1500,10 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("    echo \"[SnapLinux ERROR] All APT mirrors failed during apt-get update.\"\n")
                 append("    exit 10\n")
                 append("fi\n\n")
+                append("if [ -n \"\$(dpkg --audit 2>/dev/null)\" ] || grep -qE '^Status:.*(half-configured|half-installed|unpacked)' /var/lib/dpkg/status 2>/dev/null; then\n")
+                append("    echo \"[SnapLinux WARN] Pre-existing broken dpkg state detected after apt-get update; repairing before Tier 1 install...\"\n")
+                append("    snap_recover_dpkg || true\n")
+                append("fi\n\n")
 
                 append("apt_filter_avail() {\n")
                 append("    apt-cache policy \"\$@\" 2>/dev/null | awk '\n")
@@ -1458,8 +1511,6 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("        /Candidate:/ && \$2 != \"(none)\" && \$2 != \"\" && p != \"\" { print p; p = \"\" }\n")
                 append("    '\n")
                 append("}\n\n")
-
-                append("APT_OPTS=\"-y -o Acquire::Retries=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold\"\n")
                 append("echo \"[SNAP-STAGE:2] Installing Full Desktop Suite (${desktopProfile.label})...\"\n")
                 append("TIER1_AVAIL=\$(apt_filter_avail ${tier1.joinToString(" ")} | tr '\\n' ' ')\n")
                 append("if [ -n \"\$TIER1_AVAIL\" ]; then\n")

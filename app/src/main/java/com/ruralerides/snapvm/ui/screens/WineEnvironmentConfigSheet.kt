@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm.ui.screens
 
+import com.ruralerides.snapvm.engine.DeviceHardwareProfile
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -81,7 +83,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -139,6 +143,10 @@ import com.ruralerides.snapvm.ui.theme.snapVmFilterChipColors
 import com.ruralerides.snapvm.ui.theme.snapVmPrimaryButtonColors
 import com.ruralerides.snapvm.ui.theme.snapVmSunkenPanel
 import com.ruralerides.snapvm.ui.theme.snapVmTonalButtonColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -190,17 +198,44 @@ fun WineEnvironmentConfigSheet(
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
+    val coroutineScope = rememberCoroutineScope()
     var profile by remember(context) {
-        mutableStateOf(runCatching { DeviceHardwareProfiler.getOrProbeProfile(context) }.getOrNull())
+        mutableStateOf<DeviceHardwareProfile?>(null)
     }
     var config by remember(vm.id, isCreatingNew) {
         mutableStateOf(
-            if (isCreatingNew) {
+            WineContainerConfig.presetFor(
+                containerId = if (isCreatingNew) 0 else vm.id,
+                name = vm.name.ifBlank { WineEnvironmentType.SOFTWARE.presetTitle },
+                envType = WineEnvironmentType.fromId(vm.wineEnvironmentType.ifBlank { WineEnvironmentType.SOFTWARE.id }),
+                profile = null
+            )
+        )
+    }
+    var hasLoadedPersistedConfig by remember(vm.id, isCreatingNew) { mutableStateOf(isCreatingNew) }
+    var isSavingConfig by remember(vm.id) { mutableStateOf(false) }
+    var isRepairBusy by remember(vm.id) { mutableStateOf(false) }
+    var isWineRuntimeInstalled by remember(context) { mutableStateOf(false) }
+    var repairStatusMessage by remember(vm.id) { mutableStateOf<String?>(null) }
+    var autoTuneStatusMessage by remember(vm.id) { mutableStateOf<String?>(null) }
+    var activeTab by remember { mutableIntStateOf(0) }
+    val tabRowState = rememberLazyListState()
+    val scrollState = rememberScrollState()
+
+    val hostCoreCount = hostSpecs.cpuCoreCount.coerceIn(4, 16)
+    val liveAutoTunePreview = remember(profile, config.environmentType) {
+        WineDeviceAutoDetector.detectOptimalProfile(profile, config.environmentType)
+    }
+
+    LaunchedEffect(vm.id, isCreatingNew, context) {
+        val (loadedProfile, loadedConfig, runtimeReady) = withContext(Dispatchers.IO) {
+            val prof = runCatching { DeviceHardwareProfiler.getOrProbeProfile(context) }.getOrNull()
+            val cfg = if (isCreatingNew) {
                 WineContainerConfig.presetFor(
                     containerId = 0,
                     name = vm.name.ifBlank { WineEnvironmentType.SOFTWARE.presetTitle },
                     envType = WineEnvironmentType.fromId(vm.wineEnvironmentType.ifBlank { WineEnvironmentType.SOFTWARE.id }),
-                    profile = profile
+                    profile = prof
                 )
             } else {
                 runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrElse {
@@ -208,34 +243,31 @@ fun WineEnvironmentConfigSheet(
                         containerId = vm.id,
                         name = vm.name.ifBlank { WineEnvironmentType.SOFTWARE.presetTitle },
                         envType = WineEnvironmentType.fromId(vm.wineEnvironmentType.ifBlank { WineEnvironmentType.SOFTWARE.id }),
-                        profile = profile
+                        profile = prof
                     )
                 }
             }
-        )
-    }
-    var repairStatusMessage by remember(vm.id) { mutableStateOf<String?>(null) }
-    var autoTuneStatusMessage by remember(vm.id) { mutableStateOf<String?>(null) }
-    var activeTab by remember { mutableIntStateOf(0) }
-    val tabRowState = rememberLazyListState()
-    val scrollState = rememberScrollState()
-
-    val isWineRuntimeInstalled = remember(wineDownloadState?.phase, context) {
-        Box64WineRootfsHelper.isWineRuntimeReady(context)
-    }
-    val hostCoreCount = hostSpecs.cpuCoreCount.coerceIn(4, 16)
-    val liveAutoTunePreview = remember(profile, config.environmentType) {
-        WineDeviceAutoDetector.detectOptimalProfile(profile, config.environmentType)
-    }
-
-    LaunchedEffect(vm.id) {
+            val ready = runCatching { Box64WineRootfsHelper.isWineRuntimeReady(context) }.getOrDefault(false)
+            Triple(prof, cfg, ready)
+        }
+        profile = loadedProfile
+        config = loadedConfig
+        isWineRuntimeInstalled = runtimeReady
+        hasLoadedPersistedConfig = true
         onRefreshSoftwareForVm(vm.id)
     }
 
-    // Automatically apply Branded Theme & Bradley Callison Wallpaper directly into Wine prefix user.reg
+    LaunchedEffect(wineDownloadState?.phase, context) {
+        isWineRuntimeInstalled = withContext(Dispatchers.IO) {
+            runCatching { Box64WineRootfsHelper.isWineRuntimeReady(context) }.getOrDefault(false)
+        }
+    }
+
+    // Debounced async sync of Branded Theme & Wallpaper off the Main thread (never blocks UI composition!)
     LaunchedEffect(
         vm.id,
         isCreatingNew,
+        hasLoadedPersistedConfig,
         config.wineDesktopTheme,
         config.brandedAppIconWallpaperEnabled,
         config.gameControllerProfile,
@@ -243,10 +275,14 @@ fun WineEnvironmentConfigSheet(
         config.virtualPdfPrinterEnabled,
         config.clearTypeSubpixelEnabled
     ) {
-        if (!isCreatingNew && vm.id > 0) {
-            runCatching {
-                val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
-                WineContainerConfigStore.applyConfigToPrefix(context.filesDir, prefixDir, config, context)
+        if (!isCreatingNew && vm.id > 0 && hasLoadedPersistedConfig) {
+            delay(250L)
+            val snapshotCfg = config
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
+                    WineContainerConfigStore.applyConfigToPrefix(context.filesDir, prefixDir, snapshotCfg, context)
+                }
             }
         }
     }
@@ -257,19 +293,28 @@ fun WineEnvironmentConfigSheet(
     }
 
     fun commitWineAction(launchNow: Boolean) {
-        val updatedEntity = WineContainerConfigStore.applyConfigToEntity(vm, config)
-        if (!isCreatingNew) {
-            val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
-            WineContainerConfigStore.applyConfigToPrefix(context.filesDir, prefixDir, config, context)
-            MicrodroidEl2RootfsBridge.provisionSnapVmWineThemeAndSoftware(
-                filesDir = context.filesDir,
-                vm = updatedEntity,
-                rootfsOrPrefixBaseDir = prefixDir,
-                context = context,
-                wineConfig = config
-            )
+        if (isSavingConfig) return
+        isSavingConfig = true
+        val snapshotCfg = config
+        coroutineScope.launch {
+            val updatedEntity = withContext(Dispatchers.IO) {
+                val entity = WineContainerConfigStore.applyConfigToEntity(vm, snapshotCfg)
+                if (!isCreatingNew && vm.id > 0) {
+                    val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
+                    WineContainerConfigStore.applyConfigToPrefix(context.filesDir, prefixDir, snapshotCfg, context)
+                    MicrodroidEl2RootfsBridge.provisionSnapVmWineThemeAndSoftware(
+                        filesDir = context.filesDir,
+                        vm = entity,
+                        rootfsOrPrefixBaseDir = prefixDir,
+                        context = context,
+                        wineConfig = snapshotCfg
+                    )
+                }
+                entity
+            }
+            isSavingConfig = false
+            onSave(snapshotCfg, updatedEntity, launchNow)
         }
-        onSave(config, updatedEntity, launchNow)
     }
 
     Dialog(
@@ -358,6 +403,7 @@ fun WineEnvironmentConfigSheet(
                         }
                         Button(
                             onClick = { commitWineAction(launchNow = false) },
+                            enabled = !isSavingConfig,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFF22C55E),
                                 contentColor = Color(0xFF052E16)
@@ -424,7 +470,7 @@ fun WineEnvironmentConfigSheet(
                                 border = snapVmFilterChipBorder(tokens, selected),
                                 shape = tokens.buttonShape(),
                                 modifier = Modifier
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag(tab.tag)
                             )
                         }
@@ -478,35 +524,51 @@ fun WineEnvironmentConfigSheet(
                                         autoTuneStatusMessage = WineDeviceAutoDetector.detectOptimalProfile(profile, envType).rationale
                                     },
                                     onAutoDetectDevice = {
-                                        val freshProfile = runCatching {
-                                            DeviceHardwareProfiler.getOrProbeProfile(context, forceRescan = true)
-                                        }.getOrNull()
-                                        profile = freshProfile
-                                        val (tuned, report) = WineDeviceAutoDetector.applyAutoDetectedProfile(config, freshProfile)
-                                        config = tuned
-                                        autoTuneStatusMessage = report.rationale
+                                        autoTuneStatusMessage = "Scanning device CPU/GPU capabilities..."
+                                        coroutineScope.launch {
+                                            val freshProfile = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    DeviceHardwareProfiler.getOrProbeProfile(context, forceRescan = true)
+                                                }.getOrNull()
+                                            }
+                                            profile = freshProfile
+                                            val (tuned, report) = WineDeviceAutoDetector.applyAutoDetectedProfile(config, freshProfile)
+                                            config = tuned
+                                            autoTuneStatusMessage = report.rationale
+                                        }
                                     },
                                     onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
                                     onCancelWineDownload = onCancelWineDownload,
                                     onDownloadWineSoftware = { pkg -> onDownloadWineSoftware(vm, pkg) },
                                     onDownloadWineStarterPack = { onDownloadWineStarterPack(vm, config.environmentType) },
                                     onRepairPrefix = {
-                                        val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
-                                        val report = WineContainerConfigStore.repairAndOptimizeWinePrefix(
-                                            filesDir = context.filesDir,
-                                            vm = vm,
-                                            prefixDir = prefixDir,
-                                            config = config,
-                                            context = context
-                                        )
-                                        val comHealthy = com.ruralerides.snapvm.engine.WineNetworkBridgeManager
-                                            .ensureWineComRegistryHealthy(prefixDir)
-                                        repairStatusMessage = buildString {
-                                            append(report.summary)
-                                            append(
-                                                if (comHealthy) " • COM ShellLink OK"
-                                                else " • COM ShellLink missing (run Repair Windows Registry & Shortcuts from Start Menu)"
-                                            )
+                                        if (!isRepairBusy) {
+                                            isRepairBusy = true
+                                            repairStatusMessage = "Repairing & optimizing Wine prefix..."
+                                            val snapshotCfg = config
+                                            coroutineScope.launch {
+                                                val msg = withContext(Dispatchers.IO) {
+                                                    val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
+                                                    val report = WineContainerConfigStore.repairAndOptimizeWinePrefix(
+                                                        filesDir = context.filesDir,
+                                                        vm = vm,
+                                                        prefixDir = prefixDir,
+                                                        config = snapshotCfg,
+                                                        context = context
+                                                    )
+                                                    val comHealthy = com.ruralerides.snapvm.engine.WineNetworkBridgeManager
+                                                        .ensureWineComRegistryHealthy(prefixDir)
+                                                    buildString {
+                                                        append(report.summary)
+                                                        append(
+                                                            if (comHealthy) " • COM ShellLink OK"
+                                                            else " • COM ShellLink missing (run Repair Windows Registry & Shortcuts from Start Menu)"
+                                                        )
+                                                    }
+                                                }
+                                                repairStatusMessage = msg
+                                                isRepairBusy = false
+                                            }
                                         }
                                     },
                                     onChange = { config = it }
@@ -559,6 +621,7 @@ fun WineEnvironmentConfigSheet(
                         ) {
                             OutlinedButton(
                                 onClick = { commitWineAction(launchNow = false) },
+                                enabled = !isSavingConfig,
                                 shape = tokens.buttonShape(),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 modifier = Modifier
@@ -566,14 +629,18 @@ fun WineEnvironmentConfigSheet(
                                     .heightIn(min = 48.dp)
                                     .testTag("wine_config_save_button")
                             ) {
-                                Icon(
-                                    imageVector = if (isCreatingNew) Icons.Default.Add else Icons.Default.Save,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                if (isSavingConfig) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        imageVector = if (isCreatingNew) Icons.Default.Add else Icons.Default.Save,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = if (isCreatingNew) "Create" else "Save",
+                                    text = if (isSavingConfig) "Saving..." else if (isCreatingNew) "Create" else "Save",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -584,6 +651,7 @@ fun WineEnvironmentConfigSheet(
 
                             Button(
                                 onClick = { commitWineAction(launchNow = true) },
+                                enabled = !isSavingConfig,
                                 colors = snapVmPrimaryButtonColors(tokens),
                                 shape = tokens.buttonShape(),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
@@ -808,7 +876,7 @@ internal fun WineGeneralTab(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         shape = tokens.buttonShape(),
                         modifier = Modifier
-                            .heightIn(min = 36.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("wine_config_cancel_download_button")
                     ) {
                         Text("Cancel", style = MaterialTheme.typography.labelSmall)
@@ -924,7 +992,7 @@ internal fun WineGeneralTab(
                     border = snapVmFilterChipBorder(tokens, selected),
                     shape = tokens.buttonShape(),
                     modifier = Modifier
-                        .heightIn(min = 42.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("wine_preset_${envType.id.lowercase()}")
                 )
             }
@@ -1637,7 +1705,7 @@ internal fun WineGeneralTab(
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 shape = tokens.buttonShape(),
                                 modifier = Modifier
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("wine_install_pkg_${pkg.name.lowercase()}")
                             ) {
                                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -2394,7 +2462,7 @@ internal fun WineAudioDllDrivesTab(
                     shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("wine_wincomp_$key")
                 ) {
                     Text(
@@ -2449,7 +2517,7 @@ internal fun WineAudioDllDrivesTab(
                         onChange(config.copy(drives = config.drives.filterIndexed { i, _ -> i != idx }))
                     },
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .testTag("wine_remove_drive_${drive.letter.lowercase()}")
                 ) {
                     Icon(
@@ -2588,7 +2656,7 @@ internal fun WineEnvVarsPreviewTab(
                             onChange(config.copy(customEnvVars = updated))
                         },
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .testTag("wine_remove_env_${k.lowercase()}")
                     ) {
                         Icon(
@@ -2852,16 +2920,43 @@ private fun PerContainerRuntimePinCard(
         }
     }
     val pinnedSlot = config.resolvedPinnedRuntimeOption()
-    val effectiveSlot = pinnedSlot ?: Box64WineRootfsHelper.getSelectedBionicRuntime(context)
+    val assetPhaseSig = remember(managedAssets) {
+        listOf(
+            VmAssetId.WINE_VANILLA_BIONIC_ROOTFS,
+            VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
+            VmAssetId.PROTON_11_X86_64_ROOTFS,
+            VmAssetId.PROTON_11_ARM64EC_ROOTFS
+        ).map { managedAssets[it]?.phase }
+    }
+    val runtimeSlotSnapshot by produceState(
+        initialValue = Triple(
+            BionicWineRuntimeOption.PROTON_11_X64,
+            emptySet<BionicWineRuntimeOption>(),
+            emptyMap<BionicWineRuntimeOption, String?>()
+        ),
+        key1 = context,
+        key2 = assetPhaseSig
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val selected = runCatching { Box64WineRootfsHelper.getSelectedBionicRuntime(context) }
+                .getOrDefault(BionicWineRuntimeOption.PROTON_11_X64)
+            val installed = BionicWineRuntimeOption.entries.filter { slot ->
+                runCatching { Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot) }.getOrDefault(false)
+            }.toSet()
+            val labels = BionicWineRuntimeOption.entries.associateWith { slot ->
+                runCatching { Box64WineRootfsHelper.getInstalledVersionLabel(context, slot) }.getOrNull()
+            }
+            Triple(selected, installed, labels)
+        }
+    }
+    val effectiveSlot = pinnedSlot ?: runtimeSlotSnapshot.first
     val effectiveAssetId = when (effectiveSlot) {
         BionicWineRuntimeOption.VANILLA_WINE -> VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
         BionicWineRuntimeOption.PROTON_9_0 -> VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
         BionicWineRuntimeOption.PROTON_11_X64 -> VmAssetId.PROTON_11_X86_64_ROOTFS
         BionicWineRuntimeOption.PROTON_11_ARM64EC -> VmAssetId.PROTON_11_ARM64EC_ROOTFS
     }
-    val effectiveInstalled = remember(effectiveSlot, managedAssets[effectiveAssetId]?.phase, context) {
-        Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, effectiveSlot)
-    }
+    val effectiveInstalled = effectiveSlot in runtimeSlotSnapshot.second
     val dlState = managedAssets[effectiveAssetId]
     val isDownloading = dlState?.phase == AssetDownloadPhase.DOWNLOADING ||
         dlState?.phase == AssetDownloadPhase.VERIFYING_SHA256
@@ -2897,7 +2992,7 @@ private fun PerContainerRuntimePinCard(
             )
             BionicWineRuntimeOption.entries.forEach { slot ->
                 val selected = pinnedSlot == slot
-                val installed = Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
+                val installed = slot in runtimeSlotSnapshot.second
                 val shortName = when (slot) {
                     BionicWineRuntimeOption.VANILLA_WINE -> "Vanilla Wine"
                     BionicWineRuntimeOption.PROTON_9_0 -> "Proton 10/9.0"
@@ -2911,7 +3006,7 @@ private fun PerContainerRuntimePinCard(
                 FilterChip(
                     selected = selected,
                     onClick = {
-                        val verLabel = Box64WineRootfsHelper.getInstalledVersionLabel(context, slot) ?: slot.label
+                        val verLabel = runtimeSlotSnapshot.third[slot] ?: slot.label
                         onChange(
                             config.copy(
                                 preferredBionicRuntime = slot.id,

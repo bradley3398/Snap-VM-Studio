@@ -49,6 +49,7 @@ mlkitTextRecognition = "16.0.1"
 tukaaniXz = "1.10"
 zstdJni = "1.5.7-6"
 commonsCompress = "1.27.1"
+uiautomator = "2.3.0"
 
 
 [libraries]
@@ -112,6 +113,7 @@ mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition"
 tukaani-xz = { group = "org.tukaani", name = "xz", version.ref = "tukaaniXz" }
 zstd-jni = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstdJni" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
+androidx-uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
 
 
 [plugins]

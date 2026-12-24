@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
+import com.ruralerides.snapvm.engine.WineContainerConfig
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -126,14 +127,10 @@ fun WineToolsPanelSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val containerConfig = remember(vm.id) {
-        runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrNull()
-    }
+    var containerConfig by remember(vm.id) { mutableStateOf<WineContainerConfig?>(null) }
 
     var selectedCategory by remember { mutableStateOf("All") }
-    var dxDiagReport by remember(vm.id) {
-        mutableStateOf(WineToolsLauncher.parseDxDiagReport(prefixDir, containerConfig))
-    }
+    var dxDiagReport by remember(vm.id) { mutableStateOf<WineToolsLauncher.DxDiagStructuredReport?>(null) }
     var isExportingDxDiag by remember { mutableStateOf(false) }
     var dxDiagStatusMsg by remember { mutableStateOf<String?>(null) }
     var showRawDxDiag by remember { mutableStateOf(false) }
@@ -142,9 +139,12 @@ fun WineToolsPanelSheet(
     var utilityStatus by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(vm.id) {
-        val existing = withContext(Dispatchers.IO) {
-            WineToolsLauncher.parseDxDiagReport(prefixDir, containerConfig)
+        val (loadedCfg, existing) = withContext(Dispatchers.IO) {
+            val cfg = runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrNull()
+            val diag = WineToolsLauncher.parseDxDiagReport(prefixDir, cfg)
+            cfg to diag
         }
+        containerConfig = loadedCfg
         if (existing != null) {
             dxDiagReport = existing
         }

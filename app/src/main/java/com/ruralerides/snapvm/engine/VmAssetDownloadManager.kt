@@ -1378,6 +1378,7 @@ class VmAssetDownloadManager(
             VmAssetId.PROTON_11_ARM64EC_ROOTFS -> BionicWineRuntimeOption.PROTON_11_ARM64EC
             else -> null
         }
+        activeJobs.remove(assetId)?.cancel()
         if (targetSlot != null && !activeExtractionSlots.add(targetSlot)) {
             val err = "Runtime slot ${targetSlot.label} extraction is already active. Concurrent extractions blocked."
             runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED (lock: $err)")
@@ -1395,8 +1396,6 @@ class VmAssetDownloadManager(
             onComplete?.invoke(fail)
             return
         }
-
-        activeJobs.remove(assetId)?.cancel()
         val remoteFileName = explicitUrlOverride?.substringAfterLast('/')?.substringBefore('?')
             ?.takeIf { it.isNotBlank() && (it.endsWith(".wcp") || it.endsWith(".xz") || it.endsWith(".zst") || it.endsWith(".gz") || it.endsWith(".zip")) }
         val actualFileName = remoteFileName ?: assetId.fileName
@@ -2471,6 +2470,13 @@ class VmAssetDownloadManager(
         release: WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption,
         onComplete: ((ManagedVmAssetState) -> Unit)? = null
     ) {
+        val currentState = _assetsState.value[release.assetId]
+        val isSameActive = activeJobs[release.assetId]?.isActive == true &&
+            currentState?.phase == AssetDownloadPhase.DOWNLOADING &&
+            currentState.downloadUrl == release.downloadUrl
+        if (isSameActive) {
+            return
+        }
         val expectedArch = if (release.targetSlot == BionicWineRuntimeOption.PROTON_11_ARM64EC) "ARM64 / ARM64EC" else "x86_64"
         val tab = release.track.title
         runtimeLogCallback?.invoke("SYSTEM", "[RUNTIME-CATALOG] SLOT_ROUTE (tab=$tab, targetSlot=${release.targetSlot.label}, expectedArch=$expectedArch, asset=${release.assetId.name})")

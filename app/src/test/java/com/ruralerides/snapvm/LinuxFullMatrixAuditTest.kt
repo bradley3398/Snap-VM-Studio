@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm
 
+import com.ruralerides.snapvm.engine.RootfsSafeIo
 import com.ruralerides.snapvm.engine.SnapAssetIntegrityEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
@@ -8,6 +9,7 @@ import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
 import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
+import com.ruralerides.snapvm.engine.SnapLinuxUniversalAdapters
 import com.ruralerides.snapvm.engine.SnapLinuxWorkstationToolsEngine
 import com.ruralerides.snapvm.engine.SnapOciAndPackageEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
@@ -3778,6 +3780,203 @@ class LinuxFullMatrixAuditTest {
             assertTrue("DXVK/VKD3D must set dxgi=n,b", merged.contains("dxgi=n,b"))
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Debian Trixie PRoot link2symlink, conffile non-interactive hardening, stale lock cleanup, and snap_recover_dpkg broken-dep recovery pass real shell execution`() {
+        val tempRoot = Files.createTempDirectory("snap_trixie_proot_recovery_").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+            val distroRoot = File(tempRoot, "containers/debian_13/rootfs").apply { mkdirs() }
+            val prootBin = File(tempRoot, "proot").apply {
+                writeText("#!/bin/sh\necho --link2symlink\n")
+                setExecutable(true, false)
+            }
+
+            // 1. PROOT_L2S_DIR must live inside distroRoot/.l2s (Termux proot-distro layout), never unmounted proot_tmp/l2s_*
+            val (_, hostEnv) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = prootBin,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = distroRoot,
+                guestCommand = listOf("/bin/sh", "-c", "true")
+            )
+            val expectedL2sDir = File(distroRoot, ".l2s")
+            assertEquals(expectedL2sDir.absolutePath, hostEnv["PROOT_L2S_DIR"])
+            assertTrue("PROOT_L2S_DIR must exist inside distroRoot", expectedL2sDir.isDirectory)
+            val aptRepair = SnapLinuxContainerEngine.PackageManagerKind.APT.repairCmd
+            assertFalse("APT repairCmd must not gate apt-get install -f behind &&", aptRepair.contains("&&"))
+            assertTrue(
+                "APT repairCmd must run dpkg --configure -a with --force-confdef --force-confold followed by ; and apt-get -f install -y",
+                aptRepair.contains("--force-confdef --force-confold </dev/null; ") && aptRepair.contains("apt-get -f install -y")
+            )
+            val uniRepair = SnapLinuxUniversalAdapters.UniversalPackageManager.APT.repairCommand
+            assertFalse("UniversalPackageManager.APT.repairCommand must not use &&", uniRepair.contains("&&"))
+            assertTrue(uniRepair.contains("--force-confdef --force-confold </dev/null; ") && uniRepair.contains("apt-get -f install -y"))
+
+            // 2. Plant stale shadow/group locks and dangling pre-fix l2s_* / *.dpkg-new symlinks alongside valid symlinks
+            val etcDir = File(distroRoot, "etc").apply { mkdirs() }
+            val staleLocks = listOf("group.lock", "gshadow.lock", "passwd.lock", "shadow.lock", ".pwd.lock")
+                .map { name -> File(etcDir, name).apply { writeText("999\n") } }
+            val usrBin = File(distroRoot, "usr/bin").apply { mkdirs() }
+            val klibcBin = File(distroRoot, "usr/lib/klibc/bin").apply { mkdirs() }
+            val danglingL2sLink = File(usrBin, "perl.dpkg-new").toPath()
+            Files.createSymbolicLink(danglingL2sLink, File("/data/user/0/app/files/proot_tmp/l2s_123/abc").toPath())
+            val danglingKlibcLink = File(klibcBin, "zcat.dpkg-tmp").toPath()
+            Files.createSymbolicLink(danglingKlibcLink, File("/data/user/0/app/files/proot_tmp/l2s_123/def").toPath())
+            val validTarget = File(usrBin, "real_tool").apply { writeText("#!/bin/sh\n") }
+            val validLink = File(usrBin, "tool_link").toPath()
+            Files.createSymbolicLink(validLink, validTarget.toPath())
+
+            SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                distroRoot = distroRoot,
+                distroId = "debian_13",
+                pkgManager = SnapLinuxContainerEngine.PackageManagerKind.APT
+            )
+
+            val dpkgProotCfg = File(distroRoot, "etc/dpkg/dpkg.cfg.d/99snap-proot")
+            assertTrue("99snap-proot dpkg config must be written", dpkgProotCfg.isFile)
+            val cfgText = dpkgProotCfg.readText()
+            assertTrue(cfgText.contains("force-confdef") && cfgText.contains("force-confold"))
+            staleLocks.forEach { lock ->
+                assertFalse("Stale shadow/group lock ${lock.name} must be cleared", lock.exists())
+            }
+            assertFalse("Dangling proot_tmp/l2s_ symlink must be removed", Files.isSymbolicLink(danglingL2sLink))
+            assertFalse("Dangling *.dpkg-tmp symlink must be removed", Files.isSymbolicLink(danglingKlibcLink))
+            assertTrue("Valid non-dangling symlink must be preserved", Files.isSymbolicLink(validLink) && Files.exists(validLink))
+
+            // 3. Generated APT tier installer script syntax, non-interactive dpkg flags, and pre-Tier-1 audit hook
+            val script = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+                distroId = "debian_13",
+                pm = SnapLinuxContainerEngine.PackageManagerKind.APT,
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                includeTier2 = true
+            )
+            assertShSyntaxOk("debian_13_tier_install.sh", script)
+            assertTrue(script.contains("DPKG_OPTS=\"--force-confdef --force-confold\""))
+            assertTrue(script.contains("avahi-daemon.postinst"))
+            assertTrue(script.contains("rtkit.postinst"))
+            assertTrue(script.contains("initramfs-tools-core.postinst"))
+            assertTrue(script.contains("fuse3.postinst"))
+            assertTrue(script.contains("Pre-existing broken dpkg state detected after apt-get update"))
+
+            // 4. Execute the extracted snap_recover_dpkg() function under real /bin/sh with stateful dpkg/apt-get stubs
+            //    simulating broken dependencies (dpkg --configure -a fails until apt-get install -f & --reinstall run).
+            val hostSh = File("/bin/sh")
+            if (hostSh.canExecute()) {
+                val fnStart = script.indexOf("snap_recover_dpkg() {")
+                assertTrue("snap_recover_dpkg function must be present", fnStart >= 0)
+                val fnEnd = script.indexOf("\n}\n", fnStart)
+                assertTrue("snap_recover_dpkg function must close cleanly", fnEnd > fnStart)
+                val snapRecoverFn = script.substring(fnStart, fnEnd + 3)
+
+                val simRoot = File(tempRoot, "sim_guest").apply { mkdirs() }
+                val simBin = File(simRoot, "bin").apply { mkdirs() }
+                val simEtc = File(simRoot, "etc").apply { mkdirs() }
+                val simInfo = File(simRoot, "var/lib/dpkg/info").apply { mkdirs() }
+                val simState = File(simRoot, "state").apply { mkdirs() }
+                File(simEtc, "group.lock").writeText("123\n")
+                File(simEtc, "passwd.lock").writeText("123\n")
+                val avahiPostinst = File(simInfo, "avahi-daemon.postinst").apply { writeText("#!/bin/sh\nexit 1\n") }
+                val rtkitArmPostinst = File(simInfo, "rtkit:arm64.postinst").apply { writeText("#!/bin/sh\nexit 1\n") }
+                val logFile = File(simState, "calls.log")
+                val fixedMarker = File(simState, "apt_fixed")
+                val reinstMarker = File(simState, "reinstalled_perl")
+
+                fun writeStub(name: String, body: String) {
+                    File(simBin, name).apply {
+                        writeText("#!/bin/sh\n$body\n")
+                        setExecutable(true, false)
+                    }
+                }
+                writeStub("sleep", "exit 0")
+                writeStub(
+                    "dpkg",
+                    """
+                    printf 'dpkg %s\n' "${'$'}*" >> "${logFile.absolutePath}"
+                    if [ "${'$'}1" = "--audit" ]; then
+                        if [ -f "${fixedMarker.absolutePath}" ] && [ -f "${reinstMarker.absolutePath}" ]; then
+                            exit 0
+                        fi
+                        echo "The following packages are in a mess due to serious problems:"
+                        echo " perl"
+                        exit 0
+                    fi
+                    if [ -f "${fixedMarker.absolutePath}" ] && [ -f "${reinstMarker.absolutePath}" ]; then
+                        exit 0
+                    fi
+                    echo "dpkg: dependency problems prevent configuration of libmailtools-perl:"
+                    echo " libmailtools-perl depends on perl:any; however: Package perl is not installed."
+                    exit 1
+                    """.trimIndent()
+                )
+                writeStub(
+                    "dpkg-query",
+                    """
+                    if [ ! -f "${reinstMarker.absolutePath}" ]; then
+                        printf 'perl half-installed\n'
+                    fi
+                    exit 0
+                    """.trimIndent()
+                )
+                writeStub(
+                    "apt-get",
+                    """
+                    printf 'apt-get %s\n' "${'$'}*" >> "${logFile.absolutePath}"
+                    case " ${'$'}* " in
+                        *" --reinstall "*) touch "${reinstMarker.absolutePath}" ;;
+                    esac
+                    case " ${'$'}* " in
+                        *" -f "*) touch "${fixedMarker.absolutePath}" ;;
+                    esac
+                    exit 0
+                    """.trimIndent()
+                )
+
+                // Rewrite absolute guest paths in the extracted function to simRoot so real /bin/sh runs safely unprivileged
+                val sandboxedFn = snapRecoverFn
+                    .replace("/etc/", "${simRoot.absolutePath}/etc/")
+                    .replace("/var/lib/dpkg/", "${simRoot.absolutePath}/var/lib/dpkg/")
+
+                val harness = File(simRoot, "run_recovery.sh").apply {
+                    writeText(
+                        """
+                        #!/bin/sh
+                        set +e
+                        export PATH="${simBin.absolutePath}:/usr/bin:/bin"
+                        APT_UPDATE_OK=1
+                        DPKG_OPTS="--force-confdef --force-confold"
+                        APT_OPTS="-y -o Acquire::Retries=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+                        $sandboxedFn
+                        snap_recover_dpkg
+                        """.trimIndent() + "\n"
+                    )
+                    setExecutable(true, false)
+                }
+
+                val proc = ProcessBuilder(hostSh.absolutePath, harness.absolutePath)
+                    .redirectErrorStream(true)
+                    .start()
+                val out = proc.inputStream.bufferedReader().readText()
+                assertTrue("snap_recover_dpkg harness timed out", proc.waitFor(10, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals("snap_recover_dpkg must recover and exit 0; output:\n$out", 0, proc.exitValue())
+
+                val calls = logFile.readText()
+                assertTrue("Must pass --force-confdef --force-confold to dpkg --configure -a; calls:\n$calls",
+                    calls.contains("dpkg --configure -a --force-confdef --force-confold"))
+                assertTrue("Must invoke apt-get install --reinstall perl when half-installed; calls:\n$calls",
+                    calls.contains("--reinstall perl"))
+                assertTrue("Must still invoke apt-get install -f even when dpkg --configure -a returned 1; calls:\n$calls",
+                    calls.contains("apt-get install -f"))
+                assertFalse("Stale /etc/group.lock must be deleted by snap_recover_dpkg", File(simEtc, "group.lock").exists())
+                assertFalse("Stale /etc/passwd.lock must be deleted by snap_recover_dpkg", File(simEtc, "passwd.lock").exists())
+                assertTrue("avahi-daemon.postinst must be neutralized to exit 0", avahiPostinst.readText().contains("exit 0"))
+                assertTrue("Multi-arch rtkit:arm64.postinst must be neutralized to exit 0", rtkitArmPostinst.readText().contains("exit 0"))
+            }
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
         }
     }
 }

@@ -159,6 +159,10 @@ class ProotNativeLinuxEngine : VirtualizationEngine {
 
         val env = NativeProcessEnvironment.buildBaseEnvironment(nativeLibraryDir, context.cacheDir, context.filesDir)
         env["PROOT_TMP_DIR"] = prootTmp.absolutePath
+        val rootfsDir = File(primaryImagePath)
+        if (rootfsDir.isDirectory) {
+            env["PROOT_L2S_DIR"] = File(rootfsDir, ".l2s").apply { mkdirs() }.absolutePath
+        }
         env["PROOT_NO_SECCOMP"] = "1"
         NativeProcessEnvironment.applyGpuAndVulkanEnv(env, vm, nativeLibraryDir, context.cacheDir, context)
         return EngineLaunchPlan(
