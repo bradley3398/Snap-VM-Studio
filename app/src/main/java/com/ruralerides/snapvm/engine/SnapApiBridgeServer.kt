@@ -154,10 +154,13 @@ object SnapApiBridgeServer {
             }
             val bodyStr = String(bodyChars)
 
-            // Health endpoint is public on loopback; all other endpoints require bearer token
+            // Health endpoint is public on loopback; all other endpoints require bearer or X-SnapAPI-Token header
             if (path != "/v1/health") {
                 val auth = headers["authorization"].orEmpty()
-                if (!RootfsSafeIo.constantTimeEquals("Bearer $sessionToken", auth)) {
+                val altToken = headers["x-snapapi-token"].orEmpty()
+                val bearerOk = RootfsSafeIo.constantTimeEquals("Bearer $sessionToken", auth)
+                val headerOk = altToken.isNotEmpty() && RootfsSafeIo.constantTimeEquals(sessionToken, altToken)
+                if (!bearerOk && !headerOk) {
                     writeJsonResponse(s, 401, JSONObject().put("error", "unauthorized"))
                     return
                 }
@@ -187,23 +190,46 @@ object SnapApiBridgeServer {
                 path == "/v1/notify" && method == "POST" -> {
                     val json = runCatching { JSONObject(bodyStr) }.getOrDefault(JSONObject())
                     val title = json.optString("title", AppBrandConfig.APP_NAME)
-                    val message = json.optString("message", "Guest event triggered")
+                    val message = json.optString("message", json.optString("body", "Guest event triggered"))
                     postLocalNotification(context, title, message)
                     writeJsonResponse(s, 200, JSONObject().put("sent", true))
                 }
-                path == "/v1/clip" && method == "GET" -> {
+                (path == "/v1/clip" || path == "/v1/clipboard") && method == "GET" -> {
                     writeJsonResponse(s, 200, JSONObject().put("text", readClipboardText(context)))
                 }
-                path == "/v1/clip" && method == "POST" -> {
+                (path == "/v1/clip" || path == "/v1/clipboard") && method == "POST" -> {
                     val json = runCatching { JSONObject(bodyStr) }.getOrDefault(JSONObject())
                     val text = json.optString("text", "")
                     writeClipboardText(context, text)
                     writeJsonResponse(s, 200, JSONObject().put("copied", text.length))
                 }
-                path == "/v1/open" && method == "POST" -> {
+                (path == "/v1/open" || path == "/v1/open-url") && method == "POST" -> {
                     val json = runCatching { JSONObject(bodyStr) }.getOrDefault(JSONObject())
                     val url = json.optString("url", "")
-                    val ok = openSafeExternalUrl(context, url)
+                    val forceExternal = json.optBoolean("external", false)
+                    val ok = if (!forceExternal && MediaOffloadController.isWebVideoUrl(url) &&
+                        MediaOffloadController.requestOpen(context, url)
+                    ) {
+                        true
+                    } else {
+                        openSafeExternalUrl(context, url)
+                    }
+                    writeJsonResponse(
+                        s,
+                        if (ok) 200 else 400,
+                        JSONObject().put("opened", ok).put("offloaded", !forceExternal && MediaOffloadController.isWebVideoUrl(url))
+                    )
+                }
+                path == "/v1/open-media" && method == "POST" -> {
+                    val json = runCatching { JSONObject(bodyStr) }.getOrDefault(JSONObject())
+                    val target = json.optString("target", json.optString("url", json.optString("path", "")))
+                    val title = json.optString("title", "").takeIf { it.isNotBlank() }
+                    val ok = MediaOffloadController.requestOpen(
+                        context = context,
+                        source = target,
+                        displayTitle = title,
+                        allowedRootDir = context.filesDir
+                    ) || openSafeExternalUrl(context, target)
                     writeJsonResponse(s, if (ok) 200 else 400, JSONObject().put("opened", ok))
                 }
                 else -> {

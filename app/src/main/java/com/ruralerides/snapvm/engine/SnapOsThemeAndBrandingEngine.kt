@@ -789,7 +789,11 @@ object SnapOsThemeAndBrandingEngine {
         val existingThemerc = runCatching {
             if (themercFile.isFile) themercFile.readText(Charsets.UTF_8) else ""
         }.getOrDefault("")
-        val needsIcons = !sentinel.isFile
+        val videoIconSentinel = RootfsSafeIo.resolveInsideRootfs(
+            distroRoot,
+            "usr/share/icons/$LINUX_ICON_THEME_NAME/scalable/apps/multimedia-video-player.svg"
+        )
+        val needsIcons = !sentinel.isFile || !videoIconSentinel.isFile
         val needsCss = !existingCss.contains("-XfdesktopIconView-cell-text-width-proportion: 3.6") ||
             !existingCss.contains(".xfce4-panel button") ||
             !existingCss.contains("menubar > menuitem") ||
@@ -1004,11 +1008,21 @@ object SnapOsThemeAndBrandingEngine {
         """.trimIndent()
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/steam.svg", steamSvg)
 
-        // Mirror rural-erides into hicolor fallback as well
+        // SnapOS Video Player Icon (prevents blank white document icon on minimal themes)
+        val videoSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+              <rect x="6" y="10" width="52" height="44" rx="10" fill="#0B0F14" stroke="#0EA5E9" stroke-width="3"/>
+              <polygon points="26,21 26,43 45,32" fill="#10B981"/>
+            </svg>
+        """.trimIndent()
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/multimedia-video-player.svg", videoSvg)
+
+        // Mirror rural-erides, steam, and video player into hicolor fallback as well
         val hicolorRel = "root/.local/share/icons/hicolor/scalable/apps"
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$hicolorRel/rural-erides.svg", ruralSvg)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$hicolorRel/snapvm-studio.svg", ruralSvg)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$hicolorRel/steam.svg", steamSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$hicolorRel/multimedia-video-player.svg", videoSvg)
 
         // Remove any stale icon-theme.cache so GTK3 never skips newly-written SVGs
         runCatching {
@@ -1352,7 +1366,9 @@ object SnapOsThemeAndBrandingEngine {
     }
 
     private fun writeGuestSuperCommandScripts(distroRoot: File, apiPort: Int, apiToken: String) {
-        val tokenHeader = if (apiToken.isNotBlank()) "-H \"X-SnapAPI-Token: $apiToken\"" else ""
+        val safeToken = apiToken.replace("'", "")
+        val apiBaseExpr = "\${SNAPAPI_URL:-http://127.0.0.1:$apiPort}"
+        val apiTokenExpr = "\${SNAPAPI_TOKEN:-$safeToken}"
         val scripts = mapOf(
             "rural" to """
                 #!/bin/sh
@@ -1370,46 +1386,100 @@ object SnapOsThemeAndBrandingEngine {
                   echo "Usage: snap-open-android <https://url>"
                   exit 1
                 fi
+                API_BASE="$apiBaseExpr"
+                API_TOK="$apiTokenExpr"
                 if command -v curl >/dev/null 2>&1; then
-                  curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
-                    -d "{\"url\":\"${'$'}URL\"}" "http://127.0.0.1:$apiPort/v1/open-url" || true
+                  if [ -n "${'$'}API_TOK" ]; then
+                    curl -sS -X POST -H "Authorization: Bearer ${'$'}API_TOK" -H "Content-Type: application/json" \
+                      -d "{\"url\":\"${'$'}URL\"}" "${'$'}API_BASE/v1/open" || true
+                  else
+                    curl -sS -X POST -H "Content-Type: application/json" \
+                      -d "{\"url\":\"${'$'}URL\"}" "${'$'}API_BASE/v1/open" || true
+                  fi
                 else
                   echo "[snap-open-android] Host URL request: ${'$'}URL"
                 fi
             """.trimIndent(),
+            "snap-open-url" to """
+                #!/bin/sh
+                exec /usr/local/bin/snap-open-android "${'$'}@"
+            """.trimIndent(),
+            "snap-open-media" to """
+                #!/bin/sh
+                TARGET="${'$'}1"
+                if [ -z "${'$'}TARGET" ]; then
+                  echo "Usage: snap-open-media <https://url | /path/to/video.mp4>"
+                  exit 1
+                fi
+                API_BASE="$apiBaseExpr"
+                API_TOK="$apiTokenExpr"
+                if command -v curl >/dev/null 2>&1; then
+                  if [ -n "${'$'}API_TOK" ]; then
+                    curl -sS -X POST -H "Authorization: Bearer ${'$'}API_TOK" -H "Content-Type: application/json" \
+                      -d "{\"target\":\"${'$'}TARGET\"}" "${'$'}API_BASE/v1/open-media" || true
+                  else
+                    curl -sS -X POST -H "Content-Type: application/json" \
+                      -d "{\"target\":\"${'$'}TARGET\"}" "${'$'}API_BASE/v1/open-media" || true
+                  fi
+                else
+                  echo "[snap-open-media] Host media offload request: ${'$'}TARGET"
+                fi
+            """.trimIndent(),
             "snap-battery" to """
                 #!/bin/sh
+                API_BASE="$apiBaseExpr"
+                API_TOK="$apiTokenExpr"
                 if command -v curl >/dev/null 2>&1; then
-                  curl -sS $tokenHeader "http://127.0.0.1:$apiPort/v1/telemetry"
+                  if [ -n "${'$'}API_TOK" ]; then
+                    curl -sS --max-time 2 -H "Authorization: Bearer ${'$'}API_TOK" "${'$'}API_BASE/v1/telemetry"
+                  else
+                    curl -sS --max-time 2 "${'$'}API_BASE/v1/telemetry"
+                  fi
                   echo ""
                 else
-                  echo "SnapAPI Telemetry endpoint: http://127.0.0.1:$apiPort/v1/telemetry"
+                  echo "SnapAPI Telemetry endpoint: ${'$'}API_BASE/v1/telemetry"
                 fi
             """.trimIndent(),
             "snap-doctor" to """
                 #!/bin/sh
+                API_BASE="$apiBaseExpr"
+                API_TOK="$apiTokenExpr"
                 echo "=== SnapLinux Guest Doctor ==="
                 uname -a
                 echo "DISPLAY=${'$'}DISPLAY | PULSE_SERVER=${'$'}PULSE_SERVER"
+                if [ -x /usr/local/bin/snap-gpu-label ]; then
+                  echo "GPU Active: ${'$'}(/usr/local/bin/snap-gpu-label)"
+                fi
+                echo "Browser Sandbox Note: Inner Linux seccomp sandbox is disabled inside PRoot because Android blocks nested user-namespaces/seccomp. Host Android app sandbox remains active. For sensitive logins or 60fps YouTube, use Open in Android or SnapOS Video Player (MPV)."
                 if [ -f /etc/os-release ]; then grep -E '^(PRETTY_NAME|VERSION)=' /etc/os-release; fi
                 df -h / 2>/dev/null || true
                 if command -v curl >/dev/null 2>&1; then
                   echo "--- Host SnapAPI Telemetry ---"
-                  curl -sS $tokenHeader "http://127.0.0.1:$apiPort/v1/telemetry" || true
+                  if [ -n "${'$'}API_TOK" ]; then
+                    curl -sS --max-time 2 -H "Authorization: Bearer ${'$'}API_TOK" "${'$'}API_BASE/v1/telemetry" || true
+                  else
+                    curl -sS --max-time 2 "${'$'}API_BASE/v1/telemetry" || true
+                  fi
                   echo ""
                 fi
             """.trimIndent(),
             "snap-gpu" to """
                 #!/bin/sh
                 echo "=== SnapLinux GPU / Vulkan / Display Check ==="
+                if [ -x /usr/local/bin/snap-gpu-label ]; then
+                  echo "Active Renderer: ${'$'}(/usr/local/bin/snap-gpu-label)"
+                fi
                 echo "DISPLAY=${'$'}DISPLAY | GPU_BACKEND=${'$'}{SNAPVM_GPU_BACKEND:-auto}"
                 echo "GALLIUM_DRIVER=${'$'}{GALLIUM_DRIVER:-unset} | MESA_LOADER_DRIVER_OVERRIDE=${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-unset}"
                 echo "VK_ICD_FILENAMES=${'$'}{VK_ICD_FILENAMES:-unset} | VK_DRIVER_FILES=${'$'}{VK_DRIVER_FILES:-unset}"
                 echo "LIBGL_ALWAYS_SOFTWARE=${'$'}{LIBGL_ALWAYS_SOFTWARE:-0}"
-                [ -e /dev/kgsl-3d0 ] && echo "Adreno KGSL device: PRESENT (/dev/kgsl-3d0)" || echo "Adreno KGSL device: not exposed"
+                [ -r /dev/kgsl-3d0 ] && echo "Adreno KGSL device: READABLE (/dev/kgsl-3d0)" || { [ -e /dev/kgsl-3d0 ] && echo "Adreno KGSL device: PRESENT BUT SELINUX-BLOCKED" || echo "Adreno KGSL device: not exposed"; }
                 ls -la /usr/share/vulkan/icd.d/ 2>/dev/null || echo "No guest Vulkan ICD manifests found in /usr/share/vulkan/icd.d/"
+                if [ -r /dev/kgsl-3d0 ] && ! ls /usr/share/vulkan/icd.d/freedreno_icd*.json >/dev/null 2>&1; then
+                  echo "TIP: Install Turnip Vulkan ICD -> apt: mesa-vulkan-drivers | apk: mesa-vulkan-freedreno | pacman: vulkan-freedreno | dnf: mesa-vulkan-drivers"
+                fi
                 if command -v vulkaninfo >/dev/null 2>&1; then vulkaninfo --summary 2>/dev/null | head -n 28; fi
-                if command -v glxinfo >/dev/null 2>&1; then glxinfo -B | head -n 20; else echo "Install mesa-demos for glxinfo"; fi
+                if command -v glxinfo >/dev/null 2>&1; then glxinfo -B | head -n 20; else echo "Install mesa-demos/mesa-utils for glxinfo"; fi
             """.trimIndent(),
             "snap-wine" to """
                 #!/bin/sh

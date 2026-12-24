@@ -339,40 +339,46 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                                 readOffset += read
                                 val alignedWrite = read - (read % fmt.bytesPerFrame)
                                 if (!_isMuted.value && _volume.value > 0.01f && alignedWrite > 0) {
-                                    var track = audioTrack
-                                    if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
-                                        releaseTrackQuietly(track)
-                                        val (rebuilt, _) = createAudioTrack(fmt, isSmooth)
-                                        audioTrack = rebuilt
-                                        activeTrackRef = rebuilt
-                                        track = rebuilt
-                                        trackPausedForIdle = false
-                                    }
-                                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                                        applyCurrentGain(track)
-                                        track.play()
-                                        trackPausedForIdle = false
-                                    }
-                                    val written = track.write(chunkBuf, 0, alignedWrite, AudioTrack.WRITE_BLOCKING)
-                                    if (written < 0) {
-                                        // Recover transparently from AudioTrack ERROR_DEAD_OBJECT / route change
-                                        onLog?.invoke("[AUDIO] AudioTrack reset (code=$written) — recreating output stream...")
-                                        releaseTrackQuietly(track)
-                                        val (rebuilt, _) = createAudioTrack(fmt, isSmooth = true)
-                                        audioTrack = rebuilt
-                                        activeTrackRef = rebuilt
-                                        rebuilt.play()
-                                        rebuilt.write(chunkBuf, 0, alignedWrite, AudioTrack.WRITE_BLOCKING)
-                                        trackPausedForIdle = false
-                                    } else if (written < alignedWrite && written > 0) {
-                                        val remaining = alignedWrite - written
-                                        val tailWritten = track.write(chunkBuf, written, remaining, AudioTrack.WRITE_BLOCKING)
-                                        if (tailWritten < 0) {
+                                    if (com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.isNativeAAudioRingActive() &&
+                                        com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.writePcm16IfRunning(chunkBuf, 0, alignedWrite)
+                                    ) {
+                                        lastPcmWriteMs = System.currentTimeMillis()
+                                    } else {
+                                        var track = audioTrack
+                                        if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
                                             releaseTrackQuietly(track)
-                                            audioTrack = null
+                                            val (rebuilt, _) = createAudioTrack(fmt, isSmooth)
+                                            audioTrack = rebuilt
+                                            activeTrackRef = rebuilt
+                                            track = rebuilt
+                                            trackPausedForIdle = false
                                         }
+                                        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                            applyCurrentGain(track)
+                                            track.play()
+                                            trackPausedForIdle = false
+                                        }
+                                        val written = track.write(chunkBuf, 0, alignedWrite, AudioTrack.WRITE_BLOCKING)
+                                        if (written < 0) {
+                                            // Recover transparently from AudioTrack ERROR_DEAD_OBJECT / route change
+                                            onLog?.invoke("[AUDIO] AudioTrack reset (code=$written) — recreating output stream...")
+                                            releaseTrackQuietly(track)
+                                            val (rebuilt, _) = createAudioTrack(fmt, isSmooth = true)
+                                            audioTrack = rebuilt
+                                            activeTrackRef = rebuilt
+                                            rebuilt.play()
+                                            rebuilt.write(chunkBuf, 0, alignedWrite, AudioTrack.WRITE_BLOCKING)
+                                            trackPausedForIdle = false
+                                        } else if (written < alignedWrite && written > 0) {
+                                            val remaining = alignedWrite - written
+                                            val tailWritten = track.write(chunkBuf, written, remaining, AudioTrack.WRITE_BLOCKING)
+                                            if (tailWritten < 0) {
+                                                releaseTrackQuietly(track)
+                                                audioTrack = null
+                                            }
+                                        }
+                                        lastPcmWriteMs = System.currentTimeMillis()
                                     }
-                                    lastPcmWriteMs = System.currentTimeMillis()
                                 }
                             }
                         }

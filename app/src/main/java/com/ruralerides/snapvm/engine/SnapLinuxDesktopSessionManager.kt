@@ -592,6 +592,7 @@ object SnapLinuxDesktopSessionManager {
                         append("    export TU_DEBUG=\"noconform\"\n")
                         append("    export MESA_VK_WSI_PRESENT_MODE=\"mailbox\"\n")
                         append("    export ZINK_DESCRIPTORS=\"lazy\"\n")
+                        append("    echo \"Turnip+Zink (HW)\" > /tmp/snapvm-gpu-status\n")
                         if (effectiveGpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK) {
                             append("    export MESA_GL_VERSION_OVERRIDE=\"4.6\"\n")
                             append("    export MESA_GLES_VERSION_OVERRIDE=\"3.2\"\n")
@@ -600,6 +601,7 @@ object SnapLinuxDesktopSessionManager {
                         append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
                         append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
                         append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                        append("    if [ -r /dev/kgsl-3d0 ]; then echo \"LLVMpipe (no Turnip ICD)\" > /tmp/snapvm-gpu-status; else echo \"LLVMpipe (CPU/KGSL)\" > /tmp/snapvm-gpu-status; fi\n")
                         append("    for _icd in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json; do\n")
                         append("        if [ -f \"\$_icd\" ]; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
                         append("    done\n")
@@ -608,6 +610,7 @@ object SnapLinuxDesktopSessionManager {
                         append("unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
                         append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
                         append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                        append("echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status\n")
                         append("for _icd in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json; do\n")
                         append("    if [ -f \"\$_icd\" ]; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
                         append("done\n")
@@ -617,9 +620,11 @@ object SnapLinuxDesktopSessionManager {
                     if (isAdrenoGpu) {
                         append("export GALLIUM_DRIVER=\"freedreno\"\n")
                         append("export MESA_LOADER_DRIVER_OVERRIDE=\"kgsl\"\n")
+                        append("echo \"Freedreno (Adreno HW)\" > /tmp/snapvm-gpu-status\n")
                     } else {
                         append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
                         append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                        append("echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status\n")
                     }
                 }
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL -> {
@@ -1739,10 +1744,17 @@ object SnapLinuxDesktopSessionManager {
                         apiPort = SnapApiBridgeServer.activePort,
                         apiToken = SnapApiBridgeServer.sessionToken
                     )
+                    SnapLinuxPowerOsSuiteEngine.writeRofiAndConkyConfigs(
+                        home = File(effectiveInstance.rootDir, "root"),
+                        theme = effectiveConfig.themeId
+                    )
                     SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(
                         distroRoot = effectiveInstance.rootDir,
                         apiPort = SnapApiBridgeServer.activePort,
                         apiToken = SnapApiBridgeServer.sessionToken
+                    )
+                    SnapLinuxPowerOsSuiteEngine.installProotSafeFirefoxPerformanceProfile(
+                        distroRoot = effectiveInstance.rootDir
                     )
                     SnapLinuxSteamAndGamingEngine.writeProotSafeSteamLauncher(
                         distroRoot = effectiveInstance.rootDir,
@@ -1760,7 +1772,7 @@ object SnapLinuxDesktopSessionManager {
                     if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY &&
                         !SnapLinuxHardeningAndProvisionEngine.hasVideoCodecStack(effectiveInstance.rootDir)
                     ) {
-                        appendLog("[SNAP-VIDEO] Scheduling background FFmpeg + MPV + yt-dlp codec upgrade so Firefox & SnapOS Video Player can play YouTube/MP4/WebM...")
+                        appendLog("[SNAP-VIDEO] Scheduling background FFmpeg + MPV local codec upgrade (web/YouTube streams use Android Hardware 60fps Offload)...")
                         val appCtxForCodecs = context.applicationContext
                         val rootDirForCodecs = effectiveInstance.rootDir
                         val cfgForCodecs = effectiveConfig
@@ -2717,8 +2729,8 @@ object SnapLinuxDesktopSessionManager {
     }
 
     /**
-     * Installs or repairs `ffmpeg`, `mpv`, `libpulse0`, and `yt-dlp` inside the active Linux
-     * container on demand so Firefox ESR YouTube/MP4/VP9/AV1 playback and SnapOS Video Player work cleanly.
+     * Installs or repairs `ffmpeg`, `mpv`, and `libpulse0` inside the active Linux
+     * container on demand so local MP4/VP9/AV1 playback and SnapOS Video Player work cleanly.
      */
     fun installVideoCodecsInActiveContainer(
         context: Context,
@@ -2731,7 +2743,7 @@ object SnapLinuxDesktopSessionManager {
         val cfg = _state.value.activeConfig ?: instance.config
         val pm = SnapLinuxContainerEngine.detectPackageManager(instance.rootDir, instance.distro.pkgManager)
         val isAdreno = VulkanDriverManager.probeHostGpu(allowEglProbe = false).family.supportsTurnip
-        appendLog("[SNAP-VIDEO] Starting FFmpeg + MPV + yt-dlp video codec installation (${pm.binary})...")
+        appendLog("[SNAP-VIDEO] Starting FFmpeg + MPV local video codec installation (${pm.binary})...")
         scope.launch(Dispatchers.IO) {
             val result = runCatching {
                 SnapLinuxHardeningAndProvisionEngine.writeQuickVideoCodecsInstallScript(instance.rootDir, pm)

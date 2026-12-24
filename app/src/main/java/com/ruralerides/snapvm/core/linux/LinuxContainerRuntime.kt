@@ -81,7 +81,9 @@ class LinuxContainerRuntime(
         val env: Map<String, String>,
         val displayProtocol: LinuxDisplayProtocol,
         val gpuBackendId: String,
-        val dbusSocketGuestPath: String
+        val dbusSocketGuestPath: String,
+        val executionTier: AvfTier0LinuxBridge.LinuxExecutionTier = AvfTier0LinuxBridge.LinuxExecutionTier.PROOT_TIER1_FALLBACK,
+        val avfConfigJson: String? = null
     )
 
     private val configsRoot: File = File(filesDir, CONFIGS_ROOT_DIR)
@@ -154,7 +156,8 @@ class LinuxContainerRuntime(
         profileOverride: LinuxContainerProfile? = null,
         gpuHardwareOverride: GpuDriverManager.GpuHardwareInfo? = null,
         gpuQuirksOverride: GpuDriverManager.GpuQuirkProfile? = null,
-        workingDirGuest: String = "/root"
+        workingDirGuest: String = "/root",
+        tier0CapabilityOverride: AvfTier0LinuxBridge.Tier0CapabilityInput? = null
     ): LinuxLaunchPlan {
         require(guestCommand.isNotEmpty()) { "Guest command must not be empty" }
         val record = storageManager.getContainerRecord(containerId)
@@ -216,23 +219,47 @@ class LinuxContainerRuntime(
             env["PIPEWIRE_REMOTE"] = guestPulseSock
         }
 
-        // 3. Slot 3 glibc Turnip Vulkan ICD / automatic Zink or Vortek fallback via GpuDriverManager
+        // 3. Slot 3 glibc Turnip Vulkan ICD / Vortek / Venus / Zink / VirGL via GpuDriverManager
         var gpuBackendId = "software"
-        if (profile.enableGpuAcceleration) {
-            val gpuEnv = gpuDriverManager.buildRuntimeEnvironment(
-                target = GpuDriverManager.TargetRuntime.LINUX_GLIBC,
-                hardwareOverride = gpuHardwareOverride,
-                quirksOverride = gpuQuirksOverride
+        val resolvedGpuPlan = if (profile.enableGpuAcceleration) {
+            val hw = gpuHardwareOverride ?: gpuDriverManager.state.value.hardware
+            val quirks = gpuQuirksOverride ?: gpuDriverManager.state.value.quirks
+            val plan = gpuDriverManager.buildHostVulkanPassthroughPlan(
+                hw = hw,
+                quirks = quirks,
+                target = GpuDriverManager.TargetRuntime.LINUX_GLIBC
             )
-            env.putAll(gpuEnv)
-            gpuBackendId = gpuEnv["SNAPVM_GPU_BACKEND"] ?: "turnip"
-            // Bind glibc Vulkan ICD dir if Slot 3 is installed so guest glibc apps resolve the path cleanly
+            env.putAll(plan.env)
+            gpuBackendId = plan.activeBackendId
             if (gpuBackendId == "turnip") {
                 env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
             }
+            plan
         } else {
             env["LIBGL_ALWAYS_SOFTWARE"] = "1"
             env["SNAPVM_GPU_BACKEND"] = "software"
+            null
+        }
+
+        val tier0Decision = tier0CapabilityOverride?.let { cap ->
+            AvfTier0LinuxBridge.resolveExecutionDecision(
+                input = cap,
+                gpuPlan = resolvedGpuPlan
+            )
+        }
+        val resolvedTier = tier0Decision?.tier ?: AvfTier0LinuxBridge.LinuxExecutionTier.PROOT_TIER1_FALLBACK
+        if (tier0Decision != null) {
+            env.putAll(tier0Decision.guestRuntimeEnv)
+        }
+        val avfConfigJson = if (tier0Decision != null && resolvedTier.eliminatesProotPtrace) {
+            AvfTier0LinuxBridge.buildFerrochromeLinuxConfigJson(
+                vmName = profile.displayName,
+                rootfsDiskPath = mergedDir.absolutePath,
+                sharedFolderHostPath = sharedPortalHostDir.absolutePath,
+                decision = tier0Decision
+            )
+        } else {
+            null
         }
 
         // 4. D-Bus session bus + GTK/Qt icon theme fallback (fixes Geany/Thunar missing stock icons)
@@ -310,7 +337,9 @@ class LinuxContainerRuntime(
             env = env,
             displayProtocol = profile.displayProtocol,
             gpuBackendId = gpuBackendId,
-            dbusSocketGuestPath = dbusGuestSock
+            dbusSocketGuestPath = dbusGuestSock,
+            executionTier = resolvedTier,
+            avfConfigJson = avfConfigJson
         )
     }
 

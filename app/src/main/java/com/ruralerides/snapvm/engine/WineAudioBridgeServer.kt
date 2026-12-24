@@ -1223,6 +1223,22 @@ object WineAudioBridgeServer {
         prevUnderrunCount: Int
     ): Int {
         val gain = volumeGain.coerceIn(0f, 1.5f)
+        if (com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.isNativeAAudioRingActive()) {
+            val payload = if (gain in 0.99f..1.01f) {
+                data
+            } else {
+                var scratch = scratchLocal.get()
+                if (scratch == null || scratch.size < length) {
+                    scratch = ByteArray(length)
+                    scratchLocal.set(scratch)
+                }
+                scalePcm16LeInto(data, scratch, length, gain)
+                scratch
+            }
+            if (com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.writePcm16IfRunning(payload, 0, length)) {
+                return prevUnderrunCount
+            }
+        }
         val written = if (gain in 0.99f..1.01f) {
             track.write(data, 0, length)
         } else {

@@ -532,6 +532,57 @@ fun WinePhase2ProfilePanel(
                 Spacer(Modifier.width(6.dp))
                 Text("Save FEXCore & Wayland Profile", fontWeight = FontWeight.Bold)
             }
+
+            val wineCtx = androidx.compose.ui.platform.LocalContext.current
+            val wcpRoot = remember(wineCtx.filesDir) {
+                com.ruralerides.snapvm.core.wine.WcpComponentManager.getComponentsRoot(wineCtx.filesDir)
+            }
+            val wcpCount = remember(wcpRoot, reloadTick) {
+                wcpRoot.listFiles()?.count { it.isDirectory || it.name.endsWith(".wcp") } ?: 0
+            }
+            val memMb = remember(wineCtx) {
+                val mi = android.app.ActivityManager.MemoryInfo()
+                (wineCtx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.getMemoryInfo(mi)
+                ((mi.totalMem / (1024L * 1024L)).toInt()).coerceAtLeast(4096)
+            }
+            val routing = remember(memMb, wcpCount) {
+                com.ruralerides.snapvm.core.wine.WineArm64EcRoutingPolicy.selectExecutionPath(
+                    is64BitWindowsApp = true,
+                    isLegacyApp = false,
+                    hostRamMb = memMb,
+                    arm64EcPackInstalled = wcpCount > 0,
+                    fexCorePackInstalled = wcpCount > 0
+                )
+            }
+            HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
+            Surface(
+                shape = tokens.nestedPanelShape(),
+                color = tokens.backgroundColor.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth().testTag("wine_wave2_wcp_routing_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "64-Bit Wine Path: ${routing.path.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = "Modular .wcp Packs Installed: $wcpCount (${wcpRoot.name})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textSecondary
+                    )
+                    Text(
+                        text = routing.reason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textSecondary
+                    )
+                }
+            }
         }
     }
 }

@@ -109,4 +109,69 @@ object NativeDisplayJniBridge {
 
     @JvmStatic
     external fun nativePopInputEvent(handle: Long, outFiveInts: IntArray): Boolean
+
+    @JvmStatic
+    external fun nativePresentRgbaRegionDirect(
+        handle: Long,
+        directByteBuffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        strideBytes: Int,
+        dirtyX: Int,
+        dirtyY: Int,
+        dirtyW: Int,
+        dirtyH: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun nativePresentBgraRegionDirect(
+        handle: Long,
+        directByteBuffer: ByteBuffer,
+        fbWidth: Int,
+        fbHeight: Int,
+        srcStrideBytes: Int,
+        dstX: Int,
+        dstY: Int,
+        regionW: Int,
+        regionH: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun nativePresentRgb565RegionDirect(
+        handle: Long,
+        directByteBuffer: ByteBuffer,
+        fbWidth: Int,
+        fbHeight: Int,
+        srcStrideBytes: Int,
+        dstX: Int,
+        dstY: Int,
+        regionW: Int,
+        regionH: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun nativePresentArgbIntsRegion(
+        handle: Long,
+        argbPixels: IntArray,
+        fbWidth: Int,
+        fbHeight: Int,
+        dirtyX: Int,
+        dirtyY: Int,
+        dirtyW: Int,
+        dirtyH: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeCopyRect(
+        handle: Long,
+        srcX: Int,
+        srcY: Int,
+        dstX: Int,
+        dstY: Int,
+        copyW: Int,
+        copyH: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeIsAhbZeroCopyReady(handle: Long): Boolean
 }

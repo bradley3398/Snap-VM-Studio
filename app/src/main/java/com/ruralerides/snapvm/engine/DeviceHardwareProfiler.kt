@@ -317,12 +317,15 @@ object DeviceHardwareProfiler {
 
         val socLower = socModel.lowercase()
         val isKnownAllBigSoc = socLower.contains("sm8750") ||
+            socLower.contains("sm8850") ||
             socLower.contains("8 elite") ||
             socLower.contains("oryon") ||
             socLower.contains("mt6989") ||
             socLower.contains("mt6991") ||
+            socLower.contains("mt6993") ||
             socLower.contains("dimensity 9300") ||
-            socLower.contains("dimensity 9400")
+            socLower.contains("dimensity 9400") ||
+            socLower.contains("dimensity 9500")
 
         val validFreqs = perCoreMaxFreqKhz.filter { it > 0L }
         if (isKnownAllBigSoc) {
@@ -370,8 +373,11 @@ object DeviceHardwareProfiler {
         val combined = "$glRenderer $glVendor $socModel".lowercase()
         val adreno8xxRegex = Regex("""\badreno\s*(?:\(tm\))?\s*(?:8\d\d|8xx)\b""")
         val adreno7xxRegex = Regex("""\badreno\s*(?:\(tm\))?\s*(?:7\d\d|7xx)\b""")
-        val adreno8xxPlatformRegex = Regex("""\b(sm8750|qcs8750|sun|pakala)\b""")
-        val adreno7xxPlatformRegex = Regex("""\b(sm8650|sm8550|sm8450|kalama|pineapple)\b""")
+        val adreno8xxPlatformRegex = Regex("""\b(sm8750|sm8735|sm8850|qcs8750|sun|pakala)\b""")
+        val adreno7xxPlatformRegex = Regex("""\b(sm8650|sm8635|sm8550|sm8450|sm8475|sm7550|sm7675|kalama|pineapple)\b""")
+        val xclipsePlatformRegex = Regex("""\b(s5e9925|s5e9945|s5e9955|s5e8845|s5e8855|exynos\s*(?:2200|2400|2500|1480|1580))\b""")
+        val powerVrPlatformRegex = Regex("""\b(mt6761|mt6762|mt6765|mt8168|sc9863a|laguna)\b""")
+        val maliPlatformRegex = Regex("""\b(mt6768|mt6785|mt6789|mt8781|mt68\d\d|mt69\d\d|mt81\d\d|helio|dimensity|tensor|gs101|gs201|zuma|zumapro|t606|t610|t612|t616|t618|t620|t700|t760|t820|unisoc|kirin|exynos|s5e\d+)\b""")
         return when {
             adreno8xxRegex.containsMatchIn(combined) ||
                 combined.contains("sm8750") ||
@@ -384,16 +390,16 @@ object DeviceHardwareProfiler {
 
             combined.contains("adreno") -> HostGpuFamily.ADRENO_6XX
 
-            combined.contains("xclipse") || combined.contains("exynos 2200") ||
-                combined.contains("exynos 2400") || combined.contains("exynos 2500") ||
-                combined.contains("s5e99") -> HostGpuFamily.SAMSUNG_XCLIPSE_RDNA
-
-            combined.contains("immortalis") || combined.contains("mali") ||
-                combined.contains("tensor") || combined.contains("dimensity") ||
-                combined.contains("mt68") || combined.contains("mt69") -> HostGpuFamily.ARM_MALI_IMMORTALIS
+            combined.contains("xclipse") || xclipsePlatformRegex.containsMatchIn(combined) ->
+                HostGpuFamily.SAMSUNG_XCLIPSE_RDNA
 
             combined.contains("powervr") || combined.contains("rogue") ||
-                combined.contains("img ") -> HostGpuFamily.POWERVR
+                combined.contains("img ") || powerVrPlatformRegex.containsMatchIn(combined) ->
+                HostGpuFamily.POWERVR
+
+            combined.contains("immortalis") || combined.contains("mali") ||
+                combined.contains("maleoon") || maliPlatformRegex.containsMatchIn(combined) ->
+                HostGpuFamily.ARM_MALI_IMMORTALIS
 
             else -> HostGpuFamily.OTHER_SOFTWARE
         }
@@ -525,12 +531,16 @@ object DeviceHardwareProfiler {
 
         val socLower = socModel.lowercase()
         return when {
-            socLower.contains("sm8750") || socLower.contains("8 elite") -> "Adreno (TM) 830" to "Qualcomm"
-            socLower.contains("sm8650") -> "Adreno (TM) 750" to "Qualcomm"
+            socLower.contains("sm8750") || socLower.contains("sm8850") || socLower.contains("8 elite") -> "Adreno (TM) 830" to "Qualcomm"
+            socLower.contains("sm8650") || socLower.contains("sm8635") -> "Adreno (TM) 750" to "Qualcomm"
             socLower.contains("sm8550") -> "Adreno (TM) 740" to "Qualcomm"
+            socLower.contains("sm8450") || socLower.contains("sm8475") -> "Adreno (TM) 730" to "Qualcomm"
+            Regex("""\b(s5e9925|s5e9945|s5e9955|s5e8845|s5e8855|exynos\s*(?:2200|2400|2500|1480|1580))\b""").containsMatchIn(socLower) -> "Samsung Xclipse" to "Samsung"
+            Regex("""\b(mt6761|mt6762|mt6765|mt8168|sc9863a|laguna)\b""").containsMatchIn(socLower) -> "PowerVR" to "Imagination"
             socLower.contains("tensor") -> "Mali-G715 Immortalis" to "ARM"
-            socLower.contains("mt69") || socLower.contains("dimensity") -> "Immortalis-G720" to "ARM"
-            socLower.contains("exynos") || socLower.contains("s5e99") -> "Samsung Xclipse 940" to "Samsung"
+            socLower.contains("mt69") || socLower.contains("dimensity 9") -> "Immortalis-G720" to "ARM"
+            socLower.contains("mt6768") || socLower.contains("mt6785") || socLower.contains("mt6789") || socLower.contains("mt8781") || socLower.contains("helio") -> "Mali-G57" to "ARM"
+            socLower.contains("exynos") || socLower.contains("s5e") -> "Mali" to "ARM"
             else -> "Android Vulkan GPU ($socModel)" to (Build.HARDWARE ?: "Vendor")
         }
     }

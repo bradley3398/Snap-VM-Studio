@@ -149,6 +149,15 @@ Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeProbeVulkanJson(JNI
     vkGetPhysicalDeviceProperties(devices[0], &props);
 
     std::vector<std::string> matchedExts;
+    bool hasExternalMemFd = false;
+    bool hasAhbExt = false;
+    bool hasExternalSemFd = false;
+    bool hasExternalFenceFd = false;
+    bool hasTimelineSem = false;
+    bool hasSync2 = false;
+    bool hasDynRendering = false;
+    bool hasDescIndexing = false;
+
     if (vkEnumerateDeviceExtensionProperties) {
         uint32_t extCount = 0;
         if (vkEnumerateDeviceExtensionProperties(devices[0], nullptr, &extCount, nullptr) == 0 && extCount > 0) {
@@ -156,8 +165,31 @@ Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeProbeVulkanJson(JNI
             if (vkEnumerateDeviceExtensionProperties(devices[0], nullptr, &extCount, exts.data()) == 0) {
                 for (const auto& e : exts) {
                     const std::string name(e.extensionName);
+                    if (name == "VK_KHR_external_memory_fd") hasExternalMemFd = true;
+                    if (name == "VK_ANDROID_external_memory_android_hardware_buffer") hasAhbExt = true;
+                    if (name == "VK_KHR_external_semaphore_fd") hasExternalSemFd = true;
+                    if (name == "VK_KHR_external_fence_fd") hasExternalFenceFd = true;
+                    if (name == "VK_KHR_timeline_semaphore") hasTimelineSem = true;
+                    if (name == "VK_KHR_synchronization2") hasSync2 = true;
+                    if (name == "VK_KHR_dynamic_rendering") hasDynRendering = true;
+                    if (name == "VK_EXT_descriptor_indexing") hasDescIndexing = true;
+
                     if (name == "VK_KHR_external_memory_fd" ||
                         name == "VK_EXT_external_memory_dma_buf" ||
+                        name == "VK_EXT_external_memory_host" ||
+                        name == "VK_KHR_external_semaphore_fd" ||
+                        name == "VK_KHR_external_fence_fd" ||
+                        name == "VK_KHR_timeline_semaphore" ||
+                        name == "VK_KHR_synchronization2" ||
+                        name == "VK_KHR_driver_properties" ||
+                        name == "VK_KHR_surface" ||
+                        name == "VK_KHR_swapchain" ||
+                        name == "VK_KHR_maintenance1" ||
+                        name == "VK_KHR_maintenance2" ||
+                        name == "VK_KHR_maintenance3" ||
+                        name == "VK_KHR_maintenance4" ||
+                        name == "VK_EXT_custom_border_color" ||
+                        name == "VK_EXT_host_query_reset" ||
                         name == "VK_EXT_graphics_pipeline_library" ||
                         name == "VK_KHR_push_descriptor" ||
                         name == "VK_EXT_robustness2" ||
@@ -177,6 +209,9 @@ Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeProbeVulkanJson(JNI
     const uint32_t apiMajor = (props.apiVersion >> 22) & 0x7Fu;
     const uint32_t apiMinor = (props.apiVersion >> 12) & 0x3FFu;
     const uint32_t apiPatch = props.apiVersion & 0xFFFu;
+    const bool vortekReady = (apiMajor > 1 || (apiMajor == 1 && apiMinor >= 1)) && (hasAhbExt || hasExternalMemFd);
+    const bool venusReady = (apiMajor > 1 || (apiMajor == 1 && apiMinor >= 2)) &&
+        hasExternalMemFd && (hasExternalSemFd || hasTimelineSem) && (hasSync2 || hasDynRendering || hasDescIndexing || hasExternalFenceFd);
 
     std::ostringstream oss;
     oss << "{\"available\":true"
@@ -187,6 +222,8 @@ Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeProbeVulkanJson(JNI
         << ",\"apiVersion\":\"" << apiMajor << "." << apiMinor << "." << apiPatch << "\""
         << ",\"driverVersion\":" << props.driverVersion
         << ",\"maxStorageBufferRange\":" << props.limits.maxStorageBufferRange
+        << ",\"vortekReady\":" << (vortekReady ? "true" : "false")
+        << ",\"venusReady\":" << (venusReady ? "true" : "false")
         << ",\"extensions\":[";
     for (size_t i = 0; i < matchedExts.size(); ++i) {
         if (i > 0) oss << ",";

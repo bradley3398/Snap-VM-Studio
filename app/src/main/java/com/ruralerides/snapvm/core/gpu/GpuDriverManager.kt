@@ -47,6 +47,10 @@ class GpuDriverManager(
         ADRENO_8XX("Qualcomm Adreno 8xx", true),
         MALI("ARM Mali / Immortalis", false),
         XCLIPSE("Samsung Xclipse (RDNA)", false),
+        POWERVR("Imagination PowerVR", false),
+        MALEOON("Huawei Maleoon", false),
+        INTEL_AMD("Intel / AMD Graphics", false),
+        TEGRA("NVIDIA Tegra", false),
         OTHER("Other / Generic Vulkan", false)
     }
 
@@ -73,8 +77,10 @@ class GpuDriverManager(
     }
 
     enum class NonAdrenoFallbackMode(val id: String, val label: String) {
-        VORTEK("vortek", "Vortek Vulkan Passthrough"),
-        ZINK("zink", "Mesa Zink (OpenGL-over-Vulkan)")
+        VORTEK("vortek", "Vortek Host Vulkan Passthrough"),
+        VENUS("venus", "VirtIO-GPU Venus Vulkan Passthrough"),
+        ZINK("zink", "Mesa Zink (OpenGL-over-Vulkan)"),
+        VIRGL("virgl", "VirGL Host GLES Sidecar")
     }
 
     enum class TargetRuntime {
@@ -83,6 +89,18 @@ class GpuDriverManager(
         LINUX_GLIBC,
         QEMU_VENUS
     }
+
+    data class HostVulkanPassthroughPlan(
+        val architecture: GpuArchitecture,
+        val activeBackendId: String,
+        val displayLabel: String,
+        val usesHostVulkanPassthrough: Boolean,
+        val usesVenus3d: Boolean,
+        val usesVirglFallback: Boolean,
+        val recommendedQemuGpuMode: String,
+        val reason: String,
+        val env: Map<String, String>
+    )
 
     data class GpuHardwareInfo(
         val deviceName: String = "Unknown GPU",
@@ -96,7 +114,12 @@ class GpuDriverManager(
         val supportsHardwareBufferExt: Boolean = false,
         val supportsGraphicsPipelineLibrary: Boolean = false,
         val isSamsungOneUi: Boolean = false,
-        val probedViaNativeVulkan: Boolean = false
+        val probedViaNativeVulkan: Boolean = false,
+        val vortekReady: Boolean = false,
+        val venusReady: Boolean = false,
+        val supportsExternalMemoryFd: Boolean = false,
+        val supportsExternalSemaphoreFd: Boolean = false,
+        val supportsTimelineSemaphore: Boolean = false
     ) {
         fun archEnum(): GpuArchitecture =
             runCatching { GpuArchitecture.valueOf(architecture) }.getOrDefault(GpuArchitecture.OTHER)
@@ -193,6 +216,11 @@ class GpuDriverManager(
         var maxSsbo = 0L
         var hasAhb = false
         var hasGpl = false
+        var hasExtMemFd = false
+        var hasExtSemFd = false
+        var hasTimelineSem = false
+        var vortekReady = false
+        var venusReady = false
         var nativeOk = false
 
         if (!rawVulkan.isNullOrBlank()) {
@@ -205,14 +233,25 @@ class GpuDriverManager(
                     deviceId = obj.optInt("deviceId", 0)
                     apiVersion = obj.optString("apiVersion", "1.1.0")
                     maxSsbo = obj.optLong("maxStorageBufferRange", 0L)
+                    vortekReady = obj.optBoolean("vortekReady", false)
+                    venusReady = obj.optBoolean("venusReady", false)
                     val exts = obj.optJSONArray("extensions")
                     if (exts != null) {
                         for (i in 0 until exts.length()) {
                             when (exts.optString(i)) {
                                 "VK_ANDROID_external_memory_android_hardware_buffer" -> hasAhb = true
                                 "VK_EXT_graphics_pipeline_library" -> hasGpl = true
+                                "VK_KHR_external_memory_fd" -> hasExtMemFd = true
+                                "VK_KHR_external_semaphore_fd" -> hasExtSemFd = true
+                                "VK_KHR_timeline_semaphore" -> hasTimelineSem = true
                             }
                         }
+                    }
+                    if (!vortekReady) {
+                        vortekReady = isVulkanAtLeast(apiVersion, 1, 1) && (hasAhb || hasExtMemFd)
+                    }
+                    if (!venusReady) {
+                        venusReady = isVulkanAtLeast(apiVersion, 1, 2) && hasExtMemFd && (hasExtSemFd || hasTimelineSem)
                     }
                 }
             }
@@ -231,8 +270,20 @@ class GpuDriverManager(
             supportsHardwareBufferExt = hasAhb,
             supportsGraphicsPipelineLibrary = hasGpl,
             isSamsungOneUi = isSamsung,
-            probedViaNativeVulkan = nativeOk
+            probedViaNativeVulkan = nativeOk,
+            vortekReady = vortekReady,
+            venusReady = venusReady,
+            supportsExternalMemoryFd = hasExtMemFd,
+            supportsExternalSemaphoreFd = hasExtSemFd,
+            supportsTimelineSemaphore = hasTimelineSem
         )
+    }
+
+    private fun isVulkanAtLeast(apiVersion: String, reqMajor: Int, reqMinor: Int): Boolean {
+        val parts = apiVersion.split('.')
+        val major = parts.getOrNull(0)?.toIntOrNull() ?: return false
+        val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        return major > reqMajor || (major == reqMajor && minor >= reqMinor)
     }
 
     /**
@@ -244,8 +295,25 @@ class GpuDriverManager(
         vendorId: Int = 0
     ): Pair<GpuArchitecture, Int> {
         val combined = "$deviceName $roHardwareVulkan".lowercase(Locale.US)
-        if (combined.contains("xclipse") || vendorId == 0x1002) {
+        if (combined.contains("xclipse") || vendorId == 0x1002 && combined.contains("xclipse")) {
             return GpuArchitecture.XCLIPSE to 0
+        }
+        if (combined.contains("powervr") || combined.contains("rogue") ||
+            combined.contains("pvr") || combined.contains("img") && combined.contains("bxs") ||
+            vendorId == 0x1010
+        ) {
+            return GpuArchitecture.POWERVR to 0
+        }
+        if (combined.contains("maleoon")) {
+            return GpuArchitecture.MALEOON to 0
+        }
+        if (combined.contains("tegra") || combined.contains("nvidia") || vendorId == 0x10DE) {
+            return GpuArchitecture.TEGRA to 0
+        }
+        if (combined.contains("intel") || combined.contains("amd") || combined.contains("radeon") ||
+            vendorId == 0x8086 || vendorId == 0x1002
+        ) {
+            return GpuArchitecture.INTEL_AMD to 0
         }
         if (combined.contains("mali") || combined.contains("immortalis") || vendorId == 0x13B5) {
             return GpuArchitecture.MALI to 0
@@ -279,6 +347,23 @@ class GpuDriverManager(
         val isA710Or720 = hw.adrenoModelNumber == 710 || hw.adrenoModelNumber == 720
         val isA8xx = arch == GpuArchitecture.ADRENO_8XX
 
+        val nonAdrenoMode = when (arch) {
+            GpuArchitecture.XCLIPSE -> NonAdrenoFallbackMode.ZINK
+            GpuArchitecture.POWERVR -> when {
+                hw.venusReady -> NonAdrenoFallbackMode.VENUS
+                hw.vortekReady -> NonAdrenoFallbackMode.VORTEK
+                else -> NonAdrenoFallbackMode.VIRGL
+            }
+            GpuArchitecture.MALI, GpuArchitecture.MALEOON -> when {
+                hw.venusReady -> NonAdrenoFallbackMode.VENUS
+                hw.vortekReady -> NonAdrenoFallbackMode.VORTEK
+                else -> NonAdrenoFallbackMode.VORTEK
+            }
+            GpuArchitecture.INTEL_AMD -> if (hw.venusReady) NonAdrenoFallbackMode.VENUS else NonAdrenoFallbackMode.ZINK
+            GpuArchitecture.TEGRA -> NonAdrenoFallbackMode.VORTEK
+            else -> if (hw.vortekReady) NonAdrenoFallbackMode.VORTEK else NonAdrenoFallbackMode.VIRGL
+        }
+
         return GpuQuirkProfile(
             // Modern Turnip on Adreno decodes BCn in hardware — disable redundant software emulation
             disableSoftwareBcnEmulation = isAdreno,
@@ -291,12 +376,94 @@ class GpuDriverManager(
             // Samsung One UI UBWC flicker mitigation
             enableOneUiUbwcHint = hw.isSamsungOneUi && isAdreno,
             mesaShaderCacheMaxSize = "4G",
-            nonAdrenoFallback = if (arch == GpuArchitecture.XCLIPSE) {
-                NonAdrenoFallbackMode.ZINK.name
-            } else {
-                NonAdrenoFallbackMode.VORTEK.name
-            }
+            nonAdrenoFallback = nonAdrenoMode.name
         )
+    }
+
+    /**
+     * Builds a concrete, hardware-verified Host Vulkan Passthrough plan (Turnip / Vortek / Venus /
+     * Zink / VirGL) across every phone and tablet GPU family.
+     */
+    fun buildHostVulkanPassthroughPlan(
+        hw: GpuHardwareInfo,
+        quirks: GpuQuirkProfile = computeRecommendedQuirks(hw),
+        virglBundled: Boolean = true,
+        target: TargetRuntime = TargetRuntime.LINUX_GLIBC
+    ): HostVulkanPassthroughPlan {
+        val arch = hw.archEnum()
+        val env = buildRuntimeEnvironment(
+            target = target,
+            hardwareOverride = hw,
+            quirksOverride = quirks
+        )
+        return when {
+            arch.supportsTurnip -> HostVulkanPassthroughPlan(
+                architecture = arch,
+                activeBackendId = if (target == TargetRuntime.QEMU_VENUS) "venus_turnip" else "turnip",
+                displayLabel = if (target == TargetRuntime.QEMU_VENUS) "Turnip + Venus Vulkan 3D" else "Mesa Turnip + Zink",
+                usesHostVulkanPassthrough = true,
+                usesVenus3d = (target == TargetRuntime.QEMU_VENUS || hw.venusReady),
+                usesVirglFallback = false,
+                recommendedQemuGpuMode = if (hw.venusReady) "VULKAN_VENUS" else "VIRGL_OPENGL_ES",
+                reason = "${arch.displayName} supports direct Turnip KGSL Vulkan (BCn HW=${quirks.disableSoftwareBcnEmulation}).",
+                env = env
+            )
+            quirks.fallbackEnum() == NonAdrenoFallbackMode.VENUS && (hw.venusReady || target == TargetRuntime.QEMU_VENUS) -> HostVulkanPassthroughPlan(
+                architecture = arch,
+                activeBackendId = "venus",
+                displayLabel = "Host Vulkan Venus (${arch.displayName})",
+                usesHostVulkanPassthrough = true,
+                usesVenus3d = true,
+                usesVirglFallback = false,
+                recommendedQemuGpuMode = "VULKAN_VENUS",
+                reason = "Host Vulkan supports external memory/sync extensions for Venus 3D passthrough on ${hw.deviceName}.",
+                env = env
+            )
+            quirks.fallbackEnum() == NonAdrenoFallbackMode.ZINK -> HostVulkanPassthroughPlan(
+                architecture = arch,
+                activeBackendId = "zink",
+                displayLabel = "System Vulkan + Zink (${arch.displayName})",
+                usesHostVulkanPassthrough = true,
+                usesVenus3d = hw.venusReady,
+                usesVirglFallback = false,
+                recommendedQemuGpuMode = if (hw.venusReady) "VULKAN_VENUS" else "VIRGL_OPENGL_ES",
+                reason = "${arch.displayName} pairs cleanly with system Vulkan + Mesa Zink lazy descriptors.",
+                env = env
+            )
+            quirks.fallbackEnum() == NonAdrenoFallbackMode.VORTEK && (hw.vortekReady || !hw.probedViaNativeVulkan || !virglBundled) -> HostVulkanPassthroughPlan(
+                architecture = arch,
+                activeBackendId = "vortek",
+                displayLabel = "Vortek Host Vulkan (${arch.displayName})",
+                usesHostVulkanPassthrough = true,
+                usesVenus3d = hw.venusReady,
+                usesVirglFallback = false,
+                recommendedQemuGpuMode = if (hw.venusReady) "VULKAN_VENUS" else "VIRGL_OPENGL_ES",
+                reason = "Forwards host Android libvulkan.so (${hw.vulkanApiVersion}) directly to guest on ${hw.deviceName}.",
+                env = env
+            )
+            virglBundled -> HostVulkanPassthroughPlan(
+                architecture = arch,
+                activeBackendId = "virgl",
+                displayLabel = "VirGL Host GLES (${arch.displayName})",
+                usesHostVulkanPassthrough = false,
+                usesVenus3d = false,
+                usesVirglFallback = true,
+                recommendedQemuGpuMode = "VIRGL_OPENGL_ES",
+                reason = "${hw.deviceName} lacks full Vulkan passthrough extensions — using bundled VirGL OpenGL ES sidecar.",
+                env = env
+            )
+            else -> HostVulkanPassthroughPlan(
+                architecture = arch,
+                activeBackendId = "llvmpipe",
+                displayLabel = "LLVMpipe Software (Safe Mode)",
+                usesHostVulkanPassthrough = false,
+                usesVenus3d = false,
+                usesVirglFallback = false,
+                recommendedQemuGpuMode = "VIRTIO_2D",
+                reason = "No host Vulkan passthrough or VirGL binary detected for ${hw.deviceName}.",
+                env = env
+            )
+        }
     }
 
     fun updateQuirks(updated: GpuQuirkProfile) {
@@ -517,16 +684,42 @@ class GpuDriverManager(
         env["MESA_SHADER_CACHE_DISABLE"] = "false"
 
         if (!arch.supportsTurnip) {
-            // Automatic non-Adreno fallback: Vortek or Zink
+            // Automatic non-Adreno host Vulkan / GLES acceleration across Mali, Immortalis, Xclipse, PowerVR, Maleoon, Intel/AMD
+            env["SNAPVM_GPU_ARCH"] = arch.name
+            env["SNAPVM_VORTEK_READY"] = if (hw.vortekReady) "1" else "0"
+            env["SNAPVM_VENUS_READY"] = if (hw.venusReady) "1" else "0"
             when (q.fallbackEnum()) {
                 NonAdrenoFallbackMode.ZINK -> {
                     env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
                     env["GALLIUM_DRIVER"] = "zink"
+                    env["ZINK_DESCRIPTORS"] = "lazy"
+                    env["ZINK_CONTEXT_THREADED"] = "1"
+                    env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
                     env["SNAPVM_GPU_BACKEND"] = "zink"
+                }
+                NonAdrenoFallbackMode.VENUS -> {
+                    env["SNAPVM_GPU_BACKEND"] = "venus"
+                    env["VN_DEBUG"] = "no_abort"
+                    env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+                    env["GALLIUM_DRIVER"] = "zink"
+                    env["ZINK_DESCRIPTORS"] = "lazy"
+                    env["VORTEK_ENABLE_PASSTHROUGH"] = "1"
+                    env["VORTEK_HOST_VULKAN_LIB"] = "libvulkan.so"
+                    env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
                 }
                 NonAdrenoFallbackMode.VORTEK -> {
                     env["SNAPVM_GPU_BACKEND"] = "vortek"
                     env["VORTEK_ENABLE_PASSTHROUGH"] = "1"
+                    env["VORTEK_HOST_VULKAN_LIB"] = "libvulkan.so"
+                    env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+                    if (arch == GpuArchitecture.MALI || arch == GpuArchitecture.MALEOON) {
+                        env["PAN_MESA_DEBUG"] = "nofp16"
+                    }
+                }
+                NonAdrenoFallbackMode.VIRGL -> {
+                    env["SNAPVM_GPU_BACKEND"] = "virgl"
+                    env["GALLIUM_DRIVER"] = "virpipe"
+                    env["VIRGL_GLES"] = "1"
                 }
             }
             return env

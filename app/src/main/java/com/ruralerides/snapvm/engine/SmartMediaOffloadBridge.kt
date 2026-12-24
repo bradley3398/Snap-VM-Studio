@@ -99,6 +99,15 @@ object SmartMediaOffloadBridge {
     }
 
     fun launchInNativePlayer(context: Context, candidate: OffloadCandidate): Result<Unit> = runCatching {
+        if (MediaOffloadController.requestOpen(
+                context = context,
+                source = candidate.targetUri,
+                displayTitle = candidate.displayTitle,
+                allowedRootDir = if (candidate.isLocalFile) context.filesDir else null
+            )
+        ) {
+            return@runCatching
+        }
         context.startActivity(buildLaunchIntent(context, candidate))
     }
 }

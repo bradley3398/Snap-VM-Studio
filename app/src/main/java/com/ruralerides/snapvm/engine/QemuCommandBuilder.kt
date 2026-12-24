@@ -38,7 +38,63 @@ data class QemuCapabilities(
         get() = supportedDevices.isEmpty() || "virtio-9p-pci" in supportedDevices
     val supportsIoThread: Boolean
         get() = supportedDevices.isEmpty() || "virtio-blk-pci" in supportedDevices || "virtio-scsi-pci" in supportedDevices
+    val supportsVenusGpu: Boolean
+        get() = ("virtio-gpu-gl-pci" in supportedDevices || "virtio-vga-gl" in supportedDevices || "virtio-gpu-gl-venus" in supportedDevices) &&
+            "egl-headless" in supportedDisplayBackends && hasDrmRenderNode
+    val supportsRutabagaGpu: Boolean
+        get() = "virtio-gpu-rutabaga" in supportedDevices && hasDrmRenderNode
     val isFullNonHeadlessBuild: Boolean get() = supportsNativeSdl
+}
+
+/**
+ * Probes host Vulkan + QEMU binary support for **Venus (`virtio-gpu-gl-venus`) / `rutabaga`**
+ * and falls back safely to VirGL or 2D `virtio-gpu-pci`/`qxl-vga` without breaking Anti-BSOD guardrails.
+ */
+data class QemuGpuProbeResult(
+    val selectedCard: String,
+    val selectedGpuAccelMode: String,
+    val venusEnabled: Boolean,
+    val rutabagaEnabled: Boolean,
+    val reason: String
+)
+
+fun resolveVenusOrSafeGpuCard(
+    requestedVga: String,
+    requestedGpuAccelMode: String,
+    capabilities: QemuCapabilities,
+    hostVulkanReady: Boolean,
+    virglBundled: Boolean,
+    isArm64Guest: Boolean,
+    isLegacyXpCompat: Boolean = false
+): QemuGpuProbeResult {
+    if (isLegacyXpCompat) {
+        return QemuGpuProbeResult("std", "STANDARD_2D", false, false, "Legacy XP/2K Anti-BSOD guardrail keeps std VGA.")
+    }
+    val wantsVenus = requestedVga in setOf("virtio-gpu-gl-venus", "virtio-vga-venus") ||
+        requestedGpuAccelMode == "VULKAN_VENUS"
+    val wantsRutabaga = requestedVga == "virtio-gpu-rutabaga" || requestedGpuAccelMode == "RUTABAGA_VULKAN"
+
+    if (wantsRutabaga) {
+        if (hostVulkanReady && capabilities.supportsRutabagaGpu) {
+            return QemuGpuProbeResult("virtio-gpu-rutabaga", "RUTABAGA_VULKAN", false, true, "Host Vulkan + QEMU virtio-gpu-rutabaga ready.")
+        }
+    }
+    if (wantsVenus || (hostVulkanReady && capabilities.supportsVenusGpu && requestedVga in setOf("virtio-gpu-gl-pci", "virtio-vga-gl"))) {
+        if (hostVulkanReady && capabilities.supportsVenusGpu) {
+            val card = if (isArm64Guest) "virtio-gpu-gl-venus" else "virtio-vga-venus"
+            return QemuGpuProbeResult(card, "VULKAN_VENUS", true, false, "Host Vulkan + QEMU Venus (egl-headless/DRM) verified.")
+        }
+    }
+    if (virglBundled && capabilities.supportsEglHeadless) {
+        val card = if (isArm64Guest) "virtio-gpu-gl-pci" else "virtio-vga-gl"
+        return QemuGpuProbeResult(card, "VIRGL_HOST_BLOBS", false, false, "Venus unavailable; fell back cleanly to VirGL 3D.")
+    }
+    val safe2d = if (isArm64Guest) {
+        if (requestedVga == "ramfb") "ramfb" else "virtio-gpu-pci"
+    } else {
+        if (requestedVga.startsWith("qxl")) "qxl-vga" else "virtio-gpu-pci"
+    }
+    return QemuGpuProbeResult(safe2d, "STANDARD_2D", false, false, "Headless/no-DRM QEMU build detected; safe 2D fallback ($safe2d) selected.")
 }
 
 data class QemuPreFlightStatus(

@@ -353,6 +353,7 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
                 com.ruralerides.snapvm.engine.SandboxContainerManager.sweepOrphanedSandboxes(appCacheDir)
+                runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.ensureStarted(applicationContext) }
             }
         }
         runCatching { handleLaunchShortcutIntent(intent) }
@@ -360,6 +361,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val osTheme by vmViewModel.osTheme.collectAsStateWithLifecycle()
             val startupScanState by vmViewModel.startupScanState.collectAsStateWithLifecycle()
+            val activeMediaRequest by com.ruralerides.snapvm.engine.MediaOffloadController.activeRequest.collectAsStateWithLifecycle()
             MyApplicationTheme(osTheme = osTheme) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     SnapVmStudioApp(
@@ -376,6 +378,12 @@ class MainActivity : FragmentActivity() {
                         SnapStartupSplashScreen(
                             scanState = startupScanState,
                             onEnterWorkspace = { vmViewModel.completeStartupSplashTransition() }
+                        )
+                    }
+                    activeMediaRequest?.let { req ->
+                        com.ruralerides.snapvm.ui.components.InAppHardwareVideoModal(
+                            request = req,
+                            onDismiss = { com.ruralerides.snapvm.engine.MediaOffloadController.dismiss() }
                         )
                     }
                 }

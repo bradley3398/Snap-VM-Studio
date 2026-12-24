@@ -1593,6 +1593,13 @@ object SnapLinuxContainerEngine {
             envPairs["MANGOHUD_CONFIGFILE"] = "/root/.config/MangoHud/MangoHud.conf"
         }
 
+        // Hardware-probed CPU driver & dynarec optimization flags for any ARM64/x86_64 phone or tablet
+        runCatching {
+            UniversalDeviceProfiler.probeKernelCapabilities().recommendedCpuDynarecEnv()
+        }.getOrNull()?.forEach { (k, v) ->
+            envPairs.putIfAbsent(k, v)
+        }
+
         // Power profile thread scaling hint
         when (config?.powerProfile) {
             SnapLinuxContainerConfigStore.LinuxPowerProfile.ECO_COOL -> {

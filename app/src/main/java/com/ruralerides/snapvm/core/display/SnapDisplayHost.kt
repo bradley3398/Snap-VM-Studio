@@ -512,6 +512,102 @@ class SnapDisplayHost(
         return ok
     }
 
+    fun presentRgbaRegionDirect(
+        directByteBuffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        strideBytes: Int = width * 4,
+        dirtyX: Int = 0,
+        dirtyY: Int = 0,
+        dirtyW: Int = width,
+        dirtyH: Int = height
+    ): Boolean {
+        if (width <= 0 || height <= 0 || dirtyW <= 0 || dirtyH <= 0) return false
+        val ok = if (NativeDisplayJniBridge.isNativeLoaded && nativeHandle != 0L) {
+            NativeDisplayJniBridge.nativePresentRgbaRegionDirect(
+                nativeHandle, directByteBuffer, width, height, strideBytes, dirtyX, dirtyY, dirtyW, dirtyH
+            )
+        } else {
+            val surface = boundSurface
+            if (surface != null && surface.isValid) {
+                presentViaHardwareCanvas(surface, directByteBuffer, width, height)
+            } else {
+                false
+            }
+        }
+        if (ok) recordFramePresented()
+        return ok
+    }
+
+    fun presentBgraRegionDirect(
+        directByteBuffer: ByteBuffer,
+        fbWidth: Int,
+        fbHeight: Int,
+        srcStrideBytes: Int,
+        dstX: Int,
+        dstY: Int,
+        regionW: Int,
+        regionH: Int
+    ): Boolean {
+        if (fbWidth <= 0 || fbHeight <= 0 || regionW <= 0 || regionH <= 0) return false
+        if (!NativeDisplayJniBridge.isNativeLoaded || nativeHandle == 0L) return false
+        val ok = NativeDisplayJniBridge.nativePresentBgraRegionDirect(
+            nativeHandle, directByteBuffer, fbWidth, fbHeight, srcStrideBytes, dstX, dstY, regionW, regionH
+        )
+        if (ok) recordFramePresented()
+        return ok
+    }
+
+    fun presentRgb565RegionDirect(
+        directByteBuffer: ByteBuffer,
+        fbWidth: Int,
+        fbHeight: Int,
+        srcStrideBytes: Int,
+        dstX: Int,
+        dstY: Int,
+        regionW: Int,
+        regionH: Int
+    ): Boolean {
+        if (fbWidth <= 0 || fbHeight <= 0 || regionW <= 0 || regionH <= 0) return false
+        if (!NativeDisplayJniBridge.isNativeLoaded || nativeHandle == 0L) return false
+        val ok = NativeDisplayJniBridge.nativePresentRgb565RegionDirect(
+            nativeHandle, directByteBuffer, fbWidth, fbHeight, srcStrideBytes, dstX, dstY, regionW, regionH
+        )
+        if (ok) recordFramePresented()
+        return ok
+    }
+
+    fun presentArgbIntsRegion(
+        argbPixels: IntArray,
+        fbWidth: Int,
+        fbHeight: Int,
+        dirtyX: Int = 0,
+        dirtyY: Int = 0,
+        dirtyW: Int = fbWidth,
+        dirtyH: Int = fbHeight
+    ): Boolean {
+        if (fbWidth <= 0 || fbHeight <= 0 || dirtyW <= 0 || dirtyH <= 0) return false
+        if (!NativeDisplayJniBridge.isNativeLoaded || nativeHandle == 0L) return false
+        val ok = NativeDisplayJniBridge.nativePresentArgbIntsRegion(
+            nativeHandle, argbPixels, fbWidth, fbHeight, dirtyX, dirtyY, dirtyW, dirtyH
+        )
+        if (ok) recordFramePresented()
+        return ok
+    }
+
+    fun copyRect(srcX: Int, srcY: Int, dstX: Int, dstY: Int, copyW: Int, copyH: Int): Boolean {
+        if (copyW <= 0 || copyH <= 0) return false
+        if (!NativeDisplayJniBridge.isNativeLoaded || nativeHandle == 0L) return false
+        val ok = NativeDisplayJniBridge.nativeCopyRect(nativeHandle, srcX, srcY, dstX, dstY, copyW, copyH)
+        if (ok) recordFramePresented()
+        return ok
+    }
+
+    fun isAhbZeroCopyReady(): Boolean =
+        NativeDisplayJniBridge.isNativeLoaded &&
+            nativeHandle != 0L &&
+            runCatching { NativeDisplayJniBridge.nativeIsAhbZeroCopyReady(nativeHandle) }.getOrDefault(false)
+
     private fun presentViaHardwareCanvas(
         surface: Surface,
         rgbaBuffer: ByteBuffer,

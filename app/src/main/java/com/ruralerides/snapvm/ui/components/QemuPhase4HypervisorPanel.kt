@@ -461,6 +461,59 @@ fun QemuPhase4HypervisorPanel(
                     Text("Save Hypervisor", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 }
             }
+
+            val viewerProbe = remember(qemuCapabilities) {
+                com.ruralerides.snapvm.core.qemu.QemuNativeViewerProbe.probe(
+                    nativeLibraryDir = context.applicationInfo?.nativeLibraryDir?.let { File(it) },
+                    capabilities = qemuCapabilities
+                )
+            }
+            val venusProbe = remember(qemuCapabilities, vm.vgaCard, vm.gpuAccelMode, vm.architecture) {
+                com.ruralerides.snapvm.engine.resolveVenusOrSafeGpuCard(
+                    requestedVga = vm.vgaCard,
+                    requestedGpuAccelMode = vm.gpuAccelMode,
+                    capabilities = qemuCapabilities,
+                    hostVulkanReady = true,
+                    virglBundled = context.applicationInfo?.nativeLibraryDir?.let { File(it, "libvirglrenderer.so").exists() } == true,
+                    isArm64Guest = vm.architecture.equals("aarch64", ignoreCase = true)
+                )
+            }
+            val avfPromoted = remember(avfSupported) {
+                com.ruralerides.snapvm.core.qemu.QemuNativeViewerProbe.shouldPromoteAvfTier0(
+                    sdkInt = android.os.Build.VERSION.SDK_INT,
+                    avfSupported = avfSupported,
+                    gunyahOrKvmAccessible = hostProbe?.kvmReadable == true
+                )
+            }
+            HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.45f))
+            Surface(
+                shape = tokens.nestedPanelShape(),
+                color = tokens.backgroundColor.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth().testTag("qemu_wave1_probe_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "Viewer: ${viewerProbe.selectedBackend.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = "3D Probe: ${venusProbe.selectedCard} (${if (venusProbe.venusEnabled) "Venus Vulkan" else venusProbe.selectedGpuAccelMode})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textSecondary
+                    )
+                    Text(
+                        text = "AVF / crosvm Tier-0: ${if (avfPromoted) "Eligible (Android 15+ pKVM/Gunyah)" else "Auto-Fallback to QEMU MTTCG"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textSecondary
+                    )
+                }
+            }
         }
     }
 }

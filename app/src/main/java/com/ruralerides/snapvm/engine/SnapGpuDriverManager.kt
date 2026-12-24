@@ -206,8 +206,8 @@ object SnapGpuDriverManager {
         return when {
             low.contains("turnip") || low.contains("freedreno") || low.contains("adreno") -> OpenSourceDriverFamily.MESA_TURNIP
             low.contains("radv") || low.contains("xclipse") || low.contains("rdna") -> OpenSourceDriverFamily.MESA_RADV
-            low.contains("panvk") || low.contains("mali") -> OpenSourceDriverFamily.MESA_PANVK
-            else -> OpenSourceDriverFamily.MESA_TURNIP
+            low.contains("panvk") || low.contains("mali") || low.contains("immortalis") || low.contains("valhall") -> OpenSourceDriverFamily.MESA_PANVK
+            else -> OpenSourceDriverFamily.STOCK_VENDOR
         }
     }
 
@@ -239,32 +239,83 @@ object SnapGpuDriverManager {
 
     fun adviseForGpuRenderer(gpuRendererName: String): SiliconAdvice {
         val low = gpuRendererName.lowercase(Locale.ROOT)
+        val isXclipse = low.contains("xclipse") || low.contains("rdna") ||
+            (low.contains("samsung") && low.contains("amd")) ||
+            Regex("""\b(s5e9925|s5e9945|s5e9955|s5e8845|s5e8855)\b""").containsMatchIn(low)
         return when {
-            low.contains("adreno") -> SiliconAdvice(
-                recommendedFamily = OpenSourceDriverFamily.MESA_TURNIP,
-                disableSoftwareBcn = true,
-                reason = "Qualcomm Adreno detected — Mesa Turnip unlocks native BCn textures, Vulkan 1.3/1.4 & faster Zink/DXVK.",
-                recommendedSpoofGpu = "Adreno (TM) 750"
-            )
-            low.contains("xclipse") || low.contains("samsung") || low.contains("rdna") -> SiliconAdvice(
+            low.contains("adreno") -> {
+                val model = Regex("adreno[^0-9]*([0-9]{3})").find(low)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 700
+                val spoof = when {
+                    model >= 800 -> "Adreno (TM) 830"
+                    model >= 700 -> "Adreno (TM) 750"
+                    model >= 600 -> "Adreno (TM) 660"
+                    else -> "Adreno (TM) 540"
+                }
+                SiliconAdvice(
+                    recommendedFamily = OpenSourceDriverFamily.MESA_TURNIP,
+                    disableSoftwareBcn = true,
+                    reason = "Qualcomm Adreno detected — Mesa Turnip unlocks native BCn textures, Vulkan 1.3/1.4 & faster Zink/DXVK.",
+                    recommendedSpoofGpu = spoof
+                )
+            }
+            isXclipse -> SiliconAdvice(
                 recommendedFamily = OpenSourceDriverFamily.MESA_RADV,
                 disableSoftwareBcn = true,
                 reason = "Samsung Exynos Xclipse RDNA detected — Mesa RADV bypasses stock driver stalls with native BCn.",
                 recommendedSpoofGpu = "AMD Radeon Xclipse 940"
             )
-            low.contains("mali") || low.contains("immortalis") -> SiliconAdvice(
+            low.contains("mali") || low.contains("immortalis") || low.contains("valhall") || low.contains("maleoon") -> SiliconAdvice(
                 recommendedFamily = OpenSourceDriverFamily.MESA_PANVK,
                 disableSoftwareBcn = true,
                 reason = "ARM Mali/Immortalis detected — Mesa PanVK improves Vulkan shader compilation over stock blobs.",
                 recommendedSpoofGpu = "Mali-G720"
             )
+            low.contains("powervr") || low.contains("imagination") || low.contains("rogue") -> SiliconAdvice(
+                recommendedFamily = OpenSourceDriverFamily.STOCK_VENDOR,
+                disableSoftwareBcn = false,
+                reason = "Imagination PowerVR detected — using stock Vulkan driver with safe BC7/GL 4.3 compatibility.",
+                recommendedSpoofGpu = "PowerVR"
+            )
+            low.contains("tegra") || low.contains("nvidia") -> SiliconAdvice(
+                recommendedFamily = OpenSourceDriverFamily.STOCK_VENDOR,
+                disableSoftwareBcn = true,
+                reason = "NVIDIA Tegra detected — stock vendor Vulkan driver supports native BCn textures directly.",
+                recommendedSpoofGpu = "NVIDIA Tegra"
+            )
+            low.contains("intel") || low.contains("iris") || low.contains("radeon") -> SiliconAdvice(
+                recommendedFamily = OpenSourceDriverFamily.STOCK_VENDOR,
+                disableSoftwareBcn = true,
+                reason = "Desktop/Chromebook GPU detected — native vendor Vulkan driver active.",
+                recommendedSpoofGpu = gpuRendererName.ifBlank { "Auto" }
+            )
             else -> SiliconAdvice(
                 recommendedFamily = OpenSourceDriverFamily.STOCK_VENDOR,
                 disableSoftwareBcn = false,
-                reason = "Unknown GPU vendor — using stock system Vulkan driver with software BCn fallback.",
+                reason = "Generic GPU — using stock system Vulkan driver with software BCn fallback.",
                 recommendedSpoofGpu = "Auto"
             )
         }
+    }
+
+    /**
+     * Generates a readable CPU/translator driver summary strictly from live hardware capabilities
+     * so users on any phone or tablet can see their exact ARM64/x86_64 acceleration status.
+     */
+    fun describeCpuDriverProfile(snapshot: UniversalDeviceProfiler.KernelCapabilitySnapshot): String {
+        val env = snapshot.recommendedCpuDynarecEnv()
+        val vec = env["SNAPVM_CPU_VECTOR_TIER"] ?: "Generic"
+        val flags = buildList {
+            if (snapshot.hasArm64Atomics) add("LSE")
+            if (snapshot.hasArm64Fp16) add("FP16")
+            if (snapshot.hasArm64Dotprod) add("DotProd")
+            if (snapshot.hasArm64I8mm) add("I8MM")
+            if (snapshot.hasArm64Sve2) add("SVE2") else if (snapshot.hasArm64Sve) add("SVE")
+            if (snapshot.hasArm64Aes) add("AES")
+            if (snapshot.hasArm64Ssbs) add("SSBS")
+            if (snapshot.hasArm64Lrcpc) add("LRCPC")
+        }.joinToString("+").ifBlank { "Baseline" }
+        val pageLabel = if (snapshot.is16KbPageDevice) "16KB page" else "4KB page"
+        return "$vec ($flags) • $pageLabel"
     }
 
     fun buildVulkanBypassEnv(
@@ -593,7 +644,7 @@ object SnapGpuDriverManager {
                     "TU_DEBUG" to "noconform"
                 )
             )
-            low.contains("mali") || low.contains("immortalis") -> GpuCompatSpec(
+            low.contains("mali") || low.contains("immortalis") || low.contains("valhall") || low.contains("maleoon") -> GpuCompatSpec(
                 profile = GpuCompatProfile.MALI,
                 badgeLabel = GpuCompatProfile.MALI.badgeLabel,
                 summary = "ARM Mali/Immortalis: software BC7 fallback + spec-constant stability fix enabled.",
@@ -608,7 +659,9 @@ object SnapGpuDriverManager {
                     "VKD3D_CONFIG" to "dxr11"
                 )
             )
-            low.contains("xclipse") || low.contains("samsung") || low.contains("rdna") -> GpuCompatSpec(
+            low.contains("xclipse") || low.contains("rdna") ||
+                (low.contains("samsung") && low.contains("amd")) ||
+                Regex("""\b(s5e9925|s5e9945|s5e9955|s5e8845|s5e8855)\b""").containsMatchIn(low) -> GpuCompatSpec(
                 profile = GpuCompatProfile.XCLIPSE,
                 badgeLabel = GpuCompatProfile.XCLIPSE.badgeLabel,
                 summary = "Samsung Xclipse RDNA: Mesa RADV preferred with safe BC7 compatibility flag.",

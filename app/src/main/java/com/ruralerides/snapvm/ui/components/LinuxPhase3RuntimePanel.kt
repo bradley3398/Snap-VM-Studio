@@ -345,6 +345,119 @@ fun LinuxPhase3RuntimePanel(
                 }
             }
         }
+
+        val linuxCtx = androidx.compose.ui.platform.LocalContext.current
+        var webOffloadOn by remember {
+            mutableStateOf(com.ruralerides.snapvm.engine.MediaOffloadController.webOffloadEnabled.value)
+        }
+        LaunchedEffect(Unit) {
+            com.ruralerides.snapvm.engine.MediaOffloadController.webOffloadEnabled.collect {
+                webOffloadOn = it
+            }
+        }
+        val recommendedGpuPack = remember(gpuSummary) {
+            com.ruralerides.snapvm.core.gpu.VerifiedGpuDriverCatalog.selectPacksForRenderer(gpuSummary).firstOrNull()
+        }
+        val xlorieProbe = remember(filesDir) {
+            com.ruralerides.snapvm.core.display.XlorieNativeEngineAdapter.probeXlorieOrFallback(
+                nativeLibraryDir = linuxCtx.applicationInfo?.nativeLibraryDir?.let { File(it) },
+                filesDir = filesDir
+            )
+        }
+        val avfTier = remember(filesDir) {
+            com.ruralerides.snapvm.core.linux.AvfTier0LinuxBridge.resolveExecutionDecision(
+                com.ruralerides.snapvm.core.linux.AvfTier0LinuxBridge.Tier0CapabilityInput(
+                    sdkInt = android.os.Build.VERSION.SDK_INT,
+                    isArm64Host = android.os.Build.SUPPORTED_ABIS.any { it.contains("arm64") },
+                    hasAvfFeature = linuxCtx.packageManager.hasSystemFeature("android.software.virtualization_framework"),
+                    apexVmExists = File("/apex/com.android.virt").exists(),
+                    apexCrosvmExists = File("/apex/com.android.virt/bin/crosvm").exists(),
+                    kvmAccessible = File("/dev/kvm").canRead()
+                )
+            )
+        }
+        val activeAudioLabel = remember(filesDir) {
+            com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.sharedOrNull()?.state?.value?.backend?.label
+                ?: "Low-Latency AudioTrack (Auto-Ready)"
+        }
+        val localAiBackend = remember(filesDir) {
+            com.ruralerides.snapvm.core.runtime.OptionalRuntimePacksRegistry.selectLocalAiBackend(
+                filesDir = filesDir,
+                hasArm64DotProd = true,
+                hasVulkan = true
+            )
+        }
+        val accelSelection = remember {
+            com.ruralerides.snapvm.core.runtime.OptionalRuntimePacksRegistry.resolveAcceleratorMode(
+                requestedMode = com.ruralerides.snapvm.core.runtime.OptionalRuntimePacksRegistry.NonProotAcceleratorMode.PROOT_DEFAULT,
+                userOptedIn = false,
+                wirelessAdbPairedAndAlive = false,
+                shizukuBinderReady = false
+            )
+        }
+
+        HorizontalDivider()
+        Text(
+            text = "HARDWARE ACCELERATION & OPTIONAL PACKS",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth().testTag("linux_wave1_wave2_diagnostics_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "GPU Pack: ${recommendedGpuPack?.displayName ?: "Universal Hardware VirGL"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Display: ${xlorieProbe.selectedBackend.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Linux Tier: ${avfTier.tier.badgeLabel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Audio Engine: $activeAudioLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Local AI: $localAiBackend • Non-PRoot: ${accelSelection.activeMode.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Retro Slots: DOSBox-X (${if (com.ruralerides.snapvm.core.runtime.OptionalRuntimePacksRegistry.isPackInstalled(filesDir, "dosbox_x_retro")) "Installed" else "On-Demand"}) • 86Box (${if (com.ruralerides.snapvm.core.runtime.OptionalRuntimePacksRegistry.isPackInstalled(filesDir, "box86_retro_pc")) "Installed" else "On-Demand"})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        LinuxPhase3ToggleRow(
+            title = "In-App Hardware Web/YouTube Video Offload",
+            subtitle = "Plays YouTube/web videos smoothly at 60fps in a sandboxed Android WebView (no yt-dlp).",
+            checked = webOffloadOn,
+            testTag = "linux_web_video_offload_toggle",
+            onCheckedChange = { enabled ->
+                com.ruralerides.snapvm.engine.MediaOffloadController.setWebOffloadEnabled(linuxCtx, enabled)
+                onStatusMessage(
+                    if (enabled) "Hardware WebView video offload enabled (60fps sandboxed)."
+                    else "Web/YouTube links will open in external browser."
+                )
+            }
+        )
     }
 }
 

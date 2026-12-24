@@ -364,13 +364,18 @@ object UniversalDeviceProfileEngine {
                     else -> UniversalDeviceProfiler.GpuVendorFamily.ADRENO_6XX
                 }
             }
-            "xclipse" in combined || "rdna" in combined || "angle (amd" in combined || ("samsung" in combined && "amd" in combined) ->
+            "xclipse" in combined || "rdna" in combined || "angle (amd" in combined ||
+                ("samsung" in combined && "amd" in combined) ||
+                Regex("""\b(s5e9925|s5e9945|s5e9955|s5e8845|s5e8855)\b""").containsMatchIn(combined) ->
                 UniversalDeviceProfiler.GpuVendorFamily.SAMSUNG_XCLIPSE
-            "mali" in combined || "immortalis" in combined || "valhall" in combined || "panfrost" in combined ->
-                UniversalDeviceProfiler.GpuVendorFamily.MALI_VALHALL_IMMORTALIS
-            "powervr" in combined || "imagination" in combined || "rogue" in combined ->
+            "powervr" in combined || "imagination" in combined || "rogue" in combined ||
+                "bxm-" in combined || "dxt-" in combined ->
                 UniversalDeviceProfiler.GpuVendorFamily.POWERVR
-            "intel" in combined || "iris" in combined || "arc" in combined || "uhd" in combined ->
+            "mali" in combined || "immortalis" in combined || "valhall" in combined ||
+                "panfrost" in combined || "maleoon" in combined ->
+                UniversalDeviceProfiler.GpuVendorFamily.MALI_VALHALL_IMMORTALIS
+            "intel" in combined || "iris" in combined || "arc" in combined ||
+                "uhd" in combined || "radeon" in combined ->
                 UniversalDeviceProfiler.GpuVendorFamily.INTEL_ARC_HD
             else -> UniversalDeviceProfiler.GpuVendorFamily.GENERIC_UNKNOWN
         }
@@ -487,14 +492,17 @@ object UniversalDeviceProfileEngine {
         }.getOrDefault("Unknown" to "Unknown")
         val hasLiveGlRenderer = probedGlRenderer.isNotBlank() && !probedGlRenderer.equals("Unknown", ignoreCase = true)
         val hasLiveGlVendor = probedGlVendor.isNotBlank() && !probedGlVendor.equals("Unknown", ignoreCase = true)
+        val socLow = socHints.lowercase(Locale.US)
         val resolvedRenderer = when {
             hasLiveGlRenderer -> probedGlRenderer
-            kgslFile.exists() && socHints.contains("SM8750", ignoreCase = true) -> "Adreno (TM) 830"
-            kgslFile.exists() && socHints.contains("SM8650", ignoreCase = true) -> "Adreno (TM) 750"
-            kgslFile.exists() && socHints.contains("SM8550", ignoreCase = true) -> "Adreno (TM) 740"
+            kgslFile.exists() && Regex("""\b(sm8750|sm8735|sm8850|qcs8750|sun|pakala)\b""").containsMatchIn(socLow) -> "Adreno (TM) 830"
+            kgslFile.exists() && Regex("""\b(sm8650|sm8635)\b""").containsMatchIn(socLow) -> "Adreno (TM) 750"
+            kgslFile.exists() && Regex("""\b(sm8550|sm7550|sm7675)\b""").containsMatchIn(socLow) -> "Adreno (TM) 740"
+            kgslFile.exists() && Regex("""\b(sm8450|sm8475)\b""").containsMatchIn(socLow) -> "Adreno (TM) 730"
             kgslFile.exists() -> "Adreno"
-            socHints.contains("exynos", ignoreCase = true) || socHints.contains("s5e", ignoreCase = true) -> "Samsung Xclipse"
-            socHints.contains("mt", ignoreCase = true) || socHints.contains("tensor", ignoreCase = true) -> "Mali / Immortalis"
+            Regex("""\b(s5e9925|s5e9945|s5e9955|s5e8845|s5e8855|exynos\s*(?:2200|2400|2500|1480|1580))\b""").containsMatchIn(socLow) -> "Samsung Xclipse"
+            Regex("""\b(mt6761|mt6762|mt6765|mt8168|sc9863a|laguna)\b""").containsMatchIn(socLow) -> "PowerVR"
+            Regex("""\b(exynos|s5e\d+|mt6768|mt6785|mt6789|mt8781|mt68\d\d|mt69\d\d|mt81\d\d|dimensity|helio|tensor|gs101|gs201|zuma|zumapro|t606|t610|t612|t616|t618|t620|t700|t760|t820|kirin|unisoc)\b""").containsMatchIn(socLow) -> "Mali / Immortalis"
             else -> socHints
         }
         val resolvedVendor = if (hasLiveGlVendor) probedGlVendor else Build.MANUFACTURER.orEmpty()

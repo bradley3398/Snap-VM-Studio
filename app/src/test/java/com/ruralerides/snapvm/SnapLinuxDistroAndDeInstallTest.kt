@@ -2,6 +2,8 @@ package com.ruralerides.snapvm
 
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
 import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
+import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
+import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import kotlinx.coroutines.runBlocking
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
@@ -282,6 +284,123 @@ class SnapLinuxDistroAndDeInstallTest {
                     )
                 }
             }
+        }
+    }
+
+    @Test
+    fun `conky HUD, SnapAPI scripts, Firefox H264 profile, video icon, and GPU driver packages are hardened`() {
+        val root = Files.createTempDirectory("snap_hud_ff_gpu_").toFile()
+        try {
+            val home = File(root, "root").apply { mkdirs() }
+            SnapLinuxPowerOsSuiteEngine.writeRofiAndConkyConfigs(home, SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN)
+            val conky = File(home, ".config/conky/conky.conf").readText()
+            assertTrue("Conky must call snap-gpu-label", conky.contains("snap-gpu-label"))
+            assertTrue("Conky must call snap-battery-label", conky.contains("snap-battery-label"))
+            assertFalse("Conky must NOT blindly echo MESA_LOADER_DRIVER_OVERRIDE", conky.contains("MESA_LOADER_DRIVER_OVERRIDE"))
+
+            SnapOsThemeAndBrandingEngine.refreshSnapOsLaunchersAndScripts(root, apiPort = 17891, apiToken = "tok123")
+            SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(root, apiPort = 17891, apiToken = "tok123")
+            listOf(
+                "snap-gpu-label",
+                "snap-battery-label",
+                "snap-gpu-check",
+                "snap-gpu",
+                "snap-battery",
+                "snap-doctor",
+                "snap-open-android",
+                "snap-notify",
+                "snap-clip",
+                "snap-thermals",
+                "snap-tts",
+                "snap-video"
+            ).forEach { name ->
+                val scriptFile = File(root, "usr/local/bin/$name")
+                assertTrue("$name must exist", scriptFile.isFile)
+                assertShSyntaxValid(name, scriptFile.readText())
+            }
+            val snapBattery = File(root, "usr/local/bin/snap-battery").readText()
+            assertTrue("snap-battery must use Bearer auth and live SNAPAPI_TOKEN", snapBattery.contains("Authorization: Bearer") && snapBattery.contains("SNAPAPI_TOKEN"))
+            val snapOpen = File(root, "usr/local/bin/snap-open-android").readText()
+            assertTrue("snap-open-android must call /v1/open", snapOpen.contains("/v1/open") && !snapOpen.contains("/v1/open-url"))
+
+            SnapLinuxPowerOsSuiteEngine.installProotSafeFirefoxPerformanceProfile(root)
+            val prefs = File(root, "etc/firefox-esr/snapvm-proot.js").readText()
+            assertTrue("Firefox must disable slow CPU AV1", prefs.contains("pref(\"media.av1.enabled\", false);"))
+            assertTrue("Firefox must disable VP9 MSE so YouTube picks fast H.264", prefs.contains("pref(\"media.mediasource.vp9.enabled\", false);"))
+            assertTrue("Firefox must suspend background videos", prefs.contains("pref(\"media.suspend-bkgnd-video.enabled\", true);"))
+            assertTrue("Firefox must enable Safe Browsing", prefs.contains("pref(\"browser.safebrowsing.malware.enabled\", true);"))
+            val policies = File(root, "etc/firefox/policies/policies.json").readText()
+            assertTrue("Policies must disable AV1", policies.contains("\"media.av1.enabled\": { \"Value\": false"))
+            assertTrue("Policies must disable VP9 MSE", policies.contains("\"media.mediasource.vp9.enabled\": { \"Value\": false"))
+
+            val mpvConf = File(root, "etc/mpv/mpv.conf").readText()
+            assertTrue("MPV must enable fast multithreaded decode", mpvConf.contains("profile=fast") && mpvConf.contains("vd-lavc-threads=4"))
+
+            assertTrue(SnapOsThemeAndBrandingEngine.ensureSnapOsIconActionsAndCssUpToDate(root, SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN))
+            assertTrue(
+                "Video player icon SVG must be generated",
+                File(root, "usr/share/icons/${SnapOsThemeAndBrandingEngine.LINUX_ICON_THEME_NAME}/scalable/apps/multimedia-video-player.svg").isFile
+            )
+
+            assertTrue(SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(SnapLinuxContainerEngine.PackageManagerKind.APT).containsAll(listOf("libgl1-mesa-dri", "libegl-mesa0", "libvulkan1", "mesa-vulkan-drivers")))
+            assertTrue(SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(SnapLinuxContainerEngine.PackageManagerKind.APK).containsAll(listOf("mesa-dri-gallium", "mesa-gl", "mesa-vulkan-freedreno")))
+            assertTrue(SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(SnapLinuxContainerEngine.PackageManagerKind.PACMAN).containsAll(listOf("mesa", "vulkan-freedreno")))
+            assertTrue(SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(SnapLinuxContainerEngine.PackageManagerKind.DNF).containsAll(listOf("mesa-dri-drivers", "vulkan-loader", "mesa-vulkan-drivers")))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `universal device profiler classifies all phone and tablet GPUs, SoCs, CPU driver flags, and OEM guides accurately`() {
+        val profiler = com.ruralerides.snapvm.engine.UniversalDeviceProfiler
+        val gpuMgr = com.ruralerides.snapvm.engine.SnapGpuDriverManager
+
+        // Adreno 6xx/7xx/8xx
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.ADRENO_8XX, profiler.classifyGpuVendorFamily("Qualcomm", "Adreno (TM) 830", "", "SM8750"))
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.ADRENO_7XX, profiler.classifyGpuVendorFamily("Qualcomm", "Adreno (TM) 740", "", "SM8550"))
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.ADRENO_6XX, profiler.classifyGpuVendorFamily("Qualcomm", "Adreno (TM) 660", "", "SM8350"))
+        assertEquals("Adreno (TM) 660", gpuMgr.adviseForGpuRenderer("Adreno (TM) 660").recommendedSpoofGpu)
+        assertEquals("Adreno (TM) 830", gpuMgr.adviseForGpuRenderer("Adreno (TM) 830").recommendedSpoofGpu)
+
+        // Exynos Xclipse vs Exynos Mali
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.SAMSUNG_XCLIPSE, profiler.classifyGpuVendorFamily("Samsung", "Samsung Xclipse 940", "", "s5e9945"))
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.SAMSUNG_XCLIPSE, profiler.classifyGpuVendorFamily("Samsung", "Unknown", "", "s5e8845"))
+        assertEquals(com.ruralerides.snapvm.engine.SnapGpuDriverManager.GpuCompatProfile.UNKNOWN, gpuMgr.resolveGpuCompatProfile("Samsung Generic Unknown").profile)
+        assertEquals(com.ruralerides.snapvm.engine.SnapGpuDriverManager.GpuCompatProfile.MALI, gpuMgr.resolveGpuCompatProfile("Mali-G78").profile)
+        assertEquals(com.ruralerides.snapvm.engine.SnapGpuDriverManager.GpuCompatProfile.XCLIPSE, gpuMgr.resolveGpuCompatProfile("Samsung Xclipse 940").profile)
+
+        // MediaTek Mali/Immortalis vs MediaTek PowerVR (tablets/phones)
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.MALI_VALHALL_IMMORTALIS, profiler.classifyGpuVendorFamily("ARM", "Mali-G57 MC2", "mt6789", "mt6789"))
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.MALI_VALHALL_IMMORTALIS, profiler.classifyGpuVendorFamily("ARM", "Immortalis-G720", "mt6989", "Dimensity 9300"))
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.POWERVR, profiler.classifyGpuVendorFamily("Imagination", "PowerVR Rogue GE8320", "mt6765", "mt6765"))
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.POWERVR, profiler.classifyGpuVendorFamily("Imagination", "PowerVR DXT-48-1536", "laguna", "laguna"))
+
+        // Unisoc, Tensor, Huawei Maleoon, Intel/AMD
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.MALI_VALHALL_IMMORTALIS, profiler.classifyGpuVendorFamily("ARM", "Unknown", "unisoc", "T606"))
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.MALI_VALHALL_IMMORTALIS, profiler.classifyGpuVendorFamily("ARM", "Maleoon 910", "", "Kirin"))
+        assertEquals(com.ruralerides.snapvm.engine.UniversalDeviceProfiler.GpuVendorFamily.INTEL_ARC_HD, profiler.classifyGpuVendorFamily("Intel", "Intel(R) Arc Graphics", "", ""))
+
+        // Unknown GPU advice stays safely on stock vendor (never forces Turnip)
+        assertEquals(com.ruralerides.snapvm.engine.SnapGpuDriverManager.OpenSourceDriverFamily.STOCK_VENDOR, gpuMgr.adviseForGpuRenderer("PowerVR GE8320").recommendedFamily)
+        assertEquals(com.ruralerides.snapvm.engine.SnapGpuDriverManager.OpenSourceDriverFamily.STOCK_VENDOR, gpuMgr.adviseForGpuRenderer("SomeUnknownGpu").recommendedFamily)
+
+        // OEM DuraSpeed / background killer guidance covers onn., Lenovo, Honor, Vivo
+        assertTrue(profiler.buildOemPhantomKillerGuide("onn.", 34).steps.any { it.contains("DuraSpeed") })
+        assertTrue(profiler.buildOemPhantomKillerGuide("Lenovo", 34).steps.any { it.contains("DuraSpeed") })
+        assertTrue(profiler.buildOemPhantomKillerGuide("Honor", 34).title.contains("MagicOS"))
+        assertTrue(profiler.buildOemPhantomKillerGuide("vivo", 34).title.contains("FuntouchOS"))
+
+        // CPU driver profile & Box64 dynarec flags adapt dynamically to ARM64 features
+        val tmpCpu = Files.createTempFile("snap_cpuinfo_", ".txt").toFile()
+        try {
+            tmpCpu.writeText("processor\t: 0\nFeatures\t: fp asimd evtstrm aes pmull sha2 crc32 atomics fphp asimdhp asimddp i8mm sve ssbs lrcpc\n")
+            val snap = profiler.probeKernelCapabilities(procCpuInfo = tmpCpu)
+            assertTrue(snap.hasArm64Fp16 && snap.hasArm64Dotprod && snap.hasArm64I8mm && snap.hasArm64Sve && snap.hasArm64Lrcpc)
+            val cpuDesc = gpuMgr.describeCpuDriverProfile(snap)
+            assertTrue("CPU driver description should report SVE and flags: $cpuDesc", cpuDesc.contains("SVE") && cpuDesc.contains("LSE") && cpuDesc.contains("DotProd"))
+        } finally {
+            tmpCpu.delete()
         }
     }
 }

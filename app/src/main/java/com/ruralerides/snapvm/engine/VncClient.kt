@@ -899,6 +899,36 @@ class VncClient(private val scope: CoroutineScope) {
                                         break
                                     }
 
+                                    ENCODING_ZRLE -> { // ZRLE (RFC 6143 §7.7.6: 64x64 tiles over persistent zlib stream)
+                                        hadVisualRect = true
+                                        val compLen = input.readInt().coerceIn(0, 32 * 1024 * 1024)
+                                        if (zlibCompressed.size < compLen) {
+                                            zlibCompressed = ByteArray(compLen)
+                                        }
+                                        input.readFully(zlibCompressed, 0, compLen)
+                                        val inflatedBytes = inflateZrleChunk(inflater, zlibCompressed, compLen, rw, rh, useRgb565)
+                                        decodeZrleTilesIntoFramebuffer(
+                                            src = inflatedBytes,
+                                            rx = rx, ry = ry, rw = rw, rh = rh,
+                                            fbWidth = width, fbHeight = height,
+                                            useRgb565 = useRgb565,
+                                            rgb565Bytes = rgb565Bytes,
+                                            argb32Pixels = argb32Pixels
+                                        )
+                                    }
+
+                                    ENCODING_TIGHT -> { // Tight (RFC 6143 Tight: fill / JPEG / basic zlib)
+                                        hadVisualRect = true
+                                        decodeTightRect(
+                                            input = input,
+                                            rx = rx, ry = ry, rw = rw, rh = rh,
+                                            fbWidth = width, fbHeight = height,
+                                            useRgb565 = useRgb565,
+                                            rgb565Bytes = rgb565Bytes,
+                                            argb32Pixels = argb32Pixels
+                                        )
+                                    }
+
                                     else -> {
                                         throw IllegalStateException("Unsupported VNC encoding: $encoding")
                                     }
@@ -1446,17 +1476,346 @@ class VncClient(private val scope: CoroutineScope) {
                 normalized == "[::1]"
         }
 
+        const val ENCODING_RAW = 0
+        const val ENCODING_COPY_RECT = 1
+        const val ENCODING_ZLIB = 6
+        const val ENCODING_TIGHT = 7
+        const val ENCODING_ZRLE = 16
+        const val ENCODING_DESKTOPSIZE = -223
+        const val ENCODING_LAST_RECT = -224
+        const val ENCODING_EXTENDED_DESKTOP_SIZE = -308
+
         fun choosePreferredEncodings(
             useRgb565: Boolean,
             isLocalIpc: Boolean,
             enableExtendedDesktopSize: Boolean = false
         ): IntArray {
             val base = when {
-                useRgb565 -> intArrayOf(1, 0, -223, -224)
-                isLocalIpc -> intArrayOf(1, 0, 6, -223, -224)
-                else -> intArrayOf(1, 6, 0, -223, -224)
+                useRgb565 && !enableExtendedDesktopSize ->
+                    intArrayOf(ENCODING_COPY_RECT, ENCODING_RAW, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
+                useRgb565 ->
+                    intArrayOf(ENCODING_COPY_RECT, ENCODING_ZRLE, ENCODING_TIGHT, ENCODING_RAW, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
+                isLocalIpc ->
+                    intArrayOf(ENCODING_COPY_RECT, ENCODING_RAW, ENCODING_ZRLE, ENCODING_TIGHT, ENCODING_ZLIB, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
+                else ->
+                    intArrayOf(ENCODING_COPY_RECT, ENCODING_ZLIB, ENCODING_TIGHT, ENCODING_ZRLE, ENCODING_RAW, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
             }
-            return if (enableExtendedDesktopSize) base + (-308) else base
+            return if (enableExtendedDesktopSize) base + ENCODING_EXTENDED_DESKTOP_SIZE else base
+        }
+
+        private fun inflateZrleChunk(
+            inflater: Inflater,
+            compressed: ByteArray,
+            compLen: Int,
+            rw: Int,
+            rh: Int,
+            useRgb565: Boolean
+        ): ByteArray {
+            val bpp = if (useRgb565) 2 else 3
+            val maxOut = (rw.toLong() * rh.toLong() * bpp.toLong() + 8192L)
+                .coerceIn(4096L, 64L * 1024L * 1024L).toInt()
+            val out = java.io.ByteArrayOutputStream(minOf(maxOut, 65536))
+            val tmp = ByteArray(16384)
+            inflater.setInput(compressed, 0, compLen)
+            while (!inflater.needsInput() && out.size() < maxOut) {
+                val n = inflater.inflate(tmp)
+                if (n <= 0) break
+                out.write(tmp, 0, n)
+            }
+            return out.toByteArray()
+        }
+
+        internal fun decodeZrleTilesIntoFramebuffer(
+            src: ByteArray,
+            rx: Int,
+            ry: Int,
+            rw: Int,
+            rh: Int,
+            fbWidth: Int,
+            fbHeight: Int,
+            useRgb565: Boolean,
+            rgb565Bytes: ByteArray,
+            argb32Pixels: IntArray
+        ) {
+            val cpixelLen = if (useRgb565) 2 else 3
+            var pos = 0
+            fun readCpixel(): Int {
+                if (pos + cpixelLen > src.size) return 0
+                return if (useRgb565) {
+                    val lo = src[pos].toInt() and 0xFF
+                    val hi = src[pos + 1].toInt() and 0xFF
+                    pos += 2
+                    (hi shl 8) or lo
+                } else {
+                    val b = src[pos].toInt() and 0xFF
+                    val g = src[pos + 1].toInt() and 0xFF
+                    val r = src[pos + 2].toInt() and 0xFF
+                    pos += 3
+                    (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            fun putPixel(gx: Int, gy: Int, px: Int) {
+                if (gx !in 0 until fbWidth || gy !in 0 until fbHeight) return
+                if (useRgb565) {
+                    val off = (gy * fbWidth + gx) * 2
+                    if (off + 1 < rgb565Bytes.size) {
+                        rgb565Bytes[off] = (px and 0xFF).toByte()
+                        rgb565Bytes[off + 1] = ((px ushr 8) and 0xFF).toByte()
+                    }
+                } else {
+                    val off = gy * fbWidth + gx
+                    if (off < argb32Pixels.size) argb32Pixels[off] = px
+                }
+            }
+
+            var ty = 0
+            while (ty < rh && pos < src.size) {
+                val th = minOf(64, rh - ty)
+                var tx = 0
+                while (tx < rw && pos < src.size) {
+                    val tw = minOf(64, rw - tx)
+                    val subencoding = src[pos++].toInt() and 0xFF
+                    val isRle = (subencoding and 0x80) != 0
+                    val paletteSize = subencoding and 0x7F
+                    when {
+                        !isRle && paletteSize == 0 -> { // Raw tile
+                            for (py in 0 until th) {
+                                for (px in 0 until tw) putPixel(rx + tx + px, ry + ty + py, readCpixel())
+                            }
+                        }
+                        !isRle && paletteSize == 1 -> { // Solid tile
+                            val solid = readCpixel()
+                            for (py in 0 until th) {
+                                for (px in 0 until tw) putPixel(rx + tx + px, ry + ty + py, solid)
+                            }
+                        }
+                        !isRle && paletteSize in 2..16 -> { // Packed palette tile
+                            val palette = IntArray(paletteSize) { readCpixel() }
+                            val bitsPerPixel = when {
+                                paletteSize <= 2 -> 1
+                                paletteSize <= 4 -> 2
+                                else -> 4
+                            }
+                            val mask = (1 shl bitsPerPixel) - 1
+                            for (py in 0 until th) {
+                                var bitBuf = 0
+                                var bitsLeft = 0
+                                for (px in 0 until tw) {
+                                    if (bitsLeft == 0) {
+                                        bitBuf = if (pos < src.size) src[pos++].toInt() and 0xFF else 0
+                                        bitsLeft = 8
+                                    }
+                                    bitsLeft -= bitsPerPixel
+                                    val idx = (bitBuf ushr bitsLeft) and mask
+                                    putPixel(rx + tx + px, ry + ty + py, palette.getOrElse(idx) { 0 })
+                                }
+                            }
+                        }
+                        isRle && paletteSize == 0 -> { // Plain RLE
+                            var py = 0
+                            var px = 0
+                            while (py < th && pos < src.size) {
+                                val color = readCpixel()
+                                var run = 1
+                                while (pos < src.size) {
+                                    val b = src[pos++].toInt() and 0xFF
+                                    run += b
+                                    if (b != 255) break
+                                }
+                                repeat(run) {
+                                    if (py < th) {
+                                        putPixel(rx + tx + px, ry + ty + py, color)
+                                        if (++px >= tw) { px = 0; py++ }
+                                    }
+                                }
+                            }
+                        }
+                        isRle && paletteSize in 2..127 -> { // Palette RLE
+                            val palette = IntArray(paletteSize) { readCpixel() }
+                            var py = 0
+                            var px = 0
+                            while (py < th && pos < src.size) {
+                                val idxByte = src[pos++].toInt() and 0xFF
+                                val color = palette.getOrElse(idxByte and 0x7F) { 0 }
+                                var run = 1
+                                if ((idxByte and 0x80) != 0) {
+                                    while (pos < src.size) {
+                                        val b = src[pos++].toInt() and 0xFF
+                                        run += b
+                                        if (b != 255) break
+                                    }
+                                }
+                                repeat(run) {
+                                    if (py < th) {
+                                        putPixel(rx + tx + px, ry + ty + py, color)
+                                        if (++px >= tw) { px = 0; py++ }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    tx += 64
+                }
+                ty += 64
+            }
+        }
+
+        private fun readTightCompactLength(input: DataInputStream): Int {
+            var len = 0
+            var shift = 0
+            for (i in 0 until 3) {
+                val b = input.readUnsignedByte()
+                len = len or ((b and 0x7F) shl shift)
+                if ((b and 0x80) == 0) break
+                shift += 7
+            }
+            return len.coerceIn(0, 32 * 1024 * 1024)
+        }
+
+        private fun decodeTightRect(
+            input: DataInputStream,
+            rx: Int, ry: Int, rw: Int, rh: Int,
+            fbWidth: Int, fbHeight: Int,
+            useRgb565: Boolean,
+            rgb565Bytes: ByteArray,
+            argb32Pixels: IntArray
+        ) {
+            val ctrl = input.readUnsignedByte()
+            val mode = (ctrl ushr 4) and 0x0F
+            when {
+                mode == 0x08 -> { // Fill compression (3-byte RGB TPIXEL)
+                    val r = input.readUnsignedByte()
+                    val g = input.readUnsignedByte()
+                    val b = input.readUnsignedByte()
+                    val argb = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    val rgb565 = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b ushr 3)
+                    for (row in 0 until rh) {
+                        val dy = ry + row
+                        if (dy !in 0 until fbHeight) continue
+                        for (col in 0 until rw) {
+                            val dx = rx + col
+                            if (dx !in 0 until fbWidth) continue
+                            if (useRgb565) {
+                                val off = (dy * fbWidth + dx) * 2
+                                rgb565Bytes[off] = (rgb565 and 0xFF).toByte()
+                                rgb565Bytes[off + 1] = ((rgb565 ushr 8) and 0xFF).toByte()
+                            } else {
+                                argb32Pixels[dy * fbWidth + dx] = argb
+                            }
+                        }
+                    }
+                }
+                mode == 0x09 -> { // JPEG compression
+                    val jpegLen = readTightCompactLength(input)
+                    val jpegBytes = ByteArray(jpegLen)
+                    input.readFully(jpegBytes)
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(jpegBytes, 0, jpegLen) ?: return
+                    try {
+                        val rowPx = IntArray(minOf(rw, bmp.width))
+                        for (row in 0 until minOf(rh, bmp.height)) {
+                            val dy = ry + row
+                            if (dy !in 0 until fbHeight) continue
+                            bmp.getPixels(rowPx, 0, rowPx.size, 0, row, rowPx.size, 1)
+                            for (col in rowPx.indices) {
+                                val dx = rx + col
+                                if (dx !in 0 until fbWidth) continue
+                                val c = rowPx[col]
+                                if (useRgb565) {
+                                    val r = (c ushr 16) and 0xFF
+                                    val g = (c ushr 8) and 0xFF
+                                    val b = c and 0xFF
+                                    val p = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b ushr 3)
+                                    val off = (dy * fbWidth + dx) * 2
+                                    rgb565Bytes[off] = (p and 0xFF).toByte()
+                                    rgb565Bytes[off + 1] = ((p ushr 8) and 0xFF).toByte()
+                                } else {
+                                    argb32Pixels[dy * fbWidth + dx] = c
+                                }
+                            }
+                        }
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+                else -> { // Basic compression (copy/palette/gradient filter, raw or zlib-compressed)
+                    val filterId = if ((ctrl and 0x40) != 0) input.readUnsignedByte() else 0
+                    val palette = if (filterId == 1) {
+                        val count = input.readUnsignedByte() + 1
+                        IntArray(count) {
+                            val r = input.readUnsignedByte()
+                            val g = input.readUnsignedByte()
+                            val b = input.readUnsignedByte()
+                            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                        }
+                    } else null
+                    val rawSize = if (palette != null && palette.size == 2) {
+                        ((rw + 7) / 8) * rh
+                    } else if (palette != null) {
+                        rw * rh
+                    } else {
+                        rw * rh * 3
+                    }
+                    val pixelsRaw = if (rawSize < 12) {
+                        ByteArray(rawSize).also { input.readFully(it) }
+                    } else {
+                        val compLen = readTightCompactLength(input)
+                        val comp = ByteArray(compLen)
+                        input.readFully(comp)
+                        val inf = Inflater()
+                        try {
+                            inf.setInput(comp)
+                            val out = ByteArray(rawSize)
+                            var got = 0
+                            while (got < rawSize && !inf.needsInput()) {
+                                val n = inf.inflate(out, got, rawSize - got)
+                                if (n <= 0) break
+                                got += n
+                            }
+                            out
+                        } finally {
+                            inf.end()
+                        }
+                    }
+                    for (row in 0 until rh) {
+                        val dy = ry + row
+                        if (dy !in 0 until fbHeight) continue
+                        for (col in 0 until rw) {
+                            val dx = rx + col
+                            if (dx !in 0 until fbWidth) continue
+                            val argb = when {
+                                palette != null && palette.size == 2 -> {
+                                    val byteIdx = row * ((rw + 7) / 8) + (col ushr 3)
+                                    val bit = 7 - (col and 7)
+                                    val pIdx = (pixelsRaw.getOrElse(byteIdx) { 0 }.toInt() ushr bit) and 1
+                                    palette[pIdx]
+                                }
+                                palette != null -> {
+                                    val pIdx = pixelsRaw.getOrElse(row * rw + col) { 0 }.toInt() and 0xFF
+                                    palette.getOrElse(pIdx) { 0 }
+                                }
+                                else -> {
+                                    val o = (row * rw + col) * 3
+                                    val r = pixelsRaw.getOrElse(o) { 0 }.toInt() and 0xFF
+                                    val g = pixelsRaw.getOrElse(o + 1) { 0 }.toInt() and 0xFF
+                                    val b = pixelsRaw.getOrElse(o + 2) { 0 }.toInt() and 0xFF
+                                    (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                                }
+                            }
+                            if (useRgb565) {
+                                val r = (argb ushr 16) and 0xFF
+                                val g = (argb ushr 8) and 0xFF
+                                val b = argb and 0xFF
+                                val p = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b ushr 3)
+                                val off = (dy * fbWidth + dx) * 2
+                                rgb565Bytes[off] = (p and 0xFF).toByte()
+                                rgb565Bytes[off + 1] = ((p ushr 8) and 0xFF).toByte()
+                            } else {
+                                argb32Pixels[dy * fbWidth + dx] = argb
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         /**

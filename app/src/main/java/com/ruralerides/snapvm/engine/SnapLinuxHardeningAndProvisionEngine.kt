@@ -225,12 +225,12 @@ object SnapLinuxHardeningAndProvisionEngine {
             id = "creator_media",
             title = "Creator & Media Pack",
             category = "Creative",
-            description = "VLC, MPV, GIMP, Inkscape, Krita, Audacity, ffmpeg, yt-dlp & HandBrake.",
+            description = "VLC, MPV, GIMP, Inkscape, Krita, Audacity, ffmpeg & HandBrake.",
             approxSizeLabel = "~580 MB",
-            aptPackages = listOf("vlc", "mpv", "gimp", "inkscape", "krita", "audacity", "ffmpeg", "yt-dlp", "handbrake"),
-            apkPackages = listOf("vlc", "mpv", "gimp", "inkscape", "audacity", "ffmpeg", "yt-dlp"),
-            pacmanPackages = listOf("vlc", "mpv", "gimp", "inkscape", "krita", "audacity", "ffmpeg", "yt-dlp", "handbrake"),
-            dnfPackages = listOf("vlc", "mpv", "gimp", "inkscape", "krita", "audacity", "ffmpeg", "yt-dlp")
+            aptPackages = listOf("vlc", "mpv", "gimp", "inkscape", "krita", "audacity", "ffmpeg", "handbrake"),
+            apkPackages = listOf("vlc", "mpv", "gimp", "inkscape", "audacity", "ffmpeg"),
+            pacmanPackages = listOf("vlc", "mpv", "gimp", "inkscape", "krita", "audacity", "ffmpeg", "handbrake"),
+            dnfPackages = listOf("vlc", "mpv", "gimp", "inkscape", "krita", "audacity", "ffmpeg")
         ),
         FeaturePackSpec(
             id = "developer_pro",
@@ -1286,7 +1286,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "gnome-keyring", "libsecret-1-0",
             "xfce4-notifyd", "libnotify-bin", "libayatana-appindicator3-1", "xfce4-clipman",
             "rofi", "conky-std", "flameshot", "mousepad", "galculator", "geany",
-            "mesa-utils", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
+            "mesa-utils", "libgl1-mesa-dri", "libegl-mesa0", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
             "ffmpeg", "unzip", "zip", "p7zip-full", "xz-utils", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh-client", "iproute2", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget",
@@ -1302,7 +1302,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11",
             "poppler-utils", "xfce4-notifyd", "libnotify",
             "xfce4-clipman-plugin", "rofi", "conky", "mousepad", "galculator", "geany",
-            "mesa-demos", "mesa-vulkan-freedreno", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
+            "mesa-demos", "mesa-dri-gallium", "mesa-gl", "mesa-vulkan-freedreno", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
             "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh", "iproute2", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget",
@@ -1318,7 +1318,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "libxkbcommon-x11",
             "ffmpegthumbnailer", "poppler", "gnome-keyring",
             "xfce4-notifyd", "libnotify", "xfce4-clipman-plugin", "rofi", "conky",
-            "flameshot", "mousepad", "galculator", "geany", "mesa-utils", "vulkan-freedreno", "vulkan-tools",
+            "flameshot", "mousepad", "galculator", "geany", "mesa", "mesa-utils", "vulkan-freedreno", "vulkan-tools",
             "libpulse", "pavucontrol", "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh", "iproute2", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget", "python", "zenity", "wmctrl", "xdotool"
@@ -1333,7 +1333,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "libxkbcommon-x11",
             "poppler-utils", "gnome-keyring", "xfce4-notifyd",
             "libnotify", "rofi", "conky", "flameshot", "mousepad", "galculator", "geany",
-            "glx-utils", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
+            "glx-utils", "mesa-dri-drivers", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
             "ffmpeg", "unzip", "zip", "p7zip", "xz", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh-clients", "iproute", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget", "python3", "zenity", "wmctrl", "xdotool"
@@ -1423,15 +1423,16 @@ object SnapLinuxHardeningAndProvisionEngine {
             SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "mpv")
 
     /**
-     * Generates a lightweight, idempotent video codec & player installer (`ffmpeg`, `mpv`, `yt-dlp`,
+     * Generates a lightweight, idempotent local video codec & player installer (`ffmpeg`, `mpv`,
      * and GStreamer/libavcodec extras) for already-provisioned Warm Boot containers.
+     * Streaming web/YouTube video links use Android's hardware-accelerated sandboxed WebView offload.
      */
     fun generateQuickVideoCodecsInstallScript(pm: SnapLinuxContainerEngine.PackageManagerKind): String = buildString {
         append("#!/bin/sh\n")
-        append("# SnapVM Studio — Browser & Desktop Video Codecs (FFmpeg + MPV + yt-dlp)\n")
+        append("# SnapVM Studio — Browser & Desktop Video Codecs (FFmpeg + MPV + GStreamer)\n")
         append("set +e\n")
         append("export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n")
-        append("echo \"[SNAP-VIDEO] Checking Linux video codec stack (ffmpeg + mpv + yt-dlp)...\"\n")
+        append("echo \"[SNAP-VIDEO] Checking Linux video codec stack (ffmpeg + mpv)...\"\n")
         when (pm) {
             SnapLinuxContainerEngine.PackageManagerKind.APT -> {
                 append("export DEBIAN_FRONTEND=noninteractive\n")
@@ -1442,26 +1443,23 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("dpkg --configure -a --force-confdef --force-confold </dev/null >/dev/null 2>&1 || true\n")
                 append("apt-get update -o Acquire::Retries=2 </dev/null || true\n")
                 append("apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ffmpeg mpv libpulse0 </dev/null\n")
-                append("for _opt in libavcodec-extra yt-dlp gstreamer1.0-libav gstreamer1.0-plugins-good; do\n")
+                append("for _opt in libavcodec-extra gstreamer1.0-libav gstreamer1.0-plugins-good; do\n")
                 append("    apt-get install -y --no-install-recommends -o Acquire::Retries=2 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \"\$_opt\" </dev/null >/dev/null 2>&1 || true\n")
                 append("done\n")
             }
             SnapLinuxContainerEngine.PackageManagerKind.APK -> {
                 append("apk update || true\n")
                 append("apk add --no-cache ffmpeg mpv pulseaudio-libs || apk add --no-cache ffmpeg mpv\n")
-                append("apk add --no-cache yt-dlp >/dev/null 2>&1 || true\n")
             }
             SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> {
                 append("pacman -Sy --noconfirm --needed ffmpeg mpv libpulse\n")
-                append("pacman -S --noconfirm --needed yt-dlp >/dev/null 2>&1 || true\n")
             }
             SnapLinuxContainerEngine.PackageManagerKind.DNF -> {
                 append("dnf install -y --setopt=install_weak_deps=False ffmpeg-free mpv pulseaudio-libs || dnf install -y mpv\n")
-                append("dnf install -y yt-dlp >/dev/null 2>&1 || true\n")
             }
         }
         append("if command -v ffmpeg >/dev/null 2>&1 && command -v mpv >/dev/null 2>&1; then\n")
-        append("    echo \"[SNAP-VIDEO] Video codecs ready: ffmpeg=\$(command -v ffmpeg) mpv=\$(command -v mpv) yt-dlp=\$(command -v yt-dlp || echo optional)\"\n")
+        append("    echo \"[SNAP-VIDEO] Video codecs ready: ffmpeg=\$(command -v ffmpeg) mpv=\$(command -v mpv)\"\n")
         append("    exit 0\n")
         append("fi\n")
         append("echo \"[SNAP-VIDEO WARN] Partial video codec install (check network/repo access).\"\n")

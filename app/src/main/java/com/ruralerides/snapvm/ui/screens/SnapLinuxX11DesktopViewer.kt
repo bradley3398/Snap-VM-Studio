@@ -2995,11 +2995,11 @@ fun SnapLinuxX11DesktopViewer(
                                 ) {
                                     Text(
                                         text = if (isInstallingVideoCodecs) {
-                                            "Installing FFmpeg + MPV + yt-dlp..."
+                                            "Installing FFmpeg + MPV Local Codecs..."
                                         } else if (videoCodecsReady) {
-                                            "Repair / Refresh Firefox & MPV Codecs"
+                                            "Repair / Refresh FFmpeg & MPV Codecs"
                                         } else {
-                                            "Install FFmpeg + MPV + yt-dlp Codecs Now"
+                                            "Install FFmpeg + MPV Local Codecs Now"
                                         },
                                         fontSize = 12.sp,
                                         color = accent,

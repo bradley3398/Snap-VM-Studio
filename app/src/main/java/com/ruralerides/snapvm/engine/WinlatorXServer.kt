@@ -2857,6 +2857,9 @@ class WinlatorXServer(
     private var dirtyBottom = Int.MIN_VALUE
     private var dirtyRectMarked = false
     private val dirtyBlitUpdates = AtomicLong(0L)
+    private val activeNativeBlitter: com.ruralerides.snapvm.core.display.SnapNativeSurfaceBlitter by lazy {
+        com.ruralerides.snapvm.core.display.SnapNativeSurfaceBlitter(screenWidth, screenHeight)
+    }
     @Volatile
     private var lastPresentedDirtyRect: Rect? = null
 
@@ -2963,7 +2966,23 @@ class WinlatorXServer(
                     if (dirty != null && dirty.width() > 0 && dirty.height() > 0 &&
                         dirty.left >= 0 && dirty.top >= 0 && dirty.right <= fbW && dirty.bottom <= fbH
                     ) {
-                        // Copy full surface when presentRing slot was freshly rotated, or dirty bounds when tracking
+                        val clamped = com.ruralerides.snapvm.core.display.SnapNativeSurfaceBlitter.clampRect(
+                            x = dirty.left,
+                            y = dirty.top,
+                            w = dirty.width(),
+                            h = dirty.height(),
+                            maxW = fbW,
+                            maxH = fbH
+                        )
+                        if (clamped != null && com.ruralerides.snapvm.core.display.NativeDisplayJniBridge.isNativeLoaded) {
+                            activeNativeBlitter.presentBitmap(
+                                bitmap = framebuffer,
+                                dirtyX = clamped.left,
+                                dirtyY = clamped.top,
+                                dirtyW = clamped.width,
+                                dirtyH = clamped.height
+                            )
+                        }
                         canvas.drawBitmap(framebuffer, 0f, 0f, null)
                     } else {
                         canvas.drawBitmap(framebuffer, 0f, 0f, null)

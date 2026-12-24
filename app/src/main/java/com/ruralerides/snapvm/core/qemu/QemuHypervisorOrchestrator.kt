@@ -353,24 +353,28 @@ class QemuHypervisorOrchestrator(
         env.putAll(displayHost.buildClientEnvironment())
         env.putAll(audioEngine.buildClientEnvironment())
 
-        val gpuEnv = gpuDriverManager.buildRuntimeEnvironment(
-            target = GpuDriverManager.TargetRuntime.QEMU_VENUS,
-            hardwareOverride = gpuHardwareOverride,
-            quirksOverride = gpuQuirksOverride
+        val resolvedGpuHw = gpuHardwareOverride ?: gpuDriverManager.state.value.hardware
+        val resolvedGpuQuirks = gpuQuirksOverride ?: gpuDriverManager.state.value.quirks
+        val gpuPlan = gpuDriverManager.buildHostVulkanPassthroughPlan(
+            hw = resolvedGpuHw,
+            quirks = resolvedGpuQuirks,
+            target = GpuDriverManager.TargetRuntime.QEMU_VENUS
         )
-        env.putAll(gpuEnv)
-        val gpuBackendId = gpuEnv["SNAPVM_GPU_BACKEND"] ?: "turnip"
+        env.putAll(gpuPlan.env)
+        val gpuBackendId = gpuPlan.env["SNAPVM_GPU_BACKEND"] ?: gpuPlan.activeBackendId
 
         env["SNAPVM_QEMU_HYPERVISOR_TIER"] = resolvedTier.id
         env["SNAPVM_QEMU_ACCEL"] = resolvedAccelArg
         env["SNAPVM_QEMU_GPU_PROFILE"] = profile.gpuProfile.id
+        env["SNAPVM_QEMU_RECOMMENDED_GPU"] = gpuPlan.recommendedQemuGpuMode
+        env["SNAPVM_GPU_PASSTHROUGH_LABEL"] = gpuPlan.displayLabel
         env["SNAPVM_QEMU_QMP_SOCKET"] = qmpSock.absolutePath
         env["SNAPVM_QEMU_QGA_SOCKET"] = qgaSock.absolutePath
         env["SNAPVM_HOST_PAGE_SIZE"] = hostProbe.hostPageSizeBytes.toString()
         if (profile.dynamicPageAlignedL2Cache) {
             env["SNAPVM_QCOW2_L2_OPTS"] = l2Opts
         }
-        if (profile.gpuProfile == VirtioGpuProfile.VULKAN_VENUS) {
+        if (profile.gpuProfile == VirtioGpuProfile.VULKAN_VENUS || gpuPlan.usesVenus3d) {
             env["SNAPVM_VENUS_HOSTMEM_MB"] = profile.venusHostMemMb.toString()
             env["VIRGL_USE_VENUS"] = "1"
         }

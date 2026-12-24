@@ -899,17 +899,17 @@ object SnapLinuxPowerOsSuiteEngine {
                 color1 = '0EA5E9',
                 color2 = '10B981',
                 font = 'DejaVu Sans Mono:size=9',
-                update_interval = 2.0,
+                update_interval = 3.0,
             }
             conky.text = [[
             ${'$'}{color1}SNAPOS v2.0 • OBSIDIAN HUD${'$'}color
             ${'$'}{hr 1}
-            ${'$'}{color2}Host:${'$'}color ${'$'}nodename (${'$'}machine)
-            ${'$'}{color2}CPU :${'$'}color ${'$'}{cpu}%  ${'$'}{cpubar 6,95}
-            ${'$'}{color2}RAM :${'$'}color ${'$'}mem / ${'$'}memmax (${'$'}memperc%)
-            ${'$'}{color2}Disk:${'$'}color ${'$'}{fs_used /} / ${'$'}{fs_size /}
-            ${'$'}{color2}GPU :${'$'}color ${'$'}{execi 30 sh -c 'echo "${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-auto}"'}
-            ${'$'}{color2}Host:${'$'}color ${'$'}{execi 15 snap-battery 2>/dev/null | head -c 48}
+            ${'$'}{color2}Host :${'$'}color ${'$'}nodename (${'$'}machine)
+            ${'$'}{color2}CPU  :${'$'}color ${'$'}{cpu}%  ${'$'}{cpubar 6,95}
+            ${'$'}{color2}RAM  :${'$'}color ${'$'}mem / ${'$'}memmax (${'$'}memperc%)
+            ${'$'}{color2}Disk :${'$'}color ${'$'}{fs_used /} / ${'$'}{fs_size /}
+            ${'$'}{color2}GPU  :${'$'}color ${'$'}{execi 30 snap-gpu-label 2>/dev/null || echo 'LLVMpipe (CPU)'}
+            ${'$'}{color2}Power:${'$'}color ${'$'}{execi 20 snap-battery-label 2>/dev/null || echo 'Online'}
             ]]
             """.trimIndent() + "\n"
         )
@@ -928,7 +928,9 @@ object SnapLinuxPowerOsSuiteEngine {
         val usrLocalBin = File(distroRoot, "usr/local/bin").apply { mkdirs() }
         val etcDir = File(distroRoot, "etc").apply { mkdirs() }
         val home = File(distroRoot, "root").apply { mkdirs() }
-        val tokenHeader = if (apiToken.isNotBlank()) "-H \"X-SnapAPI-Token: $apiToken\"" else ""
+        val safeToken = apiToken.replace("'", "")
+        val apiBaseExpr = "\${SNAPAPI_URL:-http://127.0.0.1:$apiPort}"
+        val apiTokenExpr = "\${SNAPAPI_TOKEN:-$safeToken}"
 
         // Quiet Rural Erides MOTD
         RootfsSafeIo.safeWriteRootfsText(
@@ -1343,10 +1345,64 @@ object SnapLinuxPowerOsSuiteEngine {
                 exec "${'$'}@"
             """.trimIndent(),
 
+            // Live concise GPU label for Conky HUD and diagnostics (never blindly echoes raw env var)
+            "snap-gpu-label" to """
+                #!/bin/sh
+                _ICD=""
+                for _c in /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json /usr/share/vulkan/icd.d/freedreno_icd.json /etc/vulkan/icd.d/freedreno_icd.aarch64.json /etc/vulkan/icd.d/freedreno_icd.json; do
+                  if [ -f "${'$'}_c" ]; then _ICD="${'$'}_c"; break; fi
+                done
+                if [ "${'$'}{LIBGL_ALWAYS_SOFTWARE:-0}" = "1" ]; then
+                  if [ -r /dev/kgsl-3d0 ] && [ -z "${'$'}_ICD" ]; then
+                    echo "LLVMpipe (no Turnip ICD)"
+                  elif [ -e /dev/kgsl-3d0 ] && [ ! -r /dev/kgsl-3d0 ]; then
+                    echo "LLVMpipe (KGSL blocked)"
+                  else
+                    echo "LLVMpipe (CPU)"
+                  fi
+                elif [ -n "${'$'}_ICD" ] && [ -r /dev/kgsl-3d0 ]; then
+                  if [ "${'$'}{GALLIUM_DRIVER:-}" = "freedreno" ]; then
+                    echo "Freedreno (Adreno HW)"
+                  else
+                    echo "Turnip+Zink (HW)"
+                  fi
+                elif [ -S /tmp/.virgl_test ]; then
+                  echo "VirGL (HW)"
+                elif [ -r /dev/kgsl-3d0 ] && [ -z "${'$'}_ICD" ]; then
+                  echo "LLVMpipe (no Turnip ICD)"
+                elif [ -e /dev/kgsl-3d0 ] && [ ! -r /dev/kgsl-3d0 ]; then
+                  echo "LLVMpipe (KGSL blocked)"
+                elif [ -f /tmp/snapvm-gpu-status ]; then
+                  head -n1 /tmp/snapvm-gpu-status
+                else
+                  echo "LLVMpipe (CPU)"
+                fi
+            """.trimIndent(),
+
+            // Clean one-line host battery/thermal label for Conky HUD (avoids raw JSON or unauthorized errors)
+            "snap-battery-label" to """
+                #!/bin/sh
+                if [ -x /usr/local/bin/snap-battery ]; then
+                  _RAW=${'$'}(/usr/local/bin/snap-battery 2>/dev/null)
+                  if printf '%s' "${'$'}_RAW" | grep -q '"batteryPercent"'; then
+                    if command -v python3 >/dev/null 2>&1; then
+                      printf '%s' "${'$'}_RAW" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); p=d.get("batteryPercent","?"); c="+" if d.get("isCharging") else ""; t=d.get("batteryTempC",""); th=d.get("thermalStatus","Nominal"); print(f"{p}%{c}  {t}C  {th}")' 2>/dev/null && exit 0
+                    fi
+                    _P=${'$'}(printf '%s' "${'$'}_RAW" | sed -n 's/.*"batteryPercent":\([0-9]*\).*/\1/p')
+                    _T=${'$'}(printf '%s' "${'$'}_RAW" | sed -n 's/.*"thermalStatus":"\([^"]*\)".*/\1/p')
+                    [ -n "${'$'}_P" ] && { echo "${'$'}_P%  ${'$'}{_T:-Nominal}"; exit 0; }
+                  fi
+                fi
+                echo "Host Ready"
+            """.trimIndent(),
+
             // Live GPU / Vulkan ICD / Mesa diagnostic probe
             "snap-gpu-check" to """
                 #!/bin/sh
                 echo "=== SnapLinux GPU & Vulkan ICD Diagnostics ==="
+                if [ -x /usr/local/bin/snap-gpu-label ]; then
+                  echo "Active Mode   : ${'$'}(/usr/local/bin/snap-gpu-label)"
+                fi
                 if [ -r /dev/kgsl-3d0 ]; then
                   echo "KGSL Node     : /dev/kgsl-3d0 (readable)"
                 elif [ -e /dev/kgsl-3d0 ]; then
@@ -1360,6 +1416,9 @@ object SnapLinuxPowerOsSuiteEngine {
                 echo "MESA_OVERRIDE : ${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-auto}"
                 echo "Installed ICDs:"
                 ls -1 /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json 2>/dev/null || echo "  (none found)"
+                if [ -r /dev/kgsl-3d0 ] && ! ls /usr/share/vulkan/icd.d/freedreno_icd*.json >/dev/null 2>&1; then
+                  echo "TIP: Install Turnip ICD -> apt: mesa-vulkan-drivers | apk: mesa-vulkan-freedreno | pacman: vulkan-freedreno | dnf: mesa-vulkan-drivers"
+                fi
                 if command -v vulkaninfo >/dev/null 2>&1; then
                   vulkaninfo --summary 2>/dev/null | head -n 24 || true
                 fi
@@ -1392,6 +1451,8 @@ object SnapLinuxPowerOsSuiteEngine {
                 #!/bin/sh
                 TITLE="${'$'}{1:-SnapOS}"
                 BODY="${'$'}{2:-Task complete}"
+                API_BASE="$apiBaseExpr"
+                API_TOK="$apiTokenExpr"
                 if command -v curl >/dev/null 2>&1; then
                   if command -v python3 >/dev/null 2>&1; then
                     PAYLOAD=${'$'}(python3 -c 'import json,sys; print(json.dumps({"title":sys.argv[1],"body":sys.argv[2]}))' "${'$'}TITLE" "${'$'}BODY" 2>/dev/null)
@@ -1400,8 +1461,13 @@ object SnapLinuxPowerOsSuiteEngine {
                     _B=${'$'}(printf '%s' "${'$'}BODY" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' ')
                     PAYLOAD="{\"title\":\"${'$'}_T\",\"body\":\"${'$'}_B\"}"
                   fi
-                  curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
-                    -d "${'$'}PAYLOAD" "http://127.0.0.1:$apiPort/v1/notify" >/dev/null 2>&1 || true
+                  if [ -n "${'$'}API_TOK" ]; then
+                    curl -sS --max-time 2 -X POST -H "Authorization: Bearer ${'$'}API_TOK" -H "Content-Type: application/json" \
+                      -d "${'$'}PAYLOAD" "${'$'}API_BASE/v1/notify" >/dev/null 2>&1 || true
+                  else
+                    curl -sS --max-time 2 -X POST -H "Content-Type: application/json" \
+                      -d "${'$'}PAYLOAD" "${'$'}API_BASE/v1/notify" >/dev/null 2>&1 || true
+                  fi
                 fi
                 echo "[snap-notify] ${'$'}TITLE: ${'$'}BODY"
             """.trimIndent(),
@@ -1409,6 +1475,8 @@ object SnapLinuxPowerOsSuiteEngine {
             "snap-clip" to """
                 #!/bin/sh
                 ACTION="${'$'}{1:-get}"
+                API_BASE="$apiBaseExpr"
+                API_TOK="$apiTokenExpr"
                 if [ "${'$'}ACTION" = "set" ]; then
                   shift
                   TEXT="${'$'}*"
@@ -1418,22 +1486,39 @@ object SnapLinuxPowerOsSuiteEngine {
                     _T=${'$'}(printf '%s' "${'$'}TEXT" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' ')
                     PAYLOAD="{\"text\":\"${'$'}_T\"}"
                   fi
-                  curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
-                    -d "${'$'}PAYLOAD" "http://127.0.0.1:$apiPort/v1/clipboard" >/dev/null 2>&1 || true
+                  if [ -n "${'$'}API_TOK" ]; then
+                    curl -sS --max-time 2 -X POST -H "Authorization: Bearer ${'$'}API_TOK" -H "Content-Type: application/json" \
+                      -d "${'$'}PAYLOAD" "${'$'}API_BASE/v1/clip" >/dev/null 2>&1 || true
+                  else
+                    curl -sS --max-time 2 -X POST -H "Content-Type: application/json" \
+                      -d "${'$'}PAYLOAD" "${'$'}API_BASE/v1/clip" >/dev/null 2>&1 || true
+                  fi
                 else
-                  curl -sS $tokenHeader "http://127.0.0.1:$apiPort/v1/clipboard" 2>/dev/null || true
+                  if [ -n "${'$'}API_TOK" ]; then
+                    curl -sS --max-time 2 -H "Authorization: Bearer ${'$'}API_TOK" "${'$'}API_BASE/v1/clip" 2>/dev/null || true
+                  else
+                    curl -sS --max-time 2 "${'$'}API_BASE/v1/clip" 2>/dev/null || true
+                  fi
                 fi
             """.trimIndent(),
 
             "snap-thermals" to """
                 #!/bin/sh
-                curl -sS $tokenHeader "http://127.0.0.1:$apiPort/v1/telemetry" 2>/dev/null || echo '{"status":"bridge_offline"}'
+                API_BASE="$apiBaseExpr"
+                API_TOK="$apiTokenExpr"
+                if [ -n "${'$'}API_TOK" ]; then
+                  curl -sS --max-time 2 -H "Authorization: Bearer ${'$'}API_TOK" "${'$'}API_BASE/v1/telemetry" 2>/dev/null || echo '{"status":"bridge_offline"}'
+                else
+                  curl -sS --max-time 2 "${'$'}API_BASE/v1/telemetry" 2>/dev/null || echo '{"status":"bridge_offline"}'
+                fi
                 echo ""
             """.trimIndent(),
 
             "snap-tts" to """
                 #!/bin/sh
                 TEXT="${'$'}*"
+                API_BASE="$apiBaseExpr"
+                API_TOK="$apiTokenExpr"
                 if [ -z "${'$'}TEXT" ]; then echo "Usage: snap-tts <text>"; exit 1; fi
                 if command -v python3 >/dev/null 2>&1; then
                   PAYLOAD=${'$'}(python3 -c 'import json,sys; print(json.dumps({"text":sys.argv[1]}))' "${'$'}TEXT" 2>/dev/null)
@@ -1441,8 +1526,13 @@ object SnapLinuxPowerOsSuiteEngine {
                   _T=${'$'}(printf '%s' "${'$'}TEXT" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' ')
                   PAYLOAD="{\"text\":\"${'$'}_T\"}"
                 fi
-                curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
-                  -d "${'$'}PAYLOAD" "http://127.0.0.1:$apiPort/v1/tts" >/dev/null 2>&1 || true
+                if [ -n "${'$'}API_TOK" ]; then
+                  curl -sS --max-time 2 -X POST -H "Authorization: Bearer ${'$'}API_TOK" -H "Content-Type: application/json" \
+                    -d "${'$'}PAYLOAD" "${'$'}API_BASE/v1/tts" >/dev/null 2>&1 || true
+                else
+                  curl -sS --max-time 2 -X POST -H "Content-Type: application/json" \
+                    -d "${'$'}PAYLOAD" "${'$'}API_BASE/v1/tts" >/dev/null 2>&1 || true
+                fi
                 echo "[snap-tts] Spoken: ${'$'}TEXT"
             """.trimIndent(),
 
@@ -1765,7 +1855,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 exec /usr/local/bin/chromium "${'$'}@"
             """.trimIndent(),
 
-            // Dedicated SnapOS Video Player (MPV + FFmpeg + yt-dlp + Android 60fps Hardware Offload)
+            // Dedicated SnapOS Video Player (MPV local playback + Android Hardware MediaCodec / WebView Offload — Play-safe, zero yt-dlp)
             "snap-video" to """
                 #!/bin/sh
                 export PULSE_SERVER="${'$'}{PULSE_SERVER:-tcp:127.0.0.1:4713}"
@@ -1780,45 +1870,48 @@ object SnapLinuxPowerOsSuiteEngine {
                     fi
                   fi
                 }
-                play_with_mpv() {
+                offload_to_android() {
                   _src="${'$'}1"
-                  if ! command -v mpv >/dev/null 2>&1; then
-                    run_codec_installer
+                  if [ -x /usr/local/bin/snap-open-media ]; then
+                    exec /usr/local/bin/snap-open-media "${'$'}_src"
                   fi
-                  if command -v mpv >/dev/null 2>&1; then
-                    exec mpv --vo=x11 --hwdec=no --ao=pulse --framedrop=vo --cache=yes --demuxer-max-bytes=32M --osc=yes --force-window=immediate --ytdl-format="best[height<=720][ext=mp4]/best[height<=720]/best" "${'$'}_src"
-                  fi
+                  exec /usr/local/bin/snap-open-android "${'$'}_src"
+                }
+                play_local_or_offload() {
+                  _src="${'$'}1"
                   case "${'$'}_src" in
                     http://*|https://*)
-                      exec /usr/local/bin/snap-open-android "${'$'}_src"
+                      offload_to_android "${'$'}_src"
                       ;;
                   esac
-                  echo "[SnapOS Video] mpv is not installed yet. Run /usr/local/bin/snap-install-video-codecs.sh" >&2
-                  exit 1
+                  if command -v mpv >/dev/null 2>&1; then
+                    exec mpv --vo=x11 --hwdec=no --ao=pulse --profile=fast --vd-lavc-threads=4 --vd-lavc-fast --framedrop=vo --cache=yes --demuxer-max-bytes=32M --osc=yes --force-window=immediate "${'$'}_src"
+                  fi
+                  offload_to_android "${'$'}_src"
                 }
                 if [ -n "${'$'}TARGET" ]; then
-                  play_with_mpv "${'$'}TARGET"
+                  play_local_or_offload "${'$'}TARGET"
                 fi
                 if [ -n "${'$'}DISPLAY" ] && command -v zenity >/dev/null 2>&1; then
-                  CHOICE=${'$'}(zenity --list --title="SnapOS Video Player" --width=440 --height=290 \
-                    --text="Watch YouTube streams or local videos smoothly:" \
+                  CHOICE=${'$'}(zenity --list --title="SnapOS Video Player" --width=460 --height=290 \
+                    --text="Play local videos or web/YouTube streams smoothly at 60fps:" \
                     --column="Action" --column="Details" \
-                    "url" "Play YouTube / Video URL in Linux (MPV)" \
-                    "file" "Open Local Video File (MP4 / MKV / WebM)" \
-                    "android" "Watch URL in Android 60fps Hardware Player" \
-                    "codecs" "Install / Repair FFmpeg + MPV Video Codecs" 2>/dev/null)
+                    "android" "Watch YouTube / Web URL in Hardware Player (60fps)" \
+                    "file_hw" "Open Local Video in Android MediaCodec (60fps)" \
+                    "file" "Open Local Video File in Linux MPV" \
+                    "codecs" "Install / Repair FFmpeg + MPV Local Codecs" 2>/dev/null)
                   case "${'$'}CHOICE" in
-                    url)
-                      URL=${'$'}(zenity --entry --title="Play Video URL" --width=460 --text="Paste a YouTube or direct video URL:" 2>/dev/null)
-                      [ -n "${'$'}URL" ] && play_with_mpv "${'$'}URL"
+                    android)
+                      URL=${'$'}(zenity --entry --title="Hardware 60fps Web Video Player" --width=460 --text="Paste YouTube or web video URL:" 2>/dev/null)
+                      [ -n "${'$'}URL" ] && offload_to_android "${'$'}URL"
+                      ;;
+                    file_hw)
+                      FILE=${'$'}(zenity --file-selection --title="Select Video File" --filename="/root/SnapShared/" --file-filter="Video files | *.mp4 *.mkv *.webm *.mov *.avi *.m4v *.ts" 2>/dev/null)
+                      [ -n "${'$'}FILE" ] && offload_to_android "${'$'}FILE"
                       ;;
                     file)
                       FILE=${'$'}(zenity --file-selection --title="Select Video File" --filename="/root/SnapShared/" --file-filter="Video files | *.mp4 *.mkv *.webm *.mov *.avi *.m4v *.flv *.ogv" 2>/dev/null)
-                      [ -n "${'$'}FILE" ] && play_with_mpv "${'$'}FILE"
-                      ;;
-                    android)
-                      URL=${'$'}(zenity --entry --title="Android 60fps Hardware Player" --width=460 --text="Paste YouTube or video URL to open on Android:" 2>/dev/null)
-                      [ -n "${'$'}URL" ] && exec /usr/local/bin/snap-open-android "${'$'}URL"
+                      [ -n "${'$'}FILE" ] && play_local_or_offload "${'$'}FILE"
                       ;;
                     codecs)
                       run_codec_installer
@@ -1826,7 +1919,7 @@ object SnapLinuxPowerOsSuiteEngine {
                   esac
                   exit 0
                 fi
-                echo "Usage: snap-video <youtube-url | local-video-file>"
+                echo "Usage: snap-video <https-url | local-video-file>"
                 exit 0
             """.trimIndent(),
 
@@ -2208,10 +2301,12 @@ object SnapLinuxPowerOsSuiteEngine {
             pref("media.mediasource.enabled", true);
             pref("media.mediasource.mp4.enabled", true);
             pref("media.mediasource.webm.enabled", true);
-            pref("media.mediasource.vp9.enabled", true);
-            pref("media.av1.enabled", true);
+            pref("media.mediasource.vp9.enabled", false);
+            pref("media.av1.enabled", false);
             pref("media.mp4.enabled", true);
             pref("media.webm.enabled", true);
+            pref("media.suspend-bkgnd-video.enabled", true);
+            pref("media.suspend-bkgnd-video.delay-ms", 3000);
             pref("media.cubeb.sandbox", false);
             pref("media.cubeb.backend", "pulse");
             pref("media.autoplay.default", 0);
@@ -2241,13 +2336,20 @@ object SnapLinuxPowerOsSuiteEngine {
             pref("network.http.http3.enabled", false);
             pref("browser.cache.disk.enable", false);
             pref("browser.cache.memory.enable", true);
+            pref("browser.cache.memory.capacity", 65536);
+            pref("image.mem.decode_bytes_at_a_time", 65536);
             pref("browser.sessionstore.interval", 60000);
             pref("browser.startup.homepage_override.mstone", "ignore");
             pref("datareporting.policy.firstRunURL", "");
+            // Real browser protections that work cleanly inside PRoot (where Android blocks nested seccomp sandbox)
+            pref("browser.safebrowsing.malware.enabled", true);
+            pref("browser.safebrowsing.phishing.enabled", true);
+            pref("privacy.trackingprotection.enabled", true);
+            pref("network.cookie.cookieBehavior", 5);
         """.trimIndent() + "\n"
 
         // Use Status="user" so existing profiles already created before this update immediately apply
-        // anti-freeze PRoot settings, in-process HTML5/YouTube audio+video decoding, and native titlebars!
+        // anti-freeze PRoot settings, fast H.264/MP4 YouTube decoding (no slow CPU AV1/VP9), and Safe Browsing!
         val policiesJson = """
             {
               "policies": {
@@ -2288,10 +2390,12 @@ object SnapLinuxPowerOsSuiteEngine {
                   "media.mediasource.enabled": { "Value": true, "Status": "user" },
                   "media.mediasource.mp4.enabled": { "Value": true, "Status": "user" },
                   "media.mediasource.webm.enabled": { "Value": true, "Status": "user" },
-                  "media.mediasource.vp9.enabled": { "Value": true, "Status": "user" },
-                  "media.av1.enabled": { "Value": true, "Status": "user" },
+                  "media.mediasource.vp9.enabled": { "Value": false, "Status": "user" },
+                  "media.av1.enabled": { "Value": false, "Status": "user" },
                   "media.mp4.enabled": { "Value": true, "Status": "user" },
                   "media.webm.enabled": { "Value": true, "Status": "user" },
+                  "media.suspend-bkgnd-video.enabled": { "Value": true, "Status": "user" },
+                  "media.suspend-bkgnd-video.delay-ms": { "Value": 3000, "Status": "user" },
                   "media.cubeb.sandbox": { "Value": false, "Status": "user" },
                   "media.cubeb.backend": { "Value": "pulse", "Status": "user" },
                   "media.autoplay.default": { "Value": 0, "Status": "user" },
@@ -2320,7 +2424,13 @@ object SnapLinuxPowerOsSuiteEngine {
                   "network.dns.disableIPv6": { "Value": true, "Status": "user" },
                   "network.http.http3.enabled": { "Value": false, "Status": "user" },
                   "browser.cache.disk.enable": { "Value": false, "Status": "user" },
-                  "browser.cache.memory.enable": { "Value": true, "Status": "user" }
+                  "browser.cache.memory.enable": { "Value": true, "Status": "user" },
+                  "browser.cache.memory.capacity": { "Value": 65536, "Status": "user" },
+                  "image.mem.decode_bytes_at_a_time": { "Value": 65536, "Status": "user" },
+                  "browser.safebrowsing.malware.enabled": { "Value": true, "Status": "user" },
+                  "browser.safebrowsing.phishing.enabled": { "Value": true, "Status": "user" },
+                  "privacy.trackingprotection.enabled": { "Value": true, "Status": "user" },
+                  "network.cookie.cookieBehavior": { "Value": 5, "Status": "user" }
                 }
               }
             }
@@ -2339,18 +2449,20 @@ object SnapLinuxPowerOsSuiteEngine {
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/lib/firefox-esr/distribution/policies.json", policiesJson)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/lib/firefox/distribution/policies.json", policiesJson)
 
-        // PRoot-optimized MPV video player configuration (X11 software video + PulseAudio bridge + 720p ytdl)
+        // PRoot-optimized MPV video player configuration (X11 local playback + fast H.264/VP9 + PulseAudio; no yt-dlp)
         val mpvConf = """
-            # SnapVM Studio — PRoot-safe MPV Video Player Defaults
+            # SnapVM Studio — PRoot-safe MPV Video Player Defaults (Local Media)
             vo=x11
             hwdec=no
             ao=pulse
+            profile=fast
+            vd-lavc-threads=4
+            vd-lavc-fast=yes
             framedrop=vo
             cache=yes
             demuxer-max-bytes=32M
             osc=yes
             force-window=immediate
-            ytdl-format=best[height<=720][ext=mp4]/best[height<=720]/best
         """.trimIndent() + "\n"
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/mpv/mpv.conf", mpvConf)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/mpv/mpv.conf", mpvConf)

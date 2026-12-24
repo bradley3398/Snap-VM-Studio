@@ -170,13 +170,126 @@ struct NativeDisplayContext {
         }
     }
 
-    bool presentRgbaLocked(const uint8_t* srcRgba, int srcW, int srcH, int srcStrideBytes) {
-        if (!window || !srcRgba || srcW <= 0 || srcH <= 0) return false;
+    bool ensureGeometryLocked(int srcW, int srcH) {
+        if (!window || srcW <= 0 || srcH <= 0) return false;
         if (width != srcW || height != srcH) {
             width = srcW;
             height = srcH;
             ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBA_8888);
             ensureAhbLocked(width, height);
+        }
+        return true;
+    }
+
+    static bool clampDirtyRect(int rx, int ry, int rw, int rh, int maxW, int maxH, ARect& out) {
+        if (maxW <= 0 || maxH <= 0 || rw <= 0 || rh <= 0) return false;
+        const int64_t x0 = std::max<int64_t>(0, rx);
+        const int64_t y0 = std::max<int64_t>(0, ry);
+        const int64_t x1 = std::min<int64_t>(maxW, static_cast<int64_t>(rx) + rw);
+        const int64_t y1 = std::min<int64_t>(maxH, static_cast<int64_t>(ry) + rh);
+        if (x1 <= x0 || y1 <= y0) return false;
+        out.left = static_cast<int32_t>(x0);
+        out.top = static_cast<int32_t>(y0);
+        out.right = static_cast<int32_t>(x1);
+        out.bottom = static_cast<int32_t>(y1);
+        return true;
+    }
+
+    static inline uint32_t swizzleBgraToRgba(uint32_t bgra) {
+        // Little-endian memory layout: BGRA (B=byte0, G=byte1, R=byte2, A=byte3) -> RGBA (R=byte0, G=byte1, B=byte2, A=byte3)
+        return (bgra & 0xFF00FF00u) | ((bgra & 0x00FF0000u) >> 16) | ((bgra & 0x000000FFu) << 16) | 0xFF000000u;
+    }
+
+    static inline uint32_t expandRgb565ToRgba(uint16_t px) {
+        const uint32_t r = (static_cast<uint32_t>(px >> 11) & 0x1Fu);
+        const uint32_t g = (static_cast<uint32_t>(px >> 5) & 0x3Fu);
+        const uint32_t b = (static_cast<uint32_t>(px) & 0x1Fu);
+        const uint32_t r8 = (r << 3) | (r >> 2);
+        const uint32_t g8 = (g << 2) | (g >> 4);
+        const uint32_t b8 = (b << 3) | (b >> 2);
+        return 0xFF000000u | (b8 << 16) | (g8 << 8) | r8;
+    }
+
+    // Shadow framebuffer used for partial dirty-rect / CopyRect incremental updates without full-frame re-uploads
+    std::vector<uint32_t> shadowRgba;
+
+    void ensureShadowLocked(int w, int h) {
+        const size_t needed = static_cast<size_t>(std::max(1, w)) * static_cast<size_t>(std::max(1, h));
+        if (shadowRgba.size() != needed) {
+            shadowRgba.assign(needed, 0xFF000000u);
+        }
+    }
+
+    bool flushShadowRectLocked(const ARect* dirtyRect) {
+        if (!window || shadowRgba.empty()) return false;
+        ARect rect{};
+        if (dirtyRect != nullptr &&
+            clampDirtyRect(dirtyRect->left, dirtyRect->top,
+                           dirtyRect->right - dirtyRect->left,
+                           dirtyRect->bottom - dirtyRect->top,
+                           width, height, rect)) {
+            // Keep dirty rect valid for partial lock
+        } else {
+            rect = ARect{0, 0, width, height};
+        }
+
+        ANativeWindow_Buffer outBuf{};
+        ARect lockBounds = rect;
+        if (ANativeWindow_lock(window, &outBuf, &lockBounds) != 0) {
+            return false;
+        }
+        auto* dstBase = reinterpret_cast<uint32_t*>(outBuf.bits);
+        const int copyTop = std::max(0, std::min<int>(lockBounds.top, outBuf.height));
+        const int copyBottom = std::max(copyTop, std::min<int>(lockBounds.bottom, std::min(height, outBuf.height)));
+        const int copyLeft = std::max(0, std::min<int>(lockBounds.left, outBuf.width));
+        const int copyRight = std::max(copyLeft, std::min<int>(lockBounds.right, std::min(width, outBuf.width)));
+        const size_t rowBytes = static_cast<size_t>(copyRight - copyLeft) * 4u;
+
+        if (rowBytes > 0) {
+            for (int row = copyTop; row < copyBottom; ++row) {
+                std::memcpy(
+                    dstBase + (static_cast<size_t>(row) * static_cast<size_t>(outBuf.stride)) + copyLeft,
+                    shadowRgba.data() + (static_cast<size_t>(row) * static_cast<size_t>(width)) + copyLeft,
+                    rowBytes
+                );
+            }
+        }
+        compositeCursorLocked(dstBase, outBuf.stride, outBuf.width, outBuf.height);
+        ANativeWindow_unlockAndPost(window);
+        return true;
+    }
+
+    bool presentRgbaLocked(const uint8_t* srcRgba, int srcW, int srcH, int srcStrideBytes) {
+        return presentRgbaRegionLocked(srcRgba, srcW, srcH, srcStrideBytes, 0, 0, srcW, srcH);
+    }
+
+    bool presentRgbaRegionLocked(
+        const uint8_t* srcRgba,
+        int srcW,
+        int srcH,
+        int srcStrideBytes,
+        int dirtyX,
+        int dirtyY,
+        int dirtyW,
+        int dirtyH
+    ) {
+        if (!ensureGeometryLocked(srcW, srcH) || !srcRgba || srcStrideBytes < srcW * 4) return false;
+        ARect rect{};
+        if (!clampDirtyRect(dirtyX, dirtyY, dirtyW, dirtyH, srcW, srcH, rect)) {
+            rect = ARect{0, 0, srcW, srcH};
+        }
+        const bool isPartial = !(rect.left == 0 && rect.top == 0 && rect.right == srcW && rect.bottom == srcH);
+        if (isPartial) {
+            ensureShadowLocked(srcW, srcH);
+            const size_t rowBytes = static_cast<size_t>(rect.right - rect.left) * 4u;
+            for (int row = rect.top; row < rect.bottom; ++row) {
+                std::memcpy(
+                    reinterpret_cast<uint8_t*>(shadowRgba.data() + (static_cast<size_t>(row) * static_cast<size_t>(srcW)) + rect.left),
+                    srcRgba + (static_cast<size_t>(row) * static_cast<size_t>(srcStrideBytes)) + (static_cast<size_t>(rect.left) * 4u),
+                    rowBytes
+                );
+            }
+            return flushShadowRectLocked(&rect);
         }
 
         ANativeWindow_Buffer outBuf{};
@@ -190,14 +303,111 @@ struct NativeDisplayContext {
 
         for (int row = 0; row < copyRows; ++row) {
             std::memcpy(
-                dstBase + (row * dstStrideBytes),
-                srcRgba + (row * srcStrideBytes),
+                dstBase + (static_cast<size_t>(row) * static_cast<size_t>(dstStrideBytes)),
+                srcRgba + (static_cast<size_t>(row) * static_cast<size_t>(srcStrideBytes)),
                 static_cast<size_t>(copyColsBytes)
             );
         }
         compositeCursorLocked(reinterpret_cast<uint32_t*>(outBuf.bits), outBuf.stride, outBuf.width, outBuf.height);
         ANativeWindow_unlockAndPost(window);
         return true;
+    }
+
+    bool presentBgraRegionLocked(
+        const uint8_t* srcBgra,
+        int srcW,
+        int srcH,
+        int srcStrideBytes,
+        int dstX,
+        int dstY,
+        int regionW,
+        int regionH
+    ) {
+        if (!window || !srcBgra || srcW <= 0 || srcH <= 0 || regionW <= 0 || regionH <= 0 || srcStrideBytes < regionW * 4) {
+            return false;
+        }
+        ensureGeometryLocked(srcW, srcH);
+        ensureShadowLocked(srcW, srcH);
+        ARect rect{};
+        if (!clampDirtyRect(dstX, dstY, regionW, regionH, srcW, srcH, rect)) return false;
+
+        const int copyW = rect.right - rect.left;
+        const int copyH = rect.bottom - rect.top;
+        for (int r = 0; r < copyH; ++r) {
+            const auto* srcRow = reinterpret_cast<const uint32_t*>(
+                srcBgra + (static_cast<size_t>(r) * static_cast<size_t>(srcStrideBytes))
+            );
+            uint32_t* dstRow = shadowRgba.data() + (static_cast<size_t>(rect.top + r) * static_cast<size_t>(width)) + rect.left;
+            for (int c = 0; c < copyW; ++c) {
+                dstRow[c] = swizzleBgraToRgba(srcRow[c]);
+            }
+        }
+        return flushShadowRectLocked(&rect);
+    }
+
+    bool presentRgb565RegionLocked(
+        const uint8_t* src565,
+        int srcW,
+        int srcH,
+        int srcStrideBytes,
+        int dstX,
+        int dstY,
+        int regionW,
+        int regionH
+    ) {
+        if (!window || !src565 || srcW <= 0 || srcH <= 0 || regionW <= 0 || regionH <= 0 || srcStrideBytes < regionW * 2) {
+            return false;
+        }
+        ensureGeometryLocked(srcW, srcH);
+        ensureShadowLocked(srcW, srcH);
+        ARect rect{};
+        if (!clampDirtyRect(dstX, dstY, regionW, regionH, srcW, srcH, rect)) return false;
+
+        const int copyW = rect.right - rect.left;
+        const int copyH = rect.bottom - rect.top;
+        for (int r = 0; r < copyH; ++r) {
+            const auto* srcRow = reinterpret_cast<const uint16_t*>(
+                src565 + (static_cast<size_t>(r) * static_cast<size_t>(srcStrideBytes))
+            );
+            uint32_t* dstRow = shadowRgba.data() + (static_cast<size_t>(rect.top + r) * static_cast<size_t>(width)) + rect.left;
+            for (int c = 0; c < copyW; ++c) {
+                dstRow[c] = expandRgb565ToRgba(srcRow[c]);
+            }
+        }
+        return flushShadowRectLocked(&rect);
+    }
+
+    bool copyRectLocked(int srcX, int srcY, int dstX, int dstY, int copyW, int copyH) {
+        if (!window || shadowRgba.empty() || copyW <= 0 || copyH <= 0) return false;
+        // Clamp both source and destination bounds safely
+        const int sx0 = std::max(0, srcX);
+        const int sy0 = std::max(0, srcY);
+        const int dx0 = std::max(0, dstX);
+        const int dy0 = std::max(0, dstY);
+        const int actualW = std::min(copyW, std::min(width - sx0, width - dx0));
+        const int actualH = std::min(copyH, std::min(height - sy0, height - dy0));
+        if (actualW <= 0 || actualH <= 0) return false;
+
+        const size_t rowBytes = static_cast<size_t>(actualW) * 4u;
+        if (dy0 > sy0) {
+            for (int r = actualH - 1; r >= 0; --r) {
+                std::memmove(
+                    shadowRgba.data() + (static_cast<size_t>(dy0 + r) * static_cast<size_t>(width)) + dx0,
+                    shadowRgba.data() + (static_cast<size_t>(sy0 + r) * static_cast<size_t>(width)) + sx0,
+                    rowBytes
+                );
+            }
+        } else {
+            for (int r = 0; r < actualH; ++r) {
+                std::memmove(
+                    shadowRgba.data() + (static_cast<size_t>(dy0 + r) * static_cast<size_t>(width)) + dx0,
+                    shadowRgba.data() + (static_cast<size_t>(sy0 + r) * static_cast<size_t>(width)) + sx0,
+                    rowBytes
+                );
+            }
+        }
+        ARect dirty{dx0, dy0, dx0 + actualW, dy0 + actualH};
+        return flushShadowRectLocked(&dirty);
     }
 };
 
@@ -495,6 +705,110 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePopInputEv
         return JNI_FALSE;
     }
     return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePresentRgbaRegionDirect(
+    JNIEnv* env, jclass, jlong handle, jobject directByteBuffer,
+    jint width, jint height, jint strideBytes,
+    jint dirtyX, jint dirtyY, jint dirtyW, jint dirtyH
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx || !directByteBuffer || width <= 0 || height <= 0 || strideBytes < width * 4) return JNI_FALSE;
+    auto* src = reinterpret_cast<const uint8_t*>(env->GetDirectBufferAddress(directByteBuffer));
+    const jlong capacity = env->GetDirectBufferCapacity(directByteBuffer);
+    const uint64_t requiredBytes = static_cast<uint64_t>(strideBytes) * static_cast<uint64_t>(height);
+    if (!src || capacity <= 0 || static_cast<uint64_t>(capacity) < requiredBytes) return JNI_FALSE;
+    std::lock_guard<std::mutex> guard(ctx->lock);
+    return ctx->presentRgbaRegionLocked(src, width, height, strideBytes, dirtyX, dirtyY, dirtyW, dirtyH) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePresentBgraRegionDirect(
+    JNIEnv* env, jclass, jlong handle, jobject directByteBuffer,
+    jint fbWidth, jint fbHeight, jint srcStrideBytes,
+    jint dstX, jint dstY, jint regionW, jint regionH
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx || !directByteBuffer || fbWidth <= 0 || fbHeight <= 0 || regionW <= 0 || regionH <= 0 || srcStrideBytes < regionW * 4) {
+        return JNI_FALSE;
+    }
+    auto* src = reinterpret_cast<const uint8_t*>(env->GetDirectBufferAddress(directByteBuffer));
+    const jlong capacity = env->GetDirectBufferCapacity(directByteBuffer);
+    const uint64_t requiredBytes = static_cast<uint64_t>(srcStrideBytes) * static_cast<uint64_t>(regionH);
+    if (!src || capacity <= 0 || static_cast<uint64_t>(capacity) < requiredBytes) return JNI_FALSE;
+    std::lock_guard<std::mutex> guard(ctx->lock);
+    return ctx->presentBgraRegionLocked(src, fbWidth, fbHeight, srcStrideBytes, dstX, dstY, regionW, regionH) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePresentRgb565RegionDirect(
+    JNIEnv* env, jclass, jlong handle, jobject directByteBuffer,
+    jint fbWidth, jint fbHeight, jint srcStrideBytes,
+    jint dstX, jint dstY, jint regionW, jint regionH
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx || !directByteBuffer || fbWidth <= 0 || fbHeight <= 0 || regionW <= 0 || regionH <= 0 || srcStrideBytes < regionW * 2) {
+        return JNI_FALSE;
+    }
+    auto* src = reinterpret_cast<const uint8_t*>(env->GetDirectBufferAddress(directByteBuffer));
+    const jlong capacity = env->GetDirectBufferCapacity(directByteBuffer);
+    const uint64_t requiredBytes = static_cast<uint64_t>(srcStrideBytes) * static_cast<uint64_t>(regionH);
+    if (!src || capacity <= 0 || static_cast<uint64_t>(capacity) < requiredBytes) return JNI_FALSE;
+    std::lock_guard<std::mutex> guard(ctx->lock);
+    return ctx->presentRgb565RegionLocked(src, fbWidth, fbHeight, srcStrideBytes, dstX, dstY, regionW, regionH) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePresentArgbIntsRegion(
+    JNIEnv* env, jclass, jlong handle, jintArray argbPixels,
+    jint fbWidth, jint fbHeight,
+    jint dirtyX, jint dirtyY, jint dirtyW, jint dirtyH
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx || !argbPixels || fbWidth <= 0 || fbHeight <= 0) return JNI_FALSE;
+    const jsize len = env->GetArrayLength(argbPixels);
+    const uint64_t expectedPixels = static_cast<uint64_t>(fbWidth) * static_cast<uint64_t>(fbHeight);
+    if (len <= 0 || static_cast<uint64_t>(len) < expectedPixels) return JNI_FALSE;
+
+    jint* raw = env->GetIntArrayElements(argbPixels, nullptr);
+    if (!raw) return JNI_FALSE;
+    bool ok = false;
+    {
+        std::lock_guard<std::mutex> guard(ctx->lock);
+        ok = ctx->presentBgraRegionLocked(
+            reinterpret_cast<const uint8_t*>(raw),
+            fbWidth,
+            fbHeight,
+            fbWidth * 4,
+            dirtyX,
+            dirtyY,
+            dirtyW,
+            dirtyH
+        );
+    }
+    env->ReleaseIntArrayElements(argbPixels, raw, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeCopyRect(
+    JNIEnv*, jclass, jlong handle, jint srcX, jint srcY, jint dstX, jint dstY, jint copyW, jint copyH
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return JNI_FALSE;
+    std::lock_guard<std::mutex> guard(ctx->lock);
+    return ctx->copyRectLocked(srcX, srcY, dstX, dstY, copyW, copyH) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeIsAhbZeroCopyReady(
+    JNIEnv*, jclass, jlong handle
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return JNI_FALSE;
+    std::lock_guard<std::mutex> guard(ctx->lock);
+    return (ctx->stagingAhb != nullptr && ctx->window != nullptr) ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

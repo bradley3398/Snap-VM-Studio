@@ -97,8 +97,53 @@ object UniversalDeviceProfiler {
         val supportsFsync: Boolean,
         val supportsNtsync: Boolean,
         val abiList: List<String>,
-        val cpuFeaturesLine: String
-    )
+        val cpuFeaturesLine: String,
+        val hasArm64Fp16: Boolean = false,
+        val hasArm64Dotprod: Boolean = false,
+        val hasArm64I8mm: Boolean = false,
+        val hasArm64Sve: Boolean = false,
+        val hasArm64Sve2: Boolean = false,
+        val hasArm64Bf16: Boolean = false,
+        val hasArm64Bti: Boolean = false,
+        val hasArm64Pac: Boolean = false,
+        val hasArm64Crc32: Boolean = false,
+        val hasArm64Pmull: Boolean = false,
+        val hasArm64Sha2: Boolean = false,
+        val hasArm64Lrcpc: Boolean = false,
+        val hasArm64Jscvt: Boolean = false,
+        val kernelRelease: String = ""
+    ) {
+        /**
+         * Builds hardware-matched Box64 / FEXCore / FFmpeg CPU dynarec hints strictly from
+         * the live `/proc/cpuinfo` feature flags reported by this device.
+         */
+        fun recommendedCpuDynarecEnv(): Map<String, String> = buildMap {
+            val isArm64 = abiList.any { it.equals("arm64-v8a", ignoreCase = true) }
+            if (isArm64) {
+                put("BOX64_DYNAREC", "1")
+                put("BOX64_DYNAREC_SAFEFLAGS", if (hasArm64Ssbs) "1" else "2")
+                put("BOX64_DYNAREC_STRONGMEM", if (hasArm64Lrcpc) "1" else "2")
+                put("BOX64_DYNAREC_FASTNAN", "1")
+                put("BOX64_DYNAREC_FASTROUND", "1")
+                put("BOX64_DYNAREC_BIGBLOCK", if (hasArm64Atomics && hasArm64Fp16) "2" else "1")
+                put("BOX64_DYNAREC_BLEEDING_EDGE", "0")
+                put("SNAPVM_CPU_VECTOR_TIER", when {
+                    hasArm64Sve2 -> "SVE2"
+                    hasArm64Sve -> "SVE"
+                    hasArm64I8mm || hasArm64Dotprod -> "ARMv8.2-DotProd"
+                    hasArm64Fp16 -> "ARMv8.2-FP16"
+                    else -> "ARMv8-NEON"
+                })
+                if (hasArm64Aes && hasArm64Pmull && hasArm64Sha2) {
+                    put("SNAPVM_CPU_CRYPTO_HW", "1")
+                }
+            } else if (abiList.any { it.equals("x86_64", ignoreCase = true) }) {
+                put("SNAPVM_CPU_VECTOR_TIER", "x86_64-native")
+            } else {
+                put("SNAPVM_CPU_VECTOR_TIER", "ARMv7-lite")
+            }
+        }
+    }
 
     data class OemPhantomKillerGuide(
         val manufacturer: String,
@@ -256,6 +301,19 @@ object UniversalDeviceProfiler {
         val hasSsbs = "ssbs" in featureTokens
         val hasAtomics = "atomics" in featureTokens || "lse" in featureTokens
         val hasAes = "aes" in featureTokens
+        val hasFp16 = "fphp" in featureTokens || "asimdhp" in featureTokens || "fp16" in featureTokens
+        val hasDotprod = "asimddp" in featureTokens || "dotprod" in featureTokens
+        val hasI8mm = "i8mm" in featureTokens
+        val hasSve = "sve" in featureTokens
+        val hasSve2 = "sve2" in featureTokens
+        val hasBf16 = "bf16" in featureTokens || "ebf16" in featureTokens
+        val hasBti = "bti" in featureTokens
+        val hasPac = "paca" in featureTokens || "pacg" in featureTokens
+        val hasCrc32 = "crc32" in featureTokens
+        val hasPmull = "pmull" in featureTokens
+        val hasSha2 = "sha2" in featureTokens || "sha256" in featureTokens
+        val hasLrcpc = "lrcpc" in featureTokens || "ilrcpc" in featureTokens
+        val hasJscvt = "jscvt" in featureTokens
 
         // Check kernel release for futex2/fsync support (>= 5.16) and /dev/ntsync availability
         val kernelVer = runCatching { Os.uname().release }.getOrDefault("")
@@ -285,7 +343,21 @@ object UniversalDeviceProfiler {
             supportsFsync = supportsFsync,
             supportsNtsync = supportsNtsync,
             abiList = abis,
-            cpuFeaturesLine = featuresLine
+            cpuFeaturesLine = featuresLine,
+            hasArm64Fp16 = hasFp16,
+            hasArm64Dotprod = hasDotprod,
+            hasArm64I8mm = hasI8mm,
+            hasArm64Sve = hasSve,
+            hasArm64Sve2 = hasSve2,
+            hasArm64Bf16 = hasBf16,
+            hasArm64Bti = hasBti,
+            hasArm64Pac = hasPac,
+            hasArm64Crc32 = hasCrc32,
+            hasArm64Pmull = hasPmull,
+            hasArm64Sha2 = hasSha2,
+            hasArm64Lrcpc = hasLrcpc,
+            hasArm64Jscvt = hasJscvt,
+            kernelRelease = kernelVer
         )
     }
 
@@ -305,16 +377,32 @@ object UniversalDeviceProfiler {
             combined.contains("adreno") -> {
                 when {
                     Regex("""adreno[^0-9]*8\d\d""").containsMatchIn(combined) ||
-                        combined.contains("8 elite") || combined.contains("sm8750") -> GpuVendorFamily.ADRENO_8XX
+                        combined.contains("8 elite") || combined.contains("sm8750") ||
+                        combined.contains("sm8735") || combined.contains("sm8850") -> GpuVendorFamily.ADRENO_8XX
                     Regex("""adreno[^0-9]*7\d\d""").containsMatchIn(combined) ||
-                        combined.contains("sm8550") || combined.contains("sm8650") -> GpuVendorFamily.ADRENO_7XX
+                        combined.contains("sm8450") || combined.contains("sm8475") ||
+                        combined.contains("sm8550") || combined.contains("sm8650") ||
+                        combined.contains("sm8635") || combined.contains("sm7550") ||
+                        combined.contains("sm7675") -> GpuVendorFamily.ADRENO_7XX
                     else -> GpuVendorFamily.ADRENO_6XX
                 }
             }
-            combined.contains("xclipse") -> GpuVendorFamily.SAMSUNG_XCLIPSE
-            combined.contains("immortalis") || combined.contains("mali") -> GpuVendorFamily.MALI_VALHALL_IMMORTALIS
-            combined.contains("powervr") || combined.contains("imagination") -> GpuVendorFamily.POWERVR
-            combined.contains("intel") -> GpuVendorFamily.INTEL_ARC_HD
+            combined.contains("xclipse") || combined.contains("rdna") ||
+                Regex("""\b(s5e9925|s5e9945|s5e9955|s5e8845|s5e8855|exynos\s*(?:2200|2400|2500|1480|1580))\b""").containsMatchIn(combined) ->
+                GpuVendorFamily.SAMSUNG_XCLIPSE
+            combined.contains("powervr") || combined.contains("imagination") ||
+                combined.contains("rogue") || combined.contains("bxm-") ||
+                combined.contains("dxt-") ||
+                Regex("""\b(ge83\d\d|mt6761|mt6762|mt6765|mt8168|sc9863a|laguna)\b""").containsMatchIn(combined) ->
+                GpuVendorFamily.POWERVR
+            combined.contains("immortalis") || combined.contains("mali") ||
+                combined.contains("valhall") || combined.contains("panfrost") ||
+                combined.contains("maleoon") ||
+                Regex("""\b(mt6768|mt6785|mt6789|mt8781|mt68\d\d|mt69\d\d|mt81\d\d|dimensity|gs101|gs201|zuma|zumapro|t606|t610|t612|t616|t618|t620|t700|t760|t820)\b""").containsMatchIn(combined) ->
+                GpuVendorFamily.MALI_VALHALL_IMMORTALIS
+            combined.contains("intel") || combined.contains("iris") ||
+                combined.contains("amd radeon") || combined.contains("radeon") ->
+                GpuVendorFamily.INTEL_ARC_HD
             else -> GpuVendorFamily.GENERIC_UNKNOWN
         }
     }
@@ -393,7 +481,38 @@ object UniversalDeviceProfiler {
                 ),
                 adbCommandHint = adbHint
             )
-            m.contains("nothing") || m.contains("motorola") || m.contains("asus") -> OemPhantomKillerGuide(
+            m.contains("onn") || m.contains("walmart") || m.contains("lenovo") || m.contains("tcl") || m.contains("amazon") -> OemPhantomKillerGuide(
+                manufacturer = manufacturer,
+                riskLevel = "Medium",
+                title = "$manufacturer Tablet / Android — Keep Linux & Audio Alive",
+                steps = listOf(
+                    "Open Settings -> System -> Developer Options -> Enable 'Disable child process restrictions' (Android 14+).",
+                    "Open Settings -> Apps -> SnapVM Studio -> App battery usage -> Select 'Unrestricted'.",
+                    "If present, disable DuraSpeed (MediaTek tablets) or add SnapVM Studio to DuraSpeed allow-list so background sessions are never paused."
+                ),
+                adbCommandHint = adbHint
+            )
+            m.contains("honor") || m.contains("huawei") -> OemPhantomKillerGuide(
+                manufacturer = manufacturer,
+                riskLevel = "High",
+                title = "MagicOS / EMUI — Manual Launch & Battery Override",
+                steps = listOf(
+                    "Open Settings -> Battery -> App launch -> SnapVM Studio -> Toggle OFF automatic management and enable Auto-launch, Secondary launch, and Run in background.",
+                    "Open Settings -> Developer Options -> Enable 'Disable child process restrictions' (Android 14+)."
+                ),
+                adbCommandHint = adbHint
+            )
+            m.contains("vivo") || m.contains("iqoo") -> OemPhantomKillerGuide(
+                manufacturer = manufacturer,
+                riskLevel = "High",
+                title = "FuntouchOS / OriginOS — High Background Power Usage",
+                steps = listOf(
+                    "Settings -> Apps -> SnapVM Studio -> Battery -> Select 'Unrestricted' / 'High background power consumption'.",
+                    "Settings -> System -> Developer Options -> Enable 'Disable child process restrictions'."
+                ),
+                adbCommandHint = adbHint
+            )
+            m.contains("nothing") || m.contains("motorola") || m.contains("asus") || m.contains("sony") || m.contains("nokia") || m.contains("zte") -> OemPhantomKillerGuide(
                 manufacturer = manufacturer,
                 riskLevel = "Low",
                 title = "$manufacturer — Unrestricted Background Execution",
