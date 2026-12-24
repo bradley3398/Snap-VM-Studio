@@ -164,7 +164,7 @@ fun CreateWineContainerWindow(
     var universalProfile by remember { mutableStateOf<UniversalDeviceProfiler.UniversalDeviceProfile?>(null) }
     var profile by remember(context) { mutableStateOf<DeviceHardwareProfile?>(null) }
     var hwProfile by remember(hostSpecs) {
-        mutableStateOf(UniversalCompatibilityMatrix.probeHostHardware(context))
+        mutableStateOf(UniversalCompatibilityMatrix.getCachedOrFastFallback(context))
     }
     LaunchedEffect(context, hostSpecs) {
         val (uProf, dProf, hProf) = withContext(kotlinx.coroutines.Dispatchers.IO) {

@@ -111,7 +111,44 @@ object UniversalCompatibilityMatrix {
         val generatedAtMs: Long = System.currentTimeMillis()
     )
 
-    fun probeHostHardware(context: Context? = null): HostHardwareProfile {
+    @Volatile
+    private var cachedProfile: HostHardwareProfile? = null
+
+    fun getCachedOrFastFallback(context: Context? = null): HostHardwareProfile {
+        cachedProfile?.let { return it }
+        val rendererRaw = runCatching { android.os.Build.HARDWARE }.getOrDefault("ARM64 GPU")
+        val low = rendererRaw.lowercase()
+        val gpuTier = when {
+            low.contains("adreno") || low.contains("turnip") || low.contains("qualcomm") ->
+                HostGpuTier.ADRENO_TURNIP
+            low.contains("mali") || low.contains("immortalis") || low.contains("arm") ->
+                HostGpuTier.MALI_IMMORTALIS_VK11
+            low.contains("xclipse") || low.contains("amd") || low.contains("radeon") ->
+                HostGpuTier.XCLIPSE_RDNA
+            low.contains("powervr") || low.contains("llvmpipe") || low.contains("swiftshader") ->
+                HostGpuTier.POWERVR_OR_SOFTWARE
+            else -> HostGpuTier.GENERIC_VULKAN
+        }
+        val isVk13 = (gpuTier == HostGpuTier.ADRENO_TURNIP || gpuTier == HostGpuTier.XCLIPSE_RDNA)
+        return HostHardwareProfile(
+            gpuRenderer = rendererRaw,
+            gpuTier = gpuTier,
+            vulkanApiVersion = if (isVk13) "1.3+" else "1.1",
+            isVulkan13OrHigher = isVk13,
+            virtualAddressBits = 48,
+            pageSizeBytes = 4096L,
+            is16KbPageKernel = false,
+            hasKvmDevice = false,
+            recommendedWineRenderer = if (isVk13) "DXVK 2.x + VKD3D-Proton (Turnip Vulkan 1.3+)" else "WineD3D OpenGL Safe Mode",
+            recommendedBox64Safety = "Full Dynarec + StrongMem=1",
+            recommendedQemuAccel = "TCG Multi-Threaded JIT (Headless VNC)"
+        )
+    }
+
+    fun probeHostHardware(context: Context? = null, forceRescan: Boolean = false): HostHardwareProfile {
+        if (!forceRescan) {
+            cachedProfile?.let { return it }
+        }
         val pageSize = WineContainerProcessManager.detectHostPageSizeBytes()
         val vaBits = runCatching {
             if (VirtualAddressSpaceProber.probe().is39BitKernel) 39 else 48
@@ -155,7 +192,7 @@ object UniversalCompatibilityMatrix {
         }
         val recQemuAccel = if (hasKvm) "KVM Hardware Virtualization" else "TCG Multi-Threaded JIT (Headless VNC)"
 
-        return HostHardwareProfile(
+        val result = HostHardwareProfile(
             gpuRenderer = rendererRaw,
             gpuTier = gpuTier,
             vulkanApiVersion = vkVersionStr,
@@ -168,6 +205,8 @@ object UniversalCompatibilityMatrix {
             recommendedBox64Safety = recBox64Safety,
             recommendedQemuAccel = recQemuAccel
         )
+        cachedProfile = result
+        return result
     }
 
     /**

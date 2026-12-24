@@ -775,19 +775,25 @@ object MicrodroidEl2RootfsBridge {
             wineConfig?.screenSize?.ifBlank { vm.displayResolution } ?: vm.displayResolution.ifBlank { "1280x720" }
         )
         val wallpaperBmpFile = File(wallpaperDir, "snapvm_cyber_wallpaper.bmp")
-        runCatching {
-            val useAppIconWallpaper = wineConfig?.brandedAppIconWallpaperEnabled ?: true
-            val bmpBytes = if (useAppIconWallpaper) {
-                generateBrandedWineWallpaperBmp(
-                    context = context,
-                    width = wallW,
-                    height = wallH,
-                    ownerName = wineConfig?.wallpaperOwnerName ?: "Lord Bradley Callison"
-                )
-            } else {
-                generateSnapVmCyberWallpaperBmp(width = 320, height = 180)
+        val wallpaperStampFile = File(wallpaperDir, ".snapvm_wallpaper.stamp")
+        val desiredStamp = "${wineConfig?.brandedAppIconWallpaperEnabled ?: true}:${wallW}x${wallH}:${(wineConfig?.wallpaperOwnerName ?: "Lord Bradley Callison").trim()}"
+        val currentStamp = runCatching { if (wallpaperStampFile.isFile) wallpaperStampFile.readText() else null }.getOrNull()
+        if (!wallpaperBmpFile.isFile || wallpaperBmpFile.length() <= 54L || currentStamp != desiredStamp) {
+            runCatching {
+                val useAppIconWallpaper = wineConfig?.brandedAppIconWallpaperEnabled ?: true
+                val bmpBytes = if (useAppIconWallpaper) {
+                    generateBrandedWineWallpaperBmp(
+                        context = context,
+                        width = wallW,
+                        height = wallH,
+                        ownerName = wineConfig?.wallpaperOwnerName ?: "Lord Bradley Callison"
+                    )
+                } else {
+                    generateSnapVmCyberWallpaperBmp(width = 320, height = 180)
+                }
+                wallpaperBmpFile.writeBytes(bmpBytes)
+                wallpaperStampFile.writeText(desiredStamp)
             }
-            wallpaperBmpFile.writeBytes(bmpBytes)
         }
 
         // 2. Write Branded SnapVM Wine Theme Registry File + Auto-Apply into native Wine user.reg

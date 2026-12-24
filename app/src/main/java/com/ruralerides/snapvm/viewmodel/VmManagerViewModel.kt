@@ -5102,10 +5102,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshSoftwareForVm(vmId: Int) {
-        softwareManager.refreshVmSoftware(vmId)
-        val vm = virtualMachines.value.firstOrNull { it.id == vmId } ?: return
-        if (WineContainerConfigStore.isWineEnvironment(vm)) {
-            viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
+            softwareManager.refreshVmSoftware(vmId)
+            val vm = virtualMachines.value.firstOrNull { it.id == vmId } ?: return@launch
+            if (WineContainerConfigStore.isWineEnvironment(vm)) {
                 val appCtx = getApplication<Application>()
                 val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
                 val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(appCtx, vm) }.getOrNull()
