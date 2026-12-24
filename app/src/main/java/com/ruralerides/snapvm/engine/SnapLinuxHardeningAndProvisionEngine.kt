@@ -53,7 +53,17 @@ object SnapLinuxHardeningAndProvisionEngine {
         "avahi-daemon.postinst",
         "rtkit.postinst",
         "plymouth.postinst",
-        "plymouth-label.postinst"
+        "plymouth-label.postinst",
+        "polkitd.postinst",
+        "upower.postinst",
+        "bluez.postinst",
+        "modemmanager.postinst",
+        "ModemManager.postinst",
+        "accountsservice.postinst",
+        "cups-daemon.postinst",
+        "gdm3.postinst",
+        "sddm.postinst",
+        "lightdm.postinst"
     )
 
     const val DEBIAN_PRIMARY_MIRROR = "http://deb.debian.org/debian"
@@ -407,14 +417,21 @@ object SnapLinuxHardeningAndProvisionEngine {
         }.orEmpty().lowercase(Locale.ROOT)
         val lowId = distroId.lowercase(Locale.ROOT)
 
-        val isUbuntu = lowId.contains("ubuntu") || osRelease.contains("id=ubuntu")
-        val isKali = lowId.contains("kali") || osRelease.contains("id=kali")
+        val osReleaseCodename = Regex("""(?:version_codename|ubuntu_codename)\s*=\s*["']?([a-z0-9_-]+)""")
+            .find(osRelease)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+
+        val isUbuntu = osRelease.contains("id=ubuntu") || (!osRelease.contains("id=debian") && !osRelease.contains("id=kali") && lowId.contains("ubuntu"))
+        val isKali = osRelease.contains("id=kali") || (!osRelease.contains("id=ubuntu") && !osRelease.contains("id=debian") && lowId.contains("kali"))
 
         return when {
             isUbuntu -> {
                 val codename = when {
-                    osRelease.contains("resolute") || lowId.contains("26_04") -> "resolute"
-                    osRelease.contains("jammy") || lowId.contains("22_04") -> "jammy"
+                    osReleaseCodename in setOf("resolute", "noble", "jammy", "plucky", "oracular") -> osReleaseCodename
+                    osRelease.contains("resolute") -> "resolute"
+                    osRelease.contains("noble") -> "noble"
+                    osRelease.contains("jammy") -> "jammy"
+                    lowId.contains("26_04") -> "resolute"
+                    lowId.contains("22_04") -> "jammy"
                     else -> "noble"
                 }
                 buildString {
@@ -432,7 +449,11 @@ object SnapLinuxHardeningAndProvisionEngine {
             }
             else -> {
                 val suite = when {
-                    osRelease.contains("bookworm") || lowId.contains("bookworm") || lowId.contains("debian_12") -> "bookworm"
+                    osReleaseCodename in setOf("bookworm", "trixie", "forky", "bullseye", "sid") -> osReleaseCodename
+                    osRelease.contains("bookworm") -> "bookworm"
+                    osRelease.contains("trixie") -> "trixie"
+                    osRelease.contains("forky") -> "forky"
+                    lowId.contains("bookworm") || lowId.contains("debian_12") -> "bookworm"
                     else -> "trixie"
                 }
                 val mirror = debianMirrorOverride.trimEnd('/')
@@ -1111,8 +1132,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                     "caja", "pluma", "engrampa", "atril", "eom", "mate-calc", "mate-system-monitor"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
-                    "kde-standard", "kde-plasma-desktop", "konsole", "dolphin", "kate",
-                    "ark", "okular", "gwenview", "kcalc", "systemsettings"
+                    "kde-standard", "kde-plasma-desktop", "plasma-workspace-x11", "kwin-x11",
+                    "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc", "systemsettings"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
                     "openbox", "obconf", "tint2", "i3", "i3status", "i3lock", "suckless-tools",
@@ -1150,7 +1171,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                     "engrampa", "atril", "eom", "mate-calc", "mate-system-monitor"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
-                    "plasma-desktop", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc"
+                    "plasma-desktop", "plasma-workspace", "kwin", "kwin-x11",
+                    "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
                     "openbox", "obconf", "tint2", "i3wm", "i3status", "i3lock", "dmenu",
@@ -1176,16 +1198,20 @@ object SnapLinuxHardeningAndProvisionEngine {
             )
             when (desktopProfile) {
                 SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> (listOf(
-                    "xfce4", "xfce4-goodies", "xfce4-terminal", "thunar", "mousepad", "ristretto", "galculator"
+                    "xfce4", "xfce4-goodies", "xfce4-session", "xfwm4", "xfce4-panel", "xfdesktop",
+                    "xfce4-terminal", "thunar", "mousepad", "ristretto", "galculator"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> (listOf(
-                    "lxqt", "openbox", "qterminal", "pcmanfm-qt", "featherpad", "lximage-qt", "pavucontrol-qt"
+                    "lxqt", "lxqt-session", "lxqt-panel", "openbox", "qterminal", "pcmanfm-qt",
+                    "featherpad", "lximage-qt", "pavucontrol-qt"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> (listOf(
-                    "mate", "mate-extra", "mate-terminal", "caja", "pluma", "engrampa", "atril", "eom"
+                    "mate", "mate-extra", "mate-session-manager", "marco", "mate-panel",
+                    "mate-terminal", "caja", "pluma", "engrampa", "atril", "eom"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
-                    "plasma", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc"
+                    "plasma", "plasma-desktop", "plasma-workspace", "plasma-x11-session", "kwin-x11",
+                    "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
                     "openbox", "obconf", "tint2", "i3-wm", "i3status", "i3lock", "dmenu",
@@ -1211,16 +1237,20 @@ object SnapLinuxHardeningAndProvisionEngine {
             )
             when (desktopProfile) {
                 SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> (listOf(
-                    "@xfce-desktop-environment", "xfce4-terminal", "thunar", "mousepad", "ristretto", "galculator"
+                    "@xfce-desktop-environment", "xfce4-session", "xfwm4", "xfce4-panel", "xfdesktop",
+                    "xfce4-terminal", "thunar", "mousepad", "ristretto", "galculator"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> (listOf(
-                    "@lxqt-desktop-environment", "openbox", "qterminal", "pcmanfm-qt", "featherpad"
+                    "@lxqt-desktop-environment", "lxqt-session", "lxqt-panel",
+                    "openbox", "qterminal", "pcmanfm-qt", "featherpad"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> (listOf(
-                    "@mate-desktop-environment", "mate-terminal", "caja", "pluma", "engrampa", "atril"
+                    "@mate-desktop-environment", "mate-session-manager", "marco", "mate-panel",
+                    "mate-terminal", "caja", "pluma", "engrampa", "atril"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
-                    "@kde-desktop-environment", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc"
+                    "@kde-desktop-environment", "plasma-desktop", "plasma-workspace-x11", "kwin-x11",
+                    "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
                     "openbox", "obconf", "tint2", "i3", "i3status", "i3lock", "dmenu",
@@ -1614,14 +1644,19 @@ object SnapLinuxHardeningAndProvisionEngine {
                 if (isDebian) {
                     val lowDistro = distroId.lowercase(Locale.ROOT)
                     val debianSuite = if (lowDistro.contains("12") || lowDistro.contains("bookworm")) "bookworm" else "trixie"
-                    append("    echo \"[SnapLinux WARN] Primary Debian mirror failed; probing fallback mirrors ($debianSuite)...\"\n")
+                    append("    _deb_suite=\"$debianSuite\"\n")
+                    append("    if [ -r /etc/os-release ]; then\n")
+                    append("        _vc=\$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | head -n1 | tr -cd 'a-z0-9_-')\n")
+                    append("        [ -n \"\$_vc\" ] && _deb_suite=\"\$_vc\"\n")
+                    append("    fi\n")
+                    append("    echo \"[SnapLinux WARN] Primary Debian mirror failed; probing fallback mirrors (\$_deb_suite)...\"\n")
                     for (mirror in DEBIAN_FALLBACK_MIRRORS) {
                         append("    if [ \"\$APT_UPDATE_OK\" = \"0\" ]; then\n")
-                        append("        echo \"[SnapLinux] Switching APT mirror -> $mirror ($debianSuite)\"\n")
-                        append("        cat > /etc/apt/sources.list <<'SNAP_EOF'\n")
-                        append("deb $mirror $debianSuite main contrib non-free-firmware\n")
-                        append("deb $mirror $debianSuite-updates main contrib non-free-firmware\n")
-                        append("deb http://security.debian.org/debian-security $debianSuite-security main contrib non-free-firmware\n")
+                        append("        echo \"[SnapLinux] Switching APT mirror -> $mirror (\$_deb_suite)\"\n")
+                        append("        cat > /etc/apt/sources.list <<SNAP_EOF\n")
+                        append("deb $mirror \$_deb_suite main contrib non-free-firmware\n")
+                        append("deb $mirror \$_deb_suite-updates main contrib non-free-firmware\n")
+                        append("deb http://security.debian.org/debian-security \$_deb_suite-security main contrib non-free-firmware\n")
                         append("SNAP_EOF\n")
                         append("        if apt-get update </dev/null 2>&1; then\n")
                         append("            APT_UPDATE_OK=1\n")
@@ -1731,18 +1766,21 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("done\n")
                 append("[ \"\$APK_OK\" = \"1\" ] || exit 10\n")
                 append("echo \"[SNAP-STAGE:2] Installing Tier 1 Core Desktop (${desktopProfile.label})...\"\n")
-                append("apk add --no-interactive ${tier1.joinToString(" ")} 2>&1\n")
+                append("APK_T1_FOUND=\"\n\$(apk search -x ${tier1.joinToString(" ")} 2>/dev/null)\n\"\n")
+                append("T1_AVAIL=\"\"\n")
+                append("for pkg in ${tier1.joinToString(" ")}; do\n")
+                append("    if apk_has_pkg \"\$APK_T1_FOUND\" \"\$pkg\"; then\n")
+                append("        T1_AVAIL=\"\$T1_AVAIL \$pkg\"\n")
+                append("    fi\n")
+                append("done\n")
+                append("if [ -z \"\$T1_AVAIL\" ]; then T1_AVAIL=\"${tier1.joinToString(" ")}\"; fi\n")
+                append("if ! apk add --no-interactive \$T1_AVAIL 2>&1; then\n")
+                append("    echo \"[SnapLinux WARN] Batched Tier 1 APK install returned warnings; retrying per-package...\"\n")
+                append("    for pkg in \$T1_AVAIL; do\n")
+                append("        apk add --no-interactive \"\$pkg\" 2>&1 || true\n")
+                append("    done\n")
+                append("fi\n")
                 if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
-                    append("if ! command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1; then\n")
-                    append("    APK_T1_FOUND=\"\n\$(apk search -x ${tier1.joinToString(" ")} 2>/dev/null)\n\"\n")
-                    append("    T1_AVAIL=\"\"\n")
-                    append("    for pkg in ${tier1.joinToString(" ")}; do\n")
-                    append("        if apk_has_pkg \"\$APK_T1_FOUND\" \"\$pkg\"; then\n")
-                    append("            T1_AVAIL=\"\$T1_AVAIL \$pkg\"\n")
-                    append("        fi\n")
-                    append("    done\n")
-                    append("    if [ -n \"\$T1_AVAIL\" ]; then apk add --no-interactive \$T1_AVAIL 2>&1; fi\n")
-                    append("fi\n")
                     append("command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1 || exit 100\n")
                 }
                 if (includeTier2 && tier2.isNotEmpty()) {
@@ -1826,17 +1864,22 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("    sleep \$_try\n")
                 append("done\n")
                 append("[ \"\$PAC_OK\" = \"1\" ] || exit 10\n")
-                append("PAC_INDEX=\"\n\$(pacman -Ssq 2>/dev/null)\n\"\n")
+                append("PAC_INDEX=\"\n\$(pacman -Ssq 2>/dev/null; pacman -Sg 2>/dev/null | awk '{print \$1}' | sort -u)\n\"\n")
                 append("pac_has_pkg() { case \"\$1\" in *\"\n\$2\n\"*) return 0 ;; *) return 1 ;; esac; }\n")
                 append("echo \"[SNAP-STAGE:2] Installing Full Desktop Suite (${desktopProfile.label})...\"\n")
-                append("pacman -S --noconfirm --needed ${tier1.joinToString(" ")} --ask=4 --overwrite '*' 2>&1\n")
+                append("T1_AVAIL=\"\"\n")
+                append("for pkg in ${tier1.joinToString(" ")}; do\n")
+                append("    if pac_has_pkg \"\$PAC_INDEX\" \"\$pkg\"; then T1_AVAIL=\"\$T1_AVAIL \$pkg\"; fi\n")
+                append("done\n")
+                append("if [ -z \"\$T1_AVAIL\" ]; then T1_AVAIL=\"${tier1.joinToString(" ")}\"; fi\n")
+                append("pacman -S --noconfirm --needed \$T1_AVAIL --ask=4 --overwrite '*' 2>&1\n")
                 if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
                     append("if ! command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1; then\n")
                     append("    for _mtry in 1 2 3; do\n")
                     append("        echo \"[SnapLinux WARN] Rotating Arch ARM mirror and refreshing DB (attempt \$_mtry/3)...\"\n")
                     append("        snap_rotate_arch_mirror\n")
                     append("        pacman -Syy --noconfirm 2>&1 || true\n")
-                    append("        PAC_INDEX=\"\n\$(pacman -Ssq 2>/dev/null)\n\"\n")
+                    append("        PAC_INDEX=\"\n\$(pacman -Ssq 2>/dev/null; pacman -Sg 2>/dev/null | awk '{print \$1}' | sort -u)\n\"\n")
                     append("        T1_AVAIL=\"\"\n")
                     append("        for pkg in ${tier1.joinToString(" ")}; do\n")
                     append("            if pac_has_pkg \"\$PAC_INDEX\" \"\$pkg\"; then T1_AVAIL=\"\$T1_AVAIL \$pkg\"; fi\n")
@@ -1870,7 +1913,15 @@ object SnapLinuxHardeningAndProvisionEngine {
             SnapLinuxContainerEngine.PackageManagerKind.DNF -> buildString {
                 append("#!/bin/sh\n")
                 append("set +e\n")
-                append("echo \"[SNAP-STAGE:1] Refreshing DNF metadata (with retry)...\"\n")
+                append("echo \"[SNAP-STAGE:1] Refreshing DNF metadata (with dnf5 compatibility)...\"\n")
+                append("DNF_TOLERANT_FLAGS=\"--skip-broken\"\n")
+                append("if dnf --version 2>/dev/null | grep -qiE 'dnf5|version 5\\.'; then\n")
+                append("    if dnf install --help 2>/dev/null | grep -q -- '--skip-unavailable'; then\n")
+                append("        DNF_TOLERANT_FLAGS=\"--skip-unavailable --skip-broken\"\n")
+                append("    fi\n")
+                append("else\n")
+                append("    DNF_TOLERANT_FLAGS=\"--setopt=strict=0 --skip-broken\"\n")
+                append("fi\n")
                 append("DNF_OK=0\n")
                 append("for _try in 1 2 3; do\n")
                 append("    if dnf makecache -y 2>&1; then DNF_OK=1; break; fi\n")
@@ -1878,8 +1929,14 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("done\n")
                 append("[ \"\$DNF_OK\" = \"1\" ] || exit 10\n")
                 append("echo \"[SNAP-STAGE:2] Installing Full Desktop Suite (${desktopProfile.label})...\"\n")
-                append("dnf install -y --assumeyes --setopt=tsflags=nocaps --setopt=strict=0 --skip-broken ${tier1.joinToString(" ")} 2>&1\n")
+                append("dnf install -y --assumeyes --setopt=tsflags=nocaps \$DNF_TOLERANT_FLAGS ${tier1.joinToString(" ")} 2>&1\n")
                 if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
+                    append("if ! command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1; then\n")
+                    append("    echo \"[SnapLinux WARN] Batch DNF Tier 1 incomplete; installing explicit fallback DE packages...\"\n")
+                    append("    for pkg in ${tier1.filterNot { it.startsWith("@") }.joinToString(" ")}; do\n")
+                    append("        dnf install -y --assumeyes --setopt=tsflags=nocaps \$DNF_TOLERANT_FLAGS \"\$pkg\" 2>&1 || true\n")
+                    append("    done\n")
+                    append("fi\n")
                     append("command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1 || exit 100\n")
                 }
                 if (includeTier2 && tier2.isNotEmpty()) {
@@ -1887,7 +1944,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                     append("for br in ${BROWSER_PRIORITY_DNF.joinToString(" ")}; do\n")
                     append("    dnf install -y --assumeyes --setopt=tsflags=nocaps \"\$br\" 2>&1 && break\n")
                     append("done\n")
-                    append("dnf install -y --assumeyes --setopt=tsflags=nocaps --setopt=strict=0 --skip-broken ${tier2.joinToString(" ")} 2>&1 || true\n")
+                    append("dnf install -y --assumeyes --setopt=tsflags=nocaps \$DNF_TOLERANT_FLAGS ${tier2.joinToString(" ")} 2>&1 || true\n")
                 }
                 append(buildPostInstallCacheRebuildSnippet())
                 append("exit 0\n")

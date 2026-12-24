@@ -18,6 +18,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Paths
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -443,8 +444,9 @@ object SnapLinuxContainerEngine {
                 val indexText = fetchSmallTextUrl("https://images.linuxcontainers.org/meta/1.0/index-system")
                 val resolved = parseLxcIndexUrl(indexText, lxcDistro, lxcRelease)
                     ?: if (lxcDistro.equals("fedora", ignoreCase = true)) {
-                        parseLxcIndexUrl(indexText, "fedora", "43")
-                            ?: parseLxcIndexUrl(indexText, "fedora", "42")
+                        listOf("44", "43", "42", "41").firstNotNullOfOrNull { rel ->
+                            parseLxcIndexUrl(indexText, "fedora", rel)
+                        }
                     } else null
                 if (!resolved.isNullOrBlank()) return resolved
             }
@@ -477,9 +479,8 @@ object SnapLinuxContainerEngine {
             displayName = "Alpine Linux (Fast Default)",
             version = "latest-stable",
             pkgManager = PackageManagerKind.APK,
-            rootfsUrlArm64 = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/alpine-minirootfs-3.25.0-aarch64.tar.gz",
+            rootfsUrlArm64 = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/latest-releases.yaml",
             fallbackUrlsArm64 = listOf(
-                "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/latest-releases.yaml",
                 "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.3-aarch64.tar.gz",
                 "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/aarch64/alpine-minirootfs-3.20.6-aarch64.tar.gz",
                 "lxc://alpine/3.21"
@@ -523,8 +524,10 @@ object SnapLinuxContainerEngine {
             pkgManager = PackageManagerKind.APT,
             rootfsUrlArm64 = "https://cdimage.ubuntu.com/ubuntu-base/releases/resolute/release/ubuntu-base-26.04-base-arm64.tar.gz",
             fallbackUrlsArm64 = listOf(
+                "https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release/ubuntu-base-26.04-base-arm64.tar.gz",
                 "lxc://ubuntu/resolute",
                 "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.3-base-arm64.tar.gz",
+                "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.4-base-arm64.tar.gz",
                 "lxc://ubuntu/noble",
                 "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64-root.tar.xz"
             ),
@@ -538,6 +541,8 @@ object SnapLinuxContainerEngine {
             pkgManager = PackageManagerKind.APT,
             rootfsUrlArm64 = "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.3-base-arm64.tar.gz",
             fallbackUrlsArm64 = listOf(
+                "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.4-base-arm64.tar.gz",
+                "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.2-base-arm64.tar.gz",
                 "lxc://ubuntu/noble",
                 "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64-root.tar.xz",
                 "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-arm64.tar.gz"
@@ -1434,7 +1439,8 @@ object SnapLinuxContainerEngine {
         config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
         isAdrenoGpu: Boolean = false,
         overrideForceNoSeccomp: Boolean = false,
-        displayNumber: Int = 0
+        displayNumber: Int = 0,
+        bypassEnvBinary: Boolean = false
     ): Pair<List<String>, Map<String, String>> {
         val sharedHost = SnapShellEngine.sharedDir(filesDir).apply { mkdirs() }
         // Place PROOT_TMP_DIR under filesDir/proot_tmp (durable writable app-private storage) with 0777/0755 perms
@@ -1604,10 +1610,30 @@ object SnapLinuxContainerEngine {
         }
         envPairs.putAll(extraEnv)
 
+        val usrBinEnvEntryExists = Files.exists(File(distroRoot, "usr/bin/env").toPath(), LinkOption.NOFOLLOW_LINKS)
+        val binEnvEntryExists = Files.exists(File(distroRoot, "bin/env").toPath(), LinkOption.NOFOLLOW_LINKS)
+        val hasUsrBinEnv = isGuestPathExecutable(distroRoot, "usr/bin/env")
+        val hasBinEnv = isGuestPathExecutable(distroRoot, "bin/env")
+        val hasBrokenEnvEntry = (usrBinEnvEntryExists && !hasUsrBinEnv) || (binEnvEntryExists && !hasBinEnv)
+        val rootfsHasShell = isGuestPathExecutable(distroRoot, "bin/sh") ||
+            isGuestPathExecutable(distroRoot, "usr/bin/sh") ||
+            isGuestPathExecutable(distroRoot, "bin/bash") ||
+            isGuestPathExecutable(distroRoot, "usr/bin/bash") ||
+            hasGuestBinary(distroRoot, "sh") ||
+            hasGuestBinary(distroRoot, "bash")
         val envBinary = when {
-            File(distroRoot, "usr/bin/env").exists() || runCatching { Files.isSymbolicLink(File(distroRoot, "usr/bin/env").toPath()) }.getOrDefault(false) -> "/usr/bin/env"
-            File(distroRoot, "bin/env").exists() -> "/bin/env"
+            hasUsrBinEnv -> "/usr/bin/env"
+            hasBinEnv -> "/bin/env"
             else -> "/usr/bin/env"
+        }
+        val useDirectShellEnv = bypassEnvBinary || (rootfsHasShell && hasBrokenEnvEntry)
+        val fallbackGuestShell = when {
+            isGuestPathExecutable(distroRoot, "bin/sh") -> "/bin/sh"
+            isGuestPathExecutable(distroRoot, "usr/bin/sh") -> "/usr/bin/sh"
+            isGuestPathExecutable(distroRoot, "bin/bash") -> "/bin/bash"
+            isGuestPathExecutable(distroRoot, "usr/bin/bash") -> "/usr/bin/bash"
+            hasGuestBinary(distroRoot, "sh") -> "/bin/sh"
+            else -> "/bin/bash"
         }
 
         val caps = SnapLinuxHardeningAndProvisionEngine.probeProotCapabilities(prootBinary)
@@ -1725,12 +1751,31 @@ object SnapLinuxContainerEngine {
             }
             add("-w")
             add(workDir)
-            add(envBinary)
-            add("-i")
-            envPairs.forEach { (k, v) ->
-                if (v.isNotEmpty()) add("$k=$v")
+            if (useDirectShellEnv) {
+                val exports = buildString {
+                    envPairs.forEach { (k, v) ->
+                        if (v.isNotEmpty()) {
+                            val escaped = v.replace("'", "'\"'\"'")
+                            append("export ").append(k).append("='").append(escaped).append("'; ")
+                        } else {
+                            append("unset ").append(k).append("; ")
+                        }
+                    }
+                    append("exec \"\$@\"")
+                }
+                add(fallbackGuestShell)
+                add("-c")
+                add(exports)
+                add("snapvm_exec")
+                addAll(guestCommand)
+            } else {
+                add(envBinary)
+                add("-i")
+                envPairs.forEach { (k, v) ->
+                    if (v.isNotEmpty()) add("$k=$v")
+                }
+                addAll(guestCommand)
             }
-            addAll(guestCommand)
         }
 
         // Termux proot-distro standard: keep PROOT_L2S_DIR inside distroRoot/.l2s so detranslate_path
@@ -1777,11 +1822,171 @@ object SnapLinuxContainerEngine {
     }
 
     /**
+     * Resolves a guest path (e.g. `usr/bin/env` or `/bin/sh`) strictly inside [distroRoot],
+     * following guest-relative AND guest-absolute symlinks (`-> /usr/bin/coreutils` or `-> busybox`)
+     * without ever escaping onto the Android host filesystem.
+     */
+    fun resolveGuestPathInsideRootfs(distroRoot: File, guestPath: String): File? {
+        val rootPath = distroRoot.toPath().toAbsolutePath().normalize()
+        val queue = ArrayDeque<String>()
+        val resolved = ArrayDeque<String>()
+        guestPath.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." }.forEach { queue.addLast(it) }
+        var hops = 0
+        while (queue.isNotEmpty()) {
+            val seg = queue.removeFirst()
+            if (seg == "..") {
+                if (resolved.isNotEmpty()) resolved.removeLast()
+                continue
+            }
+            val nextPath = resolved.fold(rootPath) { acc, part -> acc.resolve(part) }.resolve(seg).normalize()
+            if (!nextPath.startsWith(rootPath)) return null
+            if (runCatching { Files.isSymbolicLink(nextPath) }.getOrDefault(false)) {
+                if (hops++ >= 16) return null
+                val rawTarget = runCatching { Files.readSymbolicLink(nextPath).toString() }.getOrNull() ?: return null
+                val remapped = rawTarget.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." }
+                val tail = mutableListOf<String>()
+                while (queue.isNotEmpty()) tail.add(queue.removeFirst())
+                if (rawTarget.startsWith("/")) {
+                    resolved.clear()
+                }
+                remapped.forEach { queue.addLast(it) }
+                tail.forEach { queue.addLast(it) }
+            } else {
+                resolved.addLast(seg)
+            }
+        }
+        val finalFile = resolved.fold(rootPath) { acc, part -> acc.resolve(part) }.toFile()
+        return if (runCatching { Files.isRegularFile(finalFile.toPath(), LinkOption.NOFOLLOW_LINKS) }.getOrDefault(false)) {
+            finalFile
+        } else {
+            null
+        }
+    }
+
+    private fun isGuestPathExecutable(distroRoot: File, guestPath: String): Boolean {
+        val resolved = resolveGuestPathInsideRootfs(distroRoot, guestPath) ?: return false
+        return resolved.length() > 0L && resolved.canExecute()
+    }
+
+    private fun hasShebangMagic(file: File): Boolean = runCatching {
+        if (!file.isFile || file.length() < 3L) return@runCatching false
+        FileInputStream(file).use { fis ->
+            val hdr = ByteArray(2)
+            fis.read(hdr) == 2 && hdr[0] == '#'.code.toByte() && hdr[1] == '!'.code.toByte()
+        }
+    }.getOrDefault(false)
+
+    /**
+     * Repairs execute/search permissions inside [distroRoot] for critical directories, core guest
+     * binaries (`/usr/bin/env`, `coreutils`, `busybox`, `sh`, `bash`, `dash`, package managers,
+     * dynamic linkers `ld-*.so*`), and optionally scans `bin/` & `sbin/` ELF/shebang executables.
+     *
+     * Fixes Android 14+ vendor SELinux/F2FS `Os.link` fallback copies and tar archives that omit `+x`
+     * on hardlinked/symlinked `uutils-coreutils` / `busybox` binaries causing `proot error: '/usr/bin/env' is not executable`.
+     */
+    fun repairGuestRootfsExecutablesAndSymlinks(
+        distroRoot: File,
+        deepScanBinDirs: Boolean = false
+    ): Int {
+        if (!distroRoot.isDirectory) return 0
+        var fixedCount = 0
+
+        fun ensureDirSearchable(rel: String) {
+            val dir = File(distroRoot, rel)
+            if (dir.isDirectory && !runCatching { Files.isSymbolicLink(dir.toPath()) }.getOrDefault(false)) {
+                val needFix = !dir.canExecute() || !dir.canRead()
+                if (needFix || deepScanBinDirs) {
+                    dir.setReadable(true, false)
+                    dir.setExecutable(true, false)
+                    runCatching { Os.chmod(dir.absolutePath, 0x1ED /* 0755 */) }
+                    if (needFix) fixedCount++
+                }
+            }
+        }
+
+        listOf(
+            ".", "bin", "sbin", "usr", "usr/bin", "usr/sbin", "usr/local", "usr/local/bin",
+            "usr/local/sbin", "lib", "lib64", "usr/lib", "usr/lib/aarch64-linux-gnu",
+            "lib/aarch64-linux-gnu", "etc", "tmp", "root", "var"
+        ).forEach { ensureDirSearchable(it) }
+
+        fun ensureGuestExec(guestPath: String) {
+            val target = resolveGuestPathInsideRootfs(distroRoot, guestPath) ?: return
+            if (target.length() > 0L && !target.canExecute()) {
+                chmodExecutable755(target)
+                fixedCount++
+            }
+        }
+
+        listOf(
+            "usr/bin/env", "bin/env",
+            "usr/bin/coreutils", "bin/coreutils",
+            "bin/busybox", "usr/bin/busybox",
+            "bin/sh", "usr/bin/sh",
+            "bin/bash", "usr/bin/bash",
+            "bin/dash", "usr/bin/dash",
+            "bin/ash", "usr/bin/ash",
+            "usr/bin/apt-get", "usr/bin/apt-cache", "usr/bin/dpkg", "usr/bin/dpkg-query",
+            "sbin/apk", "usr/bin/apk",
+            "usr/bin/pacman", "usr/bin/dnf", "usr/bin/dnf5",
+            "usr/bin/dbus-daemon", "usr/bin/dbus-run-session", "usr/bin/dbus-launch",
+            "usr/local/bin/snap-tier-install.sh", "usr/local/bin/snap-bootstrap-desktop"
+        ).forEach { ensureGuestExec(it) }
+
+        // Dynamic linkers must be executable on Android PRoot kernels
+        listOf("lib", "lib64", "usr/lib", "lib/aarch64-linux-gnu", "usr/lib/aarch64-linux-gnu").forEach { libRel ->
+            val dir = File(distroRoot, libRel)
+            if (dir.isDirectory && !runCatching { Files.isSymbolicLink(dir.toPath()) }.getOrDefault(false)) {
+                dir.listFiles()?.forEach { entry ->
+                    if (entry.name.startsWith("ld-") && entry.name.contains(".so")) {
+                        ensureGuestExec("$libRel/${entry.name}")
+                    }
+                }
+            }
+        }
+
+        if (deepScanBinDirs) {
+            listOf("bin", "sbin", "usr/bin", "usr/sbin", "usr/local/bin", "usr/local/sbin").forEach { binRel ->
+                val binDir = File(distroRoot, binRel)
+                if (binDir.isDirectory && !runCatching { Files.isSymbolicLink(binDir.toPath()) }.getOrDefault(false)) {
+                    binDir.listFiles()?.forEach { f ->
+                        if (runCatching { Files.isRegularFile(f.toPath(), LinkOption.NOFOLLOW_LINKS) }.getOrDefault(false) &&
+                            f.length() > 0L &&
+                            !f.canExecute() &&
+                            (hasElfMagic(f) || hasShebangMagic(f))
+                        ) {
+                            chmodExecutable755(f)
+                            fixedCount++
+                        }
+                    }
+                }
+            }
+        }
+        return fixedCount
+    }
+
+    /**
+     * Detects PRoot executable-bit / broken-binary rejections such as:
+     * `proot error: '/usr/bin/env' is not executable`
+     */
+    fun isNotExecutableBinaryFailure(exitCode: Int, output: String): Boolean {
+        if (exitCode == 0) return false
+        val low = output.lowercase(Locale.ROOT)
+        return low.contains("is not executable") ||
+            (low.contains("proot error:") && (
+                low.contains("permission denied") ||
+                    low.contains("exec") ||
+                    (low.contains("/env") && (low.contains("not found") || low.contains("no such file")))
+                ))
+    }
+
+    /**
      * Ensures `<rootfs>/etc/hosts` (`127.0.0.1 localhost`, `::1 localhost`), `<rootfs>/root`,
-     * `<rootfs>/tmp`, and `<rootfs>/dev/shm` (`1777`) exist, and clears stale X11 locks/sockets
-     * and stale D-Bus/session PID files before a fresh desktop launch.
+     * `<rootfs>/tmp`, and `<rootfs>/dev/shm` (`1777`) exist, clears stale X11 locks/sockets
+     * and stale D-Bus/session PID files, and self-heals core guest executable bits before launch.
      */
     fun prepareGuestRuntimeBasics(distroRoot: File, cleanStaleSessionLocks: Boolean = true) {
+        repairGuestRootfsExecutablesAndSymlinks(distroRoot, deepScanBinDirs = false)
         RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.keep").parentFile?.mkdirs()
         listOf("tmp", "var/tmp", "dev/shm", "tmp/.X11-unix", "tmp/runtime-root/doc").forEach { rel ->
             val dir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "$rel/.keep").parentFile
@@ -2006,7 +2211,7 @@ object SnapLinuxContainerEngine {
         val guestShell = if (hasGuestBinary(distroRoot, "bash")) "/bin/bash" else "/bin/sh"
         val cleanPath = if (guestScriptPath.startsWith("/")) guestScriptPath else "/$guestScriptPath"
 
-        suspend fun execOnce(forceNoSeccomp: Boolean): ProotCommandResult {
+        suspend fun execOnce(forceNoSeccomp: Boolean, bypassEnv: Boolean): ProotCommandResult {
             prepareGuestRuntimeBasics(distroRoot, cleanStaleSessionLocks = false)
             val (cmd, hostEnv) = buildProotCommand(
                 prootBinary = prootBin,
@@ -2017,7 +2222,8 @@ object SnapLinuxContainerEngine {
                 extraEnv = extraEnv,
                 config = config,
                 isAdrenoGpu = isAdrenoGpu,
-                overrideForceNoSeccomp = forceNoSeccomp
+                overrideForceNoSeccomp = forceNoSeccomp,
+                bypassEnvBinary = bypassEnv
             )
             val outBuf = StringBuilder()
             var proc: Process? = null
@@ -2070,10 +2276,17 @@ object SnapLinuxContainerEngine {
             }
         }
 
-        val first = execOnce(forceNoSeccomp = config == null || config.forceNoSeccomp)
+        val initialNoSeccomp = config == null || config.forceNoSeccomp
+        val first = execOnce(forceNoSeccomp = initialNoSeccomp, bypassEnv = false)
+        val combinedFirst = first.stdout + "\n" + first.stderr
+        if (first.exitCode != 0 && isNotExecutableBinaryFailure(first.exitCode, combinedFirst)) {
+            val repaired = repairGuestRootfsExecutablesAndSymlinks(distroRoot, deepScanBinDirs = true)
+            onLogLine("[PROOT] Repaired $repaired rootfs binary permissions; retrying directly via $guestShell without /usr/bin/env...")
+            return@withContext execOnce(forceNoSeccomp = initialNoSeccomp, bypassEnv = true)
+        }
         if (first.exitCode != 0 &&
             config != null && !config.forceNoSeccomp &&
-            SnapLinuxHardeningAndProvisionEngine.isSeccompSigsysFailure(first.exitCode, first.stdout + "\n" + first.stderr)
+            SnapLinuxHardeningAndProvisionEngine.isSeccompSigsysFailure(first.exitCode, combinedFirst)
         ) {
             onLogLine("[PROOT] Detected SIGSYS/seccomp rejection (exit=${first.exitCode}) — retrying with PROOT_NO_SECCOMP=1 and saving flag...")
             val containerDir = if (distroRoot.name == "rootfs") distroRoot.parentFile else distroRoot
@@ -2082,7 +2295,7 @@ object SnapLinuxContainerEngine {
                     SnapLinuxContainerConfigStore.saveConfig(containerDir, config.copy(forceNoSeccomp = true))
                 }
             }
-            return@withContext execOnce(forceNoSeccomp = true)
+            return@withContext execOnce(forceNoSeccomp = true, bypassEnv = false)
         }
         first
     }
@@ -2124,73 +2337,160 @@ object SnapLinuxContainerEngine {
         } else {
             listOf(guestShell, "-c", normalizedCmd)
         }
-        prepareGuestRuntimeBasics(distroRoot, cleanStaleSessionLocks = false)
-        val (cmd, hostEnv) = buildProotCommand(
-            prootBinary = prootBin,
-            filesDir = context.filesDir,
-            cacheDir = context.cacheDir,
-            distroRoot = distroRoot,
-            guestCommand = guestCommand,
-            extraEnv = extraEnv
-        )
 
-        val outBuf = StringBuilder()
-        var proc: Process? = null
-        var watchId: String? = null
-        try {
-            val pb = ProcessBuilder(cmd)
-            pb.redirectErrorStream(true)
-            applySanitizedProotEnv(pb.environment(), hostEnv)
-            val started = pb.start()
-            proc = started
-            runCatching {
-                started.outputStream.use { stdin ->
-                    if (autoConfirmStdin) {
-                        stdin.write("y\n".repeat(128).toByteArray(Charsets.US_ASCII))
-                        stdin.flush()
-                    }
-                }
-            }
-            val wid = "${processTag}_${System.currentTimeMillis()}"
-            watchId = wid
-            SessionProcessWatchdog.register(
-                id = wid,
-                domain = SessionProcessWatchdog.EngineDomain.SNAPLINUX,
-                label = "PRoot: ${normalizedCmd.lineSequence().firstOrNull().orEmpty().take(48)}",
-                process = started
+        suspend fun execOnce(forceNoSeccomp: Boolean, bypassEnv: Boolean): ProotCommandResult {
+            prepareGuestRuntimeBasics(distroRoot, cleanStaleSessionLocks = false)
+            val (cmd, hostEnv) = buildProotCommand(
+                prootBinary = prootBin,
+                filesDir = context.filesDir,
+                cacheDir = context.cacheDir,
+                distroRoot = distroRoot,
+                guestCommand = guestCommand,
+                extraEnv = extraEnv,
+                overrideForceNoSeccomp = forceNoSeccomp,
+                bypassEnvBinary = bypassEnv
             )
-            started.inputStream.bufferedReader().useLines { lines ->
-                lines.forEach { line ->
-                    if (outBuf.length < 120_000) {
-                        outBuf.appendLine(line)
-                    }
-                    onLogLine(line)
-                }
-            }
-            val code = started.waitFor()
-            ProotCommandResult(code, outBuf.toString(), "", System.currentTimeMillis() - startMs)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (err: Throwable) {
-            val msg = "PRoot execution error: ${RootfsSafeIo.formatIoErrorSummary(err)}"
-            onLogLine(msg)
-            ProotCommandResult(1, outBuf.toString(), msg, System.currentTimeMillis() - startMs)
-        } finally {
-            watchId?.let { SessionProcessWatchdog.unregister(it) }
-            proc?.let { p ->
+
+            val outBuf = StringBuilder()
+            var proc: Process? = null
+            var watchId: String? = null
+            return try {
+                val pb = ProcessBuilder(cmd)
+                pb.redirectErrorStream(true)
+                applySanitizedProotEnv(pb.environment(), hostEnv)
+                val started = pb.start()
+                proc = started
                 runCatching {
-                    if (p.isAlive) p.destroy()
-                    if (p.isAlive) p.destroyForcibly()
+                    started.outputStream.use { stdin ->
+                        if (autoConfirmStdin) {
+                            stdin.write("y\n".repeat(128).toByteArray(Charsets.US_ASCII))
+                            stdin.flush()
+                        }
+                    }
+                }
+                val wid = "${processTag}_${System.currentTimeMillis()}"
+                watchId = wid
+                SessionProcessWatchdog.register(
+                    id = wid,
+                    domain = SessionProcessWatchdog.EngineDomain.SNAPLINUX,
+                    label = "PRoot: ${normalizedCmd.lineSequence().firstOrNull().orEmpty().take(48)}",
+                    process = started
+                )
+                started.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        if (outBuf.length < 120_000) {
+                            outBuf.appendLine(line)
+                        }
+                        onLogLine(line)
+                    }
+                }
+                val code = started.waitFor()
+                ProotCommandResult(code, outBuf.toString(), "", System.currentTimeMillis() - startMs)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val msg = "PRoot execution error: ${RootfsSafeIo.formatIoErrorSummary(err)}"
+                onLogLine(msg)
+                ProotCommandResult(1, outBuf.toString(), msg, System.currentTimeMillis() - startMs)
+            } finally {
+                watchId?.let { SessionProcessWatchdog.unregister(it) }
+                proc?.let { p ->
+                    runCatching {
+                        if (p.isAlive) p.destroy()
+                        if (p.isAlive) p.destroyForcibly()
+                    }
                 }
             }
+        }
+
+        try {
+            val first = execOnce(forceNoSeccomp = false, bypassEnv = false)
+            val combined = first.stdout + "\n" + first.stderr
+            if (first.exitCode != 0 && isNotExecutableBinaryFailure(first.exitCode, combined)) {
+                val repaired = repairGuestRootfsExecutablesAndSymlinks(distroRoot, deepScanBinDirs = true)
+                onLogLine("[PROOT] Repaired $repaired rootfs binary permissions; retrying directly via $guestShell without /usr/bin/env...")
+                return@withContext execOnce(forceNoSeccomp = false, bypassEnv = true)
+            }
+            if (first.exitCode != 0 && SnapLinuxHardeningAndProvisionEngine.isSeccompSigsysFailure(first.exitCode, combined)) {
+                onLogLine("[PROOT] Detected SIGSYS/seccomp rejection — retrying with PROOT_NO_SECCOMP=1...")
+                return@withContext execOnce(forceNoSeccomp = true, bypassEnv = false)
+            }
+            first
+        } finally {
             tempScriptHost?.let { RootfsSafeIo.unlinkQuietly(it.toPath()) }
         }
     }
 
+    private data class DeferredHardLink(
+        val dstRel: String,
+        val srcRel: String,
+        val mode: Int
+    )
+
+    private fun resolveArchiveOutputPath(canonicalRoot: File, cleanRel: String): File? {
+        if (cleanRel.isBlank() || !RootfsSafeIo.isArchiveEntryPathSafe(cleanRel)) return null
+        val parentRel = cleanRel.substringBeforeLast('/', "")
+        val leaf = cleanRel.substringAfterLast('/')
+        if (leaf.isBlank() || leaf == "." || leaf == "..") return null
+        val parentDir = if (parentRel.isEmpty()) canonicalRoot else RootfsSafeIo.resolveInsideRootfs(canonicalRoot, parentRel)
+        val candidate = File(parentDir, leaf)
+        val rootPath = canonicalRoot.toPath().toAbsolutePath().normalize()
+        val candidatePath = candidate.toPath().toAbsolutePath().normalize()
+        return if (candidatePath.startsWith(rootPath)) candidate else null
+    }
+
+    private fun mergeDirectoryContentsNoFollow(srcDir: File, dstDir: File) {
+        if (!srcDir.isDirectory) return
+        dstDir.mkdirs()
+        srcDir.listFiles()?.forEach { child ->
+            val dstChild = File(dstDir, child.name)
+            val isSym = runCatching { Files.isSymbolicLink(child.toPath()) }.getOrDefault(false)
+            when {
+                isSym -> {
+                    val target = runCatching { Files.readSymbolicLink(child.toPath()).toString() }.getOrNull()
+                    if (target != null && !dstChild.exists()) {
+                        createSymlinkSafe(target, dstChild)
+                    }
+                    deleteQuietlyIncludingBrokenSymlink(child)
+                }
+                child.isDirectory -> {
+                    mergeDirectoryContentsNoFollow(child, dstChild)
+                    deleteQuietlyIncludingBrokenSymlink(child)
+                }
+                else -> {
+                    if (!dstChild.exists()) {
+                        if (!child.renameTo(dstChild)) {
+                            runCatching { child.copyTo(dstChild, overwrite = false) }
+                        }
+                    }
+                    deleteQuietlyIncludingBrokenSymlink(child)
+                }
+            }
+        }
+    }
+
+    private fun applyTarEntryMode(file: File, entryMode: Int, isDir: Boolean) {
+        val masked = entryMode and 0x1FF
+        if (isDir) {
+            val dirMode = (if (masked != 0) masked else 0x1ED) or 0x1C0 /* min 0700 owner, prefer 0755 */
+            file.setReadable(true, false)
+            file.setExecutable(true, false)
+            runCatching { Os.chmod(file.absolutePath, dirMode or 0x1ED) }
+        } else {
+            val hasExec = (entryMode and 0x49) != 0
+            val fileMode = (if (masked != 0) masked else 0x1A4) or 0x180 or (if (hasExec) 0x49 else 0)
+            file.setReadable(true, false)
+            if (hasExec) file.setExecutable(true, false)
+            runCatching { Os.chmod(file.absolutePath, fileMode) }
+        }
+    }
+
     /**
-     * Real streaming extractor for `.tar.xz`, `.tar.gz`, `.tgz`, and `.tar` ARM64 rootfs archives.
-     * Auto-detects compression by magic bytes, blocks ZipSlip traversal, and preserves symlinks,
-     * hardlinks, and executable bits. Runs strictly on `Dispatchers.IO`.
+     * Real streaming extractor for `.tar.xz`, `.tar.gz`, `.tgz`, `.tar.zst`, and `.tar` ARM64 rootfs archives.
+     * Auto-detects compression by magic bytes, blocks ZipSlip traversal, handles usrmerge symlinks,
+     * preserves full POSIX modes & multi-pass hardlinks (including Android 14 SELinux `Os.link` fallback),
+     * auto-unwraps OCI blob archives, and verifies executable permissions on core guest binaries.
+     * Runs strictly on `Dispatchers.IO`.
      */
     suspend fun extractRootfsTarArchive(
         rawStream: InputStream,
@@ -2222,33 +2522,54 @@ object SnapLinuxContainerEngine {
         var symlinkCount = 0
         var dirCount = 0
         var totalBytes = 0L
-        val deferredHardLinks = mutableListOf<Pair<File, File>>()
+        val deferredHardLinks = mutableListOf<DeferredHardLink>()
         val copyBuf = ByteArray(64 * 1024)
 
         TarArchiveInputStream(decompressed).use { tar ->
             var entry: TarArchiveEntry? = tar.nextEntry
             while (entry != null) {
-                val rawName = entry.name.trimStart('/').removePrefix("./")
-                if (rawName.isNotEmpty() && !rawName.startsWith("dev/") && rawName != "dev") {
-                    val outFile = File(canonicalRoot, rawName)
-                    val parentCanonical = outFile.parentFile?.canonicalFile
-                    val safePath = parentCanonical != null &&
-                        (parentCanonical.path == canonicalRoot.path || parentCanonical.path.startsWith(canonicalRoot.path + File.separator))
-                    if (safePath) {
+                val cleanRel = entry.name.replace('\\', '/').trimStart('/').removePrefix("./").trimEnd('/')
+                if (cleanRel.isNotEmpty() && !cleanRel.startsWith("dev/") && cleanRel != "dev" &&
+                    RootfsSafeIo.isArchiveEntryPathSafe(cleanRel)
+                ) {
+                    val outFile = resolveArchiveOutputPath(canonicalRoot, cleanRel)
+                    if (outFile != null) {
                         when {
                             entry.isDirectory -> {
-                                outFile.mkdirs()
-                                dirCount++
+                                val existingSym = runCatching { Files.isSymbolicLink(outFile.toPath()) }.getOrDefault(false)
+                                if (!existingSym) {
+                                    outFile.mkdirs()
+                                    applyTarEntryMode(outFile, entry.mode, isDir = true)
+                                    dirCount++
+                                }
                             }
                             entry.isSymbolicLink -> {
                                 outFile.parentFile?.mkdirs()
-                                deleteQuietlyIncludingBrokenSymlink(outFile)
+                                // Handle usrmerge tar ordering where regular files were created under outFile (e.g. bin/sh)
+                                // BEFORE the tar entry bin -> usr/bin arrived.
+                                if (outFile.isDirectory && !runCatching { Files.isSymbolicLink(outFile.toPath()) }.getOrDefault(false)) {
+                                    val resolvedTarget = if (entry.linkName.startsWith("/")) {
+                                        RootfsSafeIo.resolveInsideRootfs(canonicalRoot, entry.linkName.trimStart('/'))
+                                    } else {
+                                        val parentRel = cleanRel.substringBeforeLast('/', "")
+                                        val joined = if (parentRel.isEmpty()) entry.linkName else "$parentRel/${entry.linkName}"
+                                        RootfsSafeIo.resolveInsideRootfs(canonicalRoot, joined)
+                                    }
+                                    if (resolvedTarget.canonicalPath != outFile.canonicalPath) {
+                                        mergeDirectoryContentsNoFollow(outFile, resolvedTarget)
+                                    }
+                                    RootfsSafeIo.deleteDirectoryNoFollow(outFile)
+                                } else {
+                                    deleteQuietlyIncludingBrokenSymlink(outFile)
+                                }
                                 createSymlinkSafe(entry.linkName, outFile)
                                 symlinkCount++
                             }
                             entry.isLink -> {
-                                val linkTarget = File(canonicalRoot, entry.linkName.trimStart('/').removePrefix("./"))
-                                deferredHardLinks += (outFile to linkTarget)
+                                val srcRel = entry.linkName.replace('\\', '/').trimStart('/').removePrefix("./").trimEnd('/')
+                                if (RootfsSafeIo.isArchiveEntryPathSafe(srcRel)) {
+                                    deferredHardLinks += DeferredHardLink(cleanRel, srcRel, entry.mode)
+                                }
                             }
                             entry.isFile -> {
                                 outFile.parentFile?.mkdirs()
@@ -2261,9 +2582,7 @@ object SnapLinuxContainerEngine {
                                         n = tar.read(copyBuf)
                                     }
                                 }
-                                if ((entry.mode and 0x49) != 0) {
-                                    outFile.setExecutable(true, false)
-                                }
+                                applyTarEntryMode(outFile, entry.mode, isDir = false)
                                 filesCount++
                                 if (filesCount % 150 == 0) {
                                     onProgress(filesCount, totalBytes)
@@ -2276,19 +2595,87 @@ object SnapLinuxContainerEngine {
             }
         }
 
-        // Resolve hardlinks after regular files have been extracted
-        for ((dst, src) in deferredHardLinks) {
-            if (src.isFile) {
-                dst.parentFile?.mkdirs()
-                deleteQuietlyIncludingBrokenSymlink(dst)
-                val linked = runCatching {
-                    Os.link(src.absolutePath, dst.absolutePath)
-                    true
-                }.getOrDefault(false)
-                if (!linked) {
-                    runCatching { src.copyTo(dst, overwrite = true) }
+        // Resolve hardlinks in up to 4 passes (handles chained hardlinks) after regular files finish
+        var pendingLinks: List<DeferredHardLink> = deferredHardLinks
+        for (_pass in 0 until 4) {
+            if (pendingLinks.isEmpty()) break
+            val unresolved = mutableListOf<DeferredHardLink>()
+            var resolvedThisPass = 0
+            for (hl in pendingLinks) {
+                val dst = resolveArchiveOutputPath(canonicalRoot, hl.dstRel) ?: continue
+                val srcCandidate = resolveArchiveOutputPath(canonicalRoot, hl.srcRel)
+                    ?: resolveGuestPathInsideRootfs(canonicalRoot, hl.srcRel)
+                val srcReal = if (srcCandidate != null &&
+                    runCatching { Files.isSymbolicLink(srcCandidate.toPath()) }.getOrDefault(false)
+                ) {
+                    resolveGuestPathInsideRootfs(canonicalRoot, hl.srcRel)
+                } else {
+                    srcCandidate
                 }
-                filesCount++
+                if (srcReal != null && srcReal.isFile) {
+                    dst.parentFile?.mkdirs()
+                    deleteQuietlyIncludingBrokenSymlink(dst)
+                    val linked = runCatching {
+                        Os.link(srcReal.absolutePath, dst.absolutePath)
+                        true
+                    }.getOrDefault(false)
+                    if (!linked) {
+                        runCatching {
+                            srcReal.copyTo(dst, overwrite = true)
+                            if (srcReal.canExecute() || (hl.mode and 0x49) != 0 || hasElfMagic(dst) || hasShebangMagic(dst)) {
+                                applyTarEntryMode(dst, hl.mode or 0x49, isDir = false)
+                            } else {
+                                applyTarEntryMode(dst, hl.mode, isDir = false)
+                            }
+                        }
+                    } else if ((hl.mode and 0x49) != 0 && !dst.canExecute()) {
+                        applyTarEntryMode(dst, hl.mode, isDir = false)
+                    }
+                    filesCount++
+                    resolvedThisPass++
+                } else {
+                    unresolved += hl
+                }
+            }
+            pendingLinks = unresolved
+            if (resolvedThisPass == 0) break
+        }
+
+        // Auto-unwrap single-tarball OCI image exports (e.g. Fedora-Container-Base-*.oci.tar.xz)
+        // when blobs/sha256 exists without an extracted etc/ directory.
+        val blobsSha = File(canonicalRoot, "blobs/sha256")
+        val ociIndex = File(canonicalRoot, "index.json")
+        if (blobsSha.isDirectory && ociIndex.isFile && !File(canonicalRoot, "etc").isDirectory) {
+            val layerCandidates = blobsSha.listFiles()
+                ?.filter { it.isFile && it.length() > 64L }
+                ?.sortedBy { it.length() }
+                .orEmpty()
+            var unwrappedAny = false
+            for (blob in layerCandidates) {
+                val head = ByteArray(6)
+                val n = runCatching { FileInputStream(blob).use { it.read(head) } }.getOrDefault(0)
+                val isLayerArchive = (n >= 2 && head[0] == 0x1F.toByte() && head[1] == 0x8B.toByte()) ||
+                    (n >= 6 && head[0] == 0xFD.toByte() && head[1] == '7'.code.toByte()) ||
+                    (n >= 4 && head[0] == 0x28.toByte() && head[1] == 0xB5.toByte())
+                if (isLayerArchive) {
+                    val sub = runCatching {
+                        FileInputStream(blob).use { fis ->
+                            extractRootfsTarArchive(fis, "${blob.name}.tar.gz", canonicalRoot, onProgress)
+                        }
+                    }.getOrNull()
+                    if (sub != null && sub.extractedFiles > 0) {
+                        filesCount += sub.extractedFiles
+                        symlinkCount += sub.extractedSymlinks
+                        dirCount += sub.extractedDirs
+                        totalBytes += sub.totalBytes
+                        unwrappedAny = true
+                    }
+                }
+            }
+            if (unwrappedAny) {
+                RootfsSafeIo.deleteDirectoryNoFollow(File(canonicalRoot, "blobs"))
+                deleteQuietlyIncludingBrokenSymlink(ociIndex)
+                deleteQuietlyIncludingBrokenSymlink(File(canonicalRoot, "oci-layout"))
             }
         }
 
@@ -2296,6 +2683,7 @@ object SnapLinuxContainerEngine {
             throw IllegalStateException("Archive contained zero extractable rootfs files ($fileNameHint)")
         }
 
+        repairGuestRootfsExecutablesAndSymlinks(canonicalRoot, deepScanBinDirs = true)
         onProgress(filesCount, totalBytes)
         RootfsExtractionStats(filesCount, symlinkCount, dirCount, totalBytes)
     }

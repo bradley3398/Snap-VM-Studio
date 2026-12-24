@@ -1312,7 +1312,8 @@ object SnapLinuxDesktopSessionManager {
         config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
         isAdrenoGpu: Boolean = false,
         extraEnv: Map<String, String> = emptyMap(),
-        displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN
+        displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN,
+        bypassEnvBinary: Boolean = false
     ): Pair<List<String>, Map<String, String>> {
         val guestShell = if (SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "bash")) "/bin/bash" else "/bin/sh"
         return SnapLinuxContainerEngine.buildProotCommand(
@@ -1324,7 +1325,8 @@ object SnapLinuxDesktopSessionManager {
             extraEnv = extraEnv,
             config = config,
             isAdrenoGpu = isAdrenoGpu,
-            displayNumber = displayNumber
+            displayNumber = displayNumber,
+            bypassEnvBinary = bypassEnvBinary
         )
     }
 
@@ -1350,7 +1352,8 @@ object SnapLinuxDesktopSessionManager {
         screenHeight: Int = distro.config.screenHeight,
         dpi: Int = distro.config.dpi,
         forceRestart: Boolean = false,
-        autoRecoveryAttempt: Int = 0
+        autoRecoveryAttempt: Int = 0,
+        forceBypassEnv: Boolean = false
     ) {
         val shouldMatchPhysicalViewport = distro.config.resolutionPresetId ==
             SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id ||
@@ -2147,7 +2150,8 @@ object SnapLinuxDesktopSessionManager {
                 config = effectiveConfig,
                 isAdrenoGpu = isAdreno,
                 extraEnv = extraEnv,
-                displayNumber = boundDisplay
+                displayNumber = boundDisplay,
+                bypassEnvBinary = forceBypassEnv
             )
             runCatching {
                 val deviceReport = UniversalDeviceProfileEngine.inspect(context)
@@ -2279,6 +2283,27 @@ object SnapLinuxDesktopSessionManager {
                 val elapsed = System.currentTimeMillis() - sessionExecStartMs
                 appendLog("[SnapLinux] Desktop session exited (code=$code, elapsed=${elapsed}ms).")
 
+                // Automatic non-executable binary recovery ('/usr/bin/env' is not executable)
+                if (code != 0 &&
+                    !forceBypassEnv &&
+                    autoRecoveryAttempt < 2 &&
+                    SnapLinuxContainerEngine.isNotExecutableBinaryFailure(code, tailOut.toString())
+                ) {
+                    val repaired = SnapLinuxContainerEngine.repairGuestRootfsExecutablesAndSymlinks(
+                        effectiveInstance.rootDir,
+                        deepScanBinDirs = true
+                    )
+                    appendLog("[PROOT] Non-executable guest binary detected — repaired $repaired rootfs binaries and relaunching session directly via guest shell...")
+                    deployDesktop(
+                        context = context,
+                        distro = effectiveInstance,
+                        forceRestart = true,
+                        autoRecoveryAttempt = autoRecoveryAttempt + 1,
+                        forceBypassEnv = true
+                    )
+                    return@launch
+                }
+
                 // Automatic SIGSYS/seccomp recovery if container had seccomp bypass disabled
                 if (code != 0 &&
                     !effectiveConfig.forceNoSeccomp &&
@@ -2291,7 +2316,8 @@ object SnapLinuxDesktopSessionManager {
                         context = context,
                         distro = effectiveInstance.copy(config = updatedCfg),
                         forceRestart = true,
-                        autoRecoveryAttempt = autoRecoveryAttempt + 1
+                        autoRecoveryAttempt = autoRecoveryAttempt + 1,
+                        forceBypassEnv = forceBypassEnv
                     )
                     return@launch
                 }
