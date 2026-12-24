@@ -143,7 +143,11 @@ object WineSyncAndTopologyEngine {
             ActiveSyncMode.NTSYNC -> "/dev/ntsync present on Android kernel"
             ActiveSyncMode.FSYNC -> "Live kernel verified futex_waitv ($probeMethod)"
             ActiveSyncMode.ESYNC -> "RLIMIT_NOFILE=$nofile >= $MIN_ESYNC_RAISED_NOFILE (eventfd active)"
-            ActiveSyncMode.SERVER -> "Kernel lacks ntsync/futex_waitv and NOFILE=$nofile < $MIN_ESYNC_RAISED_NOFILE; forcing ESYNC=0"
+            ActiveSyncMode.SERVER -> if (preferredOption == WineSyncPrimitiveOption.SERVER) {
+                "Container configured for Wineserver sync (RLIMIT_NOFILE=$nofile; ESYNC=0)"
+            } else {
+                "Kernel lacks ntsync/futex_waitv and NOFILE=$nofile < $MIN_ESYNC_RAISED_NOFILE; forcing ESYNC=0"
+            }
         }
 
         return SyncProbeResult(

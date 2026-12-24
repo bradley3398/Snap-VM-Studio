@@ -41,7 +41,7 @@ object AdrenoToolsDriverManager {
         val errorMessage: String? = null
     )
 
-    private val REGEX_GEN_8XX = Regex("""(?<![0-9])(a8xx|8xx|830|8\s*elite|gen\s*8|gen\s*4|v26|mesa\s*26|26\.[0-9])(?![0-9])""")
+    private val REGEX_GEN_8XX = Regex("""(?<![0-9])(a8xx|8xx|830|8\s*elite|gen\s*8|gen\s*4|v2[6-9]|mesa\s*2[6-9]|2[6-9]\.[0-9])(?![0-9])""")
     private val REGEX_GEN_7XX = Regex("""(?<![0-9])(a7xx|7xx|740|750)(?![0-9])""")
     private val REGEX_GEN_6XX = Regex("""(?<![0-9])(a6xx|6xx|650|660)(?![0-9])""")
 

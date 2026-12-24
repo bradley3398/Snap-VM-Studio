@@ -1051,7 +1051,7 @@ class WineContainerProcessManager(
         if (rtX11Aliases.isNotEmpty()) {
             appendLog("SYSTEM", "[WINE-X11-ALIASES] Created ${rtX11Aliases.size} runtime-local X11 SONAME alias(es): ${rtX11Aliases.joinToString(", ")}")
         } else if (!runtimeHasBundledLibX11) {
-            appendLog("SYSTEM", "[WINE-X11-ALIASES] ${readyWineRootfs.name} does not bundle libX11.so.6 in lib/ — delegating X11 client libs to bionic_arm64_sysroot/usr/lib (TCP 127.0.0.1:${wineLease.displayNumber} preferred)")
+            appendLog("SYSTEM", "[WINE-X11-ALIASES] ${readyWineRootfs.name} does not bundle libX11.so.6 in lib/ — delegating X11 client libs to bionic_arm64_sysroot/usr/lib (DISPLAY=:${wineLease.displayNumber} / TCP 127.0.0.1:${wineLease.displayNumber})")
         }
         val abstractUnixListening = xServer.isAbstractUnixListening()
         val tcpListening = xServer.isTcpListening()
@@ -1527,6 +1527,7 @@ class WineContainerProcessManager(
             val postBootAccount = WineUserAccountManager.resolveAccount(wineCfg)
             WineUserAccountManager.upsertWinlogonInSystemReg(prefixDir, postBootAccount)
             WineUserAccountManager.writeLiveUacAndAccountRegFile(prefixDir, postBootAccount)
+            WineOleShortcutShim.disableUnsupportedAndroidDriversInSystemReg(prefixDir)
             if (WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir, cleanDisabledVulkan = vulkanTierActive)) {
                 appendLog("SYSTEM", "[WINE-X11-DRV-AUDIT] Verified user.reg/system.reg [Software\\\\Wine\\\\Drivers] Graphics=x11")
                 appendLog(

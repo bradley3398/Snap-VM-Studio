@@ -943,6 +943,10 @@ object WineLaunchSpecBuilder {
             env["DBUS_MACHINE_ID_FILE"] = machineIdFile.absolutePath
         }
 
+        val snapBinDir = runCatching { WineSyncAndTopologyEngine.ensurePosixLscpuShim(filesDir) }.getOrNull()
+        if (prefixDir != null && prefixDir.isDirectory) {
+            runCatching { WineSyncAndTopologyEngine.ensureWinSxSComctl32Manifest(prefixDir) }
+        }
         if (wineRootfs != null) {
             WineEngineFutureGuard.ensureWine64Alias(wineRootfs)
             val audit = WineEngineFutureGuard.auditWineLoader(wineRootfs)
@@ -950,11 +954,15 @@ object WineLaunchSpecBuilder {
             env["WINEVERPATH"] = wineRootfs.absolutePath
 
             val wineBinDir = File(wineRootfs, "bin")
-            if (wineBinDir.isDirectory) {
-                val curPathParts = env["PATH"].orEmpty()
-                    .split(':')
-                    .filter { p -> p.isNotBlank() && !isForeignWinePath(p, wineRootfs) }
-                env["PATH"] = (listOf(wineBinDir.absolutePath) + curPathParts)
+            val curPathParts = env["PATH"].orEmpty()
+                .split(':')
+                .filter { p -> p.isNotBlank() && !isForeignWinePath(p, wineRootfs) }
+            val extraBins = buildList {
+                if (wineBinDir.isDirectory) add(wineBinDir.absolutePath)
+                if (snapBinDir != null && snapBinDir.isDirectory) add(snapBinDir.absolutePath)
+            }
+            if (extraBins.isNotEmpty()) {
+                env["PATH"] = (extraBins + curPathParts)
                     .distinct()
                     .joinToString(":")
             }

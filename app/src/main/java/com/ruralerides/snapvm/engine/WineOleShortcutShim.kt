@@ -71,5 +71,62 @@ object WineOleShortcutShim {
                 }
             }
         }
+        disableUnsupportedAndroidDriversInSystemReg(prefixDir)
+    }
+
+    /**
+     * Marks unsupported Android kernel-driver services (`winebth`) as `Start=4` (SERVICE_DISABLED)
+     * in `system.reg` so `ntoskrnl.exe` does not repeatedly fail `ZwLoadDriver(...\Services\winebth): c00000e5`.
+     */
+    fun disableUnsupportedAndroidDriversInSystemReg(prefixDir: File): Boolean {
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return false
+        val sysReg = File(prefixDir, "system.reg")
+        if (!sysReg.isFile || sysReg.length() < 1024L) return false
+        var updatedAny = false
+        ContainerLockManager.withSyncPrefixLock(prefixDir) {
+            runCatching {
+                val lines = sysReg.readText(Charsets.UTF_8).lines().toMutableList()
+                val targetSections = setOf(
+                    "system\\\\controlset001\\\\services\\\\winebth",
+                    "system\\\\currentcontrolset\\\\services\\\\winebth"
+                )
+                var i = 0
+                while (i < lines.size) {
+                    val trimmed = lines[i].trim()
+                    if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                        val secName = trimmed.substringAfter("[").substringBefore("]").trim().lowercase()
+                        if (secName in targetSections) {
+                            var j = i + 1
+                            var foundStart = false
+                            while (j < lines.size && !lines[j].trim().startsWith("[")) {
+                                val t = lines[j].trim()
+                                if (t.startsWith("\"Start\"=", ignoreCase = true)) {
+                                    foundStart = true
+                                    if (!t.equals("\"Start\"=dword:00000004", ignoreCase = true)) {
+                                        lines[j] = "\"Start\"=dword:00000004"
+                                        updatedAny = true
+                                    }
+                                }
+                                j++
+                            }
+                            if (!foundStart) {
+                                lines.add(i + 1, "\"Start\"=dword:00000004")
+                                updatedAny = true
+                                j++
+                            }
+                            i = j
+                            continue
+                        }
+                    }
+                    i++
+                }
+                if (updatedAny) {
+                    val out = lines.joinToString("\n").trimEnd() + "\n"
+                    ContainerLockManager.unlinkBeforeWrite(sysReg)
+                    ContainerLockManager.atomicWriteText(sysReg, out, Charsets.UTF_8)
+                }
+            }
+        }
+        return updatedAny
     }
 }

@@ -367,7 +367,7 @@ internal class XRenderEngine(
             if ((mask and (1 shl bit)) == 0 || bb.remaining() < 4) continue
             val v = bb.int
             when (bit) {
-                0 -> pic.repeatMode = v // CPRepeat
+                0 -> pic.repeatMode = v and 0xFF // CPRepeat (CARD8)
                 1 -> pic.alphaMap = v   // CPAlphaMap
                 4 -> pic.clipOriginX = v // CPClipXOrigin
                 5 -> pic.clipOriginY = v // CPClipYOrigin
@@ -496,9 +496,21 @@ internal class XRenderEngine(
                     if (!maskBmp.isRecycled) {
                         val save = applyPictureClip(canvas, dstPic)
                         try {
-                            val srcRect = scratchSrcRect.get()!!.apply { set(maskX, maskY, maskX + w, maskY + h) }
-                            val dstRect = scratchDstRect.get()!!.apply { set(dstX, dstY, dstX + w, dstY + h) }
-                            canvas.drawBitmap(maskBmp, srcRect, dstRect, paint)
+                            canvas.clipRect(dstX, dstY, dstX + w, dstY + h)
+                            drawSourceBitmapWithRepeat(
+                                canvas = canvas,
+                                srcPic = maskPic,
+                                srcBmp = maskBmp,
+                                srcX = maskX,
+                                srcY = maskY,
+                                dstX = dstX,
+                                dstY = dstY,
+                                w = w,
+                                h = h,
+                                paint = paint,
+                                isSrcCopyOp = false,
+                                isOpaqueDst = isOpaqueTargetPicture(dstPic)
+                            )
                         } finally {
                             canvas.restoreToCount(save)
                         }
@@ -552,6 +564,8 @@ internal class XRenderEngine(
                 val save = applyPictureClip(canvas, dstPic)
                 try {
                     canvas.clipRect(dstX, dstY, dstX + w, dstY + h)
+                    val isSrcCopyOp = porterDuff == PorterDuff.Mode.SRC
+                    val isOpaqueDst = isOpaqueTargetPicture(dstPic)
                     if (maskBmp != null && !maskBmp.isRecycled) {
                         val layerRect = scratchLayerRectF.get()!!.apply {
                             set(dstX.toFloat(), dstY.toFloat(), (dstX + w).toFloat(), (dstY + h).toFloat())
@@ -559,20 +573,59 @@ internal class XRenderEngine(
                         val layerSave = canvas.saveLayer(layerRect, paint)
                         try {
                             val drawPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                                isFilterBitmap = srcPic.filterName != "nearest"
                                 if (srcIsOpaqueRgb24) colorFilter = OPAQUE_ALPHA_COLOR_FILTER
                             }
-                            drawSourceBitmapWithRepeat(canvas, srcPic, srcBmp, srcX, srcY, dstX, dstY, w, h, drawPaint)
+                            drawSourceBitmapWithRepeat(
+                                canvas = canvas,
+                                srcPic = srcPic,
+                                srcBmp = srcBmp,
+                                srcX = srcX,
+                                srcY = srcY,
+                                dstX = dstX,
+                                dstY = dstY,
+                                w = w,
+                                h = h,
+                                paint = drawPaint,
+                                isSrcCopyOp = false,
+                                isOpaqueDst = false
+                            )
                             val maskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                                isFilterBitmap = maskPic?.filterName != "nearest"
                                 xfermode = cachedXfermode(PorterDuff.Mode.DST_IN)
                             }
-                            val srcRect = scratchSrcRect.get()!!.apply { set(maskX, maskY, maskX + w, maskY + h) }
-                            val dstRect = scratchDstRect.get()!!.apply { set(dstX, dstY, dstX + w, dstY + h) }
-                            canvas.drawBitmap(maskBmp, srcRect, dstRect, maskPaint)
+                            drawSourceBitmapWithRepeat(
+                                canvas = canvas,
+                                srcPic = maskPic!!,
+                                srcBmp = maskBmp,
+                                srcX = maskX,
+                                srcY = maskY,
+                                dstX = dstX,
+                                dstY = dstY,
+                                w = w,
+                                h = h,
+                                paint = maskPaint,
+                                isSrcCopyOp = false,
+                                isOpaqueDst = false
+                            )
                         } finally {
                             canvas.restoreToCount(layerSave)
                         }
                     } else {
-                        drawSourceBitmapWithRepeat(canvas, srcPic, srcBmp, srcX, srcY, dstX, dstY, w, h, paint)
+                        drawSourceBitmapWithRepeat(
+                            canvas = canvas,
+                            srcPic = srcPic,
+                            srcBmp = srcBmp,
+                            srcX = srcX,
+                            srcY = srcY,
+                            dstX = dstX,
+                            dstY = dstY,
+                            w = w,
+                            h = h,
+                            paint = paint,
+                            isSrcCopyOp = isSrcCopyOp,
+                            isOpaqueDst = isOpaqueDst
+                        )
                     }
                 } finally {
                     canvas.restoreToCount(save)
@@ -591,7 +644,9 @@ internal class XRenderEngine(
         dstY: Int,
         w: Int,
         h: Int,
-        paint: Paint
+        paint: Paint,
+        isSrcCopyOp: Boolean = false,
+        isOpaqueDst: Boolean = false
     ) {
         if (srcPic.repeatMode != 0) {
             val tileMode = when (srcPic.repeatMode) {
@@ -613,9 +668,37 @@ internal class XRenderEngine(
             }
             canvas.drawRect(dstX.toFloat(), dstY.toFloat(), (dstX + w).toFloat(), (dstY + h).toFloat(), tiledPaint)
         } else {
-            val srcRect = Rect(srcX, srcY, srcX + w, srcY + h)
-            val dstRect = Rect(dstX, dstY, dstX + w, dstY + h)
-            canvas.drawBitmap(srcBmp, srcRect, dstRect, paint)
+            val transform = srcPic.transformMatrix
+            if (transform != null) {
+                // XRender RepeatNone with PictureTransform (used by Cairo/GTK3 for icons, images, and wallpapers):
+                // transform maps (dst - (dstX - srcX)) -> src, so fwd = transform^-1 followed by postTranslate(dstX - srcX)
+                // maps source bitmap coordinates directly onto canvas coordinates while RepeatNone clips cleanly to srcBmp.
+                val fwd = Matrix()
+                if (transform.invert(fwd)) {
+                    fwd.postTranslate((dstX - srcX).toFloat(), (dstY - srcY).toFloat())
+                    if (isSrcCopyOp) {
+                        val clearPaint = Paint().apply {
+                            color = if (isOpaqueDst) Color.BLACK else Color.TRANSPARENT
+                            style = Paint.Style.FILL
+                            xfermode = cachedXfermode(PorterDuff.Mode.SRC)
+                        }
+                        canvas.drawRect(dstX.toFloat(), dstY.toFloat(), (dstX + w).toFloat(), (dstY + h).toFloat(), clearPaint)
+                    }
+                    canvas.drawBitmap(srcBmp, fwd, paint)
+                }
+            } else {
+                // Canvas is already clipped to [dstX, dstX+w) x [dstY, dstY+h); drawing at (dstX - srcX, dstY - srcY)
+                // preserves exact 1:1 pixel alignment even when srcX/srcY are negative or exceed srcBmp bounds.
+                if (isSrcCopyOp && (srcX < 0 || srcY < 0 || srcX + w > srcBmp.width || srcY + h > srcBmp.height)) {
+                    val clearPaint = Paint().apply {
+                        color = if (isOpaqueDst) Color.BLACK else Color.TRANSPARENT
+                        style = Paint.Style.FILL
+                        xfermode = cachedXfermode(PorterDuff.Mode.SRC)
+                    }
+                    canvas.drawRect(dstX.toFloat(), dstY.toFloat(), (dstX + w).toFloat(), (dstY + h).toFloat(), clearPaint)
+                }
+                canvas.drawBitmap(srcBmp, (dstX - srcX).toFloat(), (dstY - srcY).toFloat(), paint)
+            }
         }
     }
 
@@ -626,13 +709,16 @@ internal class XRenderEngine(
         val srcId = bb.int
         val dstId = bb.int
         bb.int // maskFormat
-        bb.short; bb.short // xSrc, ySrc
+        val srcX = bb.short.toInt()
+        val srcY = bb.short.toInt()
         val srcPic = pictures[srcId] ?: return
         val dstPic = pictures[dstId] ?: return
         if (dstPic.kind != PictureKind.DRAWABLE) return
 
         val path = Path()
         var count = 0
+        var firstLeft = 0f
+        var firstTop = 0f
         while (bb.remaining() >= 40) {
             val top = fixedToFloat(bb.int)
             val bottom = fixedToFloat(bb.int)
@@ -644,6 +730,10 @@ internal class XRenderEngine(
             val lbX = interpolateX(lx1, ly1, lx2, ly2, bottom)
             val rtX = interpolateX(rx1, ry1, rx2, ry2, top)
             val rbX = interpolateX(rx1, ry1, rx2, ry2, bottom)
+            if (count == 0) {
+                firstLeft = minOf(ltX, lbX)
+                firstTop = top
+            }
             path.moveTo(ltX, top)
             path.lineTo(rtX, top)
             path.lineTo(rbX, bottom)
@@ -654,7 +744,7 @@ internal class XRenderEngine(
         if (count == 0) return
 
         renderOpsCounter.incrementAndGet()
-        val paint = buildSourcePaint(srcPic, op, 0f, 0f, dstPic) ?: return
+        val paint = buildSourcePaint(srcPic, op, firstLeft - srcX, firstTop - srcY, dstPic) ?: return
         paint.isAntiAlias = true
         drawToDrawable(dstPic.drawableId) { canvas ->
             val save = applyPictureClip(canvas, dstPic)
@@ -673,17 +763,24 @@ internal class XRenderEngine(
         val srcId = bb.int
         val dstId = bb.int
         bb.int // maskFormat
-        bb.short; bb.short // xSrc, ySrc
+        val srcX = bb.short.toInt()
+        val srcY = bb.short.toInt()
         val srcPic = pictures[srcId] ?: return
         val dstPic = pictures[dstId] ?: return
         if (dstPic.kind != PictureKind.DRAWABLE) return
 
         val path = Path()
         var count = 0
+        var firstX = 0f
+        var firstY = 0f
         while (bb.remaining() >= 24) {
             val x1 = fixedToFloat(bb.int); val y1 = fixedToFloat(bb.int)
             val x2 = fixedToFloat(bb.int); val y2 = fixedToFloat(bb.int)
             val x3 = fixedToFloat(bb.int); val y3 = fixedToFloat(bb.int)
+            if (count == 0) {
+                firstX = x1
+                firstY = y1
+            }
             path.moveTo(x1, y1)
             path.lineTo(x2, y2)
             path.lineTo(x3, y3)
@@ -693,7 +790,7 @@ internal class XRenderEngine(
         if (count == 0) return
 
         renderOpsCounter.incrementAndGet()
-        val paint = buildSourcePaint(srcPic, op, 0f, 0f, dstPic) ?: return
+        val paint = buildSourcePaint(srcPic, op, firstX - srcX, firstY - srcY, dstPic) ?: return
         paint.isAntiAlias = true
         drawToDrawable(dstPic.drawableId) { canvas ->
             val save = applyPictureClip(canvas, dstPic)
@@ -925,7 +1022,23 @@ internal class XRenderEngine(
             }
             PictureKind.DRAWABLE -> {
                 val bmp = resolveDrawableBitmap(srcPic.drawableId)?.takeUnless { it.isRecycled } ?: return null
-                val shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                val tileMode = when (srcPic.repeatMode) {
+                    1 -> Shader.TileMode.REPEAT
+                    3 -> Shader.TileMode.MIRROR
+                    else -> Shader.TileMode.CLAMP
+                }
+                val shader = BitmapShader(bmp, tileMode, tileMode)
+                val m = Matrix()
+                srcPic.transformMatrix?.let { inv ->
+                    val fwd = Matrix()
+                    if (inv.invert(fwd)) m.set(fwd)
+                }
+                if (offX != 0f || offY != 0f) {
+                    m.postTranslate(offX, offY)
+                }
+                if (!m.isIdentity) {
+                    shader.setLocalMatrix(m)
+                }
                 Paint(Paint.FILTER_BITMAP_FLAG).apply {
                     style = Paint.Style.FILL
                     this.shader = shader
@@ -947,18 +1060,30 @@ internal class XRenderEngine(
             3 -> Shader.TileMode.MIRROR
             else -> Shader.TileMode.CLAMP
         }
-        return when (pic.kind) {
+        val shader = when (pic.kind) {
             PictureKind.LINEAR_GRADIENT -> {
                 val s = pic.linearStart ?: return null
                 val e = pic.linearEnd ?: return null
-                LinearGradient(s.first + offsetX, s.second + offsetY, e.first + offsetX, e.second + offsetY, colors, stops, tileMode)
+                LinearGradient(s.first, s.second, e.first, e.second, colors, stops, tileMode)
             }
             PictureKind.RADIAL_GRADIENT -> {
                 val outer = pic.radialOuter ?: return null
-                RadialGradient(outer.first + offsetX, outer.second + offsetY, outer.third.coerceAtLeast(1f), colors, stops, tileMode)
+                RadialGradient(outer.first, outer.second, outer.third.coerceAtLeast(1f), colors, stops, tileMode)
             }
-            else -> null
+            else -> return null
         }
+        val m = Matrix()
+        pic.transformMatrix?.let { inv ->
+            val fwd = Matrix()
+            if (inv.invert(fwd)) m.set(fwd)
+        }
+        if (offsetX != 0f || offsetY != 0f) {
+            m.postTranslate(offsetX, offsetY)
+        }
+        if (!m.isIdentity) {
+            shader.setLocalMatrix(m)
+        }
+        return shader
     }
 
     private fun applyPictureClip(canvas: Canvas, pic: XPicture): Int {

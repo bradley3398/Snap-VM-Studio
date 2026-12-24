@@ -1009,6 +1009,12 @@ object SnapOsThemeAndBrandingEngine {
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$hicolorRel/rural-erides.svg", ruralSvg)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$hicolorRel/snapvm-studio.svg", ruralSvg)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$hicolorRel/steam.svg", steamSvg)
+
+        // Remove any stale icon-theme.cache so GTK3 never skips newly-written SVGs
+        runCatching {
+            val staleCache = RootfsSafeIo.resolveInsideRootfs(distroRoot, "$iconBase/icon-theme.cache")
+            if (staleCache.isFile) staleCache.delete()
+        }
     }
 
     private fun writeSnapOsCursorTheme(

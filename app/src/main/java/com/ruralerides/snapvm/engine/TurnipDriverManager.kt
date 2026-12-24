@@ -457,7 +457,8 @@ object TurnipDriverManager {
                 d.id.contains("8xx", ignoreCase = true) ||
                     d.name.contains("8xx", ignoreCase = true) ||
                     d.driverVersion.contains("8xx", ignoreCase = true) ||
-                    d.driverVersion.contains("26", ignoreCase = true)
+                    d.driverVersion.contains("26", ignoreCase = true) ||
+                    d.driverVersion.contains("27", ignoreCase = true)
                 )
         }
         if (validA8xxCustom != null) return File(validA8xxCustom.soFilePath)
@@ -584,6 +585,7 @@ object TurnipDriverManager {
                         pathHint.contains("8xx", ignoreCase = true) ||
                         pathHint.contains("830", ignoreCase = true) ||
                         pathHint.contains("v26", ignoreCase = true) ||
+                        pathHint.contains("v27", ignoreCase = true) ||
                         config.graphicsDriver == WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN
                     ) {
                         "Bundled Turnip A8xx Driver (${bundledSo.parentFile?.name ?: bundledSo.name})"

@@ -5895,17 +5895,33 @@ class WinlatorXServer(
                         src.getPixels(pixels, 0, w, safeX, safeY, safeW, safeH)
                     }
                 }
-                val reply = allocateReply(client.byteOrder, 32 + pixels.size * 4, seq, dataByte = 24)
-                reply.putInt(8, TRUE_COLOR_VISUAL_ID)
+                val isDepth32 = (pixmaps[drawableId]?.depth == 32) || (windows[drawableId]?.depth == 32)
+                val replyDepth = if (isDepth32) 32 else 24
+                val replyVisual = if (isDepth32) ARGB_VISUAL_ID else TRUE_COLOR_VISUAL_ID
+                val reply = allocateReply(client.byteOrder, 32 + pixels.size * 4, seq, dataByte = replyDepth)
+                reply.putInt(8, replyVisual)
                 reply.position(32)
-                for (px in pixels) {
-                    val r = (px ushr 16) and 0xFF
-                    val g = (px ushr 8) and 0xFF
-                    val b = px and 0xFF
-                    reply.put(b.toByte())
-                    reply.put(g.toByte())
-                    reply.put(r.toByte())
-                    reply.put(0xFF.toByte())
+                if (isDepth32) {
+                    for (px in pixels) {
+                        val a = (px ushr 24) and 0xFF
+                        val r = ((px ushr 16) and 0xFF) * a / 255
+                        val g = ((px ushr 8) and 0xFF) * a / 255
+                        val b = (px and 0xFF) * a / 255
+                        reply.put(b.toByte())
+                        reply.put(g.toByte())
+                        reply.put(r.toByte())
+                        reply.put(a.toByte())
+                    }
+                } else {
+                    for (px in pixels) {
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        reply.put(b.toByte())
+                        reply.put(g.toByte())
+                        reply.put(r.toByte())
+                        reply.put(0xFF.toByte())
+                    }
                 }
                 sendReply(client, opcode, seq, reply.array())
             }

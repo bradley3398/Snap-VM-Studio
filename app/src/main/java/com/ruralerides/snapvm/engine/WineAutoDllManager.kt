@@ -484,8 +484,18 @@ object WineAutoDllManager {
             val packDir = File(filesDir, pack.dirName)
             if (!packDir.isDirectory || Files.isSymbolicLink(packDir.toPath())) continue
 
+            val hasX86OrX64Subdir = packDir.listFiles()?.any { child ->
+                child.isDirectory && child.name.lowercase(Locale.ROOT) in setOf("x64", "x32", "x86", "win64", "win32", "amd64")
+            } == true
             val dllFiles = packDir.walkTopDown()
-                .onEnter { !Files.isSymbolicLink(it.toPath()) }
+                .onEnter { dir ->
+                    if (Files.isSymbolicLink(dir.toPath())) return@onEnter false
+                    val dirLow = dir.name.lowercase(Locale.ROOT)
+                    if (hasX86OrX64Subdir && !isArm64EcRuntime && dirLow in setOf("arm64", "aarch64")) {
+                        return@onEnter false
+                    }
+                    true
+                }
                 .filter { !Files.isSymbolicLink(it.toPath()) && it.isFile && it.name.endsWith(".dll", ignoreCase = true) }
                 .sortedBy { it.absolutePath }
                 .toList()
