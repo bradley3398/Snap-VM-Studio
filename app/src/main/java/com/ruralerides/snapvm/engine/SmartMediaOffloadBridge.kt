@@ -62,7 +62,17 @@ object SmartMediaOffloadBridge {
         if (!file.isFile) return null
         val ext = file.extension.lowercase(Locale.ROOT)
         if (ext !in LOCAL_MEDIA_EXTS) return null
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "video/*"
+        val mime = runCatching { MimeTypeMap.getSingleton()?.getMimeTypeFromExtension(ext) }.getOrNull()
+            ?: when (ext) {
+                "mp4", "m4v" -> "video/mp4"
+                "webm" -> "video/webm"
+                "mkv" -> "video/x-matroska"
+                "mov" -> "video/quicktime"
+                "avi" -> "video/x-msvideo"
+                "ts" -> "video/mp2t"
+                "flv" -> "video/x-flv"
+                else -> "video/*"
+            }
         return OffloadCandidate(
             displayTitle = file.name,
             targetUri = file.absolutePath,

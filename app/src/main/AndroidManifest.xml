@@ -46,6 +46,7 @@
         <package android:name="com.iiordanov.aRDP" />
         <package android:name="com.freerdp.afreerdp" />
         <package android:name="com.freerdp.freerdp" />
+        <package android:name="com.termux.x11" />
     </queries>
 
     <application

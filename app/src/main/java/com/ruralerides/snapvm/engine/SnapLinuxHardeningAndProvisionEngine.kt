@@ -35,6 +35,7 @@ object SnapLinuxHardeningAndProvisionEngine {
     const val WARM_BOOT_MARKER_GUEST_PATH = "/etc/snapos-desktop-ready"
     const val WARM_BOOT_SCHEMA_VERSION = 3
     const val TIER_INSTALL_SCRIPT_GUEST_PATH = "/usr/local/bin/snap-tier-install.sh"
+    const val QUICK_VIDEO_CODECS_INSTALL_GUEST_PATH = "/usr/local/bin/snap-install-video-codecs.sh"
     const val APT_PROOT_CONF_REL = "etc/apt/apt.conf.d/99snap-proot"
     const val POLICY_RC_D_REL = "usr/sbin/policy-rc.d"
     const val DPKG_NODOC_REL = "etc/dpkg/dpkg.cfg.d/99snap-nodoc"
@@ -1380,6 +1381,70 @@ object SnapLinuxHardeningAndProvisionEngine {
         rootfsDir = distroRoot,
         relativePath = QUICK_XORG_VNC_INSTALL_GUEST_PATH.trimStart('/'),
         content = generateQuickXorgVncInstallScript(pm),
+        executable = true
+    )
+
+    /**
+     * Checks whether the Linux container rootfs already has both FFmpeg (`libavcodec` for Firefox
+     * H.264/AAC/VP9/AV1 HTML5 playback) and `mpv` (dedicated desktop video player).
+     */
+    fun hasVideoCodecStack(distroRoot: File): Boolean =
+        SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "ffmpeg") &&
+            SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "mpv")
+
+    /**
+     * Generates a lightweight, idempotent video codec & player installer (`ffmpeg`, `mpv`, `yt-dlp`,
+     * and GStreamer/libavcodec extras) for already-provisioned Warm Boot containers.
+     */
+    fun generateQuickVideoCodecsInstallScript(pm: SnapLinuxContainerEngine.PackageManagerKind): String = buildString {
+        append("#!/bin/sh\n")
+        append("# SnapVM Studio — Browser & Desktop Video Codecs (FFmpeg + MPV + yt-dlp)\n")
+        append("set +e\n")
+        append("export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n")
+        append("echo \"[SNAP-VIDEO] Checking Linux video codec stack (ffmpeg + mpv + yt-dlp)...\"\n")
+        when (pm) {
+            SnapLinuxContainerEngine.PackageManagerKind.APT -> {
+                append("export DEBIAN_FRONTEND=noninteractive\n")
+                append("export DEBCONF_NONINTERACTIVE_SEEN=true\n")
+                append("export APT_LISTCHANGES_FRONTEND=none\n")
+                append("mkdir -p /var/cache/apt/archives/partial /tmp /var/tmp /usr/sbin 2>/dev/null || true\n")
+                append("printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d && chmod 0755 /usr/sbin/policy-rc.d 2>/dev/null || true\n")
+                append("dpkg --configure -a --force-confdef --force-confold </dev/null >/dev/null 2>&1 || true\n")
+                append("apt-get update -o Acquire::Retries=2 </dev/null || true\n")
+                append("apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold ffmpeg mpv libpulse0 </dev/null\n")
+                append("for _opt in libavcodec-extra yt-dlp gstreamer1.0-libav gstreamer1.0-plugins-good; do\n")
+                append("    apt-get install -y --no-install-recommends -o Acquire::Retries=2 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \"\$_opt\" </dev/null >/dev/null 2>&1 || true\n")
+                append("done\n")
+            }
+            SnapLinuxContainerEngine.PackageManagerKind.APK -> {
+                append("apk update || true\n")
+                append("apk add --no-cache ffmpeg mpv pulseaudio-libs || apk add --no-cache ffmpeg mpv\n")
+                append("apk add --no-cache yt-dlp >/dev/null 2>&1 || true\n")
+            }
+            SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> {
+                append("pacman -Sy --noconfirm --needed ffmpeg mpv libpulse\n")
+                append("pacman -S --noconfirm --needed yt-dlp >/dev/null 2>&1 || true\n")
+            }
+            SnapLinuxContainerEngine.PackageManagerKind.DNF -> {
+                append("dnf install -y --setopt=install_weak_deps=False ffmpeg-free mpv pulseaudio-libs || dnf install -y mpv\n")
+                append("dnf install -y yt-dlp >/dev/null 2>&1 || true\n")
+            }
+        }
+        append("if command -v ffmpeg >/dev/null 2>&1 && command -v mpv >/dev/null 2>&1; then\n")
+        append("    echo \"[SNAP-VIDEO] Video codecs ready: ffmpeg=\$(command -v ffmpeg) mpv=\$(command -v mpv) yt-dlp=\$(command -v yt-dlp || echo optional)\"\n")
+        append("    exit 0\n")
+        append("fi\n")
+        append("echo \"[SNAP-VIDEO WARN] Partial video codec install (check network/repo access).\"\n")
+        append("exit 1\n")
+    }
+
+    fun writeQuickVideoCodecsInstallScript(
+        distroRoot: File,
+        pm: SnapLinuxContainerEngine.PackageManagerKind
+    ): File = RootfsSafeIo.safeWriteRootfsText(
+        rootfsDir = distroRoot,
+        relativePath = QUICK_VIDEO_CODECS_INSTALL_GUEST_PATH.trimStart('/'),
+        content = generateQuickVideoCodecsInstallScript(pm),
         executable = true
     )
 

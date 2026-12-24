@@ -123,6 +123,7 @@ import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineDesktopThemeOption
 import com.ruralerides.snapvm.engine.WineDeviceAutoDetector
+import com.ruralerides.snapvm.engine.WineDisplayBackend
 import com.ruralerides.snapvm.engine.WineDriveMapping
 import com.ruralerides.snapvm.engine.WineDxWrapperOption
 import com.ruralerides.snapvm.engine.WineGameControllerProfile
@@ -131,6 +132,7 @@ import com.ruralerides.snapvm.engine.WineGraphicsDriverOption
 import com.ruralerides.snapvm.engine.WineStartupSelectionOption
 import com.ruralerides.snapvm.engine.WineUserAccountManager
 import com.ruralerides.snapvm.engine.WineSyncPrimitiveOption
+import com.ruralerides.snapvm.engine.WineTigerVncBridge
 import com.ruralerides.snapvm.engine.WineTranslatorOption
 import com.ruralerides.snapvm.engine.WineWindowManagerMode
 import com.ruralerides.snapvm.engine.WinlatorBox64Preset
@@ -1564,6 +1566,89 @@ internal fun WineGeneralTab(
                 testTag = "wine_wm_mode_${mode.id.lowercase()}",
                 onClick = { onChange(config.copy(windowManagerMode = mode)) }
             )
+        }
+        Spacer(Modifier.height(6.dp))
+        val displayBackendCtx = LocalContext.current
+        val tigerVncHostName = remember(displayBackendCtx) {
+            WineTigerVncBridge.findXorgHostDisplayName(displayBackendCtx.filesDir)
+        }
+        Text(
+            text = "Display Server Backend",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = if (tigerVncHostName != null) {
+                "TigerVNC ready via $tigerVncHostName (disjoint RFB ports 5921–5929)"
+            } else {
+                "Install TigerVNC in a Linux container to enable Real X.Org; otherwise Wine auto-falls back to SNAPVM-X11"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (tigerVncHostName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        WineDisplayBackend.entries.forEach { backend ->
+            val selected = config.displayBackend == backend
+            WineSelectableOptionRow(
+                title = backend.label,
+                subtitle = backend.subtitle,
+                selected = selected,
+                testTag = "wine_display_backend_${backend.id.lowercase()}",
+                onClick = { onChange(config.copy(displayBackend = backend)) }
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        val virglBundled = remember(displayBackendCtx) {
+            com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.isBundled(
+                displayBackendCtx.applicationInfo.nativeLibraryDir.orEmpty()
+            )
+        }
+        val termuxX11Installed = remember(displayBackendCtx) {
+            com.ruralerides.snapvm.engine.TermuxX11Bridge.isInstalled(displayBackendCtx)
+        }
+        val isAdreno = remember(displayBackendCtx) {
+            com.ruralerides.snapvm.engine.VulkanDriverManager.probeHostGpu(allowEglProbe = false).family.supportsTurnip
+        }
+        val gpuRec = remember(isAdreno, virglBundled, termuxX11Installed) {
+            com.ruralerides.snapvm.engine.TermuxX11Bridge.recommendBestGpuPath(
+                isAdrenoGpu = isAdreno,
+                virglBundled = virglBundled,
+                termuxX11Installed = termuxX11Installed
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = gpuRec.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = gpuRec.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        com.ruralerides.snapvm.engine.TermuxX11Bridge.launchOrOpenReleases(displayBackendCtx)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("wine_termux_x11_btn")
+                ) {
+                    Text(if (termuxX11Installed) "Open X11" else "Termux:X11")
+                }
+            }
         }
     }
 

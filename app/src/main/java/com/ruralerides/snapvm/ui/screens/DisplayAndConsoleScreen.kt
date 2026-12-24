@@ -5948,6 +5948,9 @@ internal fun IsolatedVmDisplayCanvas(
     val activeWineXServer by remember(appCtx) {
         com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(appCtx).activeXServerFlow
     }.collectAsStateWithLifecycle()
+    val activeWineVncClient by remember(appCtx) {
+        com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(appCtx).activeVncClientFlow
+    }.collectAsStateWithLifecycle()
     val useAgslComposeBranch = displayShaderFilter != com.ruralerides.snapvm.engine.DisplayShaderFilter.OFF &&
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
     Box(
@@ -5956,13 +5959,17 @@ internal fun IsolatedVmDisplayCanvas(
             .background(Color.Black)
             .testTag("isolated_vm_display_canvas")
     ) {
-        if (useNativeSurfaceRenderer && !useAgslComposeBranch && (activeWineXServer != null || wineX11Frame == null)) {
+        if (useNativeSurfaceRenderer && !useAgslComposeBranch && (activeWineXServer != null || activeWineVncClient != null || wineX11Frame == null)) {
             AndroidView(
                 factory = { ctx ->
                     NativeDisplaySurfaceView(ctx).apply {
                         val wineSrv = activeWineXServer
+                        val wineVnc = activeWineVncClient
                         if (wineSrv != null) {
                             attachXServer(wineSrv)
+                        } else if (wineVnc != null) {
+                            attachClient(wineVnc)
+                            attachH264Bridge(null)
                         } else {
                             attachClient(vncClient)
                             attachH264Bridge(h264Bridge)
@@ -5973,8 +5980,12 @@ internal fun IsolatedVmDisplayCanvas(
                 },
                 update = { view ->
                     val wineSrv = activeWineXServer
+                    val wineVnc = activeWineVncClient
                     if (wineSrv != null) {
                         view.attachXServer(wineSrv)
+                        view.attachH264Bridge(null)
+                    } else if (wineVnc != null) {
+                        view.attachClient(wineVnc)
                         view.attachH264Bridge(null)
                     } else {
                         view.attachClient(vncClient)

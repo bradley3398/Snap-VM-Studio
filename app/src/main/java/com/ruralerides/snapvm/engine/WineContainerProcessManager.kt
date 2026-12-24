@@ -97,6 +97,12 @@ class WineContainerProcessManager(
     private val _activeXServerFlow = MutableStateFlow<WinlatorXServer?>(null)
     val activeXServerFlow: StateFlow<WinlatorXServer?> = _activeXServerFlow.asStateFlow()
 
+    private val _activeVncClientFlow = MutableStateFlow<VncClient?>(null)
+    val activeVncClientFlow: StateFlow<VncClient?> = _activeVncClientFlow.asStateFlow()
+
+    private val _activeDisplayBackend = MutableStateFlow(WineDisplayBackend.SNAPVM_X11)
+    val activeDisplayBackend: StateFlow<WineDisplayBackend> = _activeDisplayBackend.asStateFlow()
+
     private val _wineMappedWindowCount = MutableStateFlow(0)
     val wineMappedWindowCount: StateFlow<Int> = _wineMappedWindowCount.asStateFlow()
 
@@ -123,6 +129,10 @@ class WineContainerProcessManager(
 
     private var currentProcess: Process? = null
     private var activeXServer: WinlatorXServer? = null
+    private var activeVncClient: VncClient? = null
+    private var activeTigerVncProcess: Process? = null
+    private var activeTigerVncFrameListener: VncClient.NativeFrameListener? = null
+    private var activeVncObserverJob: Job? = null
     @Volatile
     private var activeWineDisplayLease: SnapDisplayPortPool.DisplayLease? = null
     private var activeWineServerProcess: Process? = null
@@ -156,13 +166,25 @@ class WineContainerProcessManager(
         activeManagerInstances.add(this)
     }
 
-    fun isWineSessionActive(): Boolean = activeXServer?.isRunning() == true
+    fun isWineSessionActive(): Boolean =
+        activeXServer?.isRunning() == true || activeVncClient != null
+
+    private fun isWineAbstractUnixDisplayBound(): Boolean =
+        activeXServer?.isAbstractUnixListening() == true
+
+    private fun isWineTcpDisplayBound(): Boolean =
+        if (activeVncClient != null) true else activeXServer?.isTcpListening() != false
+
+    private fun isWineFsUnixDisplayBound(): Boolean =
+        activeXServer?.isFilesystemUnixListening() == true
 
     private fun activeWineDisplayNumber(): Int =
         activeWineDisplayLease?.displayNumber ?: activeXServer?.displayNumber ?: 1
 
     fun copyActiveX11Bitmap(): android.graphics.Bitmap? =
-        activeXServer?.copyCurrentFramebuffer() ?: activeXServer?.latestNativeBitmap()
+        activeXServer?.copyCurrentFramebuffer()
+            ?: activeXServer?.latestNativeBitmap()
+            ?: activeVncClient?.copyCurrentFramebuffer()
 
     fun isLaunchInFlight(containerId: Int? = null): Boolean =
         if (containerId != null) {
@@ -196,11 +218,21 @@ class WineContainerProcessManager(
     }
 
     fun sendWinePointerEvent(buttonMask: Int, x: Int, y: Int) {
-        activeXServer?.injectPointerEvent(x, y, buttonMask)
+        val srv = activeXServer
+        if (srv != null) {
+            srv.injectPointerEvent(x, y, buttonMask)
+        } else {
+            activeVncClient?.sendPointerEvent(buttonMask, x, y)
+        }
     }
 
     fun sendWinePointerButtonState(buttonBit: Int, pressed: Boolean) {
-        activeXServer?.injectPointerButtonState(buttonBit, pressed)
+        val srv = activeXServer
+        if (srv != null) {
+            srv.injectPointerButtonState(buttonBit, pressed)
+        } else {
+            activeVncClient?.setPointerButtonState(buttonBit, pressed)
+        }
     }
 
     fun sendWineMultiTouchEvent(pointers: List<WinlatorXServer.TouchPointerSample>) {
@@ -208,7 +240,12 @@ class WineContainerProcessManager(
     }
 
     fun sendWineKeyEvent(keysym: Int, down: Boolean) {
-        activeXServer?.injectKeyEvent(keysym, down)
+        val srv = activeXServer
+        if (srv != null) {
+            srv.injectKeyEvent(keysym, down)
+        } else {
+            activeVncClient?.sendKeyEvent(keysym, down)
+        }
     }
 
     fun focusWineWindow(windowId: Int) {
@@ -874,9 +911,25 @@ class WineContainerProcessManager(
             appendLog("SYSTEM", "[WINE-PROBE] $notes")
         }
 
-        // Start dedicated [SNAPVM-X11] display server exclusively for Wine from disjoint pool (:1..:9, TCP 6001..6009)
+        // Start display backend exclusively for Wine from disjoint pool (:1..:9, TCP 6001..6009).
+        // When XORG_TIGER_VNC is selected and an installed Linux container provides Xtigervnc/Xvnc,
+        // host real upstream X.Org over loopback TCP + RFB (5921..5929) and seamlessly fall back to
+        // Embedded SNAPVM-X11 if unavailable.
         val recentExplorerX11Lines = java.util.Collections.synchronizedList(mutableListOf<String>())
         activeXServer?.stop()
+        activeVncObserverJob?.cancel()
+        activeVncObserverJob = null
+        activeVncClient?.let { prevVnc ->
+            activeTigerVncFrameListener?.let { prevVnc.removeNativeFrameListener(it) }
+            activeTigerVncFrameListener = null
+            runCatching { prevVnc.disconnect() }
+        }
+        activeVncClient = null
+        _activeVncClientFlow.value = null
+        activeTigerVncProcess?.let { proc ->
+            activeTigerVncProcess = null
+            runCatching { proc.destroy() }
+        }
         activeWineDisplayLease?.let { SnapDisplayPortPool.releaseWineDisplay(it.ownerId) }
         activeWineDisplayLease = null
         val wineOwnerKey = "prefix_${vm.id}"
@@ -887,98 +940,261 @@ class WineContainerProcessManager(
         val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
 
         var xServer: WinlatorXServer? = null
+        var tigerVncClient: VncClient? = null
+        var tigerVncProc: Process? = null
         var wineLease: SnapDisplayPortPool.DisplayLease? = null
         var lastBindError = ""
-        for (attempt in 1..4) {
-            val candidateLease = if (attempt == 1) {
-                SnapDisplayPortPool.acquireWineDisplay(context.cacheDir, wineOwnerKey)
+
+        if (wineCfg.displayBackend == WineDisplayBackend.XORG_TIGER_VNC) {
+            val xorgHostRoot = WineTigerVncBridge.findXorgHostRootfs(context.filesDir)
+            if (xorgHostRoot == null) {
+                appendLog(
+                    "SYSTEM",
+                    "[WINE-TIGERVNC] No installed Linux container has Xtigervnc/Xvnc yet — falling back to Embedded SNAPVM-X11."
+                )
             } else {
-                SnapDisplayPortPool.advanceWineDisplay(context.cacheDir, wineOwnerKey)
-            } ?: run {
-                lastBindError = "No free Wine X11 display slot in :1–:9 (TCP 6001–6009)."
-                break
-            }
-            val privateTmpDir = candidateLease.privateSocketTmpDir
-                ?: SnapDisplayPortPool.wineSocketDir(context.cacheDir, wineOwnerKey)
-            val candidateServer = WinlatorXServer(
-                screenWidth = winW,
-                screenHeight = winH,
-                displayNumber = candidateLease.displayNumber,
-                containerName = vm.name,
-                wallpaperBmpFile = wallpaperBmp,
-                ownerName = wineCfg.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" },
-                onLog = { stream, msg -> appendLog(stream, msg) },
-                onClientConnected = { clientId ->
-                    if (currentProcess != null && _wineRuntimeState.value == QemuProcessState.STARTING) {
-                        _wineRuntimeState.value = QemuProcessState.RUNNING
-                        appendLog(
-                            "SYSTEM",
-                            "[SNAPVM-X11] Client #$clientId connected on ${candidateLease.displayEnvTcp} — Wine desktop status switched to RUNNING"
+                val prootRes = SnapLinuxContainerEngine.ensureProotBinary(context.applicationContext) { line ->
+                    appendLog("SYSTEM", line)
+                }
+                val prootBin = prootRes.getOrNull()
+                if (prootBin == null) {
+                    appendLog(
+                        "SYSTEM",
+                        "[WINE-TIGERVNC] PRoot runtime unavailable (${prootRes.exceptionOrNull()?.message}) — falling back to Embedded SNAPVM-X11."
+                    )
+                } else {
+                    for (attempt in 1..4) {
+                        val candidateLease = if (attempt == 1) {
+                            SnapDisplayPortPool.acquireWineDisplay(context.cacheDir, wineOwnerKey)
+                        } else {
+                            SnapDisplayPortPool.advanceWineDisplay(context.cacheDir, wineOwnerKey)
+                        } ?: break
+                        val rfbPort = WineTigerVncBridge.rfbPortForDisplay(candidateLease.displayNumber)
+                        if (!SnapDisplayPortPool.isLoopbackTcpPortFree(rfbPort)) {
+                            appendLog("SYSTEM", "[WINE-TIGERVNC] RFB port 127.0.0.1:$rfbPort busy — trying next Wine slot...")
+                            SnapDisplayPortPool.releaseWineDisplay(candidateLease.ownerId)
+                            continue
+                        }
+                        val launchScript = WineTigerVncBridge.buildTigerVncLaunchScript(
+                            displayNumber = candidateLease.displayNumber,
+                            rfbPort = rfbPort,
+                            width = winW,
+                            height = winH,
+                            dpi = wineCfg.resolveEffectiveDpiScale(context),
+                            startWindowManager = wineCfg.windowManagerMode == WineWindowManagerMode.SEAMLESS_WINDOWS
                         )
-                    }
-                },
-                onZeroMappedWindowsWarning = { clientId, elapsedSec ->
-                    val diagSnap = synchronized(recentExplorerX11Lines) { recentExplorerX11Lines.takeLast(25) }
-                    if (diagSnap.isNotEmpty()) {
-                        appendLog(
-                            "STDERR",
-                            "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] Last ${diagSnap.size} explorer/x11drv trace(s):\n" + diagSnap.joinToString("\n")
+                        val scriptRel = "tmp/snap_wine_tigervnc_${candidateLease.displayNumber}.sh"
+                        val guestScript = "/$scriptRel"
+                        val wroteOk = runCatching {
+                            RootfsSafeIo.safeWriteRootfsText(
+                                rootfsDir = xorgHostRoot,
+                                relativePath = scriptRel,
+                                content = launchScript,
+                                executable = true
+                            )
+                        }.isSuccess
+                        if (!wroteOk) {
+                            SnapDisplayPortPool.releaseWineDisplay(candidateLease.ownerId)
+                            lastBindError = "Could not write TigerVNC launcher script inside ${xorgHostRoot.name}."
+                            break
+                        }
+                        val startedProc = runCatching {
+                            val (cmd, hostEnv) = SnapLinuxContainerEngine.buildProotCommand(
+                                prootBinary = prootBin,
+                                filesDir = context.filesDir,
+                                cacheDir = context.cacheDir,
+                                distroRoot = xorgHostRoot,
+                                guestCommand = listOf("/bin/sh", guestScript),
+                                displayNumber = candidateLease.displayNumber
+                            )
+                            val vncPb = ProcessBuilder(cmd)
+                                .directory(xorgHostRoot)
+                                .redirectErrorStream(true)
+                            vncPb.environment().putAll(hostEnv)
+                            vncPb.start()
+                        }.getOrNull()
+                        if (startedProc == null) {
+                            SnapDisplayPortPool.releaseWineDisplay(candidateLease.ownerId)
+                            continue
+                        }
+                        scope.launch(Dispatchers.IO) {
+                            runCatching {
+                                BufferedReader(InputStreamReader(startedProc.inputStream, Charsets.UTF_8)).use { r ->
+                                    var ln: String?
+                                    while (r.readLine().also { ln = it } != null) {
+                                        val txt = ln?.trim().orEmpty()
+                                        if (txt.isNotEmpty()) appendLog("SYSTEM", txt)
+                                    }
+                                }
+                            }
+                        }
+                        val ready = WineTigerVncBridge.waitForPortsReady(
+                            x11Port = candidateLease.tcpPort,
+                            rfbPort = rfbPort,
+                            process = startedProc,
+                            timeoutMs = 10_000L
                         )
-                    } else {
-                        appendLog(
-                            "STDERR",
-                            "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] No explorer/x11drv trace lines captured before stall."
-                        )
-                    }
-                },
-                clipboardTextProvider = {
-                    if (!SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled)) null
-                    else runCatching {
-                        clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }
-                            ?.getItemAt(0)?.coerceToText(context)?.toString()
-                    }.getOrNull()
-                },
-                onClipboardTextCopied = { text ->
-                    if (SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled) && text.isNotEmpty()) {
-                        runCatching {
-                            clipboardManager?.setPrimaryClip(android.content.ClipData.newPlainText("SnapVM Wine", text))
+                        if (ready) {
+                            val vnc = VncClient(scope)
+                            vnc.setTurboVideoMode(false)
+                            val frameCb = VncClient.NativeFrameListener { bmp, fw, fh ->
+                                val curCompose = _wineX11Framebuffer.value
+                                if ((curCompose == null || curCompose.width != fw || curCompose.height != fh) && !bmp.isRecycled) {
+                                    runCatching {
+                                        _wineX11Framebuffer.value = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false).asImageBitmap()
+                                    }
+                                }
+                            }
+                            activeTigerVncFrameListener = frameCb
+                            vnc.addNativeFrameListener(frameCb)
+                            activeVncObserverJob = scope.launch(Dispatchers.IO) {
+                                launch {
+                                    vnc.connectionState.collect { st ->
+                                        if (st is VncConnectionState.Connected && activeVncClient === vnc) {
+                                            appendLog(
+                                                "SYSTEM",
+                                                "[WINE-TIGERVNC] RFB 3.8 TrueColor attached on 127.0.0.1:$rfbPort (${st.width}×${st.height})"
+                                            )
+                                            if (currentProcess != null && _wineRuntimeState.value == QemuProcessState.STARTING) {
+                                                _wineRuntimeState.value = QemuProcessState.RUNNING
+                                            }
+                                        } else if (st is VncConnectionState.Error && activeVncClient === vnc && !userRequestedStop) {
+                                            appendLog("SYSTEM", "[WINE-TIGERVNC WARN] RFB notice: ${st.message}")
+                                        }
+                                    }
+                                }
+                                launch {
+                                    vnc.guestClipboardText.collect { clipTxt ->
+                                        if (SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled) && !clipTxt.isNullOrEmpty()) {
+                                            runCatching {
+                                                clipboardManager?.setPrimaryClip(android.content.ClipData.newPlainText("SnapVM Wine", clipTxt))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            vnc.connect(
+                                host = "127.0.0.1",
+                                port = rfbPort,
+                                retryDurationMs = 12_000L
+                            )
+                            tigerVncClient = vnc
+                            tigerVncProc = startedProc
+                            wineLease = candidateLease
+                            appendLog(
+                                "SYSTEM",
+                                "[WINE-TIGERVNC] Using real upstream X.Org from ${xorgHostRoot.parentFile?.name ?: xorgHostRoot.name} (DISPLAY=127.0.0.1:${candidateLease.displayNumber}, RFB=127.0.0.1:$rfbPort)"
+                            )
+                            break
+                        } else {
+                            runCatching { startedProc.destroyForcibly() }
+                            SnapDisplayPortPool.releaseWineDisplay(candidateLease.ownerId)
+                            lastBindError = "TigerVNC failed to bind X11 127.0.0.1:${candidateLease.tcpPort} / RFB 127.0.0.1:$rfbPort."
+                            appendLog("SYSTEM", "[WINE-TIGERVNC] $lastBindError — retrying...")
                         }
                     }
-                },
-                tmpDirsForSocketCleanup = listOf(
-                    privateTmpDir,
-                    WineLaunchSpecBuilder.shortTmpDir(context.filesDir),
-                    File(context.filesDir, "tmp"),
-                    File(context.filesDir, "bionic_arm64_sysroot/tmp")
-                ),
-                filesystemUnixTmpDir = privateTmpDir
-            )
-            candidateServer.activeEraTheme = SnapVmWindowDecorator.loadSelectedEra(context)
-            candidateServer.addNativeFrameListener { bmp, w, h ->
-                val curCompose = _wineX11Framebuffer.value
-                val shouldPublishCompose = curCompose == null ||
-                    curCompose.width != w ||
-                    curCompose.height != h ||
-                    candidateServer.nativeListenerCount() <= 1
-                if (shouldPublishCompose && !bmp.isRecycled) {
-                    runCatching {
-                        _wineX11Framebuffer.value = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false).asImageBitmap()
+                    if (tigerVncClient == null) {
+                        appendLog(
+                            "SYSTEM",
+                            "[WINE-TIGERVNC] Could not start TigerVNC (${lastBindError.ifBlank { "unavailable" }}) — seamlessly falling back to Embedded SNAPVM-X11."
+                        )
                     }
                 }
             }
-            val xStarted = runCatching { candidateServer.start() }.getOrDefault(false)
-            if (xStarted && candidateServer.isTcpListening()) {
-                xServer = candidateServer
-                wineLease = candidateLease
-                break
-            } else {
-                lastBindError = "SnapVM X11 Server failed to bind loopback TCP 127.0.0.1:${candidateServer.tcpPort} (DISPLAY=${candidateServer.displayEnvValue})."
-                appendLog("SYSTEM", "[SNAPVM-X11] $lastBindError — retrying next free Wine display slot...")
-                runCatching { candidateServer.stop() }
-                SnapDisplayPortPool.releaseWineDisplay(candidateLease.ownerId)
+        }
+
+        if (tigerVncClient == null) {
+            for (attempt in 1..4) {
+                val candidateLease = if (attempt == 1) {
+                    SnapDisplayPortPool.acquireWineDisplay(context.cacheDir, wineOwnerKey)
+                } else {
+                    SnapDisplayPortPool.advanceWineDisplay(context.cacheDir, wineOwnerKey)
+                } ?: run {
+                    lastBindError = "No free Wine X11 display slot in :1–:9 (TCP 6001–6009)."
+                    break
+                }
+                val privateTmpDir = candidateLease.privateSocketTmpDir
+                    ?: SnapDisplayPortPool.wineSocketDir(context.cacheDir, wineOwnerKey)
+                val candidateServer = WinlatorXServer(
+                    screenWidth = winW,
+                    screenHeight = winH,
+                    displayNumber = candidateLease.displayNumber,
+                    containerName = vm.name,
+                    wallpaperBmpFile = wallpaperBmp,
+                    ownerName = wineCfg.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" },
+                    onLog = { stream, msg -> appendLog(stream, msg) },
+                    onClientConnected = { clientId ->
+                        if (currentProcess != null && _wineRuntimeState.value == QemuProcessState.STARTING) {
+                            _wineRuntimeState.value = QemuProcessState.RUNNING
+                            appendLog(
+                                "SYSTEM",
+                                "[SNAPVM-X11] Client #$clientId connected on ${candidateLease.displayEnvTcp} — Wine desktop status switched to RUNNING"
+                            )
+                        }
+                    },
+                    onZeroMappedWindowsWarning = { clientId, elapsedSec ->
+                        val diagSnap = synchronized(recentExplorerX11Lines) { recentExplorerX11Lines.takeLast(25) }
+                        if (diagSnap.isNotEmpty()) {
+                            appendLog(
+                                "STDERR",
+                                "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] Last ${diagSnap.size} explorer/x11drv trace(s):\n" + diagSnap.joinToString("\n")
+                            )
+                        } else {
+                            appendLog(
+                                "STDERR",
+                                "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] No explorer/x11drv trace lines captured before stall."
+                            )
+                        }
+                    },
+                    clipboardTextProvider = {
+                        if (!SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled)) null
+                        else runCatching {
+                            clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)?.coerceToText(context)?.toString()
+                        }.getOrNull()
+                    },
+                    onClipboardTextCopied = { text ->
+                        if (SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled) && text.isNotEmpty()) {
+                            runCatching {
+                                clipboardManager?.setPrimaryClip(android.content.ClipData.newPlainText("SnapVM Wine", text))
+                            }
+                        }
+                    },
+                    tmpDirsForSocketCleanup = listOf(
+                        privateTmpDir,
+                        WineLaunchSpecBuilder.shortTmpDir(context.filesDir),
+                        File(context.filesDir, "tmp"),
+                        File(context.filesDir, "bionic_arm64_sysroot/tmp")
+                    ),
+                    filesystemUnixTmpDir = privateTmpDir
+                )
+                candidateServer.activeEraTheme = SnapVmWindowDecorator.loadSelectedEra(context)
+                candidateServer.addNativeFrameListener { bmp, w, h ->
+                    val curCompose = _wineX11Framebuffer.value
+                    val shouldPublishCompose = curCompose == null ||
+                        curCompose.width != w ||
+                        curCompose.height != h ||
+                        candidateServer.nativeListenerCount() <= 1
+                    if (shouldPublishCompose && !bmp.isRecycled) {
+                        runCatching {
+                            _wineX11Framebuffer.value = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false).asImageBitmap()
+                        }
+                    }
+                }
+                val xStarted = runCatching { candidateServer.start() }.getOrDefault(false)
+                if (xStarted && candidateServer.isTcpListening()) {
+                    xServer = candidateServer
+                    wineLease = candidateLease
+                    break
+                } else {
+                    lastBindError = "SnapVM X11 Server failed to bind loopback TCP 127.0.0.1:${candidateServer.tcpPort} (DISPLAY=${candidateServer.displayEnvValue})."
+                    appendLog("SYSTEM", "[SNAPVM-X11] $lastBindError — retrying next free Wine display slot...")
+                    runCatching { candidateServer.stop() }
+                    SnapDisplayPortPool.releaseWineDisplay(candidateLease.ownerId)
+                }
             }
         }
-        if (xServer == null || wineLease == null) {
+        if ((xServer == null && tigerVncClient == null) || wineLease == null) {
             wineLease?.let { SnapDisplayPortPool.releaseWineDisplay(it.ownerId) }
             val err = lastBindError.ifBlank { "SnapVM X11 Server failed to bind any slot in Wine pool :1–:9 (TCP 6001–6009)." }
             appendLog("STDERR", "[SNAPVM-X11] $err")
@@ -988,32 +1204,50 @@ class WineContainerProcessManager(
         }
         activeXServer = xServer
         _activeXServerFlow.value = xServer
+        activeVncClient = tigerVncClient
+        _activeVncClientFlow.value = tigerVncClient
+        activeTigerVncProcess = tigerVncProc
+        _activeDisplayBackend.value = if (tigerVncClient != null) {
+            WineDisplayBackend.XORG_TIGER_VNC
+        } else {
+            WineDisplayBackend.SNAPVM_X11
+        }
         activeWineDisplayLease = wineLease
+        val sessionEndpointLabel = if (tigerVncClient != null) {
+            "TigerVNC :${wineLease.displayNumber} (${wineLease.tcpPort}/${WineTigerVncBridge.rfbPortForDisplay(wineLease.displayNumber)})"
+        } else {
+            wineLease.badgeLabel
+        }
         SnapDisplayPortPool.registerActiveSession(
             engine = SnapDisplayPortPool.EngineKind.WINE,
             ownerId = wineOwnerKey,
             title = vm.name,
-            endpointLabel = wineLease.badgeLabel
+            endpointLabel = sessionEndpointLabel
         )
-        _wineMappedWindowCount.value = xServer.mappedWindowCount()
-        _wineMappedWindows.value = xServer.mappedWindows.value
         wineMappedWindowObserverJob?.cancel()
-        wineMappedWindowObserverJob = scope.launch(Dispatchers.IO) {
-            launch {
-                xServer.mappedWindowCountFlow.collect { mapped ->
-                    if (activeXServer === xServer) _wineMappedWindowCount.value = mapped
+        if (xServer != null) {
+            _wineMappedWindowCount.value = xServer.mappedWindowCount()
+            _wineMappedWindows.value = xServer.mappedWindows.value
+            wineMappedWindowObserverJob = scope.launch(Dispatchers.IO) {
+                launch {
+                    xServer.mappedWindowCountFlow.collect { mapped ->
+                        if (activeXServer === xServer) _wineMappedWindowCount.value = mapped
+                    }
+                }
+                launch {
+                    xServer.mappedWindows.collect { list ->
+                        if (activeXServer === xServer) _wineMappedWindows.value = list
+                    }
+                }
+                launch {
+                    xServer.livePerfMetrics.collect { perf ->
+                        if (activeXServer === xServer) _wineLivePerfMetrics.value = perf
+                    }
                 }
             }
-            launch {
-                xServer.mappedWindows.collect { list ->
-                    if (activeXServer === xServer) _wineMappedWindows.value = list
-                }
-            }
-            launch {
-                xServer.livePerfMetrics.collect { perf ->
-                    if (activeXServer === xServer) _wineLivePerfMetrics.value = perf
-                }
-            }
+        } else {
+            _wineMappedWindowCount.value = 1
+            _wineMappedWindows.value = emptyList()
         }
 
         val pb = ProcessBuilder(plan.commandArgs)
@@ -1053,9 +1287,9 @@ class WineContainerProcessManager(
         } else if (!runtimeHasBundledLibX11) {
             appendLog("SYSTEM", "[WINE-X11-ALIASES] ${readyWineRootfs.name} does not bundle libX11.so.6 in lib/ — delegating X11 client libs to bionic_arm64_sysroot/usr/lib (DISPLAY=:${wineLease.displayNumber} / TCP 127.0.0.1:${wineLease.displayNumber})")
         }
-        val abstractUnixListening = xServer.isAbstractUnixListening()
-        val tcpListening = xServer.isTcpListening()
-        val fsUnixListening = xServer.isFilesystemUnixListening()
+        val abstractUnixListening = xServer?.isAbstractUnixListening() == true
+        val tcpListening = if (tigerVncClient != null) true else (xServer?.isTcpListening() == true)
+        val fsUnixListening = xServer?.isFilesystemUnixListening() == true
         WineLaunchSpecBuilder.applySharedWineBionicEnv(
             env = env,
             filesDir = context.filesDir,
@@ -1068,6 +1302,37 @@ class WineContainerProcessManager(
             filesystemUnixDisplayBound = fsUnixListening,
             displayNumber = wineLease.displayNumber
         )
+        if (tigerVncClient != null) {
+            env["DISPLAY"] = "127.0.0.1:${wineLease.displayNumber}"
+        }
+
+        // Start bundled host-GPU VirGL 3D sidecar (libvirgl_test_server.so) when requested by
+        // VIRGL_OPENGL or when running TigerVNC on non-Adreno GPUs so OpenGL 3D uses host GPU.
+        val wineVirglTag = "wine_${vm.id}"
+        val wantsWineVirgl = !isWineDirectSafe &&
+            (wineCfg.graphicsDriver == WineGraphicsDriverOption.VIRGL_OPENGL ||
+                (tigerVncClient != null && !VulkanDriverManager.probeHostGpu(allowEglProbe = false).family.supportsTurnip))
+        if (wantsWineVirgl) {
+            val virglSock = SnapVirgl3dSidecar.socketFileForWine(context.filesDir, vm.id)
+            val virglReady = SnapVirgl3dSidecar.start(
+                tag = wineVirglTag,
+                nativeLibraryDir = nativeLibDir,
+                cacheDir = context.cacheDir,
+                socketFile = virglSock,
+                scope = scope,
+                onLog = { appendLog("SYSTEM", it) }
+            )
+            if (virglReady) {
+                env["VTEST_SOCKET_NAME"] = virglSock.absolutePath
+                env["VTEST_USE_EGL_SURFACE"] = "1"
+                if (wineCfg.graphicsDriver == WineGraphicsDriverOption.VIRGL_OPENGL) {
+                    env["GALLIUM_DRIVER"] = "virpipe"
+                    env["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+                }
+            }
+        } else {
+            SnapVirgl3dSidecar.stop(wineVirglTag)
+        }
 
         val detectedRtKind = ProtonRuntimeAuditor.detectRuntimeKind(readyWineRootfs)
         val isProtonRuntime = detectedRtKind in setOf(
@@ -1387,7 +1652,7 @@ class WineContainerProcessManager(
             filesDir = context.filesDir,
             env = env,
             wineRootfs = readyWineRootfs,
-            tcpPort = activeXServer?.tcpPort ?: 6000,
+            tcpPort = activeWineDisplayLease?.tcpPort ?: activeXServer?.tcpPort ?: 6000,
             checkTcp = true
         )
         appendLog(if (doctorReport.passed) "SYSTEM" else "STDERR", doctorReport.logLine)
@@ -1430,7 +1695,11 @@ class WineContainerProcessManager(
                 "FEX-Emu (${File(plan.binaryPath).name})"
             else -> File(plan.binaryPath).name
         }
-        _activeWineAccelStatus.value = "Wine WoW64 X11 • $translatorSummary"
+        _activeWineAccelStatus.value = if (tigerVncClient != null) {
+            "Wine WoW64 TigerVNC • $translatorSummary"
+        } else {
+            "Wine WoW64 X11 • $translatorSummary"
+        }
         appendLog("CMD", "[WINE] $cmdString")
         appendLog("CMD", "WINEVERPATH=${env["WINEVERPATH"]} | WINELOADER=${env["WINELOADER"]} | WINESERVER=${env["WINESERVER"]} | WINEDLLPATH=${env["WINEDLLPATH"]}")
         appendLog("CMD", "LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]}")
@@ -1438,11 +1707,11 @@ class WineContainerProcessManager(
         if (fexInstallerGuardSummary != null) {
             appendLog("SYSTEM", fexInstallerGuardSummary)
         }
-        val fsSocketPath = xServer.filesystemUnixSocketPath() ?: "/tmp/.X11-unix/X${xServer.displayNumber}"
+        val fsSocketPath = xServer?.filesystemUnixSocketPath() ?: "/tmp/.X11-unix/X${wineLease.displayNumber}"
         val fsSocketExists = runCatching { File(fsSocketPath).exists() }.getOrDefault(false)
         appendLog(
             "CMD",
-            "DISPLAY=${env["DISPLAY"]} (unix:${xServer.isAbstractUnixListening()}, fsUnix:${xServer.isFilesystemUnixListening()}, tcp:${xServer.isTcpListening()}, $fsSocketPath exists=$fsSocketExists) | TMPDIR=${env["TMPDIR"]} | XDG_RUNTIME_DIR=${env["XDG_RUNTIME_DIR"]}"
+            "DISPLAY=${env["DISPLAY"]} (unix:${xServer?.isAbstractUnixListening() == true}, fsUnix:${xServer?.isFilesystemUnixListening() == true}, tcp:${if (tigerVncClient != null) true else xServer?.isTcpListening() == true}, $fsSocketPath exists=$fsSocketExists) | TMPDIR=${env["TMPDIR"]} | XDG_RUNTIME_DIR=${env["XDG_RUNTIME_DIR"]}"
         )
 
         // [WINE-ARM64EC-CXX-AUDIT] Audit libc++_shared.so & quarantine any app-private libc++.so shadow
@@ -1577,15 +1846,20 @@ class WineContainerProcessManager(
 
         val pid = extractChildPid(process)
         _activeWinePid.value = pid
-        if ((activeXServer?.connectedClientCount ?: 0) > 0) {
+        if ((activeXServer?.connectedClientCount ?: 0) > 0 || activeVncClient != null) {
             _wineRuntimeState.value = QemuProcessState.RUNNING
         } else {
             _wineRuntimeState.value = QemuProcessState.STARTING
         }
-        val activeXRes = activeXServer?.let { "${it.screenWidth}x${it.screenHeight}" } ?: vm.displayResolution
+        val activeXRes = activeXServer?.let { "${it.screenWidth}x${it.screenHeight}" } ?: effectiveWineRes
+        val activeBackendLabel = if (activeVncClient != null) {
+            "TigerVNC X.Org :${wineLease.displayNumber} (RFB ${WineTigerVncBridge.rfbPortForDisplay(wineLease.displayNumber)})"
+        } else {
+            "SnapVM X11 :${wineLease.displayNumber}"
+        }
         appendLog(
             "SYSTEM",
-            "[WINE-RUNTIME] ${vm.name} spawned (PID=${pid ?: "unknown"}, Translator=$translatorSummary, Display=SnapVM X11 :${wineLease.displayNumber}, Resolution=$activeXRes) — waiting for X11 client #0..."
+            "[WINE-RUNTIME] ${vm.name} spawned (PID=${pid ?: "unknown"}, Translator=$translatorSummary, Display=$activeBackendLabel, Resolution=$activeXRes) — waiting for X11 client #0..."
         )
 
         val stderrBuffer = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -1696,15 +1970,16 @@ class WineContainerProcessManager(
                 return@launch
             }
             appendLog("SYSTEM", "[EXIT] Wine/Box64 exited with code $exitCode")
-            if (exitCode == 0 && activeXServer?.isRunning() == true) {
+            if (exitCode == 0 && isWineSessionActive()) {
+                val liveBackendName = if (activeVncClient != null) "TigerVNC X.Org" else "SNAPVM-X11"
                 appendLog(
                     "SYSTEM",
-                    "[WINE-SESSION] Initial Wine launcher exited cleanly (code 0); keeping [SNAPVM-X11] desktop alive until user Shut Down."
+                    "[WINE-SESSION] Initial Wine launcher exited cleanly (code 0); keeping [$liveBackendName] desktop alive until user Shut Down."
                 )
                 if (_wineRuntimeState.value == QemuProcessState.STARTING) {
                     _wineRuntimeState.value = QemuProcessState.RUNNING
                 }
-                while (activeXServer?.isRunning() == true &&
+                while (isWineSessionActive() &&
                     !userRequestedStop &&
                     currentProcess === process &&
                     (_wineRuntimeState.value == QemuProcessState.RUNNING ||
@@ -1915,9 +2190,9 @@ class WineContainerProcessManager(
                     nativeLibraryDir = nativeLibDir,
                     prefixDir = prefixDir,
                     isWinebootInit = true,
-                    preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
-                    tcpDisplayBound = activeXServer?.isTcpListening() != false,
-                    filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true,
+                    preferAbstractUnixDisplay = isWineAbstractUnixDisplayBound(),
+                    tcpDisplayBound = isWineTcpDisplayBound(),
+                    filesystemUnixDisplayBound = isWineFsUnixDisplayBound(),
                     displayNumber = activeWineDisplayNumber()
                 )
                 ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
@@ -2006,9 +2281,9 @@ class WineContainerProcessManager(
                             nativeLibraryDir = nativeLibDir,
                             prefixDir = prefixDir,
                             isWinebootInit = true,
-                            preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
-                            tcpDisplayBound = activeXServer?.isTcpListening() != false,
-                            filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true,
+                            preferAbstractUnixDisplay = isWineAbstractUnixDisplayBound(),
+                            tcpDisplayBound = isWineTcpDisplayBound(),
+                            filesystemUnixDisplayBound = isWineFsUnixDisplayBound(),
                             displayNumber = activeWineDisplayNumber()
                         )
                         ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
@@ -2135,9 +2410,9 @@ class WineContainerProcessManager(
                     nativeLibraryDir = nativeLibDir,
                     prefixDir = prefixDir,
                     isWinebootInit = true,
-                    preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
-                    tcpDisplayBound = activeXServer?.isTcpListening() != false,
-                    filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true,
+                    preferAbstractUnixDisplay = isWineAbstractUnixDisplayBound(),
+                    tcpDisplayBound = isWineTcpDisplayBound(),
+                    filesystemUnixDisplayBound = isWineFsUnixDisplayBound(),
                     displayNumber = activeWineDisplayNumber()
                 )
                 ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
@@ -2321,9 +2596,9 @@ class WineContainerProcessManager(
                         nativeLibraryDir = nativeLibDir,
                         prefixDir = prefixDir,
                         isWinebootInit = true,
-                        preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
-                        tcpDisplayBound = activeXServer?.isTcpListening() != false,
-                        filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true,
+                        preferAbstractUnixDisplay = isWineAbstractUnixDisplayBound(),
+                        tcpDisplayBound = isWineTcpDisplayBound(),
+                        filesystemUnixDisplayBound = isWineFsUnixDisplayBound(),
                         displayNumber = activeWineDisplayNumber()
                     )
                     ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
@@ -2679,9 +2954,9 @@ class WineContainerProcessManager(
                 nativeLibraryDir = nativeLibDir,
                 prefixDir = prefixDir,
                 isWinebootInit = false,
-                preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
-                tcpDisplayBound = activeXServer?.isTcpListening() != false,
-                filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true,
+                preferAbstractUnixDisplay = isWineAbstractUnixDisplayBound(),
+                tcpDisplayBound = isWineTcpDisplayBound(),
+                filesystemUnixDisplayBound = isWineFsUnixDisplayBound(),
                 displayNumber = activeWineDisplayNumber()
             )
             builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.resolveEffectiveWineDebug(
@@ -3283,11 +3558,31 @@ class WineContainerProcessManager(
         }
         wineMappedWindowObserverJob?.cancel()
         wineMappedWindowObserverJob = null
+        activeVncObserverJob?.cancel()
+        activeVncObserverJob = null
         _activeXServerFlow.value = null
         activeXServer?.let { xServer ->
             xServer.targetFpsCap = 0
             activeXServer = null
             runCatching { xServer.stop() }
+        }
+        _activeVncClientFlow.value = null
+        activeVncClient?.let { vnc ->
+            activeTigerVncFrameListener?.let { vnc.removeNativeFrameListener(it) }
+            activeTigerVncFrameListener = null
+            activeVncClient = null
+            runCatching { vnc.disconnect() }
+        }
+        activeTigerVncProcess?.let { proc ->
+            activeTigerVncProcess = null
+            runCatching {
+                proc.destroy()
+                if (proc.isAlive) proc.destroyForcibly()
+            }
+        }
+        _activeDisplayBackend.value = WineDisplayBackend.SNAPVM_X11
+        _activeWineContainerId.value?.let { cid ->
+            SnapVirgl3dSidecar.stop("wine_$cid")
         }
         activeWineDisplayLease?.let { lease ->
             activeWineDisplayLease = null

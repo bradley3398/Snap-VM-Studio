@@ -1101,20 +1101,24 @@ object SnapLinuxPowerOsSuiteEngine {
                 export GDK_DISABLE_SHM=1
                 export GDK_GL=disable
                 export LIBGL_ALWAYS_SOFTWARE=1
+                export PULSE_SERVER="${'$'}{PULSE_SERVER:-tcp:127.0.0.1:4713}"
                 unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER TU_DEBUG
-                if [ -f /etc/firefox-esr/snapvm-proot.js ] && [ -d /root/.mozilla/firefox ]; then
-                  for _prof in /root/.mozilla/firefox/*; do
-                    if [ -d "${'$'}_prof" ]; then
-                      case "${'$'}(basename "${'$'}_prof")" in
-                        "Crash Reports"|"Pending Pings") continue ;;
-                      esac
-                      if [ -f "${'$'}_prof/prefs.js" ] || [ -f "${'$'}_prof/times.json" ] || [ -f "${'$'}_prof/user.js" ]; then
-                        sed 's/^pref(/user_pref(/g' /etc/firefox-esr/snapvm-proot.js > "${'$'}_prof/user.js" 2>/dev/null || true
-                        if ! pgrep -f 'firefox-esr|firefox-bin|/usr/lib/firefox' >/dev/null 2>&1; then
-                          rm -f "${'$'}_prof/.parentlock" "${'$'}_prof/lock" 2>/dev/null || true
+                if [ -f /etc/firefox-esr/snapvm-proot.js ]; then
+                  for _mozroot in "/root/.mozilla/firefox" "${'$'}{HOME:-/root}/.mozilla/firefox"; do
+                    [ -d "${'$'}_mozroot" ] || continue
+                    for _prof in "${'$'}_mozroot"/*; do
+                      if [ -d "${'$'}_prof" ]; then
+                        case "${'$'}(basename "${'$'}_prof")" in
+                          "Crash Reports"|"Pending Pings") continue ;;
+                        esac
+                        if [ -f "${'$'}_prof/prefs.js" ] || [ -f "${'$'}_prof/times.json" ] || [ -f "${'$'}_prof/user.js" ]; then
+                          sed 's/^pref(/user_pref(/g' /etc/firefox-esr/snapvm-proot.js > "${'$'}_prof/user.js" 2>/dev/null || true
+                          if ! pgrep -f 'firefox-esr|firefox-bin|/usr/lib/firefox' >/dev/null 2>&1; then
+                            rm -f "${'$'}_prof/.parentlock" "${'$'}_prof/lock" 2>/dev/null || true
+                          fi
                         fi
                       fi
-                    fi
+                    done
                   done
                 fi
                 is_snap_stub() {
@@ -1462,7 +1466,14 @@ object SnapLinuxPowerOsSuiteEngine {
                     if [ -d "${'$'}CLEAN" ]; then
                       exec /usr/local/bin/snap-files "${'$'}CLEAN"
                     elif [ -f "${'$'}CLEAN" ]; then
-                      exec /usr/local/bin/snap-editor "${'$'}CLEAN"
+                      case "${'$'}CLEAN" in
+                        *.mp4|*.MP4|*.mkv|*.MKV|*.webm|*.WEBM|*.mov|*.MOV|*.avi|*.AVI|*.m4v|*.M4V|*.flv|*.FLV|*.ogv|*.OGV|*.m3u8|*.M3U8)
+                          exec /usr/local/bin/snap-video "${'$'}CLEAN"
+                          ;;
+                        *)
+                          exec /usr/local/bin/snap-editor "${'$'}CLEAN"
+                          ;;
+                      esac
                     fi
                     exec snap-open-android "${'$'}TARGET"
                     ;;
@@ -1471,6 +1482,9 @@ object SnapLinuxPowerOsSuiteEngine {
                       exec /usr/local/bin/snap-files "${'$'}TARGET"
                     elif [ -f "${'$'}TARGET" ]; then
                       case "${'$'}TARGET" in
+                        *.mp4|*.MP4|*.mkv|*.MKV|*.webm|*.WEBM|*.mov|*.MOV|*.avi|*.AVI|*.m4v|*.M4V|*.flv|*.FLV|*.ogv|*.OGV|*.m3u8|*.M3U8)
+                          exec /usr/local/bin/snap-video "${'$'}TARGET"
+                          ;;
                         *.txt|*.md|*.log|*.sh|*.py|*.js|*.json|*.xml|*.yaml|*.yml|*.ini|*.conf|*.cfg)
                           exec /usr/local/bin/snap-editor "${'$'}TARGET"
                           ;;
@@ -1733,13 +1747,14 @@ object SnapLinuxPowerOsSuiteEngine {
             "chromium" to """
                 #!/bin/sh
                 export ELECTRON_DISABLE_SANDBOX=1
+                export PULSE_SERVER="${'$'}{PULSE_SERVER:-tcp:127.0.0.1:4713}"
                 for BIN in /usr/bin/chromium /usr/lib/chromium/chromium /usr/bin/chromium-browser; do
                   if [ -x "${'$'}BIN" ]; then
                     _sz=${'$'}(wc -c < "${'$'}BIN" 2>/dev/null || echo 999999)
                     if [ "${'$'}_sz" -lt 16384 ] && grep -qE 'requires the chromium snap|snap (install|run) chromium' "${'$'}BIN" 2>/dev/null; then
                       continue
                     fi
-                    exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage --disable-gpu-sandbox "${'$'}@"
+                    exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage --disable-gpu-sandbox --autoplay-policy=no-user-gesture-required "${'$'}@"
                   fi
                 done
                 exec /usr/local/bin/firefox "${'$'}@"
@@ -1748,6 +1763,71 @@ object SnapLinuxPowerOsSuiteEngine {
             "chromium-browser" to """
                 #!/bin/sh
                 exec /usr/local/bin/chromium "${'$'}@"
+            """.trimIndent(),
+
+            // Dedicated SnapOS Video Player (MPV + FFmpeg + yt-dlp + Android 60fps Hardware Offload)
+            "snap-video" to """
+                #!/bin/sh
+                export PULSE_SERVER="${'$'}{PULSE_SERVER:-tcp:127.0.0.1:4713}"
+                export GDK_DISABLE_SHM=1
+                TARGET="${'$'}{1:-}"
+                run_codec_installer() {
+                  if [ -x /usr/local/bin/snap-install-video-codecs.sh ]; then
+                    if [ -n "${'$'}DISPLAY" ] && command -v xfce4-terminal >/dev/null 2>&1; then
+                      xfce4-terminal --disable-server --title="Installing FFmpeg + MPV Video Codecs" -e "/bin/sh -c '/usr/local/bin/snap-install-video-codecs.sh; echo \"\"; echo \"Done! Press Enter to close.\"; read _k'"
+                    else
+                      /usr/local/bin/snap-install-video-codecs.sh
+                    fi
+                  fi
+                }
+                play_with_mpv() {
+                  _src="${'$'}1"
+                  if ! command -v mpv >/dev/null 2>&1; then
+                    run_codec_installer
+                  fi
+                  if command -v mpv >/dev/null 2>&1; then
+                    exec mpv --vo=x11 --hwdec=no --ao=pulse --framedrop=vo --cache=yes --demuxer-max-bytes=32M --osc=yes --force-window=immediate --ytdl-format="best[height<=720][ext=mp4]/best[height<=720]/best" "${'$'}_src"
+                  fi
+                  case "${'$'}_src" in
+                    http://*|https://*)
+                      exec /usr/local/bin/snap-open-android "${'$'}_src"
+                      ;;
+                  esac
+                  echo "[SnapOS Video] mpv is not installed yet. Run /usr/local/bin/snap-install-video-codecs.sh" >&2
+                  exit 1
+                }
+                if [ -n "${'$'}TARGET" ]; then
+                  play_with_mpv "${'$'}TARGET"
+                fi
+                if [ -n "${'$'}DISPLAY" ] && command -v zenity >/dev/null 2>&1; then
+                  CHOICE=${'$'}(zenity --list --title="SnapOS Video Player" --width=440 --height=290 \
+                    --text="Watch YouTube streams or local videos smoothly:" \
+                    --column="Action" --column="Details" \
+                    "url" "Play YouTube / Video URL in Linux (MPV)" \
+                    "file" "Open Local Video File (MP4 / MKV / WebM)" \
+                    "android" "Watch URL in Android 60fps Hardware Player" \
+                    "codecs" "Install / Repair FFmpeg + MPV Video Codecs" 2>/dev/null)
+                  case "${'$'}CHOICE" in
+                    url)
+                      URL=${'$'}(zenity --entry --title="Play Video URL" --width=460 --text="Paste a YouTube or direct video URL:" 2>/dev/null)
+                      [ -n "${'$'}URL" ] && play_with_mpv "${'$'}URL"
+                      ;;
+                    file)
+                      FILE=${'$'}(zenity --file-selection --title="Select Video File" --filename="/root/SnapShared/" --file-filter="Video files | *.mp4 *.mkv *.webm *.mov *.avi *.m4v *.flv *.ogv" 2>/dev/null)
+                      [ -n "${'$'}FILE" ] && play_with_mpv "${'$'}FILE"
+                      ;;
+                    android)
+                      URL=${'$'}(zenity --entry --title="Android 60fps Hardware Player" --width=460 --text="Paste YouTube or video URL to open on Android:" 2>/dev/null)
+                      [ -n "${'$'}URL" ] && exec /usr/local/bin/snap-open-android "${'$'}URL"
+                      ;;
+                    codecs)
+                      run_codec_installer
+                      ;;
+                  esac
+                  exit 0
+                fi
+                echo "Usage: snap-video <youtube-url | local-video-file>"
+                exit 0
             """.trimIndent(),
 
             // PRoot-safe Electron & VS Code wrappers (prevent sandbox/shm/GPU process deadlocks under Android 16)
@@ -2097,7 +2177,7 @@ object SnapLinuxPowerOsSuiteEngine {
      */
     fun installProotSafeFirefoxPerformanceProfile(distroRoot: File) {
         val prefsJs = """
-            // SnapVM Studio — PRoot-safe Firefox Performance, Titlebar & Anti-Freeze Profile
+            // SnapVM Studio — PRoot-safe Firefox Performance, Video Playback, Titlebar & Anti-Freeze Profile
             pref("security.sandbox.content.level", 0);
             pref("security.sandbox.gpu.level", 0);
             pref("security.sandbox.rdd.level", 0);
@@ -2111,6 +2191,33 @@ object SnapLinuxPowerOsSuiteEngine {
             pref("layers.gpu-process.enabled", false);
             pref("media.rdd-process.enabled", false);
             pref("media.utility-process.enabled", false);
+            pref("media.allow-audio-non-utility", true);
+            pref("media.rdd-ffmpeg.enabled", false);
+            pref("media.rdd-vpx.enabled", false);
+            pref("media.rdd-opus.enabled", false);
+            pref("media.rdd-vorbis.enabled", false);
+            pref("media.rdd-wav.enabled", false);
+            pref("media.rdd-theora.enabled", false);
+            pref("media.utility-ffmpeg.enabled", false);
+            pref("media.utility-ffvpx.enabled", false);
+            pref("media.utility-opus.enabled", false);
+            pref("media.utility-vorbis.enabled", false);
+            pref("media.utility-wav.enabled", false);
+            pref("media.ffmpeg.enabled", true);
+            pref("media.ffvpx.enabled", true);
+            pref("media.mediasource.enabled", true);
+            pref("media.mediasource.mp4.enabled", true);
+            pref("media.mediasource.webm.enabled", true);
+            pref("media.mediasource.vp9.enabled", true);
+            pref("media.av1.enabled", true);
+            pref("media.mp4.enabled", true);
+            pref("media.webm.enabled", true);
+            pref("media.cubeb.sandbox", false);
+            pref("media.cubeb.backend", "pulse");
+            pref("media.autoplay.default", 0);
+            pref("media.gmp-gmpopenh264.enabled", true);
+            pref("media.gmp-gmpopenh264.autoupdate", false);
+            pref("media.eme.enabled", false);
             pref("network.process.enabled", false);
             pref("gfx.webrender.software", true);
             pref("gfx.webrender.software.opengl", false);
@@ -2140,7 +2247,7 @@ object SnapLinuxPowerOsSuiteEngine {
         """.trimIndent() + "\n"
 
         // Use Status="user" so existing profiles already created before this update immediately apply
-        // anti-freeze PRoot settings and native xfwm4 titlebars on next launch!
+        // anti-freeze PRoot settings, in-process HTML5/YouTube audio+video decoding, and native titlebars!
         val policiesJson = """
             {
               "policies": {
@@ -2164,6 +2271,33 @@ object SnapLinuxPowerOsSuiteEngine {
                   "layers.gpu-process.enabled": { "Value": false, "Status": "user" },
                   "media.rdd-process.enabled": { "Value": false, "Status": "user" },
                   "media.utility-process.enabled": { "Value": false, "Status": "user" },
+                  "media.allow-audio-non-utility": { "Value": true, "Status": "user" },
+                  "media.rdd-ffmpeg.enabled": { "Value": false, "Status": "user" },
+                  "media.rdd-vpx.enabled": { "Value": false, "Status": "user" },
+                  "media.rdd-opus.enabled": { "Value": false, "Status": "user" },
+                  "media.rdd-vorbis.enabled": { "Value": false, "Status": "user" },
+                  "media.rdd-wav.enabled": { "Value": false, "Status": "user" },
+                  "media.rdd-theora.enabled": { "Value": false, "Status": "user" },
+                  "media.utility-ffmpeg.enabled": { "Value": false, "Status": "user" },
+                  "media.utility-ffvpx.enabled": { "Value": false, "Status": "user" },
+                  "media.utility-opus.enabled": { "Value": false, "Status": "user" },
+                  "media.utility-vorbis.enabled": { "Value": false, "Status": "user" },
+                  "media.utility-wav.enabled": { "Value": false, "Status": "user" },
+                  "media.ffmpeg.enabled": { "Value": true, "Status": "user" },
+                  "media.ffvpx.enabled": { "Value": true, "Status": "user" },
+                  "media.mediasource.enabled": { "Value": true, "Status": "user" },
+                  "media.mediasource.mp4.enabled": { "Value": true, "Status": "user" },
+                  "media.mediasource.webm.enabled": { "Value": true, "Status": "user" },
+                  "media.mediasource.vp9.enabled": { "Value": true, "Status": "user" },
+                  "media.av1.enabled": { "Value": true, "Status": "user" },
+                  "media.mp4.enabled": { "Value": true, "Status": "user" },
+                  "media.webm.enabled": { "Value": true, "Status": "user" },
+                  "media.cubeb.sandbox": { "Value": false, "Status": "user" },
+                  "media.cubeb.backend": { "Value": "pulse", "Status": "user" },
+                  "media.autoplay.default": { "Value": 0, "Status": "user" },
+                  "media.gmp-gmpopenh264.enabled": { "Value": true, "Status": "user" },
+                  "media.gmp-gmpopenh264.autoupdate": { "Value": false, "Status": "user" },
+                  "media.eme.enabled": { "Value": false, "Status": "user" },
                   "network.process.enabled": { "Value": false, "Status": "user" },
                   "gfx.webrender.software": { "Value": true, "Status": "user" },
                   "gfx.webrender.software.opengl": { "Value": false, "Status": "user" },
@@ -2204,5 +2338,21 @@ object SnapLinuxPowerOsSuiteEngine {
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/firefox-esr/policies/policies.json", policiesJson)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/lib/firefox-esr/distribution/policies.json", policiesJson)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/lib/firefox/distribution/policies.json", policiesJson)
+
+        // PRoot-optimized MPV video player configuration (X11 software video + PulseAudio bridge + 720p ytdl)
+        val mpvConf = """
+            # SnapVM Studio — PRoot-safe MPV Video Player Defaults
+            vo=x11
+            hwdec=no
+            ao=pulse
+            framedrop=vo
+            cache=yes
+            demuxer-max-bytes=32M
+            osc=yes
+            force-window=immediate
+            ytdl-format=best[height<=720][ext=mp4]/best[height<=720]/best
+        """.trimIndent() + "\n"
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/mpv/mpv.conf", mpvConf)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/mpv/mpv.conf", mpvConf)
     }
 }

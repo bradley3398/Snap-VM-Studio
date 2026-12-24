@@ -1278,6 +1278,23 @@ object SnapOsThemeAndBrandingEngine {
         }
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/Desktop/RuralErides.desktop", ruralDesktopContent, executable = true)
 
+        val videoPlayerDesktopContent = buildString {
+            appendLine("[Desktop Entry]")
+            appendLine("Version=1.0")
+            appendLine("Type=Application")
+            appendLine("Name=SnapOS Video Player")
+            appendLine("Comment=Watch YouTube streams & local MP4/MKV/WebM videos smoothly (MPV + FFmpeg)")
+            appendLine("Exec=/usr/local/bin/snap-video %U")
+            appendLine("Path=/root")
+            appendLine("Icon=multimedia-video-player")
+            appendLine("Terminal=false")
+            appendLine("Categories=AudioVideo;Video;Player;")
+            appendLine("MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;")
+            appendLine("X-SnapVM-Trusted=true")
+        }
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/Desktop/SnapVideo.desktop", videoPlayerDesktopContent, executable = true)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/applications/snap-video.desktop", videoPlayerDesktopContent, executable = true)
+
         // Exact 1-to-1 order matching xfce4-panel.xml plugin-2 .. plugin-9:
         //   plugin-2 = firefox.desktop          plugin-6 = snapstore.desktop
         //   plugin-3 = thunar.desktop           plugin-7 = steam-snapos.desktop

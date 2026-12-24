@@ -1746,6 +1746,39 @@ object SnapLinuxDesktopSessionManager {
                         isAdrenoGpu = isAdreno,
                         enableMangoHud = effectiveConfig.enableMangoHud
                     )
+                    val warmPm = SnapLinuxContainerEngine.detectPackageManager(
+                        effectiveInstance.rootDir,
+                        effectiveInstance.distro.pkgManager
+                    )
+                    SnapLinuxHardeningAndProvisionEngine.writeQuickVideoCodecsInstallScript(
+                        distroRoot = effectiveInstance.rootDir,
+                        pm = warmPm
+                    )
+                    if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY &&
+                        !SnapLinuxHardeningAndProvisionEngine.hasVideoCodecStack(effectiveInstance.rootDir)
+                    ) {
+                        appendLog("[SNAP-VIDEO] Scheduling background FFmpeg + MPV + yt-dlp codec upgrade so Firefox & SnapOS Video Player can play YouTube/MP4/WebM...")
+                        val appCtxForCodecs = context.applicationContext
+                        val rootDirForCodecs = effectiveInstance.rootDir
+                        val cfgForCodecs = effectiveConfig
+                        val adrenoForCodecs = isAdreno
+                        scope.launch(Dispatchers.IO) {
+                            runCatching {
+                                SnapLinuxContainerEngine.runProotScriptFileStreaming(
+                                    context = appCtxForCodecs,
+                                    distroRoot = rootDirForCodecs,
+                                    guestScriptPath = SnapLinuxHardeningAndProvisionEngine.QUICK_VIDEO_CODECS_INSTALL_GUEST_PATH,
+                                    processTag = "snaplinux_video_codecs_bg",
+                                    config = cfgForCodecs,
+                                    isAdrenoGpu = adrenoForCodecs
+                                ) { line ->
+                                    if (line.contains("[SNAP-VIDEO]") || line.contains("Unpacking") || line.contains("Setting up")) {
+                                        appendLog(line)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 _state.value = _state.value.copy(
                     bootStageIndex = 4,
@@ -2003,6 +2036,31 @@ object SnapLinuxDesktopSessionManager {
                     liveDnsServers = liveDns
                 )
             }
+            // 5b. Auto-start bundled host-GPU VirGL 3D Renderer Sidecar (libvirgl_test_server.so)
+            // when SYSTEM_VULKAN_VIRGL is selected or AUTO on non-Adreno GPUs so SnapLinux activates
+            // real host-GPU OpenGL 3D via GALLIUM_DRIVER=virpipe (zero external apps required).
+            val virglTag = "linux_${effectiveInstance.containerId}"
+            val shouldStartVirgl = !effectiveConfig.safeModeForced &&
+                effectiveConfig.gpuBackend != SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE &&
+                (effectiveConfig.gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL ||
+                    (effectiveConfig.gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO && !isAdreno))
+            if (shouldStartVirgl) {
+                val virglSock = SnapVirgl3dSidecar.socketFileForLinux(effectiveInstance.rootDir)
+                val virglReady = SnapVirgl3dSidecar.start(
+                    tag = virglTag,
+                    nativeLibraryDir = context.applicationInfo.nativeLibraryDir.orEmpty(),
+                    cacheDir = context.cacheDir,
+                    socketFile = virglSock,
+                    scope = scope,
+                    onLog = { appendLog(it) }
+                )
+                if (virglReady) {
+                    appendLog("[SNAPVM-GPU] VirGL 3D sidecar active on /tmp/.virgl_test -> GALLIUM_DRIVER=virpipe")
+                }
+            } else {
+                SnapVirgl3dSidecar.stop(virglTag)
+            }
+
             val pulseEndpoint = WineAudioBridgeServer.currentServerEndpoint()
             writeDesktopSessionScript(
                 distroRoot = effectiveInstance.rootDir,
@@ -2633,6 +2691,130 @@ object SnapLinuxDesktopSessionManager {
     }
 
     /**
+     * Installs or repairs `ffmpeg`, `mpv`, `libpulse0`, and `yt-dlp` inside the active Linux
+     * container on demand so Firefox ESR YouTube/MP4/VP9/AV1 playback and SnapOS Video Player work cleanly.
+     */
+    fun installVideoCodecsInActiveContainer(
+        context: Context,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val instance = activeInstance ?: run {
+            onComplete(false, "No active Linux container.")
+            return
+        }
+        val cfg = _state.value.activeConfig ?: instance.config
+        val pm = SnapLinuxContainerEngine.detectPackageManager(instance.rootDir, instance.distro.pkgManager)
+        val isAdreno = VulkanDriverManager.probeHostGpu(allowEglProbe = false).family.supportsTurnip
+        appendLog("[SNAP-VIDEO] Starting FFmpeg + MPV + yt-dlp video codec installation (${pm.binary})...")
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                SnapLinuxHardeningAndProvisionEngine.writeQuickVideoCodecsInstallScript(instance.rootDir, pm)
+                SnapLinuxPowerOsSuiteEngine.installProotSafeFirefoxPerformanceProfile(instance.rootDir)
+                SnapLinuxContainerEngine.runProotScriptFileStreaming(
+                    context = context.applicationContext,
+                    distroRoot = instance.rootDir,
+                    guestScriptPath = SnapLinuxHardeningAndProvisionEngine.QUICK_VIDEO_CODECS_INSTALL_GUEST_PATH,
+                    processTag = "snaplinux_video_codecs_manual",
+                    config = cfg,
+                    isAdrenoGpu = isAdreno
+                ) { line ->
+                    appendLog(line)
+                }
+                SnapLinuxHardeningAndProvisionEngine.hasVideoCodecStack(instance.rootDir)
+            }
+            val ok = result.getOrDefault(false)
+            val msg = if (ok) {
+                "FFmpeg + MPV video codecs installed! Reload Firefox or open SnapOS Video Player."
+            } else {
+                "Video codec install finished with warnings — check Live Logs."
+            }
+            appendLog("[SNAP-VIDEO] $msg")
+            withContext(Dispatchers.Main) {
+                onComplete(ok, msg)
+            }
+        }
+    }
+
+    /**
+     * Returns true when `ffmpeg` and `mpv` are installed in the currently active Linux container.
+     */
+    fun hasVideoCodecsInActiveContainer(): Boolean {
+        val rootDir = activeInstance?.rootDir ?: return false
+        return SnapLinuxHardeningAndProvisionEngine.hasVideoCodecStack(rootDir)
+    }
+
+    /**
+     * Launches `/usr/local/bin/snap-video <urlOrPath>` inside the live running Linux X11 desktop session.
+     */
+    fun launchVideoInActiveDesktop(
+        context: Context,
+        targetUrlOrPath: String,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val instance = activeInstance ?: run {
+            onResult(false, "Start a Linux Desktop container first.")
+            return
+        }
+        val trimmed = targetUrlOrPath.trim()
+        if (trimmed.isEmpty()) {
+            onResult(false, "Enter a video URL or file path.")
+            return
+        }
+        val cfg = _state.value.activeConfig ?: instance.config
+        val dispNum = _state.value.displayNumber
+        val activeDisp = if (_state.value.activeDisplayBackend == SnapLinuxContainerConfigStore.LinuxDisplayBackend.XORG_NATIVE_VNC) {
+            ":$dispNum"
+        } else {
+            activeDisplayLease?.displayEnvTcp ?: "127.0.0.1:$dispNum"
+        }
+        val isAdreno = VulkanDriverManager.probeHostGpu(allowEglProbe = false).family.supportsTurnip
+        val singleQuoted = "'" + trimmed.replace("'", "'\\''") + "'"
+        appendLog("[SNAP-VIDEO] Launching SnapOS Video Player on DISPLAY=$activeDisp -> $trimmed")
+        scope.launch(Dispatchers.IO) {
+            val launched = runCatching {
+                val prootBin = SnapLinuxContainerEngine.ensureProotBinary(context.applicationContext) {
+                    appendLog(it)
+                }.getOrThrow()
+                val (cmd, hostEnv) = SnapLinuxContainerEngine.buildProotCommand(
+                    prootBinary = prootBin,
+                    filesDir = context.filesDir,
+                    cacheDir = context.cacheDir,
+                    distroRoot = instance.rootDir,
+                    guestCommand = listOf("/bin/sh", "-c", "/usr/local/bin/snap-video $singleQuoted"),
+                    extraEnv = mapOf(
+                        "DISPLAY" to activeDisp,
+                        "PULSE_SERVER" to "tcp:127.0.0.1:4713"
+                    ),
+                    config = cfg,
+                    isAdrenoGpu = isAdreno,
+                    displayNumber = dispNum
+                )
+                val pb = ProcessBuilder(cmd)
+                    .directory(instance.rootDir)
+                    .redirectErrorStream(true)
+                pb.environment().putAll(hostEnv)
+                val proc = pb.start()
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        proc.inputStream.bufferedReader().useLines { lines ->
+                            lines.forEach { line ->
+                                if (line.isNotBlank()) appendLog("[SNAP-VIDEO] $line")
+                            }
+                        }
+                    }
+                }
+                true
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                onResult(
+                    launched,
+                    if (launched) "Launched in SnapOS Video Player (MPV)" else "Could not start SnapOS Video Player."
+                )
+            }
+        }
+    }
+
+    /**
      * Live Auto-Fit Resolution for Portrait & Landscape: resizes the active display server
      * (via RFB `SetDesktopSize` -> X.Org RandR 1.5 for `Xtigervnc`, or `WinlatorXServer.resizeScreen`)
      * so XFCE/LXQt and open Linux windows adapt seamlessly to portrait or landscape without restarting!
@@ -2891,6 +3073,9 @@ object SnapLinuxDesktopSessionManager {
         }
         if (clearLogs) {
             _state.value = DesktopSessionState()
+        }
+        activeInstance?.let { inst ->
+            SnapVirgl3dSidecar.stop("linux_${inst.containerId}")
         }
         stopLiveLinuxDnsHotSync()
         if (!WineAudioBridgeServer.isRunning()) {

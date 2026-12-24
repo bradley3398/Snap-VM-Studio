@@ -799,6 +799,35 @@ enum class WineWindowManagerMode(
 }
 
 /**
+ * Display server backend for Wine / Proton containers.
+ * - [SNAPVM_X11]: Built-in Kotlin/Java X11 server (`WinlatorXServer`) with lowest overhead (default).
+ * - [XORG_TIGER_VNC]: Real upstream C X.Org (`Xtigervnc`/`Xvnc`) reused from an installed SnapLinux
+ *   container over loopback TCP (`127.0.0.1:6001..6009`) + RFB TrueColor (`127.0.0.1:5921..5929`),
+ *   automatically falling back to [SNAPVM_X11] if unavailable.
+ */
+enum class WineDisplayBackend(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    SNAPVM_X11(
+        id = "SNAPVM_X11",
+        label = "Embedded SNAPVM-X11 (Default)",
+        subtitle = "Built-in X11 server — lowest overhead and best for direct 3D/gaming experiments"
+    ),
+    XORG_TIGER_VNC(
+        id = "XORG_TIGER_VNC",
+        label = "TigerVNC (Real X.Org)",
+        subtitle = "Best compatibility for Windows desktop apps, browsers, menus & fonts (auto-falls back if unavailable)"
+    );
+
+    companion object {
+        fun fromId(raw: String?): WineDisplayBackend =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: SNAPVM_X11
+    }
+}
+
+/**
  * Winlator `gpu_cards.json` spoof table — reports a real desktop PCI Vendor/Device ID to Windows
  * Direct3D apps so installers and games pass GPU feature checks cleanly.
  */
@@ -844,6 +873,7 @@ data class WineContainerConfig(
     val virtualPdfPrinterEnabled: Boolean = true,
     val autoMountAndroidStorage: Boolean = true,
     val windowManagerMode: WineWindowManagerMode = WineWindowManagerMode.DESKTOP_MANAGED,
+    val displayBackend: WineDisplayBackend = WineDisplayBackend.SNAPVM_X11,
     val clearTypeSubpixelEnabled: Boolean = true,
     // Graphics & DirectX Wrapper
     val graphicsDriver: WineGraphicsDriverOption = WineGraphicsDriverOption.TURNIP_ADRENO,
@@ -1869,6 +1899,7 @@ data class WineContainerConfig(
         put("virtualPdfPrinterEnabled", virtualPdfPrinterEnabled)
         put("autoMountAndroidStorage", autoMountAndroidStorage)
         put("windowManagerMode", windowManagerMode.id)
+        put("displayBackend", displayBackend.id)
         put("clearTypeSubpixelEnabled", clearTypeSubpixelEnabled)
         put("graphicsDriver", graphicsDriver.id)
         put("dxWrapper", dxWrapper.id)
@@ -4168,6 +4199,7 @@ object WineContainerConfigStore {
             virtualPdfPrinterEnabled = obj.optBoolean("virtualPdfPrinterEnabled", envType == WineEnvironmentType.SOFTWARE),
             autoMountAndroidStorage = obj.optBoolean("autoMountAndroidStorage", true),
             windowManagerMode = WineWindowManagerMode.fromId(obj.optString("windowManagerMode", "DESKTOP_MANAGED")),
+            displayBackend = WineDisplayBackend.fromId(obj.optString("displayBackend", "SNAPVM_X11")),
             clearTypeSubpixelEnabled = obj.optBoolean("clearTypeSubpixelEnabled", true),
             graphicsDriver = WineGraphicsDriverOption.fromId(obj.optString("graphicsDriver", "TURNIP_ADRENO")),
             dxWrapper = WineDxWrapperOption.fromId(obj.optString("dxWrapper", "DXVK_GPLASYNC")),

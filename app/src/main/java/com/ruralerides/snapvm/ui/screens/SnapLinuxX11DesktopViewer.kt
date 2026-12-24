@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -68,6 +69,7 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -140,6 +142,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import kotlin.math.roundToInt
 import com.ruralerides.snapvm.engine.KeySymMap
 import com.ruralerides.snapvm.engine.PureFullscreenGestureEngine
+import com.ruralerides.snapvm.engine.SmartMediaOffloadBridge
 import com.ruralerides.snapvm.engine.SnapApiBridgeServer
 import com.ruralerides.snapvm.engine.SnapCheckpoint2ExtrasEngine
 import com.ruralerides.snapvm.engine.SnapDisplayPortPool
@@ -302,6 +305,12 @@ fun SnapLinuxX11DesktopViewer(
     var showOptionsDrawer by remember { mutableStateOf(false) }
     var showFullConfigSheet by remember { mutableStateOf(false) }
     var showAdvancedLogsSheet by remember { mutableStateOf(false) }
+    var showWatchVideoDialog by remember { mutableStateOf(false) }
+    var watchVideoUrl by remember { mutableStateOf("") }
+    var isInstallingVideoCodecs by remember { mutableStateOf(false) }
+    var videoCodecsReady by remember(session.activeContainerId) { mutableStateOf(false) }
+    var detectedClipboardVideo by remember { mutableStateOf<SmartMediaOffloadBridge.OffloadCandidate?>(null) }
+    var localVideoEntries by remember { mutableStateOf<List<Pair<File, String>>>(emptyList()) }
     var activeBridgeTab by remember { mutableStateOf<SnapLinuxBridgeTab?>(null) }
     var viewportHostSize by remember { mutableStateOf(IntSize(0, 0)) }
     val haptics = remember(context) { TactileHapticsEngine(context) }
@@ -358,14 +367,22 @@ fun SnapLinuxX11DesktopViewer(
     DisposableEffect(lifecycleOwner, session.activeContainerId, session.autoSyncClipboard) {
         val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-            if (session.autoSyncClipboard) {
-                val txt = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
-                if (txt.isNotEmpty()) {
+            val txt = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
+            if (txt.isNotEmpty()) {
+                if (session.autoSyncClipboard) {
                     SnapLinuxDesktopSessionManager.setHostClipboardText(txt)
+                }
+                val candidate = SmartMediaOffloadBridge.detectFromText(txt)
+                if (candidate != null) {
+                    detectedClipboardVideo = candidate
+                    if (watchVideoUrl.isBlank()) {
+                        watchVideoUrl = candidate.targetUri
+                    }
+                    viewerToast = "${candidate.displayTitle} copied — tap Play for 60fps"
                 }
             }
         }
-        if (session.autoSyncClipboard && clipboardManager != null) {
+        if (clipboardManager != null) {
             runCatching { clipboardManager.addPrimaryClipChangedListener(clipListener) }
         }
         val observer = LifecycleEventObserver { _, event ->
@@ -498,6 +515,7 @@ fun SnapLinuxX11DesktopViewer(
                 linuxCaptureOverlayRef?.captureController?.releaseCapture()
                 isMouseCaptured = false
             }
+            showWatchVideoDialog -> showWatchVideoDialog = false
             activeBridgeTab != null -> activeBridgeTab = null
             showFullConfigSheet -> showFullConfigSheet = false
             showOptionsDrawer -> showOptionsDrawer = false
@@ -746,6 +764,30 @@ fun SnapLinuxX11DesktopViewer(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    val clipTxt = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
+                                    val detected = SmartMediaOffloadBridge.detectFromText(clipTxt)
+                                    if (detected != null) {
+                                        detectedClipboardVideo = detected
+                                        if (watchVideoUrl.isBlank()) watchVideoUrl = detected.targetUri
+                                    }
+                                    showWatchVideoDialog = true
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("x11_watch_video_btn"),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (detectedClipboardVideo != null) Color(0xFF22C55E) else accent.copy(alpha = 0.7f)
+                                )
+                            ) {
+                                Icon(
+                                    Icons.Default.PlayCircle,
+                                    contentDescription = "Watch Video",
+                                    tint = if (detectedClipboardVideo != null) Color(0xFF22C55E) else accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                             OutlinedButton(
                                 onClick = { SnapLinuxDesktopSessionManager.toggleFullscreen() },
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("x11_fullscreen_toggle"),
@@ -1650,6 +1692,17 @@ fun SnapLinuxX11DesktopViewer(
                                     OutlinedButton(
                                         onClick = {
                                             SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                            showWatchVideoDialog = true
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_watch_video_btn")
+                                    ) {
+                                        Icon(Icons.Default.PlayCircle, contentDescription = "Watch Video", tint = accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Watch Video", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
                                             showOptionsDrawer = true
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_options_btn")
@@ -2122,6 +2175,75 @@ fun SnapLinuxX11DesktopViewer(
                                     fontSize = 10.sp,
                                     modifier = Modifier.padding(top = 4.dp)
                                 )
+                                Spacer(Modifier.height(6.dp))
+                                val virglBundled = remember(context) {
+                                    com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.isBundled(
+                                        context.applicationInfo.nativeLibraryDir.orEmpty()
+                                    )
+                                }
+                                val virglActive = remember(session.activeContainerId, session.phase) {
+                                    session.activeContainerId?.let {
+                                        com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.isRunning("linux_$it")
+                                    } == true
+                                }
+                                val termuxX11Installed = remember(context) {
+                                    com.ruralerides.snapvm.engine.TermuxX11Bridge.isInstalled(context)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xFF111827),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (virglActive || termuxX11Installed) accent.copy(alpha = 0.55f) else border
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = when {
+                                                    virglActive -> "3D GPU: VirGL Active (virpipe)"
+                                                    virglBundled -> "3D GPU: VirGL Ready (Built-in)"
+                                                    else -> "3D GPU: Turnip/Zink or Software"
+                                                },
+                                                color = if (virglActive) Color(0xFF4ADE80) else Color(0xFFE2E8F0),
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.sp
+                                            )
+                                            Text(
+                                                text = if (termuxX11Installed) {
+                                                    "Termux:X11 (DRI3 + AHardwareBuffer) installed"
+                                                } else {
+                                                    "Install Termux:X11 for zero-copy DRI3 3D"
+                                                },
+                                                color = Color(0xFF94A3B8),
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val (_, msg) = com.ruralerides.snapvm.engine.TermuxX11Bridge.launchOrOpenReleases(context)
+                                                viewerToast = msg
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("viewer_termux_x11_btn"),
+                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                            border = BorderStroke(1.dp, accent.copy(alpha = 0.7f))
+                                        ) {
+                                            Text(
+                                                text = if (termuxX11Installed) "Open X11" else "Termux:X11",
+                                                fontSize = 11.sp,
+                                                color = accent,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             // Display & Resolution
@@ -2351,6 +2473,18 @@ fun SnapLinuxX11DesktopViewer(
                                     OutlinedButton(
                                         onClick = {
                                             showOptionsDrawer = false
+                                            showWatchVideoDialog = true
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("viewer_watch_video_btn"),
+                                        border = BorderStroke(1.dp, accent.copy(alpha = 0.7f))
+                                    ) {
+                                        Icon(Icons.Default.PlayCircle, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Watch Video", fontSize = 11.sp, color = accent)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            showOptionsDrawer = false
                                             activeBridgeTab = SnapLinuxBridgeTab.CLIPBOARD
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("viewer_clipboard_paste_btn")
@@ -2514,6 +2648,369 @@ fun SnapLinuxX11DesktopViewer(
                     viewerToast = if (restartNow) "Restarting with updated config..." else "Saved config.json"
                 }
             )
+        }
+
+        // Watch Video Modal: Android 60fps Hardware Offload + Linux Desktop MPV + Local Video Browser + Codec Installer
+        if (showWatchVideoDialog) {
+            LaunchedEffect(showWatchVideoDialog, session.activeContainerId) {
+                withContext(Dispatchers.IO) {
+                    val codecsOk = SnapLinuxDesktopSessionManager.hasVideoCodecsInActiveContainer()
+                    val sharedDir = SnapShellEngine.sharedDir(context.filesDir)
+                    val found = mutableListOf<Pair<File, String>>()
+                    if (sharedDir.isDirectory) {
+                        sharedDir.listFiles()
+                            ?.filter { SmartMediaOffloadBridge.detectFromLocalFile(it) != null }
+                            ?.sortedByDescending { it.lastModified() }
+                            ?.take(12)
+                            ?.forEach { file -> found.add(file to "/mnt/snap_shared/${file.name}") }
+                    }
+                    val guestDownloads = activeContainerDir?.let { File(it, "root/Downloads") }
+                    if (guestDownloads != null && guestDownloads.isDirectory) {
+                        guestDownloads.listFiles()
+                            ?.filter { SmartMediaOffloadBridge.detectFromLocalFile(it) != null }
+                            ?.sortedByDescending { it.lastModified() }
+                            ?.take(12)
+                            ?.forEach { file -> found.add(file to "/root/Downloads/${file.name}") }
+                    }
+                    withContext(Dispatchers.Main) {
+                        videoCodecsReady = codecsOk
+                        localVideoEntries = found
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xB8000000))
+                    .pointerInput(Unit) { detectTapGestures { showWatchVideoDialog = false } }
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = surfaceBg,
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .testTag("watch_video_dialog")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Default.PlayCircle,
+                                    contentDescription = "Watch Video",
+                                    tint = accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Watch Video",
+                                        color = Color(0xFFF8FAFC),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp
+                                    )
+                                    Text(
+                                        text = "60fps Android Hardware Player • Linux MPV • Firefox Codecs",
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { showWatchVideoDialog = false },
+                                modifier = Modifier.testTag("watch_video_close_btn")
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Close Watch Video",
+                                    tint = Color(0xFFCBD5E1),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = watchVideoUrl,
+                                onValueChange = { watchVideoUrl = it },
+                                label = { Text("YouTube, Vimeo, Twitch, or video URL", fontSize = 12.sp) },
+                                placeholder = { Text("https://www.youtube.com/watch?v=...", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("watch_video_url_input")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val clipTxt = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
+                                    if (clipTxt.isNotBlank()) {
+                                        watchVideoUrl = clipTxt.trim()
+                                        viewerToast = "Pasted URL from clipboard"
+                                    } else {
+                                        viewerToast = "Clipboard is empty"
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("watch_video_paste_btn"),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                border = BorderStroke(1.dp, border)
+                            ) {
+                                Icon(
+                                    Icons.Default.ContentPaste,
+                                    contentDescription = "Paste URL from Clipboard",
+                                    tint = accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val url = watchVideoUrl.trim()
+                                    if (url.isBlank()) {
+                                        viewerToast = "Paste or enter a video URL first."
+                                    } else {
+                                        val candidate = SmartMediaOffloadBridge.detectFromText(url)
+                                            ?: SmartMediaOffloadBridge.OffloadCandidate(
+                                                displayTitle = "Video Stream",
+                                                targetUri = if (url.startsWith("http://", true) || url.startsWith("https://", true)) url else "https://$url",
+                                                isLocalFile = false,
+                                                mimeType = "video/*"
+                                            )
+                                        val res = SmartMediaOffloadBridge.launchInNativePlayer(context, candidate)
+                                        if (res.isSuccess) {
+                                            detectedClipboardVideo = null
+                                            showWatchVideoDialog = false
+                                            viewerToast = "Opened in Android 60fps Hardware Player"
+                                        } else {
+                                            viewerToast = "No Android video player app handled this URL."
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("watch_video_android_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0B0F14))
+                            ) {
+                                Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Play in Android 60fps", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val url = watchVideoUrl.trim()
+                                    if (url.isBlank()) {
+                                        viewerToast = "Paste or enter a video URL or file path first."
+                                    } else {
+                                        SnapLinuxDesktopSessionManager.launchVideoInActiveDesktop(context, url) { ok, msg ->
+                                            viewerToast = msg
+                                            if (ok) showWatchVideoDialog = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("watch_video_mpv_btn"),
+                                border = BorderStroke(1.dp, secondary.copy(alpha = 0.8f))
+                            ) {
+                                Icon(Icons.Default.VideoFile, contentDescription = null, tint = secondary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Play in Linux (MPV)", fontSize = 12.sp, color = Color(0xFFF8FAFC))
+                            }
+                        }
+
+                        HorizontalDivider(color = border)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Local Videos (SnapShared & /root/Downloads)",
+                                color = Color(0xFFE2E8F0),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            if (localVideoEntries.isEmpty()) {
+                                Text(
+                                    text = "No .mp4, .mkv, .webm, or .mov files found yet. Import videos via Clipboard & Files into SnapShared or download into /root/Downloads.",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp
+                                )
+                            } else {
+                                localVideoEntries.forEach { (hostFile, guestPath) ->
+                                    val sizeMb = String.format(java.util.Locale.US, "%.1f MB", hostFile.length() / (1024.0 * 1024.0))
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFF111827),
+                                        border = BorderStroke(1.dp, border),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.VideoFile,
+                                                contentDescription = null,
+                                                tint = secondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = hostFile.name,
+                                                    color = Color(0xFFF8FAFC),
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "$sizeMb • $guestPath",
+                                                    color = Color(0xFF94A3B8),
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val cand = SmartMediaOffloadBridge.detectFromLocalFile(hostFile)
+                                                    if (cand != null) {
+                                                        val res = SmartMediaOffloadBridge.launchInNativePlayer(context, cand)
+                                                        viewerToast = if (res.isSuccess) "Playing ${hostFile.name} at 60fps" else "No Android player available."
+                                                        if (res.isSuccess) showWatchVideoDialog = false
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                border = BorderStroke(1.dp, accent.copy(alpha = 0.7f))
+                                            ) {
+                                                Text("60fps", fontSize = 11.sp, color = accent, fontWeight = FontWeight.Bold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    SnapLinuxDesktopSessionManager.launchVideoInActiveDesktop(context, guestPath) { ok, msg ->
+                                                        viewerToast = msg
+                                                        if (ok) showWatchVideoDialog = false
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                border = BorderStroke(1.dp, border)
+                                            ) {
+                                                Text("MPV", fontSize = 11.sp, color = Color(0xFFE2E8F0))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = border)
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF111827),
+                            border = BorderStroke(
+                                1.dp,
+                                if (videoCodecsReady) Color(0xFF22C55E).copy(alpha = 0.5f) else Color(0xFFF59E0B).copy(alpha = 0.6f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (videoCodecsReady) {
+                                                "Linux Video Codecs: Ready (FFmpeg + MPV)"
+                                            } else {
+                                                "Linux Video Codecs: Install FFmpeg + MPV"
+                                            },
+                                            color = if (videoCodecsReady) Color(0xFF4ADE80) else Color(0xFFFBBF24),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp
+                                        )
+                                        Text(
+                                            text = if (videoCodecsReady) {
+                                                "Firefox YouTube/MP4/VP9/AV1 in-process decoding and MPV desktop playback are configured."
+                                            } else {
+                                                "Required for Firefox YouTube/MP4 playback and the SnapOS MPV video player."
+                                            },
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                if (isInstallingVideoCodecs) {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = accent,
+                                        trackColor = Color(0xFF1E293B)
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!isInstallingVideoCodecs) {
+                                            isInstallingVideoCodecs = true
+                                            SnapLinuxDesktopSessionManager.installVideoCodecsInActiveContainer(context) { ok, msg ->
+                                                isInstallingVideoCodecs = false
+                                                videoCodecsReady = ok
+                                                viewerToast = msg
+                                            }
+                                        }
+                                    },
+                                    enabled = !isInstallingVideoCodecs,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("watch_video_install_codecs_btn"),
+                                    border = BorderStroke(1.dp, accent.copy(alpha = 0.7f))
+                                ) {
+                                    Text(
+                                        text = if (isInstallingVideoCodecs) {
+                                            "Installing FFmpeg + MPV + yt-dlp..."
+                                        } else if (videoCodecsReady) {
+                                            "Repair / Refresh Firefox & MPV Codecs"
+                                        } else {
+                                            "Install FFmpeg + MPV + yt-dlp Codecs Now"
+                                        },
+                                        fontSize = 12.sp,
+                                        color = accent,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

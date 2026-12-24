@@ -1260,9 +1260,13 @@ fun WineContainerViewerScreen(
                                     ) {
                                         cursorX = clampedX.toFloat()
                                         cursorY = clampedY.toFloat()
-                                        val wineSrv = SnapVmRuntimeHost.getWineProcessManager(wineAppContext).activeXServerFlow.value
+                                        val winePm = SnapVmRuntimeHost.getWineProcessManager(wineAppContext)
+                                        val wineSrv = winePm.activeXServerFlow.value
+                                        val wineVnc = winePm.activeVncClientFlow.value
                                         if (wineSrv != null) {
                                             wineSrv.injectRelativePointerDelta(scaledDx, scaledDy, primaryButtonMask)
+                                        } else if (wineVnc != null) {
+                                            wineVnc.sendPointerEvent(primaryButtonMask, clampedX, clampedY)
                                         } else {
                                             curOnSendPointer(primaryButtonMask, clampedX, clampedY)
                                         }
@@ -1275,9 +1279,13 @@ fun WineContainerViewerScreen(
                                         clampedY: Int,
                                         primaryButtonMask: Int
                                     ) {
-                                        val wineSrv = SnapVmRuntimeHost.getWineProcessManager(wineAppContext).activeXServerFlow.value
+                                        val winePm = SnapVmRuntimeHost.getWineProcessManager(wineAppContext)
+                                        val wineSrv = winePm.activeXServerFlow.value
+                                        val wineVnc = winePm.activeVncClientFlow.value
                                         if (wineSrv != null) {
                                             wineSrv.injectX11Button(x11Button, pressed, clampedX, clampedY)
+                                        } else if (wineVnc != null && x11Button in 1..3) {
+                                            wineVnc.sendPointerEvent(primaryButtonMask, clampedX, clampedY)
                                         } else if (x11Button in 1..3) {
                                             curOnSendPointer(primaryButtonMask, clampedX, clampedY)
                                         }
@@ -1289,9 +1297,13 @@ fun WineContainerViewerScreen(
                                         clampedX: Int,
                                         clampedY: Int
                                     ) {
-                                        val wineSrv = SnapVmRuntimeHost.getWineProcessManager(wineAppContext).activeXServerFlow.value
+                                        val winePm = SnapVmRuntimeHost.getWineProcessManager(wineAppContext)
+                                        val wineSrv = winePm.activeXServerFlow.value
+                                        val wineVnc = winePm.activeVncClientFlow.value
                                         if (wineSrv != null) {
                                             wineSrv.injectScrollWheel(clampedX, clampedY, verticalSteps, horizontalSteps)
+                                        } else if (wineVnc != null) {
+                                            wineVnc.sendScrollWheel(clampedX, clampedY, verticalSteps, horizontalSteps)
                                         } else if (verticalSteps != 0) {
                                             val wheelMask = if (verticalSteps > 0) 8 else 16
                                             scope.launch {
@@ -1309,9 +1321,13 @@ fun WineContainerViewerScreen(
                                         clampedX: Int,
                                         clampedY: Int
                                     ) {
-                                        val wineSrv = SnapVmRuntimeHost.getWineProcessManager(wineAppContext).activeXServerFlow.value
+                                        val winePm = SnapVmRuntimeHost.getWineProcessManager(wineAppContext)
+                                        val wineSrv = winePm.activeXServerFlow.value
+                                        val wineVnc = winePm.activeVncClientFlow.value
                                         if (wineSrv != null) {
                                             wineSrv.releaseAllPointerButtons()
+                                        } else if (wineVnc != null) {
+                                            wineVnc.releaseAllPointerButtons()
                                         } else {
                                             curOnSendPointer(0, clampedX, clampedY)
                                         }
