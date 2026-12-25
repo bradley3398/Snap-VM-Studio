@@ -225,14 +225,67 @@ object SnapLabAutomationHooks {
     }
 
     /**
+     * Resolves the real GPU/SoC vendor & tier (e.g. `Qualcomm (Adreno)` instead of OEM
+     * `Build.MANUFACTURER` such as `samsung` on Qualcomm-powered Galaxy devices).
+     */
+    fun detectHostGpuVendorAndTier(context: Context): Pair<String, String> {
+        fun readProp(key: String): String = runCatching {
+            val cls = Class.forName("android.os.SystemProperties")
+            val get = cls.getMethod("get", String::class.java, String::class.java)
+            (get.invoke(null, key, "") as? String).orEmpty().trim()
+        }.getOrDefault("")
+
+        val kgslModel = runCatching {
+            File("/sys/class/kgsl/kgsl-3d0/gpu_model").takeIf { it.canRead() }?.readText()?.trim().orEmpty()
+        }.getOrDefault("")
+        val hasKgslNode = File("/dev/kgsl-3d0").exists() || kgslModel.isNotEmpty()
+        val roVulkan = readProp("ro.hardware.vulkan")
+        val roEgl = readProp("ro.hardware.egl")
+        val roPlatform = readProp("ro.board.platform")
+        val socMfg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MANUFACTURER.orEmpty() else ""
+        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.orEmpty() else ""
+        val hw = Build.HARDWARE.orEmpty()
+        val board = Build.BOARD.orEmpty()
+
+        val probeBlob = listOf(kgslModel, roVulkan, roEgl, roPlatform, socMfg, socModel, hw, board)
+            .joinToString(" ")
+            .lowercase()
+
+        val vendor = when {
+            hasKgslNode || probeBlob.contains("adreno") || probeBlob.contains("qcom") || probeBlob.contains("qualcomm") ->
+                "Qualcomm (Adreno)"
+            probeBlob.contains("xclipse") || probeBlob.contains("exynos") ->
+                "Samsung (Xclipse)"
+            probeBlob.contains("mali") || probeBlob.contains("immortalis") || probeBlob.contains("mediatek") ->
+                "ARM (Mali)"
+            probeBlob.contains("powervr") || probeBlob.contains("img") ->
+                "Imagination (PowerVR)"
+            socMfg.isNotBlank() && !socMfg.equals("unknown", ignoreCase = true) ->
+                socMfg
+            hw.isNotBlank() -> hw
+            else -> Build.MANUFACTURER
+        }
+
+        val tierDetail = listOf(kgslModel, socModel, roVulkan, hw)
+            .firstOrNull { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+            ?: Build.HARDWARE
+        val tier = if (hw.isNotBlank() && !tierDetail.equals(hw, ignoreCase = true)) {
+            "$tierDetail ($hw)"
+        } else {
+            tierDetail
+        }
+        return vendor to tier
+    }
+
+    /**
      * Gathers a live telemetry snapshot and writes it into `snapvm_lab/<test_name>.json`.
      */
     fun captureAndSaveSnapshot(
         context: Context,
         testName: String,
         engine: String,
-        gpuVendor: String = Build.MANUFACTURER,
-        gpuTier: String = Build.HARDWARE,
+        gpuVendor: String = "",
+        gpuTier: String = "",
         ldLibraryPath: String? = null,
         isTurnipActive: Boolean = false,
         qmpStatus: String = "n/a",
@@ -247,14 +300,17 @@ object SnapLabAutomationHooks {
         val leaks = detectLdLibraryLeaks(ldLibraryPath, isTurnipActive)
         val rss = readProcessRssKb()
         val heap = readHeapAllocatedMb()
+        val (detectedGpuVendor, detectedGpuTier) = detectHostGpuVendorAndTier(context)
+        val resolvedGpuVendor = gpuVendor.ifBlank { detectedGpuVendor }
+        val resolvedGpuTier = gpuTier.ifBlank { detectedGpuTier }
 
         val snapshot = LabTelemetrySnapshot(
             testName = testName,
             engine = engine,
             cpuMask = cpuMask,
             activeCoreCount = coreCount,
-            gpuVendor = gpuVendor,
-            gpuTier = gpuTier,
+            gpuVendor = resolvedGpuVendor,
+            gpuTier = resolvedGpuTier,
             ldLibraryPathLeaks = leaks,
             seccompMode = seccomp,
             x11Transport = x11,

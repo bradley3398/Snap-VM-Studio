@@ -31,6 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -80,15 +81,19 @@ class SnapVmSessionService : Service() {
             }
             null -> {
                 // Avoid resurrecting a stale notification after system process kill
+                val gen = sessionGeneration.incrementAndGet()
                 stopTelemetryLoop()
                 stopForegroundCompat(removeNotification = true)
+                cancelNotificationDirectly()
                 serviceScope.launch {
                     releaseWakeLockSafely()
+                    runSingleFlightNativeShutdown(gen)
                     runCatching { stopSelf(startId) }
                 }
                 return START_NOT_STICKY
             }
             else -> {
+                val myGen = sessionGeneration.incrementAndGet()
                 shuttingDown.set(false)
                 val containerName = intent.getStringExtra(EXTRA_CONTAINER_NAME) ?: "SnapVM Session"
                 val statusText = intent.getStringExtra(EXTRA_STATUS_TEXT) ?: "Running in SnapVM Studio"
@@ -106,17 +111,19 @@ class SnapVmSessionService : Service() {
                 _telemetry.value = initialSnapshot
                 startForegroundSpecialUse(buildNotification(initialSnapshot))
                 serviceScope.launch {
-                    if (acquireWake && !shuttingDown.get()) {
+                    if (acquireWake && !shuttingDown.get() && sessionGeneration.get() == myGen) {
                         acquireWakeLockSafely()
                     }
-                    if (!shuttingDown.get()) {
+                    if (!shuttingDown.get() && sessionGeneration.get() == myGen) {
                         val liveSnap = sampleProcTelemetry(activeContainerName, activeStatusText, active = true)
-                        _telemetry.value = liveSnap
-                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                        runCatching { nm?.notify(NOTIFICATION_ID, buildNotification(liveSnap)) }
+                        if (sessionGeneration.get() == myGen && !shuttingDown.get()) {
+                            _telemetry.value = liveSnap
+                            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                            runCatching { nm?.notify(NOTIFICATION_ID, buildNotification(liveSnap)) }
+                        }
                     }
                 }
-                startTelemetryLoop()
+                startTelemetryLoop(myGen)
             }
         }
         return START_NOT_STICKY
@@ -129,15 +136,18 @@ class SnapVmSessionService : Service() {
     }
 
     private fun triggerGracefulShutdownAsync(reason: String, startId: Int? = null) {
+        val stopGen = sessionGeneration.incrementAndGet()
         if (!shuttingDown.compareAndSet(false, true)) {
+            stopForegroundCompat(removeNotification = true)
+            cancelNotificationDirectly()
             if (startId != null) {
-                stopForegroundCompat(removeNotification = true)
                 runCatching { stopSelf(startId) }
             }
             return
         }
         stopTelemetryLoop()
         stopForegroundCompat(removeNotification = true)
+        cancelNotificationDirectly()
         val hooks = shutdownHooks.values.toList()
         serviceScope.launch {
             releaseWakeLockSafely()
@@ -149,8 +159,9 @@ class SnapVmSessionService : Service() {
                     }
                 }
             }
-            runCatching { SnapMemoryHygieneBridge.onSessionShutdown() }
+            runSingleFlightNativeShutdown(stopGen)
             _telemetry.value = SessionTelemetry(active = false)
+            cancelNotificationDirectly()
             if (startId != null) {
                 runCatching { stopSelf(startId) }
             } else {
@@ -159,13 +170,27 @@ class SnapVmSessionService : Service() {
         }
     }
 
-    private fun startTelemetryLoop() {
-        if (telemetryJob?.isActive == true) return
+    private fun runSingleFlightNativeShutdown(generation: Long) {
+        if (lastCleanedGeneration.getAndSet(generation) == generation) return
+        runCatching { SnapMemoryHygieneBridge.onSessionShutdown() }
+        runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.stopIfIdleWithTimeout(1_500L) }
+    }
+
+    private fun cancelNotificationDirectly() {
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(NOTIFICATION_ID)
+        }
+    }
+
+    private fun startTelemetryLoop(expectedGeneration: Long) {
+        telemetryJob?.cancel()
         telemetryJob = serviceScope.launch {
-            while (!shuttingDown.get()) {
+            while (!shuttingDown.get() && sessionGeneration.get() == expectedGeneration) {
                 delay(2500L)
-                if (shuttingDown.get()) break
+                if (shuttingDown.get() || sessionGeneration.get() != expectedGeneration) break
                 val snap = sampleProcTelemetry(activeContainerName, activeStatusText, active = true)
+                if (shuttingDown.get() || sessionGeneration.get() != expectedGeneration) break
                 _telemetry.value = snap
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 runCatching { nm?.notify(NOTIFICATION_ID, buildNotification(snap)) }
@@ -268,28 +293,36 @@ class SnapVmSessionService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        val gen = sessionGeneration.incrementAndGet()
         shuttingDown.set(true)
         stopTelemetryLoop()
-        stopForegroundCompat(removeNotification = false)
+        stopForegroundCompat(removeNotification = true)
+        cancelNotificationDirectly()
         serviceScope.launch {
             releaseWakeLockSafely()
             runCatching { WineProcessHibernator.resumeAll() }
+            runSingleFlightNativeShutdown(gen)
+            _telemetry.value = SessionTelemetry(active = false)
             runCatching { stopSelf(startId) }
         }
     }
 
     override fun onDestroy() {
+        val destroyGen = sessionGeneration.incrementAndGet()
         shuttingDown.set(true)
         stopTelemetryLoop()
+        stopForegroundCompat(removeNotification = true)
+        cancelNotificationDirectly()
         val wlSnapshot = synchronized(wakeLockMonitor) {
             val wl = cpuWakeLock
             cpuWakeLock = null
             wl
         }
-        Thread {
+        Thread({
             runCatching { if (wlSnapshot != null && wlSnapshot.isHeld) wlSnapshot.release() }
             runCatching { WineProcessHibernator.resumeAll() }
-        }.apply {
+            runSingleFlightNativeShutdown(destroyGen)
+        }, "snapvm-session-destroy").apply {
             isDaemon = true
             start()
         }
@@ -365,6 +398,16 @@ class SnapVmSessionService : Service() {
         const val EXTRA_CONTAINER_NAME = "extra_container_name"
         const val EXTRA_STATUS_TEXT = "extra_status_text"
         const val EXTRA_HOLD_WAKELOCK = "extra_hold_wakelock"
+
+        private val sessionGeneration = AtomicLong(0L)
+        private val lastCleanedGeneration = AtomicLong(-1L)
+
+        fun currentGeneration(): Long = sessionGeneration.get()
+
+        internal fun advanceGenerationForTest(): Long = sessionGeneration.incrementAndGet()
+
+        internal fun tryMarkGenerationCleaned(generation: Long): Boolean =
+            lastCleanedGeneration.getAndSet(generation) != generation
 
         private val _telemetry = MutableStateFlow(SessionTelemetry())
         val telemetry: StateFlow<SessionTelemetry> = _telemetry.asStateFlow()

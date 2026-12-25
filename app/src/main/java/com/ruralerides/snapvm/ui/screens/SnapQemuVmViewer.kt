@@ -14,6 +14,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -372,7 +374,10 @@ fun SnapQemuVmViewer(
                         .testTag("snap_qemu_quick_menu")
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .semantics { isTraversalGroup = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // Pinned header — close button stays visible on every screen width
@@ -424,11 +429,10 @@ fun SnapQemuVmViewer(
 
                         HorizontalDivider(color = Color(0xFF1E293B))
 
-                        // Scrollable middle body so nothing overflows or clips on tall/short phones
+                        // Unified non-nested middle body inside the outer scrollable card so every
+                        // quick-menu action (including qemu_force_kill_btn) shares one scrollable ancestor
                         Column(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .verticalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             SnapMultiSessionSwitcherStrip(

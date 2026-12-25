@@ -8,4 +8,5 @@
     <string name="snapos_safe_mode_banner">Boot-Loop Safe Mode Active (llvmpipe)</string>
     <string name="snapos_hud_pill_desc">SnapOS live telemetry and quick actions HUD</string>
     <string name="snapos_rural_erides_channel">Rural Erides YouTube</string>
+    <string name="attribution_snapvm_audio">Guest VM &amp; Container Audio</string>
 </resources>

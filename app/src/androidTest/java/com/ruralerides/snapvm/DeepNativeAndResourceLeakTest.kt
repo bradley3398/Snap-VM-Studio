@@ -192,6 +192,16 @@ class DeepNativeAndResourceLeakTest {
                 startedState.backend != SnapAudioEngine.AudioBackendKind.IDLE
             )
 
+            // Allow main-thread AudioDeviceCallback sticky registration to settle and assert zero s#1->s#2 churn
+            Thread.sleep(250L)
+            val settledStartState = engine.state.value
+            notes["startupRouteChurnCount"] = settledStartState.routeChangeCount.toString()
+            assertEquals(
+                "Cold audio start must not trigger sticky-callback double-open churn",
+                0,
+                settledStartState.routeChangeCount
+            )
+
             // Write 4 bursts of PCM-16 stereo silence/test frames
             val pcmFrameBlock = ByteArray(192 * 2 * 2)
             var writeAttempts = 0
@@ -201,10 +211,26 @@ class DeepNativeAndResourceLeakTest {
             }
             notes["pcmWriteAttempts"] = writeAttempts.toString()
 
-            // Simulate Bluetooth/USB-C audio route hot-swap recovery
+            // Simulate Bluetooth/USB-C audio route hot-swap recovery (idempotent single-flight)
             val recovered = engine.handleAudioRouteChanged("lab_simulated_bt_hotswap")
+            val burstLatch = java.util.concurrent.CountDownLatch(3)
+            val burstSuccesses = java.util.concurrent.atomic.AtomicInteger(0)
+            repeat(3) { idx ->
+                Thread({
+                    try {
+                        if (engine.handleAudioRouteChanged("lab_simulated_bt_hotswap_burst_$idx")) {
+                            burstSuccesses.incrementAndGet()
+                        }
+                    } finally {
+                        burstLatch.countDown()
+                    }
+                }, "lab-audio-hotswap-$idx").start()
+            }
+            burstLatch.await(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+
             val postSwapState = engine.state.value
             notes["hotSwapRecovered"] = recovered.toString()
+            notes["hotSwapBurstSuccesses"] = burstSuccesses.get().toString()
             notes["backendAfterSwap"] = postSwapState.backend.name
             notes["routeChangeCount"] = postSwapState.routeChangeCount.toString()
             assertTrue("Audio hot-swap recovery must succeed", recovered)
@@ -214,16 +240,19 @@ class DeepNativeAndResourceLeakTest {
             // Write another PCM burst post-recovery
             SnapAudioRuntimeHost.writePcm16IfRunning(pcmFrameBlock)
 
-            // Stop and verify full release of AAudio / MmapPlayback / AudioTrack / focus
-            SnapAudioRuntimeHost.stop()
+            // Stop with hard timeout and verify full release + 4-second idle non-resurrection
+            val stoppedInTime = SnapAudioRuntimeHost.stopWithTimeout(1_500L)
+            assertTrue("Audio stopWithTimeout must finish cleanly within 1.5s", stoppedInTime)
+            Thread.sleep(4_000L)
             val stoppedState = engine.state.value
-            notes["runningAfterStop"] = stoppedState.running.toString()
+            notes["stoppedInTime"] = stoppedInTime.toString()
+            notes["runningAfter4sIdle"] = stoppedState.running.toString()
             notes["backendAfterStop"] = stoppedState.backend.name
             notes["audioFocusAfterStop"] = stoppedState.audioFocus.name
 
             assertNull("sharedOrNull() must be null after stop()", SnapAudioRuntimeHost.sharedOrNull())
-            assertFalse("Native AAudio ring must be inactive after stop()", SnapAudioRuntimeHost.isNativeAAudioRingActive())
-            assertFalse("Engine state must report running=false after stop()", stoppedState.running)
+            assertFalse("Native AAudio ring must be inactive after 4s idle", SnapAudioRuntimeHost.isNativeAAudioRingActive())
+            assertFalse("Engine state must report running=false after 4s idle", stoppedState.running)
             assertEquals(SnapAudioEngine.AudioBackendKind.IDLE, stoppedState.backend)
             assertFalse("memfd PCM ring must be released after stop()", stoppedState.memfdRingActive)
             assertEquals(SnapAudioEngine.AudioFocusState.UNREQUESTED, stoppedState.audioFocus)
@@ -237,7 +266,7 @@ class DeepNativeAndResourceLeakTest {
             failureMsg = "${t.javaClass.simpleName}: ${t.message}"
             throw t
         } finally {
-            runCatching { SnapAudioRuntimeHost.stop() }
+            runCatching { com.ruralerides.snapvm.lab.SnapLabTeardownGuard.drainBeforeExit(context) }
             notes["status"] = status
             failureMsg?.let { notes["failure"] = it }
             val (_, jsonFile) = SnapLabAutomationHooks.captureAndSaveSnapshot(

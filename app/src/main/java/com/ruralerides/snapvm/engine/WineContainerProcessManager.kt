@@ -1340,6 +1340,7 @@ class WineContainerProcessManager(
             ProtonRuntimeAuditor.RuntimeKind.PROTON_11
         )
         WineAudioBridgeServer.start { line -> appendLog("SYSTEM", line) }
+        runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.ensureStarted(context) }
         val audioBridgeCfg = WineAudioBridgeServer.configureAudioEnvironmentAndRegistry(
             filesDir = context.filesDir,
             prefixDir = prefixDir,
@@ -3033,6 +3034,7 @@ class WineContainerProcessManager(
                 )
             }
             WineAudioBridgeServer.start { line -> appendLog("SYSTEM", line) }
+            runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.ensureStarted(context) }
             val execAudioCfg = WineAudioBridgeServer.configureAudioEnvironmentAndRegistry(
                 filesDir = context.filesDir,
                 prefixDir = prefixDir,
@@ -3647,6 +3649,7 @@ class WineContainerProcessManager(
         // Keep shared multi-client PulseAudio alive if SnapLinux or QEMU still has an active session
         if (SnapDisplayPortPool.activeSessions.value.none { it.engine != SnapDisplayPortPool.EngineKind.WINE }) {
             runCatching { WineAudioBridgeServer.stop() }
+            runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.stop() }
         }
         _wineMappedWindowCount.value = 0
         _wineMappedWindows.value = emptyList()

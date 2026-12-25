@@ -39,11 +39,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import android.content.ComponentCallbacks2
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import android.view.WindowManager
@@ -236,6 +240,17 @@ class MainActivity : FragmentActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         runCatching { com.ruralerides.snapvm.engine.QemuProcessManager.trimUiCachesOnMemoryPressure(this, level) }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            runCatching {
+                val qemuActive = vmViewModel.processState.value == QemuProcessState.RUNNING ||
+                    vmViewModel.processState.value == QemuProcessState.STARTING
+                val wineActive = vmViewModel.wineRuntimeState.value == QemuProcessState.RUNNING ||
+                    vmViewModel.wineRuntimeState.value == QemuProcessState.STARTING
+                if (!qemuActive && !wineActive) {
+                    com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.stopIfIdleWithTimeout(1_500L)
+                }
+            }
+        }
     }
 
     private fun handleIncomingWindowsFileIntent(incoming: Intent?) {
@@ -342,22 +357,26 @@ class MainActivity : FragmentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { window.isNavigationBarContrastEnforced = false }
         }
-        // Cold-start-only splash gate: never replay on Activity recreation/rotation/resume
+        // Cold-start-only splash gate: never replay on Activity recreation/rotation/resume.
+        // Defer non-critical cold scan & intent parsing until after the first frame commits
+        // to eliminate cold-launch Choreographer skipped-frame bursts.
         if (savedInstanceState != null) {
             vmViewModel.completeStartupSplashTransition()
-        } else {
-            vmViewModel.startColdStartupScanIfNeeded()
         }
-        // Automatically sweep orphaned <cacheDir>/sandbox_* folders left behind by a force-close
+        val launchIntent = intent
         val appCacheDir = cacheDir
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching {
-                com.ruralerides.snapvm.engine.SandboxContainerManager.sweepOrphanedSandboxes(appCacheDir)
-                runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.ensureStarted(applicationContext) }
+        window.decorView.post {
+            if (savedInstanceState == null) {
+                vmViewModel.startColdStartupScanIfNeeded()
+            }
+            runCatching { handleLaunchShortcutIntent(launchIntent) }
+            runCatching { handleIncomingWindowsFileIntent(launchIntent) }
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching {
+                    com.ruralerides.snapvm.engine.SandboxContainerManager.sweepOrphanedSandboxes(appCacheDir)
+                }
             }
         }
-        runCatching { handleLaunchShortcutIntent(intent) }
-        runCatching { handleIncomingWindowsFileIntent(intent) }
         setContent {
             val osTheme by vmViewModel.osTheme.collectAsStateWithLifecycle()
             val startupScanState by vmViewModel.startupScanState.collectAsStateWithLifecycle()
@@ -418,6 +437,21 @@ class MainActivity : FragmentActivity() {
                 vmViewModel.wineTab.value == WineWorkspaceTab.VIEWER
             if (active && (onVmDisplay || onWineViewer)) {
                 enterVmPictureInPictureMode()
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        runCatching {
+            val qemuActive = vmViewModel.processState.value == QemuProcessState.RUNNING ||
+                vmViewModel.processState.value == QemuProcessState.STARTING
+            val wineActive = vmViewModel.wineRuntimeState.value == QemuProcessState.RUNNING ||
+                vmViewModel.wineRuntimeState.value == QemuProcessState.STARTING
+            val anyDisplayActive = com.ruralerides.snapvm.engine.SnapDisplayPortPool.activeSessions.value.isNotEmpty()
+            val serviceActive = com.ruralerides.snapvm.service.SnapVmSessionService.telemetry.value.active
+            if (!qemuActive && !wineActive && !anyDisplayActive && !serviceActive) {
+                com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.stopWithTimeout(1_500L)
             }
         }
     }
@@ -3382,14 +3416,22 @@ private fun SnapVmBottomNavigation(
         unselectedIconColor = tokens.textSecondary,
         unselectedTextColor = tokens.textSecondary
     )
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(navBg)
+            .navigationBarsPadding()
+            .semantics { isTraversalGroup = true }
+            .testTag("vm_bottom_nav_bar")
+    ) {
         HorizontalDivider(
             thickness = if (tokens.hasWin95Bevel) 2.dp else 1.dp,
             color = if (tokens.hasWin95Bevel) tokens.bevelLightColor else tokens.borderColor.copy(alpha = 0.65f)
         )
         NavigationBar(
             containerColor = navBg,
-            tonalElevation = if (tokens.hasWin95Bevel) 0.dp else 6.dp
+            tonalElevation = if (tokens.hasWin95Bevel) 0.dp else 6.dp,
+            windowInsets = WindowInsets(0)
         ) {
             NavigationBarItem(
                 selected = selectedTab == AppTab.MACHINES,
@@ -3581,14 +3623,22 @@ private fun SnapVmWineBottomNavigation(
         unselectedIconColor = tokens.textSecondary,
         unselectedTextColor = tokens.textSecondary
     )
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(navBg)
+            .navigationBarsPadding()
+            .semantics { isTraversalGroup = true }
+            .testTag("wine_bottom_nav_bar")
+    ) {
         HorizontalDivider(
             thickness = if (tokens.hasWin95Bevel) 2.dp else 1.dp,
             color = if (tokens.hasWin95Bevel) tokens.bevelLightColor else tokens.borderColor.copy(alpha = 0.65f)
         )
         NavigationBar(
             containerColor = navBg,
-            tonalElevation = if (tokens.hasWin95Bevel) 0.dp else 6.dp
+            tonalElevation = if (tokens.hasWin95Bevel) 0.dp else 6.dp,
+            windowInsets = WindowInsets(0)
         ) {
             NavigationBarItem(
                 selected = selectedTab == WineWorkspaceTab.CONTAINERS,

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <vector>
 #include <algorithm>
 #include "snap_spsc_ipc.h"
@@ -51,6 +52,8 @@ struct AAudioApi {
     void (*builderSetSharingMode)(AAudioStreamBuilder*, aaudio_sharing_mode_t) = nullptr;
     void (*builderSetPerformanceMode)(AAudioStreamBuilder*, aaudio_performance_mode_t) = nullptr;
     void (*builderSetUsage)(AAudioStreamBuilder*, aaudio_usage_t) = nullptr;
+    void (*builderSetPackageName)(AAudioStreamBuilder*, const char*) = nullptr;
+    void (*builderSetAttributionTag)(AAudioStreamBuilder*, const char*) = nullptr;
     void (*builderSetErrorCallback)(AAudioStreamBuilder*, AAudioStreamErrorCallbackFn, void*) = nullptr;
     aaudio_result_t (*builderOpenStream)(AAudioStreamBuilder*, AAudioStream**) = nullptr;
     aaudio_result_t (*builderDelete)(AAudioStreamBuilder*) = nullptr;
@@ -80,6 +83,8 @@ struct AAudioApi {
             builderSetSharingMode = reinterpret_cast<decltype(builderSetSharingMode)>(dlsym(handle, "AAudioStreamBuilder_setSharingMode"));
             builderSetPerformanceMode = reinterpret_cast<decltype(builderSetPerformanceMode)>(dlsym(handle, "AAudioStreamBuilder_setPerformanceMode"));
             builderSetUsage = reinterpret_cast<decltype(builderSetUsage)>(dlsym(handle, "AAudioStreamBuilder_setUsage"));
+            builderSetPackageName = reinterpret_cast<decltype(builderSetPackageName)>(dlsym(handle, "AAudioStreamBuilder_setPackageName"));
+            builderSetAttributionTag = reinterpret_cast<decltype(builderSetAttributionTag)>(dlsym(handle, "AAudioStreamBuilder_setAttributionTag"));
             builderSetErrorCallback = reinterpret_cast<decltype(builderSetErrorCallback)>(dlsym(handle, "AAudioStreamBuilder_setErrorCallback"));
             builderOpenStream = reinterpret_cast<decltype(builderOpenStream)>(dlsym(handle, "AAudioStreamBuilder_openStream"));
             builderDelete = reinterpret_cast<decltype(builderDelete)>(dlsym(handle, "AAudioStreamBuilder_delete"));
@@ -121,6 +126,25 @@ struct NativeAudioEngineCtx {
     std::atomic<bool> muted{false};
     std::vector<int16_t> scratch;
     std::vector<int16_t> captureScratch;
+    std::string packageName;
+    std::string attributionTag;
+
+    void setAttribution(const char* pkg, const char* tag) {
+        std::lock_guard<std::mutex> outGuard(playbackLock);
+        std::lock_guard<std::mutex> inGuard(captureLock);
+        packageName = pkg ? std::string(pkg) : std::string();
+        attributionTag = tag ? std::string(tag) : std::string();
+    }
+
+    void applyAttributionLocked(AAudioStreamBuilder* builder) const {
+        if (!builder) return;
+        if (gAAudio.builderSetPackageName && !packageName.empty()) {
+            gAAudio.builderSetPackageName(builder, packageName.c_str());
+        }
+        if (gAAudio.builderSetAttributionTag && !attributionTag.empty()) {
+            gAAudio.builderSetAttributionTag(builder, attributionTag.c_str());
+        }
+    }
 
     // Non-deadlocking AAudio error callback: ONLY sets atomic disconnect flag;
     // never calls AAudioStream_close or acquires playbackLock on the callback thread.
@@ -163,6 +187,7 @@ struct NativeAudioEngineCtx {
         if (gAAudio.builderSetUsage) {
             gAAudio.builderSetUsage(builder, SNAP_AAUDIO_USAGE_GAME);
         }
+        applyAttributionLocked(builder);
         if (gAAudio.builderSetErrorCallback) {
             gAAudio.builderSetErrorCallback(builder, &NativeAudioEngineCtx::onOutputStreamError, this);
         }
@@ -238,6 +263,7 @@ struct NativeAudioEngineCtx {
         if (gAAudio.builderSetPerformanceMode) {
             gAAudio.builderSetPerformanceMode(builder, SNAP_AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
         }
+        applyAttributionLocked(builder);
 
         AAudioStream* stream = nullptr;
         const aaudio_result_t openRes = gAAudio.builderOpenStream(builder, &stream);
@@ -490,6 +516,19 @@ Java_com_ruralerides_snapvm_core_audio_SnapAudioJniBridge_nativeRestartPlayback(
     auto* ctx = reinterpret_cast<NativeAudioEngineCtx*>(handle);
     if (!ctx) return JNI_FALSE;
     return ctx->restartOutput() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_ruralerides_snapvm_core_audio_SnapAudioJniBridge_nativeSetAttribution(
+    JNIEnv* env, jclass, jlong handle, jstring jPackageName, jstring jAttributionTag
+) {
+    auto* ctx = reinterpret_cast<NativeAudioEngineCtx*>(handle);
+    if (!ctx) return;
+    const char* pkg = jPackageName ? env->GetStringUTFChars(jPackageName, nullptr) : nullptr;
+    const char* tag = jAttributionTag ? env->GetStringUTFChars(jAttributionTag, nullptr) : nullptr;
+    ctx->setAttribution(pkg, tag);
+    if (pkg) env->ReleaseStringUTFChars(jPackageName, pkg);
+    if (tag) env->ReleaseStringUTFChars(jAttributionTag, tag);
 }
 
 } // extern "C"

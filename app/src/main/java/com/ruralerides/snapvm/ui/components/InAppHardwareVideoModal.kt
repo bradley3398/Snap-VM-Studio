@@ -23,11 +23,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
@@ -96,6 +101,8 @@ fun InAppHardwareVideoModal(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF070A0F))
+            .navigationBarsPadding()
+            .semantics { isTraversalGroup = true }
             .testTag("in_app_hardware_video_modal")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -236,7 +243,9 @@ fun InAppHardwareVideoModal(
                         modifier = Modifier.padding(24.dp)
                     ) {
                         Column(
-                            modifier = Modifier.padding(20.dp),
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {

@@ -329,6 +329,7 @@ object SnapLinuxContainerConfigStore {
         }
         if (bakFile.isFile) {
             tryParse(bakFile)?.let { recovered ->
+                SnapStartupSelfCheck.recordConfigBackupRecovery(containerDir.name)
                 runCatching {
                     RootfsSafeIo.safeWriteFileAtomic(
                         target = file,

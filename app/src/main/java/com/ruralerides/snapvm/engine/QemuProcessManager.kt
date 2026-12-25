@@ -887,6 +887,9 @@ class QemuProcessManager(
             val usesPulseAudio = hasSoundCard && rawAudioBackend == "pa" &&
                 (!preFlight.capabilities.probeSucceeded || preFlight.capabilities.supportsPulseAudio) &&
                 runCatching { WineAudioBridgeServer.start(WineAudioBridgeServer.DEFAULT_PULSE_PORT) }.getOrDefault(false)
+            if (usesPulseAudio) {
+                runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.ensureStarted(context) }
+            }
             val wantsLiveWavAudio = hasSoundCard && !rawAudioBackend.equals("none", ignoreCase = true) && !usesSpiceAudio && !usesPulseAudio
             val baseEffectiveVm = when {
                 disableAudioFallback -> vm.copy(audioDevice = "none", audioBackend = "none")
@@ -1460,6 +1463,7 @@ class QemuProcessManager(
                 }
 
                 if (wantsLiveWavAudio) {
+                    runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.ensureStarted(context) }
                     audioBridge.startStreaming(audioWavFile) { msg ->
                         appendLog("SYSTEM", msg)
                     }
@@ -2860,6 +2864,9 @@ class QemuProcessManager(
             _activeVmId.value = null
             _activeVmName.value = null
             exitedVmId?.let { SnapDisplayPortPool.releaseQemuVncPort(it.toString()) }
+            if (SnapDisplayPortPool.activeSessions.value.isEmpty() && !WineAudioBridgeServer.isRunning()) {
+                runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.stop() }
+            }
         }
         _lanStreamState.value = LanRemoteSessionState(enabled = false)
         _hotPluggedUsbId.value = null

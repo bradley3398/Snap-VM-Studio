@@ -62,7 +62,8 @@ class RealDeviceLabMatrixTest {
         @BeforeClass
         fun setUpSuite() {
             val targetCtx = InstrumentationRegistry.getInstrumentation().targetContext
-            SnapLabAutomationHooks.purgeAllLabArtifacts(targetCtx)
+            // Never wipe snapvm_lab/*.json across individual @Test invocations; clean temp cache only.
+            SnapLabAutomationHooks.purgeTempTestCacheArtifacts(targetCtx)
         }
     }
 

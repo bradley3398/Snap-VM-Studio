@@ -92,9 +92,61 @@ object SnapAudioRuntimeHost {
         }
     }
 
+    fun isAnyGuestAudioSessionActive(): Boolean {
+        val displayActive = runCatching {
+            com.ruralerides.snapvm.engine.SnapDisplayPortPool.activeSessions.value.isNotEmpty()
+        }.getOrDefault(false)
+        val serviceActive = runCatching {
+            com.ruralerides.snapvm.service.SnapVmSessionService.telemetry.value.active
+        }.getOrDefault(false)
+        return displayActive || serviceActive
+    }
+
     @Synchronized
     fun stop() {
         engineInstance?.stop()
         engineInstance = null
+    }
+
+    /**
+     * Releases the active [SnapAudioEngine] (closing native AAudio/MmapPlayback handles and
+     * calling `abandonAudioFocus()`) under a hard timeout so `onStop`, `onTrimMemory`, or
+     * process background transitions can never block or leak an idle MMAP session.
+     */
+    fun stopWithTimeout(timeoutMs: Long = 1_500L): Boolean {
+        val instanceToStop: SnapAudioEngine? = synchronized(this) {
+            val current = engineInstance
+            engineInstance = null
+            current
+        }
+        if (instanceToStop == null) return true
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val stopper = Thread({
+            try {
+                instanceToStop.stop()
+            } catch (_: Throwable) {
+            } finally {
+                latch.countDown()
+            }
+        }, "snapvm-audio-stop").apply {
+            isDaemon = true
+            start()
+        }
+        val completed = runCatching {
+            latch.await(timeoutMs.coerceIn(100L, 5_000L), java.util.concurrent.TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+        if (!completed) {
+            runCatching { stopper.interrupt() }
+        }
+        return completed
+    }
+
+    /**
+     * Stops and releases audio with a hard timeout ONLY when no active VM/Wine/Linux session
+     * or foreground session service requires guest audio playback.
+     */
+    fun stopIfIdleWithTimeout(timeoutMs: Long = 1_500L): Boolean {
+        if (isAnyGuestAudioSessionActive()) return false
+        return stopWithTimeout(timeoutMs)
     }
 }

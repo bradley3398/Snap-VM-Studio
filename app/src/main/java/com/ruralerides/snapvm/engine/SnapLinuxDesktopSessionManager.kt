@@ -1519,6 +1519,9 @@ object SnapLinuxDesktopSessionManager {
                 val audioOk = WineAudioBridgeServer.start(preferredPort = 4713) { msg ->
                     appendLog(msg)
                 }
+                if (audioOk) {
+                    runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.ensureStarted(context) }
+                }
                 val audioReady = if (audioOk) WineAudioBridgeServer.waitForTcpReady(timeoutMs = 1200L) else false
                 appendLog("[SNAPVM-AUDIO] PulseAudio bridge started=$audioOk ready=$audioReady endpoint=${WineAudioBridgeServer.currentServerEndpoint()} latency=${WineAudioBridgeServer.latencyPreset.label}")
             } else {
@@ -3224,6 +3227,10 @@ object SnapLinuxDesktopSessionManager {
             SnapVirgl3dSidecar.stop("linux_${inst.containerId}")
         }
         stopLiveLinuxDnsHotSync()
+        if (SnapDisplayPortPool.activeSessions.value.isEmpty()) {
+            runCatching { WineAudioBridgeServer.stop() }
+            runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.stop() }
+        }
         if (!WineAudioBridgeServer.isRunning()) {
             WineAudioBridgeServer.unregisterAudioRouteCallback()
         }

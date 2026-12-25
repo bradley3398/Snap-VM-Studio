@@ -159,9 +159,14 @@ object WineAudioBridgeServer {
      * Registers a live Android [AudioDeviceCallback] so Bluetooth/wired headphone route swaps
      * bump [audioRouteGeneration] and trigger seamless [AudioTrack] rebuilds on active streams.
      */
+    @Volatile
+    private var attributedAudioContext: Context? = null
+
     fun registerAudioRouteCallback(context: Context) {
+        val attrCtx = com.ruralerides.snapvm.core.audio.SnapAudioEngine.attributedContext(context)
+        attributedAudioContext = attrCtx
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val am = attrCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         synchronized(lifecycleLock) {
             if (registeredRouteCallback != null) return
             val cb = object : AudioDeviceCallback() {
@@ -1294,6 +1299,9 @@ object WineAudioBridgeServer {
                         AudioTrack.PERFORMANCE_MODE_NONE
                     }
                 )
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                attributedAudioContext?.let { builder.setContext(it) }
             }
             val track = builder.build()
             if (track.state == AudioTrack.STATE_INITIALIZED) {

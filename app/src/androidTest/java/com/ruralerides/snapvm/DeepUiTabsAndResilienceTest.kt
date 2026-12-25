@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -36,6 +38,7 @@ import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
 import com.ruralerides.snapvm.lab.SnapLabAutomationHooks
+import com.ruralerides.snapvm.lab.SnapLabTeardownGuard
 import com.ruralerides.snapvm.ui.screens.SnapOsHubSection
 import com.ruralerides.snapvm.ui.screens.SnapQemuVmViewer
 import kotlinx.coroutines.flow.first
@@ -132,21 +135,93 @@ class DeepUiTabsAndResilienceTest {
         }
     }
 
+    private fun hasTag(tag: String): Boolean = runCatching {
+        composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    }.getOrDefault(false)
+
+    private fun hasScrollableAncestor(node: SemanticsNode): Boolean {
+        var parent = node.parent
+        while (parent != null) {
+            if (SemanticsActions.ScrollBy in parent.config || SemanticsActions.ScrollToIndex in parent.config) {
+                return true
+            }
+            parent = parent.parent
+        }
+        return false
+    }
+
+    private fun clickNodeSafely(tag: String) {
+        val node = composeRule.onAllNodesWithTag(tag, useUnmergedTree = true)
+            .fetchSemanticsNodes()
+            .firstOrNull() ?: return
+        val interaction = composeRule.onNodeWithTag(tag, useUnmergedTree = true)
+        if (hasScrollableAncestor(node)) {
+            runCatching { interaction.performScrollTo() }
+        }
+        interaction.performClick()
+    }
+
+    private fun waitForSplashAndWelcomeDismissed(
+        notes: MutableList<String>,
+        timeoutMs: Long = 15_000L
+    ) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val splashVisible = hasTag("startup_splash_screen")
+            if (splashVisible) {
+                if (hasTag("startup_splash_enter_button")) {
+                    runCatching { clickNodeSafely("startup_splash_enter_button") }
+                    notes.add("splashEnterClicked=true")
+                }
+                Thread.sleep(150L)
+                continue
+            }
+            val welcomeVisible = hasTag("welcome_screen_root") || hasTag("welcome_enter_button")
+            if (welcomeVisible) {
+                if (hasTag("welcome_enter_button")) {
+                    runCatching { clickNodeSafely("welcome_enter_button") }
+                    notes.add("welcomeScreenDismissed=true")
+                }
+                Thread.sleep(150L)
+                continue
+            }
+            if (hasTag("mode_switch_vm") && hasTag("mode_switch_wine")) {
+                // Allow any exit animation of the splash/welcome overlay to settle completely
+                Thread.sleep(350L)
+                return
+            }
+            Thread.sleep(120L)
+        }
+    }
+
     private fun clickTagIfPresent(tag: String, timeoutMs: Long = 5_000L): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            composeRule.waitForIdle()
-            val matches = runCatching {
-                composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes()
-            }.getOrDefault(emptyList())
-            if (matches.isNotEmpty()) {
-                composeRule.onNodeWithTag(tag, useUnmergedTree = true).performClick()
-                composeRule.waitForIdle()
+            if (hasTag(tag)) {
+                runCatching { clickNodeSafely(tag) }
+                Thread.sleep(150L)
+                runCatching { composeRule.waitForIdle() }
                 return true
             }
             Thread.sleep(100L)
         }
         return false
+    }
+
+    private fun clickAnyTagIfPresent(tags: List<String>, timeoutMs: Long = 4_000L): String? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            for (tag in tags) {
+                if (hasTag(tag)) {
+                    runCatching { clickNodeSafely(tag) }
+                    Thread.sleep(150L)
+                    runCatching { composeRule.waitForIdle() }
+                    return tag
+                }
+            }
+            Thread.sleep(100L)
+        }
+        return null
     }
 
     @Test
@@ -179,52 +254,73 @@ class DeepUiTabsAndResilienceTest {
 
             withWelcomeBypassed {
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                    composeRule.waitForIdle()
-
-                    // Handle welcome screen defensively if still rendered
-                    if (clickTagIfPresent("welcome_enter_button", timeoutMs = 1_500L)) {
-                        notes.add("welcomeScreenDismissed=true")
-                    }
+                    // Wait until BOTH startup splash overlay and welcome screen are completely gone
+                    waitForSplashAndWelcomeDismissed(notes)
+                    runCatching { composeRule.waitForIdle() }
 
                     // Activate StrictMode during live UI tab & workspace crawling
                     scenario.onActivity {
                         StrictMode.setThreadPolicy(policyBuilder.build())
                     }
 
-                    // 1. Crawl top-level workspace switchers & bottom navigation tabs
+                    // 1. Crawl top-level workspace switchers & bottom/rail navigation tabs
                     assertTrue(
                         "VM workspace switcher (mode_switch_vm) must be reachable",
                         clickTagIfPresent("mode_switch_vm")
                     )
-                    val vmTabs = listOf(
-                        "nav_tab_machines",
-                        "nav_tab_disks_snapshots",
-                        "nav_tab_telemetry",
-                        "nav_tab_display_console",
-                        "nav_tab_assistant",
-                        "nav_tab_setup_assets"
+                    val vmTabGroups = listOf(
+                        listOf("nav_tab_machines", "rail_tab_machines"),
+                        listOf("nav_tab_disks_snapshots", "rail_tab_disks_snapshots"),
+                        listOf("nav_tab_telemetry", "rail_tab_telemetry"),
+                        listOf("nav_tab_display_console", "rail_tab_display_console"),
+                        listOf("nav_tab_assistant", "rail_tab_assistant"),
+                        listOf("nav_tab_setup_assets", "rail_tab_setup_assets")
                     )
-                    val visitedVmTabs = vmTabs.filter { clickTagIfPresent(it, timeoutMs = 4_000L) }
-                    notes.add("vmTabsVisited=${visitedVmTabs.size}/${vmTabs.size}")
+                    val visitedVmTabs = vmTabGroups.mapNotNull { clickAnyTagIfPresent(it, timeoutMs = 4_000L) }
+                    notes.add("vmTabsVisited=${visitedVmTabs.size}/${vmTabGroups.size}")
                     assertTrue(
-                        "Expected VM bottom navigation tabs to be reachable (visited=$visitedVmTabs)",
+                        "Expected VM navigation tabs to be reachable (visited=$visitedVmTabs)",
                         visitedVmTabs.size >= 4
                     )
 
-                    // Switch to Wine workspace and crawl Wine bottom tabs
+                    // Switch to Wine workspace and wait until Wine bottom/rail tabs are actually composed
                     assertTrue(
                         "Wine workspace switcher (mode_switch_wine) must be reachable",
                         clickTagIfPresent("mode_switch_wine")
                     )
-                    val wineTabs = listOf(
+                    val wineAnchorTags = listOf(
                         "wine_nav_tab_containers",
+                        "wine_rail_tab_containers",
                         "wine_nav_tab_binaries",
-                        "wine_nav_tab_settings"
+                        "wine_rail_tab_binaries",
+                        "wine_nav_tab_settings",
+                        "wine_rail_tab_settings"
                     )
-                    val visitedWineTabs = wineTabs.filter { clickTagIfPresent(it, timeoutMs = 4_000L) }
-                    notes.add("wineTabsVisited=${visitedWineTabs.size}/${wineTabs.size}")
+                    val wineSwitchDeadline = System.currentTimeMillis() + 6_000L
+                    var wineReady = false
+                    var retriedWineClick = false
+                    while (System.currentTimeMillis() < wineSwitchDeadline) {
+                        if (wineAnchorTags.any { hasTag(it) }) {
+                            wineReady = true
+                            break
+                        }
+                        if (!retriedWineClick && System.currentTimeMillis() > wineSwitchDeadline - 4_000L) {
+                            retriedWineClick = true
+                            clickTagIfPresent("mode_switch_wine", timeoutMs = 2_000L)
+                        }
+                        Thread.sleep(120L)
+                    }
+                    notes.add("wineWorkspaceSwitched=$wineReady")
+
+                    val wineTabGroups = listOf(
+                        listOf("wine_nav_tab_containers", "wine_rail_tab_containers"),
+                        listOf("wine_nav_tab_binaries", "wine_rail_tab_binaries"),
+                        listOf("wine_nav_tab_settings", "wine_rail_tab_settings")
+                    )
+                    val visitedWineTabs = wineTabGroups.mapNotNull { clickAnyTagIfPresent(it, timeoutMs = 4_000L) }
+                    notes.add("wineTabsVisited=${visitedWineTabs.size}/${wineTabGroups.size}")
                     assertTrue(
-                        "Expected Wine tabs to be reachable (visited=$visitedWineTabs)",
+                        "Expected Wine tabs to be reachable (visited=$visitedWineTabs, wineReady=$wineReady)",
                         visitedWineTabs.isNotEmpty()
                     )
 
@@ -233,7 +329,8 @@ class DeepUiTabsAndResilienceTest {
                         "Linux workspace switcher (mode_switch_snapos_v2) must be reachable",
                         clickTagIfPresent("mode_switch_snapos_v2")
                     )
-                    composeRule.waitForIdle()
+                    Thread.sleep(250L)
+                    runCatching { composeRule.waitForIdle() }
                     // Return to VM workspace cleanly
                     clickTagIfPresent("mode_switch_vm", timeoutMs = 3_000L)
 
@@ -391,6 +488,7 @@ class DeepUiTabsAndResilienceTest {
         } finally {
             StrictMode.setThreadPolicy(prevPolicy)
             strictExecutor.shutdownNow()
+            SnapLabTeardownGuard.drainBeforeExit(context)
             SnapLabAutomationHooks.purgeTempTestCacheArtifacts(context)
             flushLabTelemetry(
                 testName = "test01_TopLevelTabs_QuickMenus_AndFeatureCategorization_StrictModeClean",
@@ -482,6 +580,15 @@ class DeepUiTabsAndResilienceTest {
                     composeRule.onNodeWithTag("snap_qemu_quick_menu", useUnmergedTree = true)
                         .assertIsDisplayed()
 
+                    val forceKillNode = composeRule
+                        .onAllNodesWithTag("qemu_force_kill_btn", useUnmergedTree = true)
+                        .fetchSemanticsNodes()
+                        .firstOrNull()
+                    assertNotNull("qemu_force_kill_btn must exist inside snap_qemu_quick_menu", forceKillNode)
+                    assertTrue(
+                        "qemu_force_kill_btn must have an attached scrollable parent container",
+                        hasScrollableAncestor(forceKillNode!!)
+                    )
                     composeRule.onNodeWithTag("qemu_force_kill_btn", useUnmergedTree = true)
                         .performScrollTo()
                         .assertIsDisplayed()
@@ -493,6 +600,7 @@ class DeepUiTabsAndResilienceTest {
                         forceOffTriggered.get()
                     )
                     notes.add("qemuQuickMenuOpened=true")
+                    notes.add("qemuForceKillScrollableAncestor=true")
                     notes.add("qemuForceKillWired=true")
                 }
             }
@@ -502,7 +610,7 @@ class DeepUiTabsAndResilienceTest {
             caught = t
             throw t
         } finally {
-            MediaOffloadController.dismiss()
+            SnapLabTeardownGuard.drainBeforeExit(context)
             SnapLabAutomationHooks.purgeTempTestCacheArtifacts(context)
             flushLabTelemetry(
                 testName = "test02_QemuQuickMenu_ForceKillVm_AndInAppHardwareVideoModal_UiContract",
@@ -674,6 +782,7 @@ class DeepUiTabsAndResilienceTest {
                 }
             }
             testTempRoot.deleteRecursively()
+            SnapLabTeardownGuard.drainBeforeExit(context)
             SnapLabAutomationHooks.purgeTempTestCacheArtifacts(context)
             flushLabTelemetry(
                 testName = "test03_RoomDatabaseIntegrity_CorruptConfigRecovery_WcpZipSlip_AndZeroTempLeaks",

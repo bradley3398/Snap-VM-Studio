@@ -59,10 +59,25 @@ class SnapAudioEngine(
 ) {
     companion object {
         private const val TAG = "SNAPVM-AUDIO-ENGINE"
+        const val ATTRIBUTION_TAG_AUDIO = "snapvm_audio"
         const val DEFAULT_SAMPLE_RATE = 48000
         const val DEFAULT_CHANNELS = 2
         const val DEFAULT_RING_CAPACITY_BYTES = 65536 // 64 KiB power-of-two ring (~341 ms @ 48kHz stereo)
         private const val MAGIC_PCM_RING = 0x53415544 // 'SAUD'
+
+        /**
+         * Returns a Context bound to the manifest-declared `<attribution android:tag="snapvm_audio">`
+         * on API 30+ so AppOps audio focus and AAudio/AudioTrack/AudioRecord calls never log
+         * `attributionTag  not declared in manifest`.
+         */
+        fun attributedContext(context: Context): Context {
+            val base = context.applicationContext ?: context
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { base.createAttributionContext(ATTRIBUTION_TAG_AUDIO) }.getOrDefault(base)
+            } else {
+                base
+            }
+        }
     }
 
     enum class AudioBackendKind(val label: String) {
@@ -121,7 +136,9 @@ class SnapAudioEngine(
     private var focusRequest: AudioFocusRequest? = null
     private var duckMultiplier: Float = 1.0f
 
-    private val playbackRestartLock = Any()
+    private val lifecycleLock = Any()
+    private val routeRecoveryInFlight = AtomicBoolean(false)
+    private val knownSinkDeviceIds = mutableSetOf<Int>()
     private var appContext: Context? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var noisyReceiver: BroadcastReceiver? = null
@@ -175,93 +192,105 @@ class SnapAudioEngine(
         val safeCh = channels.coerceIn(1, 2)
         socketsDir.mkdirs()
 
-        if (context != null) {
-            appContext = context.applicationContext ?: context
-            requestAudioFocus(context)
-            registerRouteChangeMonitors(appContext!!)
-        }
+        synchronized(lifecycleLock) {
+            if (runningFlag.get()) {
+                if (enableMicCapture && context != null) {
+                    startMicCaptureIfPermitted(context, safeRate)
+                }
+                return true
+            }
 
-        if (!runningFlag.compareAndSet(false, true)) {
-            if (enableMicCapture && context != null) {
-                startMicCaptureIfPermitted(context, safeRate)
+            val attributedCtx = context?.let { attributedContext(it) }
+            if (attributedCtx != null) {
+                appContext = attributedCtx
+                requestAudioFocus(attributedCtx)
+            }
+
+            var backend = AudioBackendKind.AUDIOTRACK_LOW_LATENCY
+            var burst = 192
+            var bufFrames = 384
+            var ringReady = false
+
+            val nativeOpened = if (SnapAudioJniBridge.isNativeLoaded && runCatching { SnapAudioJniBridge.nativeIsAAudioAvailable() }.getOrDefault(false)) {
+                nativeHandle = SnapAudioJniBridge.nativeCreateEngine()
+                if (nativeHandle != 0L) {
+                    val pkgName = attributedCtx?.packageName ?: appContext?.packageName.orEmpty()
+                    runCatching {
+                        SnapAudioJniBridge.nativeSetAttribution(nativeHandle, pkgName, ATTRIBUTION_TAG_AUDIO)
+                    }
+                }
+                if (nativeHandle != 0L && SnapAudioJniBridge.nativeStartPlayback(nativeHandle, safeRate, safeCh, preferExclusive)) {
+                    burst = max(64, SnapAudioJniBridge.nativeGetFramesPerBurst(nativeHandle))
+                    bufFrames = max(burst * 2, SnapAudioJniBridge.nativeGetBufferSizeInFrames(nativeHandle))
+                    val exclusiveActual = SnapAudioJniBridge.nativeIsExclusiveMode(nativeHandle)
+                    backend = if (exclusiveActual) AudioBackendKind.AAUDIO_EXCLUSIVE else AudioBackendKind.AAUDIO_SHARED
+
+                    if (NativeDisplayJniBridge.isNativeLoaded) {
+                        val pageAlignedRingBytes = com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge
+                            .alignToRuntimePage(DEFAULT_RING_CAPACITY_BYTES.toLong() + 1024L).toInt()
+                        synchronized(pcmRingFdLock) {
+                            pcmRingFd = NativeDisplayJniBridge.nativeCreateSharedRingFd(
+                                "snap_pcm_ring",
+                                pageAlignedRingBytes
+                            )
+                            if (pcmRingFd >= 0) {
+                                ringReady = SnapAudioJniBridge.nativeAttachPcmRingFd(
+                                    nativeHandle,
+                                    pcmRingFd,
+                                    DEFAULT_RING_CAPACITY_BYTES
+                                )
+                            }
+                        }
+                    }
+                    true
+                } else {
+                    if (nativeHandle != 0L) {
+                        SnapAudioJniBridge.nativeDestroyEngine(nativeHandle)
+                        nativeHandle = 0L
+                    }
+                    false
+                }
+            } else {
+                false
+            }
+
+            if (!nativeOpened) {
+                val fallbackInfo = openLowLatencyAudioTrack(safeRate, safeCh)
+                burst = fallbackInfo.first
+                bufFrames = fallbackInfo.second
+                backend = AudioBackendKind.AUDIOTRACK_LOW_LATENCY
+            }
+
+            runningFlag.set(true)
+            val latencyMs = (bufFrames.toFloat() / safeRate.toFloat()) * 1000f
+            _state.update {
+                it.copy(
+                    running = true,
+                    backend = backend,
+                    sampleRateHz = safeRate,
+                    channels = safeCh,
+                    framesPerBurst = burst,
+                    bufferSizeInFrames = bufFrames,
+                    estimatedLatencyMs = (latencyMs * 10f).roundToInt() / 10f,
+                    memfdRingActive = ringReady,
+                    micCaptureEnabled = enableMicCapture,
+                    lastError = null
+                )
+            }
+            applyEffectiveGain()
+            // Register route-change monitors AFTER playback opens and snapshot existing output IDs
+            // so Android's sticky initial onAudioDevicesAdded callback never double-opens s#1 -> s#2.
+            attributedCtx?.let { registerRouteChangeMonitorsLocked(it) }
+            startUnixAudioListener()
+            if (ringReady) {
+                startRingDrainLoop(burst)
+            }
+            startTelemetryLoop()
+            if (enableMicCapture && attributedCtx != null) {
+                startMicCaptureIfPermitted(attributedCtx, safeRate)
             }
             return true
         }
-
-        var backend = AudioBackendKind.AUDIOTRACK_LOW_LATENCY
-        var burst = 192
-        var bufFrames = 384
-        var ringReady = false
-
-        val nativeOpened = if (SnapAudioJniBridge.isNativeLoaded && runCatching { SnapAudioJniBridge.nativeIsAAudioAvailable() }.getOrDefault(false)) {
-            nativeHandle = SnapAudioJniBridge.nativeCreateEngine()
-            if (nativeHandle != 0L && SnapAudioJniBridge.nativeStartPlayback(nativeHandle, safeRate, safeCh, preferExclusive)) {
-                burst = max(64, SnapAudioJniBridge.nativeGetFramesPerBurst(nativeHandle))
-                bufFrames = max(burst * 2, SnapAudioJniBridge.nativeGetBufferSizeInFrames(nativeHandle))
-                val exclusiveActual = SnapAudioJniBridge.nativeIsExclusiveMode(nativeHandle)
-                backend = if (exclusiveActual) AudioBackendKind.AAUDIO_EXCLUSIVE else AudioBackendKind.AAUDIO_SHARED
-
-                if (NativeDisplayJniBridge.isNativeLoaded) {
-                    val pageAlignedRingBytes = com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge
-                        .alignToRuntimePage(DEFAULT_RING_CAPACITY_BYTES.toLong() + 1024L).toInt()
-                    synchronized(pcmRingFdLock) {
-                        pcmRingFd = NativeDisplayJniBridge.nativeCreateSharedRingFd(
-                            "snap_pcm_ring",
-                            pageAlignedRingBytes
-                        )
-                        if (pcmRingFd >= 0) {
-                            ringReady = SnapAudioJniBridge.nativeAttachPcmRingFd(
-                                nativeHandle,
-                                pcmRingFd,
-                                DEFAULT_RING_CAPACITY_BYTES
-                            )
-                        }
-                    }
-                }
-                true
-            } else {
-                if (nativeHandle != 0L) {
-                    SnapAudioJniBridge.nativeDestroyEngine(nativeHandle)
-                    nativeHandle = 0L
-                }
-                false
-            }
-        } else {
-            false
-        }
-
-        if (!nativeOpened) {
-            val fallbackInfo = openLowLatencyAudioTrack(safeRate, safeCh)
-            burst = fallbackInfo.first
-            bufFrames = fallbackInfo.second
-            backend = AudioBackendKind.AUDIOTRACK_LOW_LATENCY
-        }
-
-        val latencyMs = (bufFrames.toFloat() / safeRate.toFloat()) * 1000f
-        _state.update {
-            it.copy(
-                running = true,
-                backend = backend,
-                sampleRateHz = safeRate,
-                channels = safeCh,
-                framesPerBurst = burst,
-                bufferSizeInFrames = bufFrames,
-                estimatedLatencyMs = (latencyMs * 10f).roundToInt() / 10f,
-                memfdRingActive = ringReady,
-                micCaptureEnabled = enableMicCapture,
-                lastError = null
-            )
-        }
-        applyEffectiveGain()
-        startUnixAudioListener()
-        if (ringReady) {
-            startRingDrainLoop(burst)
-        }
-        startTelemetryLoop()
-        if (enableMicCapture && context != null) {
-            startMicCaptureIfPermitted(context, safeRate)
-        }
-        return true
     }
 
     private fun openLowLatencyAudioTrack(sampleRateHz: Int, channels: Int): Pair<Int, Int> {
@@ -290,6 +319,9 @@ class SnapAudioEngine(
                 .setTransferMode(AudioTrack.MODE_STREAM)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                appContext?.let { builder.setContext(attributedContext(it)) }
             }
             val track = builder.build()
             track.play()
@@ -401,73 +433,110 @@ class SnapAudioEngine(
     /**
      * Handles Bluetooth/USB-C/headphone connect or disconnect events safely off the audio
      * callback thread by re-opening AAudio (or the fallback AudioTrack) without deadlock.
+     *
+     * Single-flight guarded via [routeRecoveryInFlight] + [lifecycleLock] so a burst of
+     * route events (e.g., Bluetooth profile switch + ACTION_AUDIO_BECOMING_NOISY) can never
+     * race two MMAP endpoints concurrently.
      */
     fun handleAudioRouteChanged(reason: String = "audio route change"): Boolean {
         if (!runningFlag.get()) return false
-        return synchronized(playbackRestartLock) {
-            if (!runningFlag.get()) return@synchronized false
-            val rate = _state.value.sampleRateHz
-            val ch = _state.value.channels
-            var burst = _state.value.framesPerBurst
-            var bufFrames = _state.value.bufferSizeInFrames
-            var backend = _state.value.backend
-            var ok = false
+        if (!routeRecoveryInFlight.compareAndSet(false, true)) {
+            Log.d(TAG, "Coalesced concurrent audio route recovery ($reason) while recovery is already in flight")
+            return false
+        }
+        return try {
+            synchronized(lifecycleLock) {
+                if (!runningFlag.get()) return@synchronized false
+                val rate = _state.value.sampleRateHz
+                val ch = _state.value.channels
+                var burst = _state.value.framesPerBurst
+                var bufFrames = _state.value.bufferSizeInFrames
+                var backend = _state.value.backend
+                var ok = false
 
-            if (SnapAudioJniBridge.isNativeLoaded && nativeHandle != 0L) {
-                ok = SnapAudioJniBridge.nativeRestartPlayback(nativeHandle)
-                if (ok) {
-                    burst = max(64, SnapAudioJniBridge.nativeGetFramesPerBurst(nativeHandle))
-                    bufFrames = max(burst * 2, SnapAudioJniBridge.nativeGetBufferSizeInFrames(nativeHandle))
-                    backend = if (SnapAudioJniBridge.nativeIsExclusiveMode(nativeHandle)) {
-                        AudioBackendKind.AAUDIO_EXCLUSIVE
-                    } else {
-                        AudioBackendKind.AAUDIO_SHARED
+                if (SnapAudioJniBridge.isNativeLoaded && nativeHandle != 0L) {
+                    ok = SnapAudioJniBridge.nativeRestartPlayback(nativeHandle)
+                    if (ok) {
+                        burst = max(64, SnapAudioJniBridge.nativeGetFramesPerBurst(nativeHandle))
+                        bufFrames = max(burst * 2, SnapAudioJniBridge.nativeGetBufferSizeInFrames(nativeHandle))
+                        backend = if (SnapAudioJniBridge.nativeIsExclusiveMode(nativeHandle)) {
+                            AudioBackendKind.AAUDIO_EXCLUSIVE
+                        } else {
+                            AudioBackendKind.AAUDIO_SHARED
+                        }
                     }
                 }
-            }
-            if (!ok) {
-                runCatching {
-                    audioTrack?.pause()
-                    audioTrack?.flush()
-                    audioTrack?.release()
+                if (!ok) {
+                    runCatching {
+                        audioTrack?.pause()
+                        audioTrack?.flush()
+                        audioTrack?.release()
+                    }
+                    audioTrack = null
+                    val fallbackInfo = openLowLatencyAudioTrack(rate, ch)
+                    burst = fallbackInfo.first
+                    bufFrames = fallbackInfo.second
+                    backend = AudioBackendKind.AUDIOTRACK_LOW_LATENCY
+                    ok = true
                 }
-                audioTrack = null
-                val fallbackInfo = openLowLatencyAudioTrack(rate, ch)
-                burst = fallbackInfo.first
-                bufFrames = fallbackInfo.second
-                backend = AudioBackendKind.AUDIOTRACK_LOW_LATENCY
-                ok = true
+                val latencyMs = (bufFrames.toFloat() / max(1, rate).toFloat()) * 1000f
+                _state.update {
+                    it.copy(
+                        backend = backend,
+                        framesPerBurst = burst,
+                        bufferSizeInFrames = bufFrames,
+                        estimatedLatencyMs = (latencyMs * 10f).roundToInt() / 10f,
+                        routeChangeCount = it.routeChangeCount + 1,
+                        lastError = null
+                    )
+                }
+                applyEffectiveGain()
+                Log.i(TAG, "Audio stream recovered after $reason -> ${backend.label} (burst=$burst, buf=$bufFrames)")
+                ok
             }
-            val latencyMs = (bufFrames.toFloat() / max(1, rate).toFloat()) * 1000f
-            _state.update {
-                it.copy(
-                    backend = backend,
-                    framesPerBurst = burst,
-                    bufferSizeInFrames = bufFrames,
-                    estimatedLatencyMs = (latencyMs * 10f).roundToInt() / 10f,
-                    routeChangeCount = it.routeChangeCount + 1,
-                    lastError = null
-                )
-            }
-            applyEffectiveGain()
-            Log.i(TAG, "Audio stream recovered after $reason -> ${backend.label} (burst=$burst, buf=$bufFrames)")
-            ok
+        } finally {
+            routeRecoveryInFlight.set(false)
         }
     }
 
-    private fun registerRouteChangeMonitors(ctx: Context) {
-        unregisterRouteChangeMonitors()
-        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private fun registerRouteChangeMonitorsLocked(ctx: Context) {
+        unregisterRouteChangeMonitorsLocked()
+        val attributed = attributedContext(ctx)
+        val am = attributed.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            knownSinkDeviceIds.clear()
+            runCatching {
+                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    .filter { it.isSink }
+                    .forEach { knownSinkDeviceIds.add(it.id) }
+            }
             val cb = object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                    if (addedDevices?.any { it.isSink } == true && runningFlag.get()) {
+                    val sinks = addedDevices?.filter { it.isSink }.orEmpty()
+                    if (sinks.isEmpty() || !runningFlag.get()) return
+                    val hasGenuinelyNewSink = synchronized(lifecycleLock) {
+                        var addedAny = false
+                        for (dev in sinks) {
+                            if (knownSinkDeviceIds.add(dev.id)) {
+                                addedAny = true
+                            }
+                        }
+                        addedAny
+                    }
+                    if (hasGenuinelyNewSink && runningFlag.get()) {
                         scope.launch { handleAudioRouteChanged("output device added") }
                     }
                 }
 
                 override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                    if (removedDevices?.any { it.isSink } == true && runningFlag.get()) {
+                    val sinks = removedDevices?.filter { it.isSink }.orEmpty()
+                    if (sinks.isEmpty() || !runningFlag.get()) return
+                    synchronized(lifecycleLock) {
+                        for (dev in sinks) {
+                            knownSinkDeviceIds.remove(dev.id)
+                        }
+                    }
+                    if (runningFlag.get()) {
                         scope.launch { handleAudioRouteChanged("output device removed") }
                     }
                 }
@@ -486,21 +555,22 @@ class SnapAudioEngine(
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ctx.registerReceiver(rx, filter, Context.RECEIVER_NOT_EXPORTED)
+                attributed.registerReceiver(rx, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
-                ctx.registerReceiver(rx, filter)
+                attributed.registerReceiver(rx, filter)
             }
         }
     }
 
-    private fun unregisterRouteChangeMonitors() {
+    private fun unregisterRouteChangeMonitorsLocked() {
         val am = audioManager
         val cb = audioDeviceCallback
         if (am != null && cb != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             runCatching { am.unregisterAudioDeviceCallback(cb) }
         }
         audioDeviceCallback = null
+        knownSinkDeviceIds.clear()
         val ctx = appContext
         val rx = noisyReceiver
         if (ctx != null && rx != null) {
@@ -574,13 +644,28 @@ class SnapAudioEngine(
                     )
                 }.getOrDefault(2048).coerceAtLeast(2048)
                 runCatching {
-                    val rec = AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                        sampleRateHz,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        minBuf * 2
-                    )
+                    val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        AudioRecord.Builder()
+                            .setContext(attributedContext(context))
+                            .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                            .setAudioFormat(
+                                AudioFormat.Builder()
+                                    .setSampleRate(sampleRateHz)
+                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                    .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                                    .build()
+                            )
+                            .setBufferSizeInBytes(minBuf * 2)
+                            .build()
+                    } else {
+                        AudioRecord(
+                            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                            sampleRateHz,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            minBuf * 2
+                        )
+                    }
                     if (rec.state == AudioRecord.STATE_INITIALIZED) {
                         rec.startRecording()
                         audioRecord = rec
@@ -640,7 +725,8 @@ class SnapAudioEngine(
     }
 
     private fun requestAudioFocus(context: Context) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val attributed = attributedContext(context)
+        val am = attributed.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         audioManager = am
         val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -695,37 +781,41 @@ class SnapAudioEngine(
     )
 
     fun stop() {
-        runningFlag.set(false)
-        stopMicCapture()
-        ringDrainJob?.cancel()
-        telemetryJob?.cancel()
-        serverJob?.cancel()
-        runCatching { unixServerSocket?.close() }
-        unixServerSocket = null
+        synchronized(lifecycleLock) {
+            runningFlag.set(false)
+            stopMicCapture()
+            ringDrainJob?.cancel()
+            telemetryJob?.cancel()
+            serverJob?.cancel()
+            runCatching { unixServerSocket?.close() }
+            unixServerSocket = null
 
-        if (SnapAudioJniBridge.isNativeLoaded && nativeHandle != 0L) {
-            SnapAudioJniBridge.nativeDestroyEngine(nativeHandle)
-            nativeHandle = 0L
-        }
-        if (pcmRingFd >= 0) {
-            runCatching { ParcelFileDescriptor.adoptFd(pcmRingFd).close() }
-            pcmRingFd = -1
-        }
-        runCatching {
-            audioTrack?.pause()
-            audioTrack?.flush()
-            audioTrack?.release()
-        }
-        audioTrack = null
-        unregisterRouteChangeMonitors()
-        abandonAudioFocus()
-        _state.update {
-            it.copy(
-                running = false,
-                backend = AudioBackendKind.IDLE,
-                activeClients = 0,
-                memfdRingActive = false
-            )
+            if (SnapAudioJniBridge.isNativeLoaded && nativeHandle != 0L) {
+                SnapAudioJniBridge.nativeDestroyEngine(nativeHandle)
+                nativeHandle = 0L
+            }
+            synchronized(pcmRingFdLock) {
+                if (pcmRingFd >= 0) {
+                    runCatching { ParcelFileDescriptor.adoptFd(pcmRingFd).close() }
+                    pcmRingFd = -1
+                }
+            }
+            runCatching {
+                audioTrack?.pause()
+                audioTrack?.flush()
+                audioTrack?.release()
+            }
+            audioTrack = null
+            unregisterRouteChangeMonitorsLocked()
+            abandonAudioFocus()
+            _state.update {
+                it.copy(
+                    running = false,
+                    backend = AudioBackendKind.IDLE,
+                    activeClients = 0,
+                    memfdRingActive = false
+                )
+            }
         }
     }
 }

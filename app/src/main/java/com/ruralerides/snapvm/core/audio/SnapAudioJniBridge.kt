@@ -91,4 +91,7 @@ object SnapAudioJniBridge {
 
     @JvmStatic
     external fun nativeRestartPlayback(handle: Long): Boolean
+
+    @JvmStatic
+    external fun nativeSetAttribution(handle: Long, packageName: String, attributionTag: String)
 }
