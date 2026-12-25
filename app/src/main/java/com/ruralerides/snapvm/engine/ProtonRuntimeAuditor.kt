@@ -262,8 +262,12 @@ object ProtonRuntimeAuditor {
             addAll(missingShare)
         }.distinct()
 
+        val missingManifestUnix = FULL_UNIX_SO_MANIFEST.filterNot { findUnix(it) }
         val summary = if (healthy) {
-            "$label verified ($presentUnixCount/${FULL_UNIX_SO_MANIFEST.size} unix .so, ${if (hasGstreamer) "GStreamer present" else "GStreamer absent -> safe disable"})"
+            val missingNote = if (missingManifestUnix.isNotEmpty()) {
+                ", optionalMissing=[${missingManifestUnix.joinToString(", ")}]"
+            } else ""
+            "$label verified ($presentUnixCount/${FULL_UNIX_SO_MANIFEST.size} unix .so$missingNote, ${if (hasGstreamer) "GStreamer present" else "GStreamer absent -> safe disable"})"
         } else {
             val preview = allMissingNames.take(6).joinToString(", ")
             val extra = if (allMissingNames.size > 6) " +${allMissingNames.size - 6} more" else ""

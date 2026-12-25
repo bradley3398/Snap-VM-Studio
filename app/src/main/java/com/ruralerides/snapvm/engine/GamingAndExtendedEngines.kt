@@ -1069,9 +1069,19 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
             env["FONTCONFIG_FILE"] = fontsConf.absolutePath
         }
         val caCerts = File(bionicSysrootDir, "etc/ssl/certs/ca-certificates.crt")
+        if (!caCerts.isFile || caCerts.length() == 0L) {
+            runCatching {
+                caCerts.parentFile?.mkdirs()
+                context.assets.open("certs/ca-certificates.crt").use { input ->
+                    caCerts.outputStream().use { out -> input.copyTo(out) }
+                }
+            }
+        }
         if (caCerts.exists()) {
             env["SSL_CERT_FILE"] = caCerts.absolutePath
+            env.putIfAbsent("CURL_CA_BUNDLE", caCerts.absolutePath)
         }
+        env.putIfAbsent("TZ", java.util.TimeZone.getDefault().id)
 
         val wineBinDir = File(wineRootfs, "bin")
         // Respect selected Box64 preset (Compatibility/Stability/etc.) then enforce single-source invariants

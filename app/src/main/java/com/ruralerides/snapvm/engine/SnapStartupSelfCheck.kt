@@ -99,7 +99,7 @@ object SnapStartupSelfCheck {
         } else {
             false
         }
-        if (!libpenguinPresent || !libpenguinLoadable) {
+        if (libpenguinPresent && !libpenguinLoadable) {
             libpenguinDlopenMissCounter.incrementAndGet()
         }
 
@@ -115,11 +115,12 @@ object SnapStartupSelfCheck {
         )
         lastReportRef.set(report)
         runCatching {
+            val penguinNote = if (!libpenguinPresent) "optional-absent" else if (libpenguinLoadable) "loaded" else "dlopen-failed"
             Log.i(
                 TAG,
                 "probe#$runs seccomp=$seccompMode sigsysSafe=$sigsysSafe " +
                     "sigsysRiskCount=${report.sigsysSeccompRiskCount} " +
-                    "libpenguinPresent=$libpenguinPresent libpenguinLoadable=$libpenguinLoadable " +
+                    "libpenguin=$penguinNote libpenguinPresent=$libpenguinPresent libpenguinLoadable=$libpenguinLoadable " +
                     "libpenguinMissCount=${report.libpenguinDlopenMissCount} " +
                     "configBakRecoveries=${report.configBackupRecoveryCount}"
             )

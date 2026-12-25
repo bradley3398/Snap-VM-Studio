@@ -617,28 +617,23 @@ class ProcTelemetryReader(private val context: Context) {
     }
 
     private fun readProcNetDevTotals(): Pair<Long, Long> {
-        var totalRx = 0L
-        var totalTx = 0L
-        try {
-            val file = File("/proc/net/dev")
-            if (file.exists() && file.canRead()) {
-                file.forEachLine { line ->
-                    val colon = line.indexOf(':')
-                    if (colon > 0) {
-                        val iface = line.substring(0, colon).trim()
-                        if (iface != "lo") {
-                            val nums = line.substring(colon + 1).trim().split(Regex("\\s+"))
-                            if (nums.size >= 9) {
-                                totalRx += nums[0].toLongOrNull() ?: 0L
-                                totalTx += nums[8].toLongOrNull() ?: 0L
-                            }
-                        }
-                    }
-                }
+        return try {
+            val unsupported = android.net.TrafficStats.UNSUPPORTED.toLong()
+            val uid = android.os.Process.myUid()
+            val rawRx = android.net.TrafficStats.getTotalRxBytes()
+            val rawTx = android.net.TrafficStats.getTotalTxBytes()
+            val totalRx = when {
+                rawRx != unsupported && rawRx >= 0L -> rawRx
+                else -> android.net.TrafficStats.getUidRxBytes(uid).takeIf { it != unsupported && it >= 0L } ?: 0L
             }
+            val totalTx = when {
+                rawTx != unsupported && rawTx >= 0L -> rawTx
+                else -> android.net.TrafficStats.getUidTxBytes(uid).takeIf { it != unsupported && it >= 0L } ?: 0L
+            }
+            totalRx to totalTx
         } catch (_: Exception) {
+            0L to 0L
         }
-        return totalRx to totalTx
     }
 
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

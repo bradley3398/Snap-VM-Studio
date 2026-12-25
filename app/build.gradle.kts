@@ -238,6 +238,13 @@ tasks.register<Exec>("verify16KbAlignment") {
   commandLine("bash", "${rootDir}/scripts/check_16kb_alignment.sh")
 }
 
+tasks.register<Exec>("verifyJniLibsDeps") {
+  group = "verification"
+  description = "Asserts 100% 16 KB ELF alignment and 0 unresolved DT_NEEDED deps across jniLibs/arm64-v8a."
+  workingDir = rootDir
+  commandLine("python3", "${rootDir}/scripts/verify_jnilibs_deps.py")
+}
+
 tasks.register("printSnapVmKeystoreFingerprint") {
   group = "verification"
   description = "Prints the persistent app/snapvm-dev.jks signing certificate SHA-256 fingerprint."
@@ -355,7 +362,7 @@ tasks.register("verifyPermanentSigningKey") {
 }
 
 tasks.matching { it.name in setOf("preBuild", "assembleDebug", "assembleRelease") }.configureEach {
-  dependsOn("verifyPermanentSigningKey", "verify16KbAlignment")
+  dependsOn("verifyPermanentSigningKey", "verify16KbAlignment", "verifyJniLibsDeps")
 }
 
 tasks.matching { it.name == "assembleDebug" }.configureEach {

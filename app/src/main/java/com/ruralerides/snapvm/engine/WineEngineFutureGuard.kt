@@ -1440,6 +1440,45 @@ object WineEngineFutureGuard {
             }
         }
 
+        // Tier 2c: Optional Bionic Vk-on-Vk wrapper (`libvulkan_wrapper.so` from leegao/bionic-vulkan-wrapper)
+        // for Mali/MediaTek/PowerVR/Xclipse GPUs needing BCn decoding or geometry-shader emulation.
+        val wrapperCandidates = listOfNotNull(
+            File(filesDir, "bionic_arm64_sysroot/usr/lib/libvulkan_wrapper.so"),
+            if (nativeLibraryDir.isNotBlank()) File(nativeLibraryDir, "libvulkan_wrapper.so") else null
+        )
+        val bionicWrapperLib = wrapperCandidates.firstOrNull { it.isFile && isValidElfMagic(it) }
+        if (bionicWrapperLib != null && khronosLib != null && isValidElfMagic(khronosLib)) {
+            val wrapperDir = bionicWrapperLib.parentFile ?: File(filesDir, "bionic_arm64_sysroot/usr/lib")
+            val wrapperIcdFile = File(filesDir, "bionic_arm64_sysroot/usr/share/vulkan/icd.d/snapvm_vulkan_wrapper_icd.json")
+            runCatching {
+                wrapperIcdFile.parentFile?.mkdirs()
+                wrapperIcdFile.writeText(
+                    """{"file_format_version":"1.0.0","ICD":{"library_path":"${bionicWrapperLib.absolutePath}","api_version":"1.3.0"}}"""
+                )
+            }
+            if (wrapperIcdFile.isFile) {
+                prependLdDir(wrapperDir, "vulkan_wrapper")
+                env["VK_ICD_FILENAMES"] = wrapperIcdFile.absolutePath
+                env["VK_DRIVER_FILES"] = wrapperIcdFile.absolutePath
+                env["BOX64_VULKAN"] = "1"
+                env.remove("PROTON_USE_WINED3D")
+                stripBox64EmulatedVulkan()
+                val logLine =
+                    "[WINE-VULKAN] loader=khronos | tier=system_vulkan_wrapper | wrapper=${bionicWrapperLib.name} | icd=${wrapperIcdFile.absolutePath} | gpu=${gpuCaps.gpuFamily.name} | pageSize=$pageSize | bcn=${bcnPolicy.summary}"
+                onLog("SYSTEM", logLine)
+                return VerifiedGpuResolution(
+                    tier = VerifiedGpuTier.SYSTEM_VULKAN_WRAPPER,
+                    loaderType = VulkanLoaderType.KHRONOS,
+                    loaderLib = khronosLib,
+                    loaderDir = wrapperDir,
+                    icdJsonPath = wrapperIcdFile.absolutePath,
+                    pageSizeBytes = pageSize,
+                    isFallback = wantsTurnip,
+                    logLine = logLine
+                )
+            }
+        }
+
         // Tier 4 fallback: WineD3D OpenGL when no valid Vulkan loader/ICD can be staged
         env.remove("BOX64_VULKAN")
         env.remove("VK_ICD_FILENAMES")
@@ -1459,6 +1498,37 @@ object WineEngineFutureGuard {
             isFallback = true,
             logLine = logLine
         )
+    }
+
+    fun applyOptionalVulkanValidationLayers(
+        env: MutableMap<String, String>,
+        filesDir: File,
+        cacheDir: File,
+        tag: String,
+        useVvl: Boolean = env["USE_VVL"] == "1",
+        onLog: (String, String) -> Unit = { _, _ -> }
+    ): File? {
+        if (!useVvl) return null
+        val layerCandidates = listOf(
+            File(filesDir, "bionic_arm64_sysroot/usr/lib/libVkLayer_khronos_validation.so"),
+            File(filesDir, "bionic_arm64_sysroot/usr/share/vulkan/explicit_layer.d/libVkLayer_khronos_validation.so")
+        )
+        val layerSo = layerCandidates.firstOrNull { it.isFile && isValidElfMagic(it) }
+        if (layerSo == null) {
+            onLog("SYSTEM", "[WINE-VVL] USE_VVL=1 requested, but libVkLayer_khronos_validation.so is not installed — download the optional Vulkan Validation Layers pack.")
+            return null
+        }
+        val safeTag = tag.replace(Regex("[^a-zA-Z0-9_-]+"), "_").ifBlank { "wine" }
+        val logFile = File(File(cacheDir, "vvl_logs").apply { mkdirs() }, "vvl_${safeTag}.txt")
+        val layerDir = layerSo.parentFile ?: File(filesDir, "bionic_arm64_sysroot/usr/lib")
+        env["USE_VVL"] = "1"
+        env["VK_LAYER_PATH"] = layerDir.absolutePath
+        env["VK_INSTANCE_LAYERS"] = "VK_LAYER_KHRONOS_validation"
+        env["VK_LAYER_ENABLES"] = "VK_VALIDATION_FEATURE_ENABLE_BEST_PRACTICES_EXT"
+        env["VK_LOADER_DEBUG"] = "error,warn"
+        env["VK_EXT_DEBUG_UTILS_LOG_FILE"] = logFile.absolutePath
+        onLog("SYSTEM", "[WINE-VVL] Enabled Khronos validation layer -> trace=${logFile.absolutePath}")
+        return logFile
     }
 
     // -------------------------------------------------------------------------

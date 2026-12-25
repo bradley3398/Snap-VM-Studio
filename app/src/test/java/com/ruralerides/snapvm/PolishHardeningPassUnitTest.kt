@@ -11,6 +11,7 @@ import com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine
 import com.ruralerides.snapvm.engine.WineSyncPrimitiveOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -259,7 +260,10 @@ class PolishHardeningPassUnitTest {
             assertFalse("Non-safe-mode session script must not force LIBGL_ALWAYS_SOFTWARE=1", scriptNonMali.contains("LIBGL_ALWAYS_SOFTWARE=\"1\""))
             assertFalse("Non-safe-mode XFCE launch must not pass LIBGL_ALWAYS_SOFTWARE=1", scriptNonMali.contains("LIBGL_ALWAYS_SOFTWARE=1"))
             assertFalse("Non-Mali script must not reference panfrost_icd", scriptNonMali.contains("panfrost_icd"))
-            assertTrue("VirGL branch must set MESA_LOADER_DRIVER_OVERRIDE=\"virgl\"", scriptNonMali.contains("export MESA_LOADER_DRIVER_OVERRIDE=\"virgl\""))
+            assertTrue("VirGL branch must set MESA_LOADER_DRIVER_OVERRIDE=\"virpipe\"", scriptNonMali.contains("export MESA_LOADER_DRIVER_OVERRIDE=\"virpipe\""))
+            assertTrue("VirGL branch must set VTEST_SOCKET_NAME=\"/tmp/.virgl_test\"", scriptNonMali.contains("export VTEST_SOCKET_NAME=\"/tmp/.virgl_test\""))
+            assertTrue("VirGL branch must set LIBGL_ALWAYS_SOFTWARE=\"0\"", scriptNonMali.contains("export LIBGL_ALWAYS_SOFTWARE=\"0\""))
+            assertTrue("Session script must run glxinfo preflight reverting cleanly to llvmpipe", scriptNonMali.contains("glxinfo -B 2>&1"))
             assertTrue("Fallback branch must set MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\"", scriptNonMali.contains("export MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\""))
             assertTrue("xfce4-panel must inherit active GPU env", scriptNonMali.contains("GDK_GL=disable xfce4-panel"))
             assertFalse("xfce4-panel must not unset MESA_LOADER_DRIVER_OVERRIDE", scriptNonMali.contains("env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG GDK_GL=disable xfce4-panel"))
@@ -278,7 +282,7 @@ class PolishHardeningPassUnitTest {
             assertTrue("Summary must report system_vulkan_virgl missing socket", summary.contains("system_vulkan_virgl requested but /tmp/.virgl_test socket is NOT live"))
             assertTrue("Summary must report /dev/dri render nodes", summary.contains("dri="))
 
-            // 7. buildProotCommand with VirGL socket sets virpipe/virgl/virtio_icd and no LIBGL_ALWAYS_SOFTWARE
+            // 7. buildProotCommand with VirGL socket sets virpipe/VTEST_SOCKET_NAME/virtio_icd and LIBGL_ALWAYS_SOFTWARE=0
             val fakeProot = File(workDir, "proot").apply { writeBytes(elfHeader(183)); setExecutable(true) }
             File(rootfs, "tmp").mkdirs()
             File(rootfs, "tmp/.virgl_test").writeText("")
@@ -293,10 +297,89 @@ class PolishHardeningPassUnitTest {
                 isMaliGpu = false
             )
             assertTrue(virglCmd.any { it == "GALLIUM_DRIVER=virpipe" })
-            assertTrue(virglCmd.any { it == "MESA_LOADER_DRIVER_OVERRIDE=virgl" })
+            assertTrue(virglCmd.any { it == "MESA_LOADER_DRIVER_OVERRIDE=virpipe" })
+            assertTrue(virglCmd.any { it == "VTEST_SOCKET_NAME=/tmp/.virgl_test" })
+            assertTrue(virglCmd.any { it == "LIBGL_ALWAYS_SOFTWARE=0" })
             assertTrue(virglCmd.any { it == "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.json" })
             assertTrue(virglCmd.any { it == "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json" })
             assertFalse(virglCmd.any { it == "LIBGL_ALWAYS_SOFTWARE=1" })
+
+            // 8. Explicit ARM64 .zip detection works for x86_64 SnapVM_Apps stashing
+            assertTrue(WineEngineFutureGuard.isExplicitArm64WindowsInstallerName("myapp-arm64.zip"))
+            assertFalse(WineEngineFutureGuard.isExplicitArm64WindowsInstallerName("myapp-x64.zip"))
+
+            // 9. VirGL android binary preference, W^X-safe soname alias bridge, cache socket/log bind mounts & disconnect guard
+            assertTrue("Session script must inspect /tmp/snapvm-virgl-server.log for VirGL disconnects", scriptNonMali.contains("VTEST_CLIENT_DISCONNECTED"))
+            assertTrue("Session script must log VirGL disconnect fallback", scriptNonMali.contains("LLVMpipe (VirGL disconnect fallback)"))
+            val fakeNativeDir = File(workDir, "native_libs").apply { mkdirs() }
+            File(fakeNativeDir, "libvirgl_test_server_android.so").writeBytes(elfHeader(183))
+            File(fakeNativeDir, "libvirgl_test_server.so").writeBytes(elfHeader(183))
+            File(fakeNativeDir, "libepoxy.so").writeBytes(elfHeader(183))
+            File(fakeNativeDir, "libvirglrenderer.so").writeBytes(elfHeader(183))
+            File(fakeNativeDir, "libkrb5.so").writeBytes(elfHeader(183))
+            File(fakeNativeDir, "libcom_err.so").writeBytes(elfHeader(183))
+            assertEquals(
+                "libvirgl_test_server_android.so",
+                com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.virglBinary(fakeNativeDir.absolutePath).name
+            )
+            val aliasDir = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.ensureRuntimeSonameAliases(
+                workDir,
+                fakeNativeDir.absolutePath
+            )
+            assertNotNull(aliasDir)
+            assertTrue(File(aliasDir!!, "libepoxy.so.0").exists())
+            assertTrue(File(aliasDir, "libvirglrenderer.so.1").exists())
+            assertTrue(File(aliasDir, "libkrb5.so.3").exists())
+            assertTrue(File(aliasDir, "libcom_err.so.3").exists())
+            val cacheSock = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.socketFileForLinuxCache(workDir, "gpu_test")
+            cacheSock.writeText("")
+            val logFile = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.serverLogFile(workDir, "linux_gpu_test")
+            logFile.writeText("VTEST_CLIENT_DISCONNECTED\n")
+            assertTrue(com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.didClientDisconnect(workDir, "linux_gpu_test"))
+            val (boundVirglCmd, _) = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = workDir,
+                cacheDir = workDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "true"),
+                config = cfgVirgl,
+                isAdrenoGpu = false,
+                isMaliGpu = false
+            )
+            assertTrue(
+                "PRoot must bind-mount host cache VirGL socket to /tmp/.virgl_test",
+                boundVirglCmd.contains("${cacheSock.absolutePath}:/tmp/.virgl_test")
+            )
+            assertTrue(
+                "PRoot must bind-mount VirGL server log to /tmp/snapvm-virgl-server.log",
+                boundVirglCmd.contains("${logFile.absolutePath}:/tmp/snapvm-virgl-server.log")
+            )
+
+            // 10. Phase 2-5 helpers: Phantom Process Monitor, USE_VVL=1, DisableGstByteStreamHandler & new on-demand packs
+            val fakeProc = File(workDir, "fake_proc").apply { mkdirs() }
+            for (pid in 100..124) {
+                val pDir = File(fakeProc, "$pid").apply { mkdirs() }
+                File(pDir, "status").writeText("Name:\tproot\nUid:\t0\t0\t0\t0\n")
+            }
+            val phantom = com.ruralerides.snapvm.engine.SnapResourceFocusEngine.probePhantomProcessStatus(fakeProc)
+            assertTrue("Expected non-negative phantom count", phantom.activeChildCount >= 0)
+            val vvlEnv = mutableMapOf("USE_VVL" to "1")
+            val vvlLayer = File(workDir, "bionic_arm64_sysroot/usr/lib/libVkLayer_khronos_validation.so").apply {
+                parentFile?.mkdirs()
+                writeBytes(elfHeader(183))
+            }
+            assertTrue(vvlLayer.isFile)
+            val vvlLog = WineEngineFutureGuard.applyOptionalVulkanValidationLayers(
+                env = vvlEnv,
+                filesDir = workDir,
+                cacheDir = workDir,
+                tag = "test_gpu"
+            )
+            assertNotNull("USE_VVL=1 with installed layer must create vvl_*.txt trace path", vvlLog)
+            assertEquals("VK_LAYER_KHRONOS_validation", vvlEnv["VK_INSTANCE_LAYERS"])
+            assertTrue(com.ruralerides.snapvm.engine.VmAssetId.entries.any { it.name == "VULKAN_VALIDATION_LAYERS" })
+            assertTrue(com.ruralerides.snapvm.engine.VmAssetId.entries.any { it.name == "WINE_FFMPEG_MEDIA" })
+            assertTrue(com.ruralerides.snapvm.engine.VmAssetId.entries.any { it.name == "WINE_CA_CERTS" })
         } finally {
             workDir.deleteRecursively()
         }

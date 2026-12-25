@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -629,6 +630,21 @@ private fun BundledWebsiteWebViewTab(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
+        var portalWebView by remember { mutableStateOf<WebView?>(null) }
+        DisposableEffect(Unit) {
+            onDispose {
+                portalWebView?.let { wv ->
+                    wv.stopLoading()
+                    wv.onPause()
+                    wv.loadUrl("about:blank")
+                    wv.clearHistory()
+                    wv.removeAllViews()
+                    wv.destroy()
+                }
+                portalWebView = null
+            }
+        }
+
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
@@ -641,12 +657,23 @@ private fun BundledWebsiteWebViewTab(
                     settings.useWideViewPort = true
                     webViewClient = WebViewClient()
                     loadUrl(activeAssetUrl)
+                    portalWebView = this
                 }
             },
             update = { webView ->
+                portalWebView = webView
                 if (webView.url != activeAssetUrl) {
                     webView.loadUrl(activeAssetUrl)
                 }
+            },
+            onRelease = { webView ->
+                webView.stopLoading()
+                webView.onPause()
+                webView.loadUrl("about:blank")
+                webView.clearHistory()
+                webView.removeAllViews()
+                webView.destroy()
+                if (portalWebView === webView) portalWebView = null
             }
         )
     }

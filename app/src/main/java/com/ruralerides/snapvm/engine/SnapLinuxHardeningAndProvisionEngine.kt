@@ -1108,7 +1108,7 @@ object SnapLinuxHardeningAndProvisionEngine {
     ): List<String> = when (pm) {
         SnapLinuxContainerEngine.PackageManagerKind.APT -> {
             val universalGui = listOf(
-                "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkb-data",
+                "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkb-data", "x11-xkb-utils",
                 "hicolor-icon-theme", "adwaita-icon-theme", "librsvg2-common", "libgdk-pixbuf2.0-bin",
                 "fontconfig", "fonts-dejavu-core", "fonts-liberation", "ca-certificates",
                 "x11-xserver-utils", "tigervnc-standalone-server", "procps", "psmisc", "xclip"

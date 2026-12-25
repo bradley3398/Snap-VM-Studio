@@ -289,6 +289,69 @@ fun SnapResourceFocusCard(
                 }
             }
 
+            val phantomStatus = remember { SnapResourceFocusEngine.probePhantomProcessStatus() }
+            val phantomAccent = when {
+                phantomStatus.isCritical -> Color(0xFFEF4444)
+                phantomStatus.isWarning -> Color(0xFFF59E0B)
+                else -> Color(0xFF22C55E)
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = phantomAccent.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, phantomAccent.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("phantom_process_monitor_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Phantom Process Monitor",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = phantomAccent
+                        )
+                        Text(
+                            text = "${phantomStatus.activeChildCount} / ${phantomStatus.limit}",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = phantomAccent
+                        )
+                    }
+                    Text(
+                        text = phantomStatus.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (phantomStatus.topProcessNames.isNotEmpty()) {
+                        Text(
+                            text = "Active: ${phantomStatus.topProcessNames.joinToString(", ")}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (phantomStatus.isWarning || phantomStatus.isCritical) {
+                        TextButton(
+                            onClick = { showAdbGuide = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("phantom_mitigation_guide_btn")
+                        ) {
+                            Text("View One-Tap Wireless Debugging Mitigation Guide")
+                        }
+                    }
+                }
+            }
+
             TextButton(
                 onClick = { showAdbGuide = !showAdbGuide },
                 modifier = Modifier

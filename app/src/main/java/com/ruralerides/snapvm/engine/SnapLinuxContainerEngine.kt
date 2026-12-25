@@ -1529,7 +1529,11 @@ object SnapLinuxContainerEngine {
         //    dangling ICD path or an Android Bionic .so!).
         // 2) Set BOTH VK_ICD_FILENAMES and VK_DRIVER_FILES (Vulkan Loader 1.3.234+ / Debian Trixie standard).
         // 3) Only activate GALLIUM_DRIVER=virpipe when an active VirGL server socket exists; otherwise use llvmpipe.
-        val hasVirglSocket = File(distroRoot, "tmp/.virgl_test").exists()
+        val virglKey = config?.containerId?.takeIf { it.isNotBlank() } ?: shmKey
+        val virglCacheSock = SnapVirgl3dSidecar.socketFileForLinuxCache(cacheDir, virglKey)
+        val virglLogFile = SnapVirgl3dSidecar.serverLogFile(cacheDir, "linux_$virglKey")
+        val hasVirglCacheSocket = virglCacheSock.exists()
+        val hasVirglSocket = File(distroRoot, "tmp/.virgl_test").exists() || hasVirglCacheSocket
         val resolvedIcd = resolveGuestVulkanIcd(
             distroRoot = distroRoot,
             preferTurnip = isAdrenoGpu,
@@ -1762,6 +1766,22 @@ object SnapLinuxContainerEngine {
             add("${overflowIdFile.absolutePath}:/proc/sys/kernel/overflowgid")
             add("-b")
             add("/sys")
+            if (hasVirglCacheSocket) {
+                runCatching {
+                    val guestSockMount = File(distroRoot, "tmp/.virgl_test")
+                    if (!guestSockMount.exists()) guestSockMount.createNewFile()
+                }
+                add("-b")
+                add("${virglCacheSock.absolutePath}:/tmp/.virgl_test")
+            }
+            if (virglLogFile.isFile) {
+                runCatching {
+                    val guestLogMount = File(distroRoot, "tmp/snapvm-virgl-server.log")
+                    if (!guestLogMount.exists()) guestLogMount.createNewFile()
+                }
+                add("-b")
+                add("${virglLogFile.absolutePath}:/tmp/snapvm-virgl-server.log")
+            }
             if (mountSnapShared) {
                 add("-b")
                 add("${sharedHost.absolutePath}:/root/SnapShared")

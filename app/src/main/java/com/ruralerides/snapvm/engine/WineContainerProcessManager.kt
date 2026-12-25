@@ -1314,15 +1314,27 @@ class WineContainerProcessManager(
             displayNumber = wineLease.displayNumber
         )
         if (tigerVncClient != null) {
-            env["DISPLAY"] = "127.0.0.1:${wineLease.displayNumber}"
+            val isArm64Ec = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
+            if (!isArm64Ec && (fsUnixListening || abstractUnixListening)) {
+                env["DISPLAY"] = ":${wineLease.displayNumber}"
+                env["QT_X11_NO_MITSHM"] = "0"
+                env["GDK_DISABLE_SHM"] = "0"
+            } else {
+                env["DISPLAY"] = "127.0.0.1:${wineLease.displayNumber}"
+            }
         }
 
-        // Start bundled host-GPU VirGL 3D sidecar (libvirgl_test_server.so) when requested by
-        // VIRGL_OPENGL or when running TigerVNC on non-Adreno GPUs so OpenGL 3D uses host GPU.
+        // Always populate W^X-safe versioned soname symlinks (libkrb5.so.3, libcom_err.so.3,
+        // libepoxy.so.0, libvirglrenderer.so.1, libandroid-glob.so, etc.) for Wine/Box64/host libs.
+        SnapVirgl3dSidecar.ensureRuntimeSonameAliases(context.filesDir, nativeLibDir)
+
+        // Start bundled host-GPU VirGL 3D sidecar (libvirgl_test_server_android.so) when requested by
+        // VIRGL_OPENGL or as the universal fallback on ANY non-Adreno GPU (Mali, PowerVR, Xclipse)
+        // while keeping Bionic Turnip + DXVK intact on Adreno devices.
         val wineVirglTag = "wine_${vm.id}"
+        val hostGpuSupportsTurnip = VulkanDriverManager.probeHostGpu(allowEglProbe = false).family.supportsTurnip
         val wantsWineVirgl = !isWineDirectSafe &&
-            (wineCfg.graphicsDriver == WineGraphicsDriverOption.VIRGL_OPENGL ||
-                (tigerVncClient != null && !VulkanDriverManager.probeHostGpu(allowEglProbe = false).family.supportsTurnip))
+            (wineCfg.graphicsDriver == WineGraphicsDriverOption.VIRGL_OPENGL || !hostGpuSupportsTurnip)
         if (wantsWineVirgl) {
             val virglSock = SnapVirgl3dSidecar.socketFileForWine(context.filesDir, vm.id)
             val virglReady = SnapVirgl3dSidecar.start(
@@ -1331,19 +1343,32 @@ class WineContainerProcessManager(
                 cacheDir = context.cacheDir,
                 socketFile = virglSock,
                 scope = scope,
+                filesDir = context.filesDir,
                 onLog = { appendLog("SYSTEM", it) }
             )
             if (virglReady) {
                 env["VTEST_SOCKET_NAME"] = virglSock.absolutePath
                 env["VTEST_USE_EGL_SURFACE"] = "1"
-                if (wineCfg.graphicsDriver == WineGraphicsDriverOption.VIRGL_OPENGL) {
+                if (wineCfg.graphicsDriver == WineGraphicsDriverOption.VIRGL_OPENGL || !hostGpuSupportsTurnip) {
                     env["GALLIUM_DRIVER"] = "virpipe"
                     env["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+                }
+            } else {
+                val tail = SnapVirgl3dSidecar.readServerLogTail(context.cacheDir, wineVirglTag, 6)
+                if (tail.isNotBlank()) {
+                    appendLog("SYSTEM", "[VIRGL-3D:$wineVirglTag] Fallback active — server log tail: ${tail.replace("\n", " | ")}")
                 }
             }
         } else {
             SnapVirgl3dSidecar.stop(wineVirglTag)
         }
+        WineEngineFutureGuard.applyOptionalVulkanValidationLayers(
+            env = env,
+            filesDir = context.filesDir,
+            cacheDir = context.cacheDir,
+            tag = wineVirglTag,
+            onLog = { tag, msg -> appendLog(tag, msg) }
+        )
 
         val detectedRtKind = ProtonRuntimeAuditor.detectRuntimeKind(readyWineRootfs)
         val isProtonRuntime = detectedRtKind in setOf(

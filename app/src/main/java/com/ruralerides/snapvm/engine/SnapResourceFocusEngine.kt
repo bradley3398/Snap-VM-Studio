@@ -16,6 +16,7 @@ import android.provider.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
@@ -442,6 +443,60 @@ Run from a paired computer or Shizuku terminal to pause noisy non-essential apps
   • Revert anytime by rebooting or setting max_phantom_processes back to 32.
 SnapVM Studio NEVER silently kills third-party apps or requests banned permissions.
 """.trimIndent()
+
+    data class PhantomProcessStatus(
+        val activeChildCount: Int,
+        val limit: Int = PHANTOM_PROCESS_LIMIT,
+        val isWarning: Boolean = activeChildCount >= PHANTOM_WARN_THRESHOLD,
+        val isCritical: Boolean = activeChildCount >= PHANTOM_CRITICAL_THRESHOLD,
+        val topProcessNames: List<String> = emptyList()
+    ) {
+        val summary: String
+            get() = when {
+                isCritical -> "CRITICAL: $activeChildCount/$limit processes — Android 12–16 Phantom Process Killer may terminate VMs!"
+                isWarning -> "WARNING: $activeChildCount/$limit processes — approaching Android's 32-process ceiling."
+                else -> "Healthy: $activeChildCount/$limit active app/child processes."
+            }
+    }
+
+    const val PHANTOM_PROCESS_LIMIT = 32
+    const val PHANTOM_WARN_THRESHOLD = 22
+    const val PHANTOM_CRITICAL_THRESHOLD = 28
+
+    fun probePhantomProcessStatus(procRoot: File = File("/proc")): PhantomProcessStatus {
+        val myUid = runCatching { Process.myUid() }.getOrDefault(-1)
+        val myPid = runCatching { Process.myPid() }.getOrDefault(-1)
+        val names = mutableListOf<String>()
+        runCatching {
+            val entries = procRoot.listFiles { f -> f.isDirectory && f.name.all { it.isDigit() } } ?: return@runCatching
+            for (dir in entries) {
+                val pid = dir.name.toIntOrNull() ?: continue
+                if (pid == myPid) continue
+                val statusFile = File(dir, "status")
+                if (!statusFile.isFile) continue
+                val lines = runCatching { statusFile.readLines() }.getOrNull() ?: continue
+                var uidMatch = myUid < 0
+                var procName = ""
+                for (line in lines) {
+                    if (myUid >= 0 && line.startsWith("Uid:")) {
+                        val realUid = line.removePrefix("Uid:").trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull()
+                        if (realUid == myUid) uidMatch = true else break
+                    } else if (line.startsWith("Name:")) {
+                        procName = line.removePrefix("Name:").trim()
+                    }
+                    if (uidMatch && procName.isNotEmpty()) break
+                }
+                if (uidMatch && procName.isNotEmpty()) names.add(procName)
+            }
+        }
+        return PhantomProcessStatus(
+            activeChildCount = names.size,
+            topProcessNames = names.groupingBy { it }.eachCount().entries
+                .sortedByDescending { it.value }
+                .take(4)
+                .map { if (it.value > 1) "${it.key}×${it.value}" else it.key }
+        )
+    }
 
     /**
      * Activates real Android ADPF, sustained performance, GameState, thermal monitoring,

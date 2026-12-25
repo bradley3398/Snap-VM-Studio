@@ -1487,8 +1487,15 @@ object SnapOsThemeAndBrandingEngine {
                 if [ -r /dev/kgsl-3d0 ] && ! ls /usr/share/vulkan/icd.d/freedreno_icd*.json >/dev/null 2>&1; then
                   echo "TIP: Install Turnip Vulkan ICD -> apt: mesa-vulkan-drivers | apk: mesa-vulkan-freedreno | pacman: vulkan-freedreno | dnf: mesa-vulkan-drivers"
                 fi
-                if command -v vulkaninfo >/dev/null 2>&1; then vulkaninfo --summary 2>/dev/null | head -n 28; fi
-                if command -v glxinfo >/dev/null 2>&1; then glxinfo -B | head -n 20; else echo "Install mesa-demos/mesa-utils for glxinfo"; fi
+                if command -v vulkaninfo >/dev/null 2>&1; then vulkaninfo --summary 2>&1 | head -n 28; fi
+                if command -v glxinfo >/dev/null 2>&1; then glxinfo -B 2>&1 | head -n 20; else echo "Install mesa-demos/mesa-utils for glxinfo"; fi
+                if [ -s /tmp/snapvm-virgl-server.log ]; then
+                  echo "--- VirGL Server Log Tail ---"
+                  tail -n 12 /tmp/snapvm-virgl-server.log 2>/dev/null || true
+                  if grep -qiE 'VTEST_CLIENT_DISCONNECTED|resource_create_front|EGL_BAD_ACCESS' /tmp/snapvm-virgl-server.log 2>/dev/null; then
+                    echo "DIAGNOSTIC: VirGL server reported client disconnect or EGL error — fell back to llvmpipe"
+                  fi
+                fi
             """.trimIndent(),
             "snap-wine" to """
                 #!/bin/sh

@@ -3227,13 +3227,17 @@ object WineContainerConfigStore {
         if (mergedDllOverrides.isNotEmpty()) {
             sections["Software\\\\Wine\\\\DllOverrides"] = mergedDllOverrides
         }
+        // Prefer winedmo/FFmpeg Media Foundation decoders over missing GStreamer plugins for game cutscenes
+        val mfSection = sections.getOrPut("Software\\\\Wine\\\\MediaFoundation") { linkedMapOf() }
+        mfSection.putIfAbsent("\"DisableGstByteStreamHandler\"", "dword:00000001")
 
         // Preserve any unrelated existing sections in user.reg while replacing our managed sections cleanly
         val managedLowerKeys = (
             sections.keys + listOf(
                 "Software\\\\Wine\\\\Explorer",
                 "Software\\\\Wine\\\\Explorer\\\\Desktops",
-                "Software\\\\Wine\\\\DllOverrides"
+                "Software\\\\Wine\\\\DllOverrides",
+                "Software\\\\Wine\\\\MediaFoundation"
             ) + WineFileExtensionRegistry.buildUserRegFileAssociationSections().keys
             ).map { it.lowercase() }.toSet()
         val preservedLines = mutableListOf<String>()

@@ -997,6 +997,33 @@ enum class VmAssetId(
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~44 MB"
+    ),
+    VULKAN_VALIDATION_LAYERS(
+        fileName = "vulkan-validation-layers_1.4.370_aarch64.deb",
+        title = "Vulkan Validation Layers (USE_VVL=1 Diagnostics)",
+        subtitle = "Optional on-demand Khronos validation layer (libVkLayer_khronos_validation.so) for debugging untested GPUs",
+        defaultUrl = "https://packages.termux.dev/apt/termux-main/pool/main/v/vulkan-validation-layers/vulkan-validation-layers_1.4.370_aarch64.deb",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "~5 MB"
+    ),
+    WINE_FFMPEG_MEDIA(
+        fileName = "ffmpeg_9.1-6_aarch64.deb",
+        title = "Wine FFmpeg Media Pack (winedmo / mfplat)",
+        subtitle = "Optional on-demand FFmpeg shared libs (libavcodec/libavformat/libswscale) for Windows game cutscenes without GStreamer",
+        defaultUrl = "https://packages.termux.dev/apt/termux-main/pool/main/f/ffmpeg/ffmpeg_9.1-6_aarch64.deb",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "~12 MB"
+    ),
+    WINE_CA_CERTS(
+        fileName = "ca-certificates_1:2026.12.03_all.deb",
+        title = "Mozilla Root CA Bundle (Wine HTTPS)",
+        subtitle = "On-demand TLS root certificate bundle update for Wine Bionic HTTPS launchers and installers",
+        defaultUrl = "https://packages.termux.dev/apt/termux-main/pool/main/c/ca-certificates/ca-certificates_1:2026.12.03_all.deb",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "all",
+        approximateSizeLabel = "~102 KB"
     );
 
     val isWineTranslatorBinary: Boolean
@@ -1028,7 +1055,10 @@ enum class VmAssetId(
             this == D7VK_PACK ||
             this == FAUDIO_OPENAL_PACK ||
             this == TURNIP_MESA_VK_PACK ||
-            this == ZINK_MESA_GL_PACK
+            this == ZINK_MESA_GL_PACK ||
+            this == VULKAN_VALIDATION_LAYERS ||
+            this == WINE_FFMPEG_MEDIA ||
+            this == WINE_CA_CERTS
 
     val isDownloadableVm: Boolean
         get() = !isWineAsset && category != VmAssetCategory.FIRMWARE_DRIVERS

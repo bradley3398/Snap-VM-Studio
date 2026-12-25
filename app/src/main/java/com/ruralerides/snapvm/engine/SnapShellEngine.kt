@@ -150,7 +150,12 @@ object SnapShellEngine {
                 appendLine(initialBanner)
             }
 
-            val distroDir = attachedDistroId?.let { SnapLinuxContainerEngine.distroRootDir(filesDir, it) }
+            val installedMatch = attachedDistroId?.let { target ->
+                val all = SnapLinuxContainerEngine.listInstalledDistros(filesDir)
+                all.firstOrNull { it.containerId == target || it.distro.id == target }
+            }
+            val distroDir = installedMatch?.rootDir
+                ?: attachedDistroId?.let { SnapLinuxContainerEngine.distroRootDir(filesDir, it) }
             val prootBin = if (distroDir != null && SnapLinuxContainerEngine.hasRealRootfsContent(distroDir)) {
                 SnapLinuxContainerEngine.findProotBinary(filesDir, nativeLibraryDir)
             } else null

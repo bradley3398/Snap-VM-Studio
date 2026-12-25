@@ -425,21 +425,42 @@ object WineAutoDllManager {
         )
 
         val prevManifest = readManifest(manifestFile)
-        if (!forceRestage && prevManifest != null && prevManifest.stampHash == stampHash &&
+        val diskStamp = computeManifestStamp(
+            filesDir = filesDir,
+            wrapper = config.dxWrapper,
+            isArm64EcRuntime = isArm64EcRuntime,
+            activePacks = activePacks,
+            customOverrides = config.customDllOverrides,
+            existingEnvOverrides = null,
+            gstreamerMissing = gstreamerMissing
+        )
+        val normalizedIncoming = canonicalizeOverridesString(existingEnvOverrides)
+        val envMatchesPrevMerged = prevManifest != null &&
+            normalizedIncoming.isNotEmpty() &&
+            normalizedIncoming == canonicalizeOverridesString(prevManifest.mergedOverrides)
+        val prevDiskStampMatches = prevManifest != null &&
+            (prevManifest.stampHash == stampHash || (prevManifest.diskStamp == diskStamp && (normalizedIncoming.isEmpty() || envMatchesPrevMerged)))
+        if (!forceRestage && prevManifest != null && prevDiskStampMatches &&
             verifyManifestFilesPresent(sys32, syswow64, prevManifest)
         ) {
+            val prevStagedKeys = (prevManifest.system32 + prevManifest.syswow64)
+                .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            val prevRejectedKeys = prevManifest.rejected
+                .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
+                .filter { it.isNotEmpty() && it !in prevStagedKeys }
+                .toSet()
             val merged = buildMergedOverrides(
                 wrapper = config.dxWrapper,
-                stagedKeys = (prevManifest.system32 + prevManifest.syswow64)
-                    .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
-                    .filter { it.isNotEmpty() }
-                    .toSet(),
-                dxvkActive = activePacks.any { it.category == DllPackCategory.DXVK },
-                vkd3dActive = activePacks.any { it.category == DllPackCategory.VKD3D_PROTON },
-                ddrawActive = activePacks.any { it.category == DllPackCategory.DDRAW_D7VK },
+                stagedKeys = prevStagedKeys,
+                dxvkActive = activePacks.any { it.category == DllPackCategory.DXVK } && !isWineD3d,
+                vkd3dActive = activePacks.any { it.category == DllPackCategory.VKD3D_PROTON } && !isWineD3d,
+                ddrawActive = activePacks.any { it.category == DllPackCategory.DDRAW_D7VK } && !isWineD3d,
                 userCustomOverrides = config.customDllOverrides,
                 existingEnvOverrides = existingEnvOverrides,
-                gstreamerMissing = gstreamerMissing
+                gstreamerMissing = gstreamerMissing,
+                rejectedKeys = prevRejectedKeys
             )
             return@withSyncPrefixLock AutoDllSyncResult(
                 cacheHit = true,
@@ -448,13 +469,13 @@ object WineAutoDllManager {
                 rejectedDlls = prevManifest.rejected,
                 restoredBuiltinCount = 0,
                 mergedOverrides = merged,
-                manifestStampHash = stampHash,
+                manifestStampHash = prevManifest.stampHash,
                 monoReady = monoGecko.monoReady || WineMonoGeckoProvisioner.isMonoInstalled(filesDir, prefixDir),
                 geckoReady = monoGecko.geckoReady || WineMonoGeckoProvisioner.isGeckoInstalled(filesDir, prefixDir),
                 monoFileName = monoGecko.monoFileName,
                 geckoFileName = monoGecko.geckoFileName,
                 activeWrapperId = config.dxWrapper.id,
-                logLine = "[WINE-AUTO-DLL] cache=HIT stamp=${stampHash.take(10)} wrapper=${config.dxWrapper.id} sys32=${prevManifest.system32.size} syswow64=${prevManifest.syswow64.size}"
+                logLine = "[WINE-AUTO-DLL] cache=HIT stamp=${prevManifest.stampHash.take(10)} wrapper=${config.dxWrapper.id} sys32=${prevManifest.system32.size} syswow64=${prevManifest.syswow64.size}"
             )
         }
 
@@ -601,7 +622,8 @@ object WineAutoDllManager {
                 syswow64 = finalWow64List,
                 rejected = rejected,
                 mergedOverrides = mergedOverrides,
-                updatedAtMs = System.currentTimeMillis()
+                updatedAtMs = System.currentTimeMillis(),
+                diskStamp = diskStamp
             )
         )
 
@@ -734,8 +756,15 @@ object WineAutoDllManager {
         rejectedKeys.forEach { badKey ->
             if (badKey !in stagedKeys) {
                 ordered.remove(badKey)
-                // Keep related nvapi aliases clean when nvapi64/nvofapi64 was rejected on non-NVIDIA/ARM64 mismatch
-                if (badKey == "nvapi64") ordered.remove("nvapi")
+                // Keep related nvapi/nvofapi aliases clean when rejected on non-NVIDIA/ARM64 mismatch
+                if (badKey == "nvapi64") {
+                    ordered.remove("nvapi")
+                    ordered.remove("nvofapi64")
+                    ordered.remove("nvofapi")
+                }
+                if (badKey == "nvofapi64") {
+                    ordered.remove("nvofapi")
+                }
             }
         }
 
@@ -922,6 +951,25 @@ object WineAutoDllManager {
         return count
     }
 
+    private fun canonicalizeOverridesString(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val map = sortedMapOf<String, String>()
+        raw.split(';').forEach { segment ->
+            val trimmed = segment.trim()
+            val eq = trimmed.indexOf('=')
+            if (eq > 0) {
+                val mode = normalizeOverrideMode(trimmed.substring(eq + 1))
+                if (mode.isNotEmpty()) {
+                    trimmed.substring(0, eq).split(',').forEach { dll ->
+                        val key = WineDllCatalog.normalizeOverrideKey(dll)
+                        if (key.isNotEmpty()) map[key] = mode
+                    }
+                }
+            }
+        }
+        return map.entries.joinToString(";") { (k, v) -> "$k=$v" }
+    }
+
     private fun computeManifestStamp(
         filesDir: File,
         wrapper: WineDxWrapperOption,
@@ -936,11 +984,11 @@ object WineAutoDllManager {
             md.update(s.toByteArray(StandardCharsets.UTF_8))
             md.update('\n'.code.toByte())
         }
-        feed("v=1")
+        feed("v=2")
         feed("wrapper=${wrapper.id}")
         feed("arm64ec=$isArm64EcRuntime")
         feed("gstMissing=$gstreamerMissing")
-        feed("env=${existingEnvOverrides.orEmpty()}")
+        feed("env=${canonicalizeOverridesString(existingEnvOverrides)}")
         customOverrides.toSortedMap().forEach { (k, v) -> feed("ovr:$k=$v") }
         activePacks.forEach { pack ->
             val dir = File(filesDir, pack.dirName)
@@ -951,7 +999,7 @@ object WineAutoDllManager {
                     .filter { !Files.isSymbolicLink(it.toPath()) && it.isFile && it.name.endsWith(".dll", ignoreCase = true) }
                     .sortedBy { it.absolutePath }
                     .forEach { f ->
-                        feed("dll:${f.relativeTo(dir).path}|${f.length()}|${f.lastModified()}")
+                        feed("dll:${f.relativeTo(dir).path}|${f.length()}|${f.lastModified() / 1000L}")
                     }
             }
         }
@@ -983,7 +1031,8 @@ object WineAutoDllManager {
         val syswow64: List<StagedDllInfo>,
         val rejected: List<RejectedDllEntry>,
         val mergedOverrides: String,
-        val updatedAtMs: Long
+        val updatedAtMs: Long,
+        val diskStamp: String = ""
     )
 
     private fun writeManifest(manifestFile: File, manifest: StoredManifest) {
@@ -1014,6 +1063,7 @@ object WineAutoDllManager {
         }
         val root = JSONObject()
             .put("stampHash", manifest.stampHash)
+            .put("diskStamp", manifest.diskStamp)
             .put("activeWrapperId", manifest.activeWrapperId)
             .put("system32", encodeList(manifest.system32))
             .put("syswow64", encodeList(manifest.syswow64))
@@ -1074,7 +1124,8 @@ object WineAutoDllManager {
                 syswow64 = decodeList(root.optJSONArray("syswow64")),
                 rejected = rejList,
                 mergedOverrides = root.optString("mergedOverrides", ""),
-                updatedAtMs = root.optLong("updatedAtMs", 0L)
+                updatedAtMs = root.optLong("updatedAtMs", 0L),
+                diskStamp = root.optString("diskStamp", "")
             )
         }.getOrNull()
     }

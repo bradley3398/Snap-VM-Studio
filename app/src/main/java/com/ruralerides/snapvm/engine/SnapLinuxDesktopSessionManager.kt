@@ -736,11 +736,44 @@ object SnapLinuxDesktopSessionManager {
                     append("fi\n")
                 }
             }
+            if (effectiveGpuBackend != SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE) {
+                append("# Tier-3 live GLX preflight: revert cleanly to llvmpipe if HW GLX fails or VirGL disconnects\n")
+                append("if [ \"\${GALLIUM_DRIVER:-llvmpipe}\" != \"llvmpipe\" ] && command -v glxinfo >/dev/null 2>&1; then\n")
+                append("    _SNAP_GLX_OUT=\"\$(glxinfo -B 2>&1 || true)\"\n")
+                append("    _SNAP_GLX_HW=0\n")
+                append("    if echo \"\$_SNAP_GLX_OUT\" | grep -qiE 'Accelerated:[[:space:]]*yes'; then\n")
+                append("        if ! echo \"\$_SNAP_GLX_OUT\" | grep -qiE 'OpenGL renderer string:.*llvmpipe|couldn.t find RGB GLX visual|fbconfig|Error:'; then\n")
+                append("            _SNAP_GLX_HW=1\n")
+                append("        fi\n")
+                append("    fi\n")
+                append("    _SNAP_VIRGL_DISC=0\n")
+                append("    if [ -s /tmp/snapvm-virgl-server.log ] && grep -qiE 'VTEST_CLIENT_DISCONNECTED|resource_create_front' /tmp/snapvm-virgl-server.log 2>/dev/null; then\n")
+                append("        _SNAP_VIRGL_DISC=1\n")
+                append("    fi\n")
+                append("    if [ \"\$_SNAP_GLX_HW\" -eq 1 ] && [ \"\$_SNAP_VIRGL_DISC\" -eq 0 ]; then\n")
+                append("        _SNAP_REND=\"\$(echo \"\$_SNAP_GLX_OUT\" | sed -n 's/^OpenGL renderer string:[[:space:]]*//p' | head -n1)\"\n")
+                append("        echo \"\${_SNAP_REND:-\$GALLIUM_DRIVER} (HW)\" > /tmp/snapvm-gpu-status\n")
+                append("    else\n")
+                append("        if [ \"\$_SNAP_VIRGL_DISC\" -eq 1 ]; then\n")
+                append("            echo \"[SNAPVM-GPU-GUEST] VirGL vtest client disconnected (Debian 13 virpipe/resource_create_front) — reverting cleanly to llvmpipe\"\n")
+                append("            tail -n 6 /tmp/snapvm-virgl-server.log 2>/dev/null | sed 's/^/[SNAPVM-VIRGL-LOG] /' || true\n")
+                append("            echo \"LLVMpipe (VirGL disconnect fallback)\" > /tmp/snapvm-gpu-status\n")
+                append("        else\n")
+                append("            echo \"[SNAPVM-GPU-GUEST] glxinfo preflight failed for GALLIUM_DRIVER=\${GALLIUM_DRIVER} — reverting cleanly to llvmpipe\"\n")
+                append("            if [ -s /tmp/snapvm-virgl-server.log ]; then tail -n 6 /tmp/snapvm-virgl-server.log 2>/dev/null | sed 's/^/[SNAPVM-VIRGL-LOG] /' || true; fi\n")
+                append("            echo \"LLVMpipe (GLX fallback)\" > /tmp/snapvm-gpu-status\n")
+                append("        fi\n")
+                append("        unset TU_DEBUG LIBGL_KOPPER_DRI2 VTEST_SOCKET_NAME\n")
+                append("        export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                append("        export MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\"\n")
+                append("    fi\n")
+                append("fi\n")
+            }
             if (config?.enableMangoHud == true) {
                 append("export MANGOHUD=\"1\"\n")
                 append("export MANGOHUD_CONFIGFILE=\"/root/.config/MangoHud/MangoHud.conf\"\n")
             }
-            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) dri=\${_SNAP_DRI_NODE:-none} virgl_s=\$([ -S /tmp/.virgl_test ] && echo yes || echo no) GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} VK_ICD=\${VK_ICD_FILENAMES:-unset} VK_DRV=\${VK_DRIVER_FILES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
+            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) dri=\${_SNAP_DRI_NODE:-none} virgl_s=\$([ -S /tmp/.virgl_test ] && echo yes || echo no) VTEST_SOCK=\${VTEST_SOCKET_NAME:-unset} GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} KOPPER=\${LIBGL_KOPPER_DRI2:-0} VK_ICD=\${VK_ICD_FILENAMES:-unset} VK_DRV=\${VK_DRIVER_FILES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
         }
 
         val deLaunchBlock = when (desktopProfile) {
@@ -2188,23 +2221,26 @@ object SnapLinuxDesktopSessionManager {
             val driNodes = SnapLinuxContainerEngine.detectDriRenderNodes()
             val turnipReadyForGuest = isAdreno && preBootGuestIcd.turnipIcdGuestPath != null && kgslReadableByApp
             val shouldStartVirgl = !effectiveConfig.safeModeForced &&
-                effectiveConfig.gpuBackend != SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE &&
-                (effectiveConfig.gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL ||
-                    !turnipReadyForGuest)
+                effectiveConfig.gpuBackend != SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE
             if (shouldStartVirgl) {
-                val virglSock = SnapVirgl3dSidecar.socketFileForLinux(effectiveInstance.rootDir)
-                val virglReady = SnapVirgl3dSidecar.start(
+                val virglSock = SnapVirgl3dSidecar.socketFileForLinuxCache(context.cacheDir, effectiveInstance.containerId)
+                val virglStarted = SnapVirgl3dSidecar.start(
                     tag = virglTag,
                     nativeLibraryDir = context.applicationInfo.nativeLibraryDir.orEmpty(),
                     cacheDir = context.cacheDir,
                     socketFile = virglSock,
                     scope = scope,
+                    filesDir = context.filesDir,
                     onLog = { appendLog(it) }
                 )
-                if (virglReady) {
-                    appendLog("[SNAPVM-GPU] VirGL 3D sidecar active on /tmp/.virgl_test -> GALLIUM_DRIVER=virpipe MESA_LOADER_DRIVER_OVERRIDE=virgl (turnipReady=$turnipReadyForGuest, kgslReadable=$kgslReadableByApp, dri=${if (driNodes.isEmpty()) "none" else driNodes.joinToString(",")})")
+                val virglLive = virglStarted && SnapVirgl3dSidecar.isSocketLive(virglSock)
+                if (virglLive) {
+                    val vMode = SnapVirgl3dSidecar.activeMode(virglTag)
+                    appendLog("[SNAPVM-GPU] Tier-1 host VirGL bridge LIVE ($vMode) at ${virglSock.name} -> bind /tmp/.virgl_test (LIBGL_ALWAYS_SOFTWARE=0 GALLIUM_DRIVER=virpipe MESA_LOADER_DRIVER_OVERRIDE=virpipe VTEST_SOCKET_NAME=/tmp/.virgl_test, turnipReady=$turnipReadyForGuest, kgslReadable=$kgslReadableByApp, dri=${if (driNodes.isEmpty()) "none" else driNodes.joinToString(",")})")
                 } else {
-                    appendLog("[SNAPVM-GPU] WARN: GPU_BACKEND=${effectiveConfig.gpuBackend.id} requested, but VirGL socket /tmp/.virgl_test is NOT live (kgslReadable=$kgslReadableByApp, dri=${if (driNodes.isEmpty()) "none" else driNodes.joinToString(",")}) — hardware acceleration is NOT active.")
+                    if (virglStarted && !virglLive) SnapVirgl3dSidecar.stop(virglTag)
+                    val logTail = SnapVirgl3dSidecar.readServerLogTail(context.cacheDir, virglTag, 4).replace("\n", " ")
+                    appendLog("[SNAPVM-GPU] WARN: VirGL socket /tmp/.virgl_test is NOT live (backend=${effectiveConfig.gpuBackend.id}, kgslReadable=$kgslReadableByApp, dri=${if (driNodes.isEmpty()) "none" else driNodes.joinToString(",")}${if (logTail.isNotBlank()) ", tail=$logTail" else ""}) — Tier-2/3 probe will decide HW vs LLVMpipe.")
                 }
             } else {
                 SnapVirgl3dSidecar.stop(virglTag)

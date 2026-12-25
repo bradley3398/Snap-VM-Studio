@@ -1607,10 +1607,17 @@ object SnapLinuxPowerOsSuiteEngine {
                   echo "TIP: Install Turnip ICD -> apt: mesa-vulkan-drivers | apk: mesa-vulkan-freedreno | pacman: vulkan-freedreno | dnf: mesa-vulkan-drivers"
                 fi
                 if command -v vulkaninfo >/dev/null 2>&1; then
-                  vulkaninfo --summary 2>/dev/null | head -n 24 || true
+                  vulkaninfo --summary 2>&1 | head -n 24 || true
                 fi
                 if command -v glxinfo >/dev/null 2>&1; then
-                  glxinfo -B 2>/dev/null | grep -E "OpenGL vendor|OpenGL renderer|OpenGL version" || true
+                  glxinfo -B 2>&1 | grep -E "Accelerated:|OpenGL vendor|OpenGL renderer|OpenGL version|Error:|couldn't find" || true
+                fi
+                if [ -s /tmp/snapvm-virgl-server.log ]; then
+                  echo "--- VirGL Server Log Tail ---"
+                  tail -n 12 /tmp/snapvm-virgl-server.log 2>/dev/null || true
+                  if grep -qiE 'VTEST_CLIENT_DISCONNECTED|resource_create_front|EGL_BAD_ACCESS' /tmp/snapvm-virgl-server.log 2>/dev/null; then
+                    echo "DIAGNOSTIC    : VirGL server reported client disconnect or EGL error — fell back to llvmpipe"
+                  fi
                 fi
             """.trimIndent(),
 
