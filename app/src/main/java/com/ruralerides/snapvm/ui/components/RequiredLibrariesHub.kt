@@ -102,6 +102,9 @@ fun RequiredLibrariesHub(
         listOf(
             VmAssetId.ARM64_UEFI_FIRMWARE,
             VmAssetId.VIRTIO_WIN_DRIVER_ISO,
+            VmAssetId.WINE_VANILLA_BIONIC_ROOTFS,
+            VmAssetId.PROTON_11_X86_64_ROOTFS,
+            VmAssetId.PROTON_11_ARM64EC_ROOTFS,
             VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
             VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64,
             VmAssetId.AVF_MICRODROID_UBUNTU_PVM,

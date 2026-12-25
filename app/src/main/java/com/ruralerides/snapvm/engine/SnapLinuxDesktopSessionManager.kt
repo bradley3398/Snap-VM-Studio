@@ -568,23 +568,42 @@ object SnapLinuxDesktopSessionManager {
         }
 
         val gpuExports = buildString {
+            // Helper verifying that an ICD JSON exists AND its referenced library_path .so is installed inside the guest
+            append("_snap_icd_ok() {\n")
+            append("    [ -f \"\$1\" ] || return 1\n")
+            append("    _lp=\$(tr '\\042' '\\n' < \"\$1\" 2>/dev/null | awk '/^library_path\$/ { getline; getline; print; exit }')\n")
+            append("    [ -n \"\$_lp\" ] || return 1\n")
+            append("    if [ \"\${_lp#/}\" != \"\$_lp\" ]; then\n")
+            append("        [ -e \"\$_lp\" ] && return 0 || return 1\n")
+            append("    else\n")
+            append("        for _d in /usr/lib/aarch64-linux-gnu /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib /usr/local/lib /lib/aarch64-linux-gnu /lib; do [ -e \"\$_d/\$_lp\" ] && return 0; done\n")
+            append("        return 1\n")
+            append("    fi\n")
+            append("}\n")
+            append("_snap_pick_fallback_vk_icd() {\n")
+            append("    for _icd in /usr/share/vulkan/icd.d/panfrost_icd.aarch64.json /usr/share/vulkan/icd.d/panfrost_icd.json /usr/share/vulkan/icd.d/virtio_icd.aarch64.json /usr/share/vulkan/icd.d/virtio_icd.json /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json /etc/vulkan/icd.d/lvp_icd.aarch64.json /etc/vulkan/icd.d/lvp_icd.json /usr/local/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/local/share/vulkan/icd.d/lvp_icd.json; do\n")
+            append("        if _snap_icd_ok \"\$_icd\"; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
+            append("    done\n")
+            append("}\n")
             when (effectiveGpuBackend) {
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE -> {
                     append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
                     append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
                     append("export MESA_LOADER_DRIVER_OVERRIDE=\"swrast\"\n")
-                    append("for _icd in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json /etc/vulkan/icd.d/lvp_icd.json; do\n")
-                    append("    if [ -f \"\$_icd\" ]; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
+                    append("echo \"LLVMpipe (Safe Mode)\" > /tmp/snapvm-gpu-status\n")
+                    append("for _icd in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json /etc/vulkan/icd.d/lvp_icd.aarch64.json /etc/vulkan/icd.d/lvp_icd.json /usr/local/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/local/share/vulkan/icd.d/lvp_icd.json; do\n")
+                    append("    if _snap_icd_ok \"\$_icd\"; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
                     append("done\n")
                 }
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK,
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO -> {
                     if (isAdrenoGpu) {
                         append("_SNAP_TURNIP_ICD=\"\"\n")
-                        append("for _icd in /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json /usr/share/vulkan/icd.d/freedreno_icd.json /etc/vulkan/icd.d/freedreno_icd.aarch64.json /etc/vulkan/icd.d/freedreno_icd.json; do\n")
-                        append("    if [ -f \"\$_icd\" ]; then _SNAP_TURNIP_ICD=\"\$_icd\"; break; fi\n")
+                        append("for _icd in /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json /usr/share/vulkan/icd.d/freedreno_icd.json /usr/share/vulkan/icd.d/turnip_icd.aarch64.json /usr/share/vulkan/icd.d/turnip_icd.json /etc/vulkan/icd.d/freedreno_icd.aarch64.json /etc/vulkan/icd.d/freedreno_icd.json /etc/vulkan/icd.d/turnip_icd.aarch64.json /etc/vulkan/icd.d/turnip_icd.json /usr/local/share/vulkan/icd.d/freedreno_icd.aarch64.json /usr/local/share/vulkan/icd.d/freedreno_icd.json /usr/local/share/vulkan/icd.d/turnip_icd.aarch64.json /usr/local/share/vulkan/icd.d/turnip_icd.json; do\n")
+                        append("    if _snap_icd_ok \"\$_icd\"; then _SNAP_TURNIP_ICD=\"\$_icd\"; break; fi\n")
                         append("done\n")
                         append("if [ -n \"\$_SNAP_TURNIP_ICD\" ] && [ -r /dev/kgsl-3d0 ]; then\n")
+                        append("    unset LIBGL_ALWAYS_SOFTWARE\n")
                         append("    export VK_ICD_FILENAMES=\"\$_SNAP_TURNIP_ICD\"\n")
                         append("    export VK_DRIVER_FILES=\"\$_SNAP_TURNIP_ICD\"\n")
                         append("    export MESA_LOADER_DRIVER_OVERRIDE=\"zink\"\n")
@@ -597,52 +616,92 @@ object SnapLinuxDesktopSessionManager {
                             append("    export MESA_GL_VERSION_OVERRIDE=\"4.6\"\n")
                             append("    export MESA_GLES_VERSION_OVERRIDE=\"3.2\"\n")
                         }
+                        append("elif [ -S /tmp/.virgl_test ]; then\n")
+                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
+                        append("    export GALLIUM_DRIVER=\"virpipe\"\n")
+                        append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
+                        append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
+                        append("    echo \"VirGL 3D (Host GPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("    _snap_pick_fallback_vk_icd\n")
                         append("else\n")
                         append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
                         append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
                         append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
                         append("    if [ -r /dev/kgsl-3d0 ]; then echo \"LLVMpipe (no Turnip ICD)\" > /tmp/snapvm-gpu-status; else echo \"LLVMpipe (CPU/KGSL)\" > /tmp/snapvm-gpu-status; fi\n")
-                        append("    for _icd in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json; do\n")
-                        append("        if [ -f \"\$_icd\" ]; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
-                        append("    done\n")
+                        append("    _snap_pick_fallback_vk_icd\n")
                         append("fi\n")
                     } else {
-                        append("unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
-                        append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
-                        append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
-                        append("echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status\n")
-                        append("for _icd in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json; do\n")
-                        append("    if [ -f \"\$_icd\" ]; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
-                        append("done\n")
+                        append("if [ -S /tmp/.virgl_test ]; then\n")
+                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
+                        append("    export GALLIUM_DRIVER=\"virpipe\"\n")
+                        append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
+                        append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
+                        append("    echo \"VirGL 3D (Host GPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("else\n")
+                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
+                        append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                        append("    echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("fi\n")
+                        append("_snap_pick_fallback_vk_icd\n")
                     }
                 }
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.FREEDRENO -> {
                     if (isAdrenoGpu) {
-                        append("export GALLIUM_DRIVER=\"freedreno\"\n")
-                        append("export MESA_LOADER_DRIVER_OVERRIDE=\"kgsl\"\n")
-                        append("echo \"Freedreno (Adreno HW)\" > /tmp/snapvm-gpu-status\n")
+                        append("if [ -r /dev/kgsl-3d0 ]; then\n")
+                        append("    unset LIBGL_ALWAYS_SOFTWARE\n")
+                        append("    export GALLIUM_DRIVER=\"freedreno\"\n")
+                        append("    export MESA_LOADER_DRIVER_OVERRIDE=\"kgsl\"\n")
+                        append("    echo \"Freedreno (Adreno HW)\" > /tmp/snapvm-gpu-status\n")
+                        append("elif [ -S /tmp/.virgl_test ]; then\n")
+                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
+                        append("    export GALLIUM_DRIVER=\"virpipe\"\n")
+                        append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
+                        append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
+                        append("    echo \"VirGL 3D (Host GPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("    _snap_pick_fallback_vk_icd\n")
+                        append("else\n")
+                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
+                        append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                        append("    echo \"LLVMpipe (CPU/KGSL)\" > /tmp/snapvm-gpu-status\n")
+                        append("    _snap_pick_fallback_vk_icd\n")
+                        append("fi\n")
                     } else {
-                        append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
-                        append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
-                        append("echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("if [ -S /tmp/.virgl_test ]; then\n")
+                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
+                        append("    export GALLIUM_DRIVER=\"virpipe\"\n")
+                        append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
+                        append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
+                        append("    echo \"VirGL 3D (Host GPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("else\n")
+                        append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                        append("    echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("fi\n")
+                        append("_snap_pick_fallback_vk_icd\n")
                     }
                 }
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL -> {
                     append("if [ -S /tmp/.virgl_test ]; then\n")
+                    append("    unset LIBGL_ALWAYS_SOFTWARE MESA_LOADER_DRIVER_OVERRIDE\n")
                     append("    export GALLIUM_DRIVER=\"virpipe\"\n")
                     append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
                     append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
+                    append("    echo \"VirGL 3D (Host GPU)\" > /tmp/snapvm-gpu-status\n")
                     append("else\n")
                     append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
                     append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                    append("    echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status\n")
                     append("fi\n")
+                    append("_snap_pick_fallback_vk_icd\n")
                 }
             }
             if (config?.enableMangoHud == true) {
                 append("export MANGOHUD=\"1\"\n")
                 append("export MANGOHUD_CONFIGFILE=\"/root/.config/MangoHud/MangoHud.conf\"\n")
             }
-            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} VK_ICD=\${VK_ICD_FILENAMES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
+            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) virgl_s=\$([ -S /tmp/.virgl_test ] && echo yes || echo no) GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} VK_ICD=\${VK_ICD_FILENAMES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
         }
 
         val deLaunchBlock = when (desktopProfile) {
@@ -2054,13 +2113,20 @@ object SnapLinuxDesktopSessionManager {
                 )
             }
             // 5b. Auto-start bundled host-GPU VirGL 3D Renderer Sidecar (libvirgl_test_server.so)
-            // when SYSTEM_VULKAN_VIRGL is selected or AUTO on non-Adreno GPUs so SnapLinux activates
-            // real host-GPU OpenGL 3D via GALLIUM_DRIVER=virpipe (zero external apps required).
+            // whenever SYSTEM_VULKAN_VIRGL is selected OR on non-Adreno GPUs OR on Adreno GPUs when
+            // guest Turnip ICD / /dev/kgsl-3d0 isn't ready so SnapLinux gets real host-GPU 3D via
+            // GALLIUM_DRIVER=virpipe instead of dropping straight to CPU llvmpipe.
             val virglTag = "linux_${effectiveInstance.containerId}"
+            val preBootGuestIcd = SnapLinuxContainerEngine.resolveGuestVulkanIcd(
+                distroRoot = effectiveInstance.rootDir,
+                preferTurnip = isAdreno
+            )
+            val kgslReadableByApp = runCatching { File("/dev/kgsl-3d0").canRead() }.getOrDefault(false)
+            val turnipReadyForGuest = isAdreno && preBootGuestIcd.turnipIcdGuestPath != null && kgslReadableByApp
             val shouldStartVirgl = !effectiveConfig.safeModeForced &&
                 effectiveConfig.gpuBackend != SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE &&
                 (effectiveConfig.gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL ||
-                    (effectiveConfig.gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO && !isAdreno))
+                    !turnipReadyForGuest)
             if (shouldStartVirgl) {
                 val virglSock = SnapVirgl3dSidecar.socketFileForLinux(effectiveInstance.rootDir)
                 val virglReady = SnapVirgl3dSidecar.start(
@@ -2072,7 +2138,7 @@ object SnapLinuxDesktopSessionManager {
                     onLog = { appendLog(it) }
                 )
                 if (virglReady) {
-                    appendLog("[SNAPVM-GPU] VirGL 3D sidecar active on /tmp/.virgl_test -> GALLIUM_DRIVER=virpipe")
+                    appendLog("[SNAPVM-GPU] VirGL 3D sidecar active on /tmp/.virgl_test -> GALLIUM_DRIVER=virpipe (turnipReady=$turnipReadyForGuest, kgslReadable=$kgslReadableByApp)")
                 }
             } else {
                 SnapVirgl3dSidecar.stop(virglTag)

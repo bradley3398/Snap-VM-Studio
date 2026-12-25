@@ -75,8 +75,10 @@ object WineOleShortcutShim {
     }
 
     /**
-     * Marks unsupported Android kernel-driver services (`winebth`) as `Start=4` (SERVICE_DISABLED)
-     * in `system.reg` so `ntoskrnl.exe` does not repeatedly fail `ZwLoadDriver(...\Services\winebth): c00000e5`.
+     * Marks unsupported Android kernel-driver services (`winebth`, `bthserv`) as `Start=4`
+     * (`SERVICE_DISABLED`) in `system.reg` (inserting `ControlSet001\\Services\\winebth` if not
+     * yet present) so `services.exe`/`ntoskrnl.exe` never fails
+     * `ZwLoadDriver(...\\Services\\winebth): c00000e5` when BlueZ D-Bus is absent on Android.
      */
     fun disableUnsupportedAndroidDriversInSystemReg(prefixDir: File): Boolean {
         if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return false
@@ -89,8 +91,16 @@ object WineOleShortcutShim {
                 val targetSections = setOf(
                     "system\\controlset001\\services\\winebth",
                     "system\\controlset002\\services\\winebth",
-                    "system\\currentcontrolset\\services\\winebth"
+                    "system\\currentcontrolset\\services\\winebth",
+                    "system\\controlset001\\services\\bthserv",
+                    "system\\controlset002\\services\\bthserv",
+                    "system\\currentcontrolset\\services\\bthserv",
+                    "system\\controlset001\\services\\wineusb",
+                    "system\\controlset002\\services\\wineusb",
+                    "system\\currentcontrolset\\services\\wineusb"
                 )
+                var foundControlSet001WineBth = false
+                var foundControlSet001WineUsb = false
                 var i = 0
                 while (i < lines.size) {
                     val trimmed = lines[i].trim()
@@ -101,15 +111,28 @@ object WineOleShortcutShim {
                             .trim()
                             .lowercase()
                             .replace("\\\\", "\\")
+                        if (secName == "system\\controlset001\\services\\winebth") {
+                            foundControlSet001WineBth = true
+                        }
+                        if (secName == "system\\controlset001\\services\\wineusb") {
+                            foundControlSet001WineUsb = true
+                        }
                         if (secName in targetSections) {
                             var j = i + 1
                             var foundStart = false
+                            var foundErrorControl = false
                             while (j < lines.size && !lines[j].trim().startsWith("[")) {
                                 val t = lines[j].trim()
                                 if (t.startsWith("\"Start\"=", ignoreCase = true)) {
                                     foundStart = true
                                     if (!t.equals("\"Start\"=dword:00000004", ignoreCase = true)) {
                                         lines[j] = "\"Start\"=dword:00000004"
+                                        updatedAny = true
+                                    }
+                                } else if (t.startsWith("\"ErrorControl\"=", ignoreCase = true)) {
+                                    foundErrorControl = true
+                                    if (!t.equals("\"ErrorControl\"=dword:00000000", ignoreCase = true)) {
+                                        lines[j] = "\"ErrorControl\"=dword:00000000"
                                         updatedAny = true
                                     }
                                 }
@@ -120,11 +143,36 @@ object WineOleShortcutShim {
                                 updatedAny = true
                                 j++
                             }
+                            if (!foundErrorControl) {
+                                lines.add(i + 1, "\"ErrorControl\"=dword:00000000")
+                                updatedAny = true
+                                j++
+                            }
                             i = j
                             continue
                         }
                     }
                     i++
+                }
+                if (!foundControlSet001WineBth) {
+                    val epoch = System.currentTimeMillis() / 1000L
+                    lines.add("")
+                    lines.add("[System\\\\ControlSet001\\\\Services\\\\winebth] $epoch")
+                    lines.add("\"ErrorControl\"=dword:00000000")
+                    lines.add("\"ImagePath\"=\"system32\\\\\\\\drivers\\\\\\\\winebth.sys\"")
+                    lines.add("\"Start\"=dword:00000004")
+                    lines.add("\"Type\"=dword:00000001")
+                    updatedAny = true
+                }
+                if (!foundControlSet001WineUsb) {
+                    val epoch = System.currentTimeMillis() / 1000L
+                    lines.add("")
+                    lines.add("[System\\\\ControlSet001\\\\Services\\\\wineusb] $epoch")
+                    lines.add("\"ErrorControl\"=dword:00000000")
+                    lines.add("\"ImagePath\"=\"system32\\\\\\\\drivers\\\\\\\\wineusb.sys\"")
+                    lines.add("\"Start\"=dword:00000004")
+                    lines.add("\"Type\"=dword:00000001")
+                    updatedAny = true
                 }
                 if (updatedAny) {
                     val out = lines.joinToString("\n").trimEnd() + "\n"

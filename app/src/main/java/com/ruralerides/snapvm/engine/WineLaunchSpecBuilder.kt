@@ -507,7 +507,7 @@ object WineLaunchSpecBuilder {
     ): String {
         if (isWinebootInit) {
             val vkOverride = if (disableWineVulkan) ";winevulkan=d" else ""
-            return "mscoree,mshtml=;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d$vkOverride;winex11.drv=b;winemac.drv=d;winewayland.drv=d"
+            return "mscoree,mshtml=;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebth.sys=d;winebus=d$vkOverride;winex11.drv=b;winemac.drv=d;winewayland.drv=d"
         }
         val tokens = existingOverrides.orEmpty()
             .split(';')
@@ -574,12 +574,11 @@ object WineLaunchSpecBuilder {
         if (tokens.none { it.substringBefore('=').trim().equals("winewayland.drv", ignoreCase = true) }) {
             tokens.add("winewayland.drv=d")
         }
-        if (tokens.none {
-                val k = it.substringBefore('=').trim().lowercase()
-                k == "winebth" || k == "winebth.sys"
-            }
-        ) {
+        if (tokens.none { it.substringBefore('=').trim().equals("winebth", ignoreCase = true) }) {
             tokens.add("winebth=d")
+        }
+        if (tokens.none { it.substringBefore('=').trim().equals("winebth.sys", ignoreCase = true) }) {
+            tokens.add("winebth.sys=d")
         }
         if (tokens.none { it.substringBefore('=').trim().equals("winemac.drv", ignoreCase = true) }) {
             tokens.add("winemac.drv=d")
@@ -596,7 +595,8 @@ object WineLaunchSpecBuilder {
             tokens.removeAll { token ->
                 val key = token.substringBefore('=').trim().lowercase()
                 val mode = token.substringAfter('=', "").trim().lowercase()
-                (key == "winevulkan" || key == "winevulkan.dll" || key == "*winevulkan" || key == "*winevulkan.dll") &&
+                (key == "winevulkan" || key == "winevulkan.dll" || key == "*winevulkan" || key == "*winevulkan.dll" ||
+                    key == "vulkan-1" || key == "vulkan-1.dll" || key == "*vulkan-1" || key == "*vulkan-1.dll") &&
                     (mode.isEmpty() || mode == "d" || mode == "disabled")
             }
         }

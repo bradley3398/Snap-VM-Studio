@@ -309,8 +309,15 @@ object SnapSyncAndSnapboxEngine {
                 zos.write(manifest.toJsonString().toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
 
+                val usedEntryNames = HashSet<String>()
                 sourceFiles.filter { it.isFile && it.canRead() }.forEach { f ->
-                    zos.putNextEntry(ZipEntry("payload/${f.name}"))
+                    val parentPrefix = f.parentFile?.name?.replace(Regex("[^a-zA-Z0-9._-]"), "_")?.takeIf { it.isNotBlank() }
+                    var entryName = f.name
+                    if (!usedEntryNames.add(entryName)) {
+                        entryName = if (parentPrefix != null) "${parentPrefix}_${f.name}" else "${usedEntryNames.size}_${f.name}"
+                        usedEntryNames.add(entryName)
+                    }
+                    zos.putNextEntry(ZipEntry("payload/$entryName"))
                     FileInputStream(f).use { it.copyTo(zos) }
                     zos.closeEntry()
                 }

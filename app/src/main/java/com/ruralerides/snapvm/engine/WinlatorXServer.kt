@@ -931,7 +931,6 @@ class WinlatorXServer(
                             transportLabel = "TCP 127.0.0.1:$tcpPort",
                             supportsMitShm = allowMitShmOverTcpForTest
                         )
-                        onLog("SYSTEM", "[SNAPVM-X11] Incoming client socket #${client.clientId} accepted on ${client.transportLabel}")
                         launch { handleClient(client) }
                     } catch (_: IOException) {
                         if (!running.get()) break
@@ -995,7 +994,6 @@ class WinlatorXServer(
                             supportsMitShm = true,
                             localSocket = localSock
                         )
-                        onLog("SYSTEM", "[SNAPVM-X11] Incoming client socket #${client.clientId} accepted on ${client.transportLabel}")
                         launch { handleClient(client) }
                     } catch (_: IOException) {
                         if (!running.get()) break
@@ -1043,7 +1041,6 @@ class WinlatorXServer(
                                 supportsMitShm = true,
                                 localSocket = localSock
                             )
-                            onLog("SYSTEM", "[SNAPVM-X11] Incoming client socket #${client.clientId} accepted on ${client.transportLabel}")
                             launch { handleClient(client) }
                         } catch (_: IOException) {
                             if (!running.get()) break
@@ -4045,7 +4042,6 @@ class WinlatorXServer(
                     return
                 }
             }
-            onLog("SYSTEM", "[SNAPVM-X11] Accepted X11 client #${client.clientId} via ${client.transportLabel}")
             client.byteOrder = order
             dis.readUnsignedByte() // unused pad
             val major = readU16(dis, order)
@@ -4065,7 +4061,9 @@ class WinlatorXServer(
             client.resourceIdBase = resourceIdBase
             client.resourceIdMask = resourceIdMask
             writeSetupSuccessReply(client, resourceIdBase, resourceIdMask)
-            onLog("SYSTEM", "[SNAPVM-X11] X11 client #${client.clientId} connected via ${client.transportLabel} (X$major.$minor, ${if (order == ByteOrder.LITTLE_ENDIAN) "LSB" else "MSB"}, xidBase=0x${resourceIdBase.toString(16)})")
+            if (client.clientId <= 12 || client.clientId % 25 == 0) {
+                onLog("SYSTEM", "[SNAPVM-X11] Accepted X11 client #${client.clientId} via ${client.transportLabel} (X$major.$minor, ${if (order == ByteOrder.LITTLE_ENDIAN) "LSB" else "MSB"}, xidBase=0x${resourceIdBase.toString(16)})")
+            }
             onClientConnected?.invoke(client.clientId)
             scheduleDiagSummaryIfNeeded()
 
@@ -4568,6 +4566,31 @@ class WinlatorXServer(
                 enforceShellWindowGeometryAndStacking(win)
                 if (hasHostWindowDecorations()) {
                     cascadeWindowPositionIfNeeded(win)
+                }
+                // Rescue off-screen top-level installer/app windows (e.g. mapped at y=-108 or y=-198)
+                // so titlebars and top edges stay reachable inside the virtual desktop.
+                if (wid != ROOT_WINDOW_ID &&
+                    !win.inputOnly &&
+                    !win.isDesktopWindow &&
+                    !win.isDockWindow &&
+                    !win.isPopupOrMenu &&
+                    !win.overrideRedirect &&
+                    win.width >= 120 &&
+                    win.height >= 80
+                ) {
+                    val parentW = parent?.width?.takeIf { it > 0 } ?: screenWidth
+                    val parentH = parent?.height?.takeIf { it > 0 } ?: screenHeight
+                    if (win.y < 0) {
+                        win.y = 0
+                    }
+                    if (win.x < 0 && win.width <= parentW) {
+                        win.x = ((parentW - win.width) / 2).coerceAtLeast(0)
+                    } else if (win.x < -win.width / 2) {
+                        win.x = 0
+                    }
+                    if (win.y >= parentH - 32) {
+                        win.y = (parentH - win.height).coerceAtLeast(0)
+                    }
                 }
                 if (wid != ROOT_WINDOW_ID && !win.inputOnly) {
                     if (parent != null) {
@@ -8272,12 +8295,17 @@ class WinlatorXServer(
         if (diagSummaryScheduled.compareAndSet(false, true)) {
             serverScope?.launch {
                 delay(6_000L)
+                var firstSummary: String? = null
                 if (running.get()) {
-                    onLog("SYSTEM", buildWindowTreeDiagSummary())
+                    firstSummary = buildWindowTreeDiagSummary()
+                    onLog("SYSTEM", firstSummary)
                 }
                 delay(8_000L)
                 if (running.get()) {
-                    onLog("SYSTEM", buildWindowTreeDiagSummary())
+                    val secondSummary = buildWindowTreeDiagSummary()
+                    if (secondSummary != firstSummary) {
+                        onLog("SYSTEM", secondSummary)
+                    }
                 }
             }
         }

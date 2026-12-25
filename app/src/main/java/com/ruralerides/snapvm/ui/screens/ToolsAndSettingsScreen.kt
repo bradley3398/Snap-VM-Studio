@@ -190,6 +190,7 @@ import kotlin.math.roundToInt
 fun ToolsAndSettingsScreen(
     selectedSection: Int,
     onSelectSection: (Int) -> Unit,
+    setupInitialSection: Int = 0,
     hostSpecs: HostSystemSpecs,
     preFlightStatus: QemuPreFlightStatus,
     onDemandModules: List<OnDemandEngineModuleStatus>,
@@ -426,7 +427,7 @@ fun ToolsAndSettingsScreen(
             FilterChip(
                 selected = selectedSection == 3,
                 onClick = { onSelectSection(3) },
-                label = { Text("Download VMs & Firmware", maxLines = 1, softWrap = false) },
+                label = { Text("VMs, ISOs & Firmware", maxLines = 1, softWrap = false) },
                 leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 shape = tokens.buttonShape(),
                 colors = snapVmFilterChipColors(tokens),
@@ -651,7 +652,7 @@ fun ToolsAndSettingsScreen(
                 onCreateVmFromAsset = onCreateVmFromAsset,
                 onCreateBuiltInMicrodroidVm = onCreateBuiltInMicrodroidVm,
                 onCreateVmClick = onCreateVmClick,
-                initialSection = 0,
+                initialSection = setupInitialSection,
                 showCreateVmButton = false
             )
 
@@ -1419,7 +1420,7 @@ private fun ToolsSectionContent(
                                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                             cm.setPrimaryClip(ClipData.newPlainText("qemu-img info", qemuImgInfoOutput))
                                         },
-                                        modifier = Modifier.size(32.dp)
+                                        modifier = Modifier.minimumInteractiveComponentSize()
                                     ) {
                                         Icon(Icons.Default.ContentCopy, contentDescription = "Copy qemu-img info", modifier = Modifier.size(16.dp))
                                     }
@@ -1839,7 +1840,7 @@ private fun ToolsSectionContent(
                             }
                         }
                         StorageMetricRow(
-                            "Shader & JIT Caches (DXVK/VKD3D/Mesa/FEX/Box64)",
+                            "Shared Wine/Mesa Shader & JIT Caches (DXVK/VKD3D/FEX/Box64)",
                             DiskImageParser.formatSize(shaderJitCacheBytes)
                         )
                         cacheClearBanner?.let { banner ->

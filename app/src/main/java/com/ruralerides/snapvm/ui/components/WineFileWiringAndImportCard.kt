@@ -320,7 +320,7 @@ fun CustomWcpAndSoImportCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            CustomImportTarget.entries.forEach { target ->
+            CustomImportTarget.visibleUserTargets.forEach { target ->
                 FilterChip(
                     selected = selectedTarget == target,
                     onClick = { selectedTarget = target },

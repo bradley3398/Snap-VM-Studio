@@ -582,12 +582,34 @@ object WineEngineFutureGuard {
         return false
     }
 
+    fun isExplicitArm64WindowsInstallerName(nameOrCmd: String): Boolean {
+        val base = nameOrCmd.trim().trim('"', '\'')
+            .replace('\\', '/')
+            .substringAfterLast('/')
+            .lowercase()
+        val isWinInstaller = base.endsWith(".exe") || base.endsWith(".msi") || base.endsWith(".msix")
+        if (!isWinInstaller) return false
+        return base.contains("-arm64.") ||
+            base.contains("_arm64.") ||
+            base.contains(".arm64.") ||
+            base.contains("-aarch64.") ||
+            base.contains("_aarch64.") ||
+            base.contains(".aarch64.")
+    }
+
     fun shouldBlockArm64PeLaunch(
         guestCommand: String,
         hostTargetFile: File?,
         prefixDir: File,
         isArm64WineRuntime: Boolean
     ): Boolean {
+        if (!isArm64WineRuntime && (
+                isExplicitArm64WindowsInstallerName(guestCommand) ||
+                    (hostTargetFile != null && isExplicitArm64WindowsInstallerName(hostTargetFile.name))
+                )
+        ) {
+            return true
+        }
         val peMachine = inspectPeMachine(hostTargetFile) ?: return false
         if (peMachine != PE_MACHINE_ARM64) return false
         if (isArm64WineRuntime && isBuiltInWineSystemBinary(guestCommand, hostTargetFile, prefixDir)) {

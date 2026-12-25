@@ -200,7 +200,7 @@ fun WineWorkspaceScreen(
     onDeleteAsset: (VmAssetId) -> Unit,
     onDownloadAndAutoConfigureWine: (WineEnvironmentType) -> Unit,
     onImportTranslatorBinary: (String) -> Unit,
-    selectedBionicRuntime: BionicWineRuntimeOption = BionicWineRuntimeOption.PROTON_9_0,
+    selectedBionicRuntime: BionicWineRuntimeOption = BionicWineRuntimeOption.PROTON_11_X64,
     onSelectBionicRuntime: (BionicWineRuntimeOption) -> Unit = {},
     onWipeAndReinstallRuntime: (BionicWineRuntimeOption) -> Unit = {},
     onImportLocalWineWcp: (BionicWineRuntimeOption) -> Unit = {},
@@ -545,10 +545,10 @@ fun WineWorkspaceScreen(
             CreateWineContainerWindow(
                 draftVm = draftWineVm,
                 hostSpecs = hostSpecs,
-                wineDownloadState = managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS],
+                wineDownloadState = managedAssets[VmAssetId.PROTON_11_X86_64_ROOTFS],
                 winlatorSysrootState = managedAssets[VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64],
                 onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
-                onCancelWineDownload = { onCancelAssetDownload(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
+                onCancelWineDownload = { onCancelAssetDownload(VmAssetId.PROTON_11_X86_64_ROOTFS) },
                 onDownloadSysroot = { onDownloadAsset(VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64) },
                 onCancelSysrootDownload = { onCancelAssetDownload(VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64) },
                 vmSoftwareStates = vmSoftwareStates,
@@ -575,7 +575,7 @@ fun WineWorkspaceScreen(
         editingWineContainer?.let { targetVm ->
             val targetSlotAsset = when (selectedBionicRuntime) {
                 BionicWineRuntimeOption.VANILLA_WINE -> VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
-                BionicWineRuntimeOption.PROTON_9_0 -> VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+                BionicWineRuntimeOption.PROTON_9_0 -> VmAssetId.PROTON_11_X86_64_ROOTFS
                 BionicWineRuntimeOption.PROTON_11_X64 -> VmAssetId.PROTON_11_X86_64_ROOTFS
                 BionicWineRuntimeOption.PROTON_11_ARM64EC -> VmAssetId.PROTON_11_ARM64EC_ROOTFS
             }
@@ -583,7 +583,7 @@ fun WineWorkspaceScreen(
                 vm = targetVm,
                 isCreatingNew = false,
                 hostSpecs = hostSpecs,
-                wineDownloadState = managedAssets[targetSlotAsset] ?: managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS],
+                wineDownloadState = managedAssets[targetSlotAsset] ?: managedAssets[VmAssetId.PROTON_11_X86_64_ROOTFS],
                 onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
                 onCancelWineDownload = { onCancelAssetDownload(targetSlotAsset) },
                 vmSoftwareStates = vmSoftwareStates,
@@ -832,8 +832,12 @@ private fun WineContainersListTab(
     val tokens = LocalSnapVmThemeTokens.current
     val box64Phase = managedAssets[VmAssetId.BOX64_ARM64_BINARY]?.phase
     val fexPhase = managedAssets[VmAssetId.FEX_EMU_ARM64_BINARY]?.phase
-    val winePhase = managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS]?.phase
-    val vanillaWinePhase = managedAssets[VmAssetId.WINE_VANILLA_BIONIC_ROOTFS]?.phase
+    val winePhaseKey = listOf(
+        managedAssets[VmAssetId.PROTON_11_X86_64_ROOTFS]?.phase,
+        managedAssets[VmAssetId.PROTON_11_ARM64EC_ROOTFS]?.phase,
+        managedAssets[VmAssetId.WINE_VANILLA_BIONIC_ROOTFS]?.phase,
+        managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS]?.phase
+    ).joinToString("|")
     val translatorInstalled = remember(nativeLibraryDir, box64Phase, fexPhase) {
         val (_, b1) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeLibraryDir, context.filesDir, "libbox64.so")
         val (_, b2) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeLibraryDir, context.filesDir, "libwowbox64.so")
@@ -843,9 +847,8 @@ private fun WineContainersListTab(
     }
     val wineInstalled by produceState(
         initialValue = false,
-        key1 = winePhase,
-        key2 = vanillaWinePhase,
-        key3 = context
+        key1 = winePhaseKey,
+        key2 = context
     ) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             Box64WineRootfsHelper.isWineRuntimeReady(context)
@@ -1874,7 +1877,7 @@ private fun WineBinariesTab(
                 color = tokens.textPrimary
             )
             Text(
-                text = "Switch side-by-side between Vanilla Wine, Proton 10/9.0, Proton 11 x86_64, and Proton 11 ARM64EC, or pick any live upstream version.",
+                text = "Switch side-by-side between Vanilla Wine 11, Proton 11 x86_64, and Proton 11 ARM64EC, or pick any live upstream version.",
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.textSecondary
             )
@@ -1882,7 +1885,7 @@ private fun WineBinariesTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                BionicWineRuntimeOption.entries.forEach { option ->
+                BionicWineRuntimeOption.visibleUserOptions.forEach { option ->
                     val optionInstalled = when (option) {
                         BionicWineRuntimeOption.VANILLA_WINE -> vanillaWineReady
                         BionicWineRuntimeOption.PROTON_9_0 -> protonReady
@@ -2031,13 +2034,13 @@ private fun WineBinariesTab(
             testTag = "wine_binaries_tier_required"
         )
 
-        // 1A. Full Android Bionic Vanilla Wine (x86_64 .wcp) — without Steam/Gamescope winex11 patches
+        // 1A. Full Android Bionic Vanilla Wine 11 (x86_64 .wcp) — without Steam/Gamescope winex11 patches
         WineAssetDownloadCard(
-            title = "Full Android Bionic Vanilla Wine 11 / 10 (x86_64 .wcp)",
+            title = "Full Android Bionic Vanilla Wine 11 (x86_64 .wcp)",
             subtitle = if (vanillaWineReady) {
-                "Verified Android Bionic Vanilla Wine x86_64 runtime installed (non-Proton winex11)"
+                "Verified Android Bionic Vanilla Wine 11 x86_64 runtime installed (non-Proton winex11)"
             } else {
-                "Full Android Bionic Vanilla Wine 11 / 10 (.wcp) without Steam/Gamescope patches — download or import a local .wcp / .tar.xz / .tar.zst archive"
+                "Full Android Bionic Vanilla Wine 11 (.wcp) without Steam/Gamescope patches — download or import a local .wcp / .tar.xz / .tar.zst archive"
             },
             state = vanillaWineState,
             isInstalledOverride = vanillaWineReady,
@@ -2049,37 +2052,7 @@ private fun WineBinariesTab(
             importButtonLabel = "Import Local Full Wine .wcp"
         )
 
-        // 1B. Android Bionic Proton 10 / 9.0 (x86_64) Runtime Pack
-        val proton9InstalledLabel = remember(protonReady) {
-            Box64WineRootfsHelper.getInstalledVersionLabel(context, BionicWineRuntimeOption.PROTON_9_0)
-        }
-        val proton9Mismatch = remember(protonReady, proton9InstalledLabel) {
-            if (protonReady) {
-                VmAssetDownloadManager.detectSlotVersionMismatch(BionicWineRuntimeOption.PROTON_9_0, proton9InstalledLabel)
-            } else null
-        }
-        WineAssetDownloadCard(
-            title = "Android Bionic Proton 10 / 9.0 (x86_64)",
-            subtitle = when {
-                proton9Mismatch != null -> "$proton9Mismatch — tap Download or Pick Specific Version to replace with Proton 10 / 9.0."
-                protonReady && !proton9InstalledLabel.isNullOrBlank() ->
-                    "Installed: $proton9InstalledLabel (strictly separated from Proton 11)"
-                protonReady ->
-                    "Verified Android Bionic Proton 10 / 9.0 ELF runtime installed (bin/wine64 & wineserver)"
-                else ->
-                    "Android Bionic Proton 10 / 9.0 compatibility runtime (.wcp) — strictly excludes Proton 11 builds"
-            },
-            state = wineState,
-            isInstalledOverride = protonReady,
-            testTagPrefix = "wine_setup_kron4ek",
-            onDownload = { onDownloadAsset(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
-            onCancel = { onCancelAssetDownload(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
-            onDelete = { onDeleteAsset(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
-            onImportFile = { onImportLocalWineWcp(BionicWineRuntimeOption.PROTON_9_0) },
-            importButtonLabel = "Import Proton 10 / 9.0 .wcp"
-        )
-
-        // 1C. Android Bionic Proton 11 (x86_64) Dedicated Side-by-Side Slot
+        // 1B. Android Bionic Proton 11 (x86_64) Dedicated Side-by-Side Slot
         WineAssetDownloadCard(
             title = "Android Bionic Proton 11 (x86_64 Latest)",
             subtitle = if (proton11X64Ready) {

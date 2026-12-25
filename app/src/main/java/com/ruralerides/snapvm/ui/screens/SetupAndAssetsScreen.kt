@@ -86,10 +86,21 @@ import com.ruralerides.snapvm.engine.OnDemandModuleInstallState
 import com.ruralerides.snapvm.engine.OpenSourceCredits
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
 import com.ruralerides.snapvm.engine.UpstreamCreditEntry
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import com.ruralerides.snapvm.engine.QemuOsIsoCatalog
+import com.ruralerides.snapvm.engine.SnapSyncAndSnapboxEngine
+import com.ruralerides.snapvm.engine.UniversalDeviceProfiler
 import com.ruralerides.snapvm.engine.VmAssetId
 import com.ruralerides.snapvm.ui.components.SnapEcosystemLogo
 import com.ruralerides.snapvm.ui.components.SnapEcosystemLogoKind
 import com.ruralerides.snapvm.ui.components.SnapLogoBadgeStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -111,7 +122,27 @@ fun SetupAndAssetsScreen(
     showCreateVmButton: Boolean = true
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var activeSection by rememberSaveable(initialSection) { mutableIntStateOf(initialSection) }
+    var installedIsoSizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var downloadingIsoId by remember { mutableStateOf<String?>(null) }
+    var isoDownloadProgress by remember { mutableFloatStateOf(0f) }
+    var isoStatusNotice by remember { mutableStateOf<String?>(null) }
+    var lanVncSession by remember { mutableStateOf<QemuOsIsoCatalog.LanVncShareSession?>(null) }
+    var deviceProfile by remember { mutableStateOf<UniversalDeviceProfiler.UniversalDeviceProfile?>(null) }
+
+    LaunchedEffect(activeSection) {
+        if (activeSection == 4) {
+            val (sizes, profile) = withContext(Dispatchers.IO) {
+                val map = QemuOsIsoCatalog.VERIFIED_OPEN_SOURCE_ISOS.mapNotNull { iso ->
+                    QemuOsIsoCatalog.installedIsoFile(context, iso)?.let { iso.id to it.length() }
+                }.toMap()
+                map to runCatching { UniversalDeviceProfiler.probeDevice(context) }.getOrNull()
+            }
+            installedIsoSizes = sizes
+            if (profile != null) deviceProfile = profile
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -185,9 +216,22 @@ fun SetupAndAssetsScreen(
                             modifier = Modifier.testTag("section_vm_store_chip")
                         )
                         FilterChip(
+                            selected = activeSection == 4,
+                            onClick = { activeSection = 4 },
+                            label = { Text("2. QEMU OS ISOs & LAN VNC") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Album,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("section_qemu_isos_chip")
+                        )
+                        FilterChip(
                             selected = activeSection == 1,
                             onClick = { activeSection = 1 },
-                            label = { Text("2. Firmware & Drivers") },
+                            label = { Text("3. Firmware & Drivers") },
                             leadingIcon = {
                                 Icon(
                                     Icons.Default.DeveloperBoard,
@@ -200,7 +244,7 @@ fun SetupAndAssetsScreen(
                         FilterChip(
                             selected = activeSection == 2,
                             onClick = { activeSection = 2 },
-                            label = { Text("3. Native Engines") },
+                            label = { Text("4. Native Engines") },
                             leadingIcon = {
                                 Icon(
                                     Icons.Default.Extension,
@@ -213,7 +257,7 @@ fun SetupAndAssetsScreen(
                         FilterChip(
                             selected = activeSection == 3,
                             onClick = { activeSection = 3 },
-                            label = { Text("4. Licenses & About") },
+                            label = { Text("5. Licenses & About") },
                             leadingIcon = {
                                 Icon(
                                     Icons.Default.Gavel,
@@ -265,6 +309,165 @@ fun SetupAndAssetsScreen(
                     onCreateVmFromAsset = { id, launch -> onCreateVmFromAsset(id, launch) },
                     onCreateBuiltInMicrodroidVm = onCreateBuiltInMicrodroidVm
                 )
+            }
+        } else if (activeSection == 4) {
+            item {
+                val smartAdapter = QemuOsIsoCatalog.selectSmartDisplayAdapter(
+                    arch = QemuOsIsoCatalog.GuestArch.AARCH64,
+                    guestOsHint = "Linux",
+                    deviceProfile = deviceProfile,
+                    safeMode = false
+                )
+                val edid = QemuOsIsoCatalog.resolveEdidResolutionForViewport(1920, 1080)
+                val sampleFwd = QemuOsIsoCatalog.buildVirtioNetArgs(
+                    listOf(QemuOsIsoCatalog.PortForwardRule("tcp", 2222, 22, "SSH"))
+                )
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Computer,
+                                contentDescription = "QEMU Hardware and LAN VNC",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "QEMU Smart Hardware & LAN VNC/SPICE",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "Display Adapter: ${smartAdapter.label} (${smartAdapter.qemuDeviceArg}) • EDID Viewport: ${edid.first}x${edid.second}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "VirtIO-Net HostFwd: ${sampleFwd.joinToString(" ")} • VirtIO-9p: snapshared -> ~/SnapShared",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val ip = withContext(Dispatchers.IO) { SnapSyncAndSnapboxEngine.resolveDeviceLanIpv4() }
+                                    lanVncSession = QemuOsIsoCatalog.createLanVncShareSession(ip, 5900, useSpice = false)
+                                }
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("qemu_lan_vnc_pin_btn")
+                        ) {
+                            Text("Generate One-Time LAN VNC PIN")
+                        }
+                        lanVncSession?.let { session ->
+                            Text(
+                                text = "VNC PIN: ${session.oneTimePin} | URI: ${session.qrPayload}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        isoStatusNotice?.let { notice ->
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(QemuOsIsoCatalog.VERIFIED_OPEN_SOURCE_ISOS, key = { it.id }) { iso ->
+                val localSizeBytes = installedIsoSizes[iso.id]
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${iso.name} ${iso.version} (${iso.arch.label})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (localSizeBytes != null) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "ISO downloaded",
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${iso.description} • ~${iso.approxSizeMb} MB • ${iso.license}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (downloadingIsoId == iso.id) {
+                            LinearProgressIndicator(
+                                progress = { isoDownloadProgress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Button(
+                            enabled = downloadingIsoId == null,
+                            onClick = {
+                                scope.launch {
+                                    downloadingIsoId = iso.id
+                                    isoDownloadProgress = 0f
+                                    val res = QemuOsIsoCatalog.downloadIso(context, iso) { dl, total ->
+                                        isoDownloadProgress = if (total > 0L) (dl.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
+                                    }
+                                    downloadingIsoId = null
+                                    val refreshedSizes = withContext(Dispatchers.IO) {
+                                        QemuOsIsoCatalog.VERIFIED_OPEN_SOURCE_ISOS.mapNotNull { entry ->
+                                            QemuOsIsoCatalog.installedIsoFile(context, entry)?.let { entry.id to it.length() }
+                                        }.toMap()
+                                    }
+                                    installedIsoSizes = refreshedSizes
+                                    isoStatusNotice = res.fold(
+                                        onSuccess = { "Downloaded & SHA-256 verified: ${it.name}" },
+                                        onFailure = { "ISO download error: ${it.message}" }
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("download_iso_${iso.id}")
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                if (localSizeBytes != null) {
+                                    "Verified (${localSizeBytes / (1024 * 1024)} MB) — Re-Download"
+                                } else {
+                                    "Download ISO (${iso.approxSizeMb} MB)"
+                                }
+                            )
+                        }
+                    }
+                }
             }
         } else if (activeSection == 1) {
             item {

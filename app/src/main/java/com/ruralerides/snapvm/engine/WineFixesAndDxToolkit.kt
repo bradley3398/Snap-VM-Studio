@@ -962,19 +962,30 @@ object WineFixesAndDxToolkit {
         }
     }
 
-    internal fun deployPackDllsIntoPrefix(packDir: File, prefixDir: File): Int =
-        deployPackDllsIntoPrefixCollectNames(packDir, prefixDir).size
+    internal fun deployPackDllsIntoPrefix(
+        packDir: File,
+        prefixDir: File,
+        skipFileNames: Set<String> = emptySet()
+    ): Int = deployPackDllsIntoPrefixCollectNames(packDir, prefixDir, skipFileNames).size
 
-    private fun deployPackDllsIntoPrefixCollectNames(packDir: File, prefixDir: File): List<String> {
+    private fun deployPackDllsIntoPrefixCollectNames(
+        packDir: File,
+        prefixDir: File,
+        skipFileNames: Set<String> = emptySet()
+    ): List<String> {
         if (!packDir.isDirectory || Files.isSymbolicLink(packDir.toPath())) return emptyList()
         val sys32 = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
         val syswow64 = File(prefixDir, "drive_c/windows/syswow64").apply { mkdirs() }
         val deployed = mutableListOf<String>()
+        val normalizedSkips = skipFileNames.map { it.lowercase(Locale.ROOT) }.toSet()
 
         packDir.walkTopDown()
             .onEnter { !Files.isSymbolicLink(it.toPath()) }
             .filter { !Files.isSymbolicLink(it.toPath()) && it.isFile && it.name.endsWith(".dll", ignoreCase = true) && it.length() > 1024L }
             .forEach { dll ->
+                if (dll.name.lowercase(Locale.ROOT) in normalizedSkips) {
+                    return@forEach
+                }
                 val peMachine = WineEngineFutureGuard.inspectPeMachine(dll)
                 if (peMachine == WineEngineFutureGuard.PE_MACHINE_ARM64) {
                     return@forEach

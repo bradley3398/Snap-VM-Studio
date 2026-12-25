@@ -229,7 +229,7 @@ fun CreateWineContainerWindow(
         key2 = activeSlotDownloadState?.phase
     ) {
         value = withContext(kotlinx.coroutines.Dispatchers.IO) {
-            BionicWineRuntimeOption.entries.filter { slot ->
+            BionicWineRuntimeOption.visibleUserOptions.filter { slot ->
                 Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
             }.toSet()
         }
@@ -627,7 +627,7 @@ fun CreateWineContainerWindow(
                                         }
                                     }
 
-                                    // 3. Pick any runtime slot (Vanilla Wine, Proton 10/9.0, Proton 11 x64, Proton 11 ARM64EC)
+                                    // 3. Pick any runtime slot (Vanilla Wine 11, Proton 11 x64, Proton 11 ARM64EC)
                                     Text(
                                         text = "Select Runtime Slot (or pick a specific live build below)",
                                         style = MaterialTheme.typography.labelMedium,
@@ -638,7 +638,7 @@ fun CreateWineContainerWindow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        BionicWineRuntimeOption.entries.forEach { slot ->
+                                        BionicWineRuntimeOption.visibleUserOptions.forEach { slot ->
                                             val isRec = slot == guidedPlan.recommendedSlot
                                             val isSelected = chosenSlot == slot
                                             val installed = slot in installedSlotsSnapshot
@@ -689,8 +689,13 @@ fun CreateWineContainerWindow(
                                             )
                                         }
                                     } else {
-                                        val groupedSeries = remember(liveVersions, selectedTrack) {
-                                            WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, selectedTrack)
+                                        val slotFilter = if (selectedTrack == RuntimeTrack.PROTON_VANILLA) {
+                                            BionicWineRuntimeOption.PROTON_11_X64
+                                        } else {
+                                            null
+                                        }
+                                        val groupedSeries = remember(liveVersions, selectedTrack, slotFilter) {
+                                            WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, selectedTrack, slotFilter)
                                         }
                                         if (groupedSeries.isNotEmpty()) {
                                             Text(
@@ -1065,11 +1070,11 @@ private fun WineSourcesDownloadCard(
                 color = Color(0xFF7DD3FC)
             )
             DownloadSourceRow(
-                title = "Android Bionic Proton 11 / 10 (x86_64 .wcp)",
-                sourceUrl = wineState?.downloadUrl ?: VmAssetId.WINE_BOX64_MINIMAL_ROOTFS.defaultUrl,
+                title = "Android Bionic Proton 11 (x86_64 .wcp)",
+                sourceUrl = wineState?.downloadUrl ?: VmAssetId.PROTON_11_X86_64_ROOTFS.defaultUrl,
                 isInstalled = isWineInstalled,
                 state = wineState,
-                installLabel = if (isWineInstalled) "Re-Verify Proton 11 / 10" else "Download Proton 11 / 10",
+                installLabel = if (isWineInstalled) "Re-Verify Proton 11" else "Download Proton 11",
                 buttonTag = "wine_create_download_wine_btn",
                 onDownload = onDownloadWine,
                 onCancel = onCancelWine

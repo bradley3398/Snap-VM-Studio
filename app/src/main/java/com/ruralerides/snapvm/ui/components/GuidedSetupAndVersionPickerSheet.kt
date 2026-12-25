@@ -133,7 +133,7 @@ fun GuidedDeviceSetupSheet(
         key2 = managedPhases
     ) {
         value = withContext(kotlinx.coroutines.Dispatchers.IO) {
-            BionicWineRuntimeOption.entries.associateWith { slot ->
+            BionicWineRuntimeOption.visibleUserOptions.associateWith { slot ->
                 val installed = Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
                 val verLabel = Box64WineRootfsHelper.getInstalledVersionLabel(context, slot)
                 installed to verLabel
@@ -291,7 +291,7 @@ fun GuidedDeviceSetupSheet(
                         fontWeight = FontWeight.Bold,
                         color = tokens.textPrimary
                     )
-                    BionicWineRuntimeOption.entries.forEach { slot ->
+                    BionicWineRuntimeOption.visibleUserOptions.forEach { slot ->
                         val slotInfo = installedSlotsSnapshot[slot]
                         val installed = slotInfo?.first == true
                         val versionTag = slotInfo?.second
@@ -492,27 +492,6 @@ fun GuidedDeviceSetupSheet(
                     }
 
                     val activeTrack = selectedTrackFilter ?: plan.recommendedTrack
-                    if (activeTrack == RuntimeTrack.PROTON_VANILLA) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf<Pair<BionicWineRuntimeOption?, String>>(
-                                null to "All Proton x64",
-                                BionicWineRuntimeOption.PROTON_11_X64 to "Proton 11 only",
-                                BionicWineRuntimeOption.PROTON_9_0 to "Proton 10 / 9.0 only"
-                            ).forEach { (slotOption, label) ->
-                                FilterChip(
-                                    selected = selectedProtonSlotFilter == slotOption,
-                                    onClick = { selectedProtonSlotFilter = slotOption },
-                                    label = { Text(label, maxLines = 1) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("guided_proton_filter_${slotOption?.id?.lowercase() ?: "all"}")
-                                )
-                            }
-                        }
-                    }
                     Text(
                         text = activeTrack.description,
                         style = MaterialTheme.typography.bodySmall,
@@ -533,7 +512,11 @@ fun GuidedDeviceSetupSheet(
                             )
                         }
                     } else {
-                        val effectiveSlotFilter = if (activeTrack == RuntimeTrack.PROTON_VANILLA) selectedProtonSlotFilter else null
+                        val effectiveSlotFilter = if (activeTrack == RuntimeTrack.PROTON_VANILLA) {
+                            BionicWineRuntimeOption.PROTON_11_X64
+                        } else {
+                            null
+                        }
                         val groupedSeries = remember(liveVersions, activeTrack, effectiveSlotFilter) {
                             WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, activeTrack, effectiveSlotFilter)
                         }
@@ -1161,7 +1144,7 @@ fun WineProtonVersionPickerSheet(
         key2 = managedPhases
     ) {
         value = withContext(kotlinx.coroutines.Dispatchers.IO) {
-            BionicWineRuntimeOption.entries.associateWith { slot ->
+            BionicWineRuntimeOption.visibleUserOptions.associateWith { slot ->
                 val installed = Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
                 val verLabel = Box64WineRootfsHelper.getInstalledVersionLabel(context, slot)
                 installed to verLabel
@@ -1236,28 +1219,6 @@ fun WineProtonVersionPickerSheet(
                 }
             }
 
-            if (selectedTrack == RuntimeTrack.PROTON_VANILLA) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf<Pair<BionicWineRuntimeOption?, String>>(
-                        null to "All Proton x64",
-                        BionicWineRuntimeOption.PROTON_11_X64 to "Proton 11 only",
-                        BionicWineRuntimeOption.PROTON_9_0 to "Proton 10 / 9.0 only"
-                    ).forEach { (slotOption, label) ->
-                        FilterChip(
-                            selected = selectedProtonSlotFilter == slotOption,
-                            onClick = { selectedProtonSlotFilter = slotOption },
-                            label = { Text(label, maxLines = 1) },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("version_picker_proton_filter_${slotOption?.id?.lowercase() ?: "all"}")
-                        )
-                    }
-                }
-            }
-
             Text(
                 text = selectedTrack.description,
                 style = MaterialTheme.typography.bodySmall,
@@ -1268,7 +1229,7 @@ fun WineProtonVersionPickerSheet(
             val relatedSlots = remember(selectedTrack) {
                 when (selectedTrack) {
                     RuntimeTrack.VANILLA_WINE -> listOf(BionicWineRuntimeOption.VANILLA_WINE)
-                    RuntimeTrack.PROTON_VANILLA -> listOf(BionicWineRuntimeOption.PROTON_11_X64, BionicWineRuntimeOption.PROTON_9_0)
+                    RuntimeTrack.PROTON_VANILLA -> listOf(BionicWineRuntimeOption.PROTON_11_X64)
                     RuntimeTrack.PROTON_ARM64EC -> listOf(BionicWineRuntimeOption.PROTON_11_ARM64EC)
                 }
             }
@@ -1364,7 +1325,11 @@ fun WineProtonVersionPickerSheet(
                     )
                 }
             } else {
-                val effectiveSlotFilter = if (selectedTrack == RuntimeTrack.PROTON_VANILLA) selectedProtonSlotFilter else null
+                val effectiveSlotFilter = if (selectedTrack == RuntimeTrack.PROTON_VANILLA) {
+                    BionicWineRuntimeOption.PROTON_11_X64
+                } else {
+                    null
+                }
                 val groupedSeries = remember(liveVersions, selectedTrack, effectiveSlotFilter) {
                     WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, selectedTrack, effectiveSlotFilter)
                 }

@@ -69,7 +69,7 @@ enum class BionicWineRuntimeOption(
 ) {
     VANILLA_WINE(
         id = "VANILLA_WINE",
-        label = "Android Bionic Vanilla Wine 11 / 10 (x86_64)",
+        label = "Android Bionic Vanilla Wine 11 (x86_64)",
         dirName = "bionic_vanilla_wine_x86_64"
     ),
     PROTON_9_0(
@@ -89,6 +89,17 @@ enum class BionicWineRuntimeOption(
     );
 
     companion object {
+        /**
+         * User-facing runtime slots shown in pickers and setup screens.
+         * Legacy Proton 9 / 10 (`PROTON_9_0`) is excluded from UI lists to avoid version confusion
+         * while remaining supported internally for migrating existing saved containers.
+         */
+        val visibleUserOptions: List<BionicWineRuntimeOption> = listOf(
+            VANILLA_WINE,
+            PROTON_11_X64,
+            PROTON_11_ARM64EC
+        )
+
         fun fromId(raw: String?): BionicWineRuntimeOption? {
             val clean = raw?.trim() ?: return null
             if (clean.equals("PROTON_11", ignoreCase = true)) {

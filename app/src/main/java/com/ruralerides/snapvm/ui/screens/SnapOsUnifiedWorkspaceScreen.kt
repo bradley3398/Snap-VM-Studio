@@ -106,7 +106,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import com.ruralerides.snapvm.engine.AppBrandConfig
 import com.ruralerides.snapvm.engine.BootLoopSafeModeGuard
-import com.ruralerides.snapvm.engine.QemuOsIsoCatalog
 import com.ruralerides.snapvm.engine.SessionProcessWatchdog
 import com.ruralerides.snapvm.engine.SnapAiLocalEngine
 import com.ruralerides.snapvm.engine.SnapApiBridgeServer
@@ -154,21 +153,21 @@ import java.io.File
 import java.util.Locale
 
 enum class SnapOsHubSection(val label: String) {
-    OVERVIEW("HAL & Perf"),
-    SNAPSHELL("SnapShell"),
     SNAPLINUX("SnapLinux"),
-    SNAPSTORE("Store & Apps"),
-    QEMU_ISOS("QEMU ISOs"),
+    SNAPSHELL("SnapShell"),
+    SNAPSTORE("Linux Store"),
     SNAPAI("SnapAI"),
+    OVERVIEW("HAL & Perf"),
     STORAGE_SYNC("Storage & Sync"),
     THEMES_RECIPES("Themes & Macros")
 }
 
 /**
- * SnapVM Studio v2.0 — Unified SnapOS Flagship Workspace Screen.
+ * SnapVM Studio v2.0 — Unified Linux & SnapOS Workspace Screen.
  *
  * Crisp 120Hz Material 3 obsidian layout (`#0B0F14` / `#121821` with `1.dp` hairline borders,
- * `8.dp` rhythm, `48.dp` touch targets) wiring all 13 v2.0 sections to live engines on `Dispatchers.IO`.
+ * `8.dp` rhythm, `48.dp` touch targets) wiring Linux containers, shell, store, local AI,
+ * HAL telemetry, storage sync, and workspace themes on `Dispatchers.IO`.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -180,12 +179,14 @@ fun SnapOsUnifiedWorkspaceScreen(
     showHudPill: Boolean,
     onToggleHudPill: () -> Unit,
     onOpenSpotlight: () -> Unit,
-    onRequestBackToMain: () -> Unit
+    onRequestBackToMain: () -> Unit,
+    onOpenVmWorkspace: (openIsoCatalog: Boolean) -> Unit = { onRequestBackToMain() },
+    onOpenWineWorkspace: () -> Unit = { onRequestBackToMain() }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedSection by remember { mutableStateOf(SnapOsHubSection.OVERVIEW) }
+    var selectedSection by remember { mutableStateOf(SnapOsHubSection.SNAPLINUX) }
     var deviceProfile by remember { mutableStateOf<UniversalDeviceProfiler.UniversalDeviceProfile?>(null) }
     var telemetry by remember {
         mutableStateOf(
@@ -215,7 +216,6 @@ fun SnapOsUnifiedWorkspaceScreen(
     }
     var cleanSnapshotIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var cachedRootfsIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var installedIsoSizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var snapshotRefreshTick by remember { mutableStateOf(0) }
 
     // SnapLinux Multi-Container Creation & Configure Sheet state
@@ -388,11 +388,6 @@ fun SnapOsUnifiedWorkspaceScreen(
     var isInstallingPackage by remember { mutableStateOf(false) }
     var showStoreLogDrawer by remember { mutableStateOf(false) }
     val storeInstallLogs = remember { mutableStateListOf<String>() }
-
-    // QEMU ISO download & LAN VNC state
-    var downloadingIsoId by remember { mutableStateOf<String?>(null) }
-    var isoDownloadProgress by remember { mutableFloatStateOf(0f) }
-    var lanVncSession by remember { mutableStateOf<QemuOsIsoCatalog.LanVncShareSession?>(null) }
 
     // SnapAI state
     var aiEndpoint by remember { mutableStateOf(SnapAiLocalEngine.DEFAULT_LOCAL_ENDPOINT) }
@@ -603,14 +598,6 @@ fun SnapOsUnifiedWorkspaceScreen(
             cleanSnapshotIds = cleanIds as Set<String>
             cachedRootfsIds = cachedIds as Set<String>
             orphanContainers = orphans as List<SnapLinuxHardeningAndProvisionEngine.OrphanContainerEntry>
-        }
-    }
-
-    LaunchedEffect(downloadingIsoId) {
-        installedIsoSizes = withContext(Dispatchers.IO) {
-            QemuOsIsoCatalog.VERIFIED_OPEN_SOURCE_ISOS.mapNotNull { iso ->
-                QemuOsIsoCatalog.installedIsoFile(context, iso)?.let { iso.id to it.length() }
-            }.toMap()
         }
     }
 
@@ -882,14 +869,15 @@ fun SnapOsUnifiedWorkspaceScreen(
                         }
                         SnapPlayLibraryEngine.LibraryItemKind.QEMU_VM -> {
                             showSnapPlayConsole = false
-                            selectedSection = SnapOsHubSection.QEMU_ISOS
-                            statusNotice = "Loaded VM '${item.title}' recipe (${recipe.upscalerMode.label}, ${if (recipe.fpsCap == 0) "Uncapped" else "${recipe.fpsCap} FPS"}). Launch it from the VMs tab."
+                            statusNotice = "Loaded VM '${item.title}' recipe (${recipe.upscalerMode.label}, ${if (recipe.fpsCap == 0) "Uncapped" else "${recipe.fpsCap} FPS"}). Switching to VMs workspace."
+                            onOpenVmWorkspace(false)
                         }
                         SnapPlayLibraryEngine.LibraryItemKind.WINDOWS_EXE,
                         SnapPlayLibraryEngine.LibraryItemKind.STEAM_MANIFEST,
                         SnapPlayLibraryEngine.LibraryItemKind.GOG_EPIC -> {
                             showSnapPlayConsole = false
-                            statusNotice = "Prepared '${item.title}' with ${recipe.translatorBackend.label} / ${recipe.translatorPreset.label} (${recipe.upscalerMode.label}). Launch from Wine tab."
+                            statusNotice = "Prepared '${item.title}' with ${recipe.translatorBackend.label} / ${recipe.translatorPreset.label} (${recipe.upscalerMode.label}). Switching to Wine workspace."
+                            onOpenWineWorkspace()
                         }
                     }
                 }
@@ -974,7 +962,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                     when (track) {
                         SnapWorkstationEcosystemEngine.StarterTrack.GAMING_CONSOLE -> showSnapPlayConsole = true
                         SnapWorkstationEcosystemEngine.StarterTrack.LINUX_WORKSTATION -> selectedSection = SnapOsHubSection.SNAPLINUX
-                        SnapWorkstationEcosystemEngine.StarterTrack.WINDOWS_VM_LAB -> selectedSection = SnapOsHubSection.QEMU_ISOS
+                        SnapWorkstationEcosystemEngine.StarterTrack.WINDOWS_VM_LAB -> onOpenVmWorkspace(true)
                         SnapWorkstationEcosystemEngine.StarterTrack.DEV_BOX -> { suiteInitialTab = SnapSuiteTab.REMOTE; showSuiteSheet = true }
                     }
                     statusNotice = "Workspace ready for ${track.label}."
@@ -1148,8 +1136,8 @@ fun SnapOsUnifiedWorkspaceScreen(
                         onClick = {
                             when (card.routeKey) {
                                 "linux" -> selectedSection = SnapOsHubSection.SNAPLINUX
-                                "wine" -> selectedSection = SnapOsHubSection.SNAPSTORE
-                                "vms" -> selectedSection = SnapOsHubSection.QEMU_ISOS
+                                "wine" -> onOpenWineWorkspace()
+                                "vms" -> onOpenVmWorkspace(false)
                             }
                         },
                         color = cardBg,
@@ -2603,75 +2591,6 @@ fun SnapOsUnifiedWorkspaceScreen(
                     }
                 }
 
-                SnapOsHubSection.QEMU_ISOS -> {
-                    item {
-                        val smartAdapter = QemuOsIsoCatalog.selectSmartDisplayAdapter(
-                            arch = QemuOsIsoCatalog.GuestArch.AARCH64,
-                            guestOsHint = "Linux",
-                            deviceProfile = deviceProfile,
-                            safeMode = safeModeState.safeModeActive
-                        )
-                        val edid = QemuOsIsoCatalog.resolveEdidResolutionForViewport(1920, 1080)
-                        val sampleFwd = QemuOsIsoCatalog.buildVirtioNetArgs(listOf(QemuOsIsoCatalog.PortForwardRule("tcp", 2222, 22, "SSH")))
-                        SharpSectionCard(title = "QEMU Smart Hardware & LAN VNC/SPICE", icon = Icons.Default.Computer, cardBg = cardBg, border = border, accent = accent) {
-                            KeyValueRow("Smart Display Adapter", "${smartAdapter.label} (${smartAdapter.qemuDeviceArg})")
-                            KeyValueRow("EDID Viewport Match", "${edid.first}x${edid.second}")
-                            KeyValueRow("VirtIO-Net HostFwd", sampleFwd.joinToString(" "))
-                            KeyValueRow("VirtIO-9p Mount Tag", "snapshared -> ~/SnapShared")
-                            Spacer(Modifier.height(6.dp))
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        val ip = withContext(Dispatchers.IO) { SnapSyncAndSnapboxEngine.resolveDeviceLanIpv4() }
-                                        lanVncSession = QemuOsIsoCatalog.createLanVncShareSession(ip, 5900, useSpice = false)
-                                    }
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("qemu_lan_vnc_pin_btn"),
-                                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0B0F14))
-                            ) {
-                                Text("Generate One-Time LAN VNC PIN")
-                            }
-                            lanVncSession?.let { s ->
-                                Spacer(Modifier.height(6.dp))
-                                Text("VNC PIN: ${s.oneTimePin} | URI: ${s.qrPayload}", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = secondary)
-                            }
-                        }
-                    }
-
-                    items(QemuOsIsoCatalog.VERIFIED_OPEN_SOURCE_ISOS, key = { it.id }) { iso ->
-                        val localSizeBytes = installedIsoSizes[iso.id]
-                        SharpSectionCard(title = "${iso.name} ${iso.version} (${iso.arch.label})", icon = Icons.Default.CloudDownload, cardBg = cardBg, border = border, accent = if (localSizeBytes != null) secondary else accent) {
-                            Text("${iso.description} • ~${iso.approxSizeMb} MB • ${iso.license}", color = Color(0xFFCBD5E1), fontSize = 12.sp)
-                            if (downloadingIsoId == iso.id) {
-                                Spacer(Modifier.height(6.dp))
-                                LinearProgressIndicator(progress = { isoDownloadProgress }, modifier = Modifier.fillMaxWidth(), color = accent)
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Button(
-                                enabled = downloadingIsoId == null,
-                                onClick = {
-                                    scope.launch {
-                                        downloadingIsoId = iso.id
-                                        isoDownloadProgress = 0f
-                                        val res = QemuOsIsoCatalog.downloadIso(context, iso) { dl, total ->
-                                            isoDownloadProgress = if (total > 0L) (dl.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
-                                        }
-                                        downloadingIsoId = null
-                                        statusNotice = res.fold(
-                                            onSuccess = { "Downloaded & SHA-256 verified: ${it.name}" },
-                                            onFailure = { "ISO download error: ${it.message}" }
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("download_iso_${iso.id}"),
-                                colors = ButtonDefaults.buttonColors(containerColor = if (localSizeBytes != null) secondary else accent, contentColor = Color(0xFF0B0F14))
-                            ) {
-                                Text(if (localSizeBytes != null) "Verified (${localSizeBytes / (1024 * 1024)} MB) — Re-Download" else "Download ISO (${iso.approxSizeMb} MB)")
-                            }
-                        }
-                    }
-                }
-
                 SnapOsHubSection.SNAPAI -> {
                     item {
                         val aiTargetDistro = installedLinux.firstOrNull()
@@ -2883,15 +2802,23 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 OutlinedButton(
                                     onClick = {
                                         scope.launch {
+                                            val exportSources = withContext(Dispatchers.IO) {
+                                                buildList {
+                                                    installedLinux.forEach { inst ->
+                                                        File(inst.containerDir, "config.json").takeIf { it.isFile }?.let { add(it) }
+                                                    }
+                                                    File(context.filesDir, "snapos_macros.json").takeIf { it.isFile }?.let { add(it) }
+                                                }
+                                            }
                                             val res = SnapSyncAndSnapboxEngine.exportSnapboxV2(
                                                 filesDir = context.filesDir,
                                                 containerName = "SnapVM_Workspace",
                                                 engineDomain = "LINUX",
-                                                sourceFiles = emptyList(),
+                                                sourceFiles = exportSources,
                                                 deviceProfile = deviceProfile
                                             )
                                             statusNotice = res.fold(
-                                                onSuccess = { "Exported portable v2 bundle: ${it.name}" },
+                                                onSuccess = { "Exported portable v2 bundle (${exportSources.size} config files): ${it.name}" },
                                                 onFailure = { "Export failed: ${it.message}" }
                                             )
                                         }

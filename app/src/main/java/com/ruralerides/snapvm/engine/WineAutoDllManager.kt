@@ -334,6 +334,8 @@ object WineAutoDllManager {
                 addIfPresent("wine_dxvk_gplasync")
                 if (selected.isEmpty()) addIfPresent("wine_dxvk")
                 if (selected.isEmpty()) addIfPresent("wine_dxvk_sarek")
+                // Stage VKD3D-Proton (d3d12/d3d12core) side-by-side when installed; DXVK retains dxgi.dll ownership.
+                addIfPresent("wine_vkd3d")
                 addIfPresent("wine_dxvk_nvapi")
                 // Still allow D7VK/DDraw side-by-side for older DirectDraw apps without overriding DXVK dxgi
                 addIfPresent("wine_d7vk")
@@ -349,6 +351,8 @@ object WineAutoDllManager {
             WineDxWrapperOption.DXVK_STANDARD -> {
                 addIfPresent("wine_dxvk")
                 if (selected.isEmpty()) addIfPresent("wine_dxvk_gplasync")
+                // Stage VKD3D-Proton (d3d12/d3d12core) side-by-side when installed; DXVK retains dxgi.dll ownership.
+                addIfPresent("wine_vkd3d")
                 addIfPresent("wine_dxvk_nvapi")
                 addIfPresent("wine_d7vk")
                 addIfPresent("wine_d8vk_ddraw")

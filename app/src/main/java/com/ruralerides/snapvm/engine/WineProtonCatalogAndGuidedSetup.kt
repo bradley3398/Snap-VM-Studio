@@ -37,9 +37,9 @@ object WineProtonCatalogAndGuidedSetup {
         ),
         PROTON_VANILLA(
             id = "PROTON_VANILLA",
-            title = "Proton Vanilla (x86_64)",
-            shortTitle = "Proton x86_64",
-            description = "x86_64 Proton builds — Proton 11 and Proton 10 / 9.0 install into separate side-by-side slots so versions never mix."
+            title = "Proton 11 (x86_64)",
+            shortTitle = "Proton 11 x64",
+            description = "Latest Proton 11 x86_64 builds installed into a dedicated side-by-side slot."
         ),
         PROTON_ARM64EC(
             id = "PROTON_ARM64EC",
@@ -566,8 +566,8 @@ object WineProtonCatalogAndGuidedSetup {
             )
             GuidedWorkloadGoal.CLASSIC_RETRO_32BIT -> Triple(
                 RuntimeTrack.PROTON_VANILLA,
-                BionicWineRuntimeOption.PROTON_9_0,
-                VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+                BionicWineRuntimeOption.PROTON_11_X64,
+                VmAssetId.PROTON_11_X86_64_ROOTFS
             )
             GuidedWorkloadGoal.PC_GAMING_DX9_TO_DX12 -> {
                 if (!is16Kb && !is39BitVa && cores >= 8 && totalRamMb >= 7_000) {

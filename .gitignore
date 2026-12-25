@@ -27,5 +27,6 @@ keystore.properties
 /.aistudio/
 .build-outputs/
 public/assets/aistudio/
+lab-exports/
 
 

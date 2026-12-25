@@ -691,12 +691,12 @@ enum class VmSoftwarePackageId(
     ),
     VCREDIST_AIO_WIN(
         title = "Visual C++ Redistributable All-in-One (2005–2022)",
-        subtitle = "Official abbodi1406/vcredist bundle fixing missing MSVCP/VCRUNTIME DLLs for Windows 7/10/11 apps & games.",
-        fileName = "VisualCppRedist_AIO_x86_x64.zip",
+        subtitle = "Official abbodi1406/vcredist x86/x64 bundle fixing missing MSVCP/VCRUNTIME DLLs for Windows 7/10/11 apps & games.",
+        fileName = "VisualCppRedist_AIO_x86_x64.exe",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
         primaryUrl = "https://github.com/abbodi1406/vcredist/releases",
         githubLatestApiRepo = "abbodi1406/vcredist",
-        githubAssetPattern = "x86_x64.zip",
+        githubAssetPattern = "x86_x64.exe",
         approxSizeLabel = "~35 MB",
         targetOsHint = "Windows 7 / 10 / 11 (x64 & x86)",
         supportedOsFamilies = setOf("Windows"),
@@ -1731,7 +1731,9 @@ class VmSoftwareManager(
             if (softwareId.githubLatestApiRepo != null && softwareId.githubAssetPattern != null) {
                 val ghAsset = resolveGithubReleaseAsset(
                     repo = softwareId.githubLatestApiRepo,
-                    pattern = softwareId.githubAssetPattern
+                    pattern = softwareId.githubAssetPattern,
+                    supportedArchs = softwareId.supportedArchs,
+                    supportedOsFamilies = softwareId.supportedOsFamilies
                 )
                 if (ghAsset != null) {
                     resolvedCandidates.add(ghAsset)
@@ -2399,38 +2401,20 @@ class VmSoftwareManager(
         return out
     }
 
-    private fun resolveGithubReleaseAsset(repo: String, pattern: String): Pair<String, String>? {
+    private fun resolveGithubReleaseAsset(
+        repo: String,
+        pattern: String,
+        supportedArchs: Set<String> = emptySet(),
+        supportedOsFamilies: Set<String> = emptySet()
+    ): Pair<String, String>? {
         fun extractAsset(releaseJson: JSONObject): Pair<String, String>? {
             val assets = releaseJson.optJSONArray("assets") ?: return null
-            var fallbackPair: Pair<String, String>? = null
-            for (i in 0 until assets.length()) {
-                val obj = assets.optJSONObject(i) ?: continue
-                val name = obj.optString("name", "")
-                val dlUrl = obj.optString("browser_download_url", "")
-                if (name.isBlank() || dlUrl.isBlank()) continue
-                if (name.endsWith(".sha256", ignoreCase = true) ||
-                    name.endsWith(".sha512", ignoreCase = true) ||
-                    name.endsWith(".sig", ignoreCase = true) ||
-                    name.endsWith(".asc", ignoreCase = true) ||
-                    name.endsWith(".blockmap", ignoreCase = true)
-                ) continue
-                if (name.contains(pattern, ignoreCase = true)) {
-                    return dlUrl to name
-                }
-                if (fallbackPair == null && (
-                        name.endsWith(".exe", ignoreCase = true) ||
-                            name.endsWith(".msi", ignoreCase = true) ||
-                            name.endsWith(".zip", ignoreCase = true) ||
-                            name.endsWith(".tar.gz", ignoreCase = true) ||
-                            name.endsWith(".tar.zst", ignoreCase = true) ||
-                            name.endsWith(".deb", ignoreCase = true) ||
-                            name.endsWith(".AppImage", ignoreCase = true)
-                        )
-                ) {
-                    fallbackPair = dlUrl to name
-                }
-            }
-            return fallbackPair
+            return selectBestGithubReleaseAsset(
+                assets = assets,
+                pattern = pattern,
+                supportedArchs = supportedArchs,
+                supportedOsFamilies = supportedOsFamilies
+            )
         }
 
         // 1. Try /releases/latest first via UpstreamRepoCacheManager
@@ -2470,7 +2454,12 @@ class VmSoftwareManager(
     private fun findDownloadedFileForSoftware(dir: File, pkg: VmSoftwarePackageId): File? {
         val exact = File(dir, pkg.fileName)
         if (exact.exists() && exact.length() > 1024L) return exact
-        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") && it.length() > 1024L } ?: return null
+        val allowsArm64 = pkg.supportedArchs.any { it.equals("aarch64", ignoreCase = true) || it.equals("arm64", ignoreCase = true) }
+        val files = dir.listFiles()?.filter { f ->
+            if (!f.isFile || f.name.endsWith(".part") || f.length() <= 1024L) return@filter false
+            if (!allowsArm64 && isArm64AssetName(f.name)) return@filter false
+            true
+        } ?: return null
         return when (pkg) {
             VmSoftwarePackageId.SUPERMIUM_WIN7_X64 ->
                 files.firstOrNull { it.name.contains("supermium", ignoreCase = true) && it.name.contains("64", ignoreCase = true) }
@@ -2892,6 +2881,89 @@ class VmSoftwareManager(
                 }
             }
             return rec
+        }
+
+        fun isArm64AssetName(name: String): Boolean {
+            val low = name.lowercase()
+            return low.contains("arm64") || low.contains("aarch64")
+        }
+
+        fun isX86OrX64AssetName(name: String): Boolean {
+            val low = name.lowercase()
+            return low.contains("x86_64") || low.contains("x86_x64") || low.contains("amd64") ||
+                low.contains("win64") || low.contains("win32") ||
+                low.contains("-x64") || low.contains("_x64") || low.contains(".x64") ||
+                low.contains("-x86") || low.contains("_x86") || low.contains("i386") || low.contains("i686")
+        }
+
+        /**
+         * Selects the best matching GitHub release asset while strictly preventing
+         * cross-architecture mismatches (such as falling back to `VisualCppRedist_AIO-arm64.exe`
+         * for an x86_64 Wine/Windows package).
+         */
+        fun selectBestGithubReleaseAsset(
+            assets: JSONArray,
+            pattern: String,
+            supportedArchs: Set<String> = emptySet(),
+            supportedOsFamilies: Set<String> = emptySet()
+        ): Pair<String, String>? {
+            val allowsArm64 = supportedArchs.isEmpty() ||
+                supportedArchs.any { it.equals("aarch64", ignoreCase = true) || it.equals("arm64", ignoreCase = true) }
+            val allowsX86 = supportedArchs.isEmpty() ||
+                supportedArchs.any { it.equals("x86_64", ignoreCase = true) || it.equals("i386", ignoreCase = true) }
+            val windowsOnly = supportedOsFamilies.isNotEmpty() &&
+                supportedOsFamilies.all { it.equals("Windows", ignoreCase = true) }
+
+            fun isCompatibleAsset(name: String): Boolean {
+                val low = name.lowercase()
+                if (low.endsWith(".sha256") || low.endsWith(".sha512") || low.endsWith(".sig") ||
+                    low.endsWith(".asc") || low.endsWith(".blockmap") || low.endsWith(".txt")
+                ) {
+                    return false
+                }
+                if (!allowsArm64 && isArm64AssetName(low)) return false
+                if (!allowsX86 && allowsArm64 && isX86OrX64AssetName(low) && !isArm64AssetName(low)) return false
+                if (windowsOnly && (
+                        low.endsWith(".dmg") || low.endsWith(".pkg") || low.endsWith(".deb") ||
+                            low.endsWith(".rpm") || low.endsWith(".appimage") ||
+                            low.contains("macos") || low.contains("darwin") || low.contains("linux")
+                        )
+                ) {
+                    return false
+                }
+                return true
+            }
+
+            var partialPatternMatch: Pair<String, String>? = null
+            var fallbackPair: Pair<String, String>? = null
+            val baseStem = pattern.substringBeforeLast('.').takeIf { it.length >= 4 }
+
+            for (i in 0 until assets.length()) {
+                val obj = assets.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "")
+                val dlUrl = obj.optString("browser_download_url", "")
+                if (name.isBlank() || dlUrl.isBlank()) continue
+                if (!isCompatibleAsset(name)) continue
+                if (name.contains(pattern, ignoreCase = true)) {
+                    return dlUrl to name
+                }
+                if (partialPatternMatch == null && baseStem != null && name.contains(baseStem, ignoreCase = true)) {
+                    partialPatternMatch = dlUrl to name
+                }
+                if (fallbackPair == null && (
+                        name.endsWith(".exe", ignoreCase = true) ||
+                            name.endsWith(".msi", ignoreCase = true) ||
+                            name.endsWith(".zip", ignoreCase = true) ||
+                            name.endsWith(".tar.gz", ignoreCase = true) ||
+                            name.endsWith(".tar.zst", ignoreCase = true) ||
+                            name.endsWith(".deb", ignoreCase = true) ||
+                            name.endsWith(".AppImage", ignoreCase = true)
+                        )
+                ) {
+                    fallbackPair = dlUrl to name
+                }
+            }
+            return partialPatternMatch ?: fallbackPair
         }
     }
 }

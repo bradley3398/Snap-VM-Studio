@@ -1119,6 +1119,7 @@ fun SnapVmStudioApp(
     var snapOsThemeId by remember { mutableStateOf(com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN) }
     var snapOsPowerProfile by remember { mutableStateOf(com.ruralerides.snapvm.engine.SnapPerfPowerEngine.PowerProfile.BALANCED_DAILY) }
     var showSnapOsV2Hub by remember { mutableStateOf(false) }
+    var setupInitialSectionOverride by remember { mutableStateOf(0) }
     var showSnapOsSpotlight by remember { mutableStateOf(false) }
     var showSnapOsHudPill by remember { mutableStateOf(false) }
 
@@ -1565,7 +1566,24 @@ fun SnapVmStudioApp(
                             showHudPill = showSnapOsHudPill,
                             onToggleHudPill = { showSnapOsHudPill = !showSnapOsHudPill },
                             onOpenSpotlight = { showSnapOsSpotlight = true },
-                            onRequestBackToMain = { showSnapOsV2Hub = false }
+                            onRequestBackToMain = { showSnapOsV2Hub = false },
+                            onOpenVmWorkspace = { openIsoCatalog ->
+                                showSnapOsV2Hub = false
+                                vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES)
+                                if (openIsoCatalog) {
+                                    setupInitialSectionOverride = 4
+                                    vmViewModel.setToolsHubSection(3)
+                                    vmViewModel.selectTab(AppTab.SETUP_ASSETS_LICENSES)
+                                } else {
+                                    setupInitialSectionOverride = 0
+                                    vmViewModel.selectTab(AppTab.MACHINES)
+                                }
+                            },
+                            onOpenWineWorkspace = {
+                                showSnapOsV2Hub = false
+                                vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.WINE_CONTAINERS)
+                                vmViewModel.selectWineTab(WineWorkspaceTab.CONTAINERS)
+                            }
                         )
                     } else if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
                         WineWorkspaceHost(
@@ -2087,7 +2105,8 @@ fun SnapVmStudioApp(
                                 },
                                 onBuildFolderToIsoClick = {
                                     folderToIsoPickerLauncher.launch(null)
-                                }
+                                },
+                                setupInitialSection = setupInitialSectionOverride
                             )
                         }
                     }
@@ -2592,7 +2611,8 @@ private fun SnapVmToolsTabHost(
     onImportSnapVmClick: () -> Unit,
     onExportCloudConfigBackupClick: () -> Unit,
     onImportCloudConfigBackupClick: () -> Unit,
-    onBuildFolderToIsoClick: () -> Unit
+    onBuildFolderToIsoClick: () -> Unit,
+    setupInitialSection: Int = 0
 ) {
     val toolsHubSection by vmViewModel.toolsHubSection.collectAsStateWithLifecycle()
     val hostSpecs by vmViewModel.hostSpecs.collectAsStateWithLifecycle()
@@ -2672,6 +2692,7 @@ private fun SnapVmToolsTabHost(
     ToolsAndSettingsScreen(
         selectedSection = toolsHubSection,
         onSelectSection = { vmViewModel.setToolsHubSection(it) },
+        setupInitialSection = setupInitialSection,
         hostSpecs = hostSpecs,
         preFlightStatus = preFlightStatus,
         onDemandModules = onDemandModules,
@@ -3197,11 +3218,11 @@ private fun SnapVmTopAppBar(
                                     kind = SnapEcosystemLogoKind.LINUX,
                                     size = 18.dp,
                                     style = SnapLogoBadgeStyle.NONE,
-                                    contentDescription = "SnapOS v2 Suite"
+                                    contentDescription = "Linux and SnapOS Workspace"
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = "SnapOS v2",
+                                    text = "Linux",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (snapOsSelected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,

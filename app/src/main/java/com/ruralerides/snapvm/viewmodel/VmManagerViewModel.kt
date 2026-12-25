@@ -5978,7 +5978,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 return@launch
             }
 
-            if (assetId == VmAssetId.WINE_BOX64_MINIMAL_ROOTFS || assetId == VmAssetId.WINE_VANILLA_BIONIC_ROOTFS) {
+            if (assetId == VmAssetId.WINE_BOX64_MINIMAL_ROOTFS ||
+                assetId == VmAssetId.WINE_VANILLA_BIONIC_ROOTFS ||
+                assetId == VmAssetId.PROTON_11_X86_64_ROOTFS ||
+                assetId == VmAssetId.PROTON_11_ARM64EC_ROOTFS
+            ) {
                 val profile = DeviceHardwareProfiler.getOrProbeProfile(app)
                 val baseTemplate = VirtualMachineEntity(
                     name = "Wine: Software & Productivity",
@@ -6277,9 +6281,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         } ?: WineEnvironmentType.SOFTWARE
 
         if (!isWineReady) {
-            _statusBanner.value = "Auto-downloading Android Bionic Proton 11 / 10 (~85 MB) before launching '${vm.name}'..."
+            _statusBanner.value = "Auto-downloading Android Bionic Proton 11 (~85 MB) before launching '${vm.name}'..."
             assetDownloadManager.downloadAsset(
-                assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
+                assetId = VmAssetId.PROTON_11_X86_64_ROOTFS,
                 resumeIfPossible = true,
                 onComplete = { wineState ->
                     viewModelScope.launch(Dispatchers.IO) {
@@ -6296,7 +6300,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                                 )
                             }
                         } else {
-                            _statusBanner.value = "Proton 11 / 10 runtime download failed: ${wineState.errorMessage ?: wineState.phase.name}"
+                            _statusBanner.value = "Proton 11 runtime download failed: ${wineState.errorMessage ?: wineState.phase.name}"
                         }
                     }
                 }

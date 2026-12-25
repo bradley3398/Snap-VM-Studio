@@ -1286,7 +1286,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "gnome-keyring", "libsecret-1-0",
             "xfce4-notifyd", "libnotify-bin", "libayatana-appindicator3-1", "xfce4-clipman",
             "rofi", "conky-std", "flameshot", "mousepad", "galculator", "geany",
-            "mesa-utils", "libgl1-mesa-dri", "libegl-mesa0", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
+            "mesa-utils", "libgl1-mesa-dri", "libglx-mesa0", "libegl-mesa0", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "libasound2-plugins", "pavucontrol",
             "ffmpeg", "unzip", "zip", "p7zip-full", "xz-utils", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh-client", "iproute2", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget",
@@ -1302,7 +1302,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11",
             "poppler-utils", "xfce4-notifyd", "libnotify",
             "xfce4-clipman-plugin", "rofi", "conky", "mousepad", "galculator", "geany",
-            "mesa-demos", "mesa-dri-gallium", "mesa-gl", "mesa-vulkan-freedreno", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
+            "mesa-demos", "mesa-dri-gallium", "mesa-gl", "mesa-vulkan-freedreno", "mesa-vulkan-swrast", "vulkan-tools", "pulseaudio-utils", "alsa-plugins-pulse", "pavucontrol",
             "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh", "iproute2", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget",
@@ -1318,8 +1318,8 @@ object SnapLinuxHardeningAndProvisionEngine {
             "libxkbcommon-x11",
             "ffmpegthumbnailer", "poppler", "gnome-keyring",
             "xfce4-notifyd", "libnotify", "xfce4-clipman-plugin", "rofi", "conky",
-            "flameshot", "mousepad", "galculator", "geany", "mesa", "mesa-utils", "vulkan-freedreno", "vulkan-tools",
-            "libpulse", "pavucontrol", "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2", "rsync",
+            "flameshot", "mousepad", "galculator", "geany", "mesa", "mesa-utils", "vulkan-icd-loader", "vulkan-freedreno", "vulkan-swrast", "vulkan-tools",
+            "libpulse", "alsa-plugins", "pavucontrol", "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh", "iproute2", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget", "python", "zenity", "wmctrl", "xdotool"
         )
@@ -1333,7 +1333,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "libxkbcommon-x11",
             "poppler-utils", "gnome-keyring", "xfce4-notifyd",
             "libnotify", "rofi", "conky", "flameshot", "mousepad", "galculator", "geany",
-            "glx-utils", "mesa-dri-drivers", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
+            "glx-utils", "mesa-dri-drivers", "mesa-libGL", "mesa-libEGL", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "alsa-plugins-pulseaudio", "pavucontrol",
             "ffmpeg", "unzip", "zip", "p7zip", "xz", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh-clients", "iproute", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget", "python3", "zenity", "wmctrl", "xdotool"

@@ -889,7 +889,7 @@ fun MachinesScreen(
             onPickFile = onLaunchSafPicker,
             onPickSharedFolder = onLaunchSharedFolderPicker,
             onAttachVirtioDriversIso = onAttachVirtioDriversIso,
-            wineDownloadState = managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS],
+            wineDownloadState = managedAssets[VmAssetId.PROTON_11_X86_64_ROOTFS],
             onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
             onDismiss = { showCreateSheet = false },
             onCreateVm = { req ->

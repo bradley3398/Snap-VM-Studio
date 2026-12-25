@@ -3001,7 +3001,7 @@ private fun PerContainerRuntimePinCard(
             WineEnvironmentType.CREATIVE_STUDIO,
             WineEnvironmentType.DEVELOPER_WORKSTATION -> BionicWineRuntimeOption.VANILLA_WINE
             WineEnvironmentType.RETRO_CLASSIC,
-            WineEnvironmentType.ULTRA_LITE_STABLE -> BionicWineRuntimeOption.PROTON_9_0
+            WineEnvironmentType.ULTRA_LITE_STABLE -> BionicWineRuntimeOption.PROTON_11_X64
         }
     }
     val pinnedSlot = config.resolvedPinnedRuntimeOption()
@@ -3075,7 +3075,7 @@ private fun PerContainerRuntimePinCard(
                     .heightIn(min = 48.dp)
                     .testTag("wine_config_pin_global")
             )
-            BionicWineRuntimeOption.entries.forEach { slot ->
+            BionicWineRuntimeOption.visibleUserOptions.forEach { slot ->
                 val selected = pinnedSlot == slot
                 val installed = slot in runtimeSlotSnapshot.second
                 val shortName = when (slot) {

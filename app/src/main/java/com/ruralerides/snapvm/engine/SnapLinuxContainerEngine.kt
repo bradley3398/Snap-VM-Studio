@@ -1543,7 +1543,25 @@ object SnapLinuxContainerEngine {
             gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK ||
                 (gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO && isAdrenoGpu) -> {
                 val explicitTurnip = gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK
-                if (isAdrenoGpu && (explicitTurnip || resolvedIcd.turnipIcdGuestPath != null)) {
+                val canUseTurnipKgsl = isAdrenoGpu && resolvedIcd.kgslDevicePresent &&
+                    (explicitTurnip || resolvedIcd.turnipIcdGuestPath != null)
+                if (canUseTurnipKgsl && resolvedIcd.turnipIcdGuestPath != null) {
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+                    envPairs["GALLIUM_DRIVER"] = "zink"
+                    envPairs["TU_DEBUG"] = "noconform"
+                    envPairs["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+                    envPairs["ZINK_DESCRIPTORS"] = "lazy"
+                    envPairs["VK_ICD_FILENAMES"] = resolvedIcd.turnipIcdGuestPath
+                    envPairs["VK_DRIVER_FILES"] = resolvedIcd.turnipIcdGuestPath
+                } else if (hasVirglSocket) {
+                    // Tier-2 Host-GPU 3D acceleration via bundled VirGL sidecar when Turnip/KGSL is unavailable
+                    envPairs["GALLIUM_DRIVER"] = "virpipe"
+                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.3"
+                    if (resolvedIcd.bestAvailableIcdGuestPath != null) {
+                        envPairs["VK_ICD_FILENAMES"] = resolvedIcd.bestAvailableIcdGuestPath
+                        envPairs["VK_DRIVER_FILES"] = resolvedIcd.bestAvailableIcdGuestPath
+                    }
+                } else if (isAdrenoGpu && explicitTurnip) {
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
                     envPairs["GALLIUM_DRIVER"] = "zink"
                     envPairs["TU_DEBUG"] = "noconform"
@@ -1553,9 +1571,6 @@ object SnapLinuxContainerEngine {
                         envPairs["VK_ICD_FILENAMES"] = resolvedIcd.turnipIcdGuestPath
                         envPairs["VK_DRIVER_FILES"] = resolvedIcd.turnipIcdGuestPath
                     }
-                } else if (hasVirglSocket && !isAdrenoGpu) {
-                    envPairs["GALLIUM_DRIVER"] = "virpipe"
-                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.5"
                 } else {
                     // Verified safe fallback when guest Turnip ICD is not installed yet or GPU is non-Adreno
                     envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
@@ -1567,10 +1582,19 @@ object SnapLinuxContainerEngine {
                 }
             }
             gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.FREEDRENO && isAdrenoGpu -> {
-                envPairs["GALLIUM_DRIVER"] = "freedreno"
-                if (resolvedIcd.turnipIcdGuestPath != null) {
-                    envPairs["VK_ICD_FILENAMES"] = resolvedIcd.turnipIcdGuestPath
-                    envPairs["VK_DRIVER_FILES"] = resolvedIcd.turnipIcdGuestPath
+                if (resolvedIcd.kgslDevicePresent) {
+                    envPairs["GALLIUM_DRIVER"] = "freedreno"
+                } else if (hasVirglSocket) {
+                    envPairs["GALLIUM_DRIVER"] = "virpipe"
+                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.3"
+                } else {
+                    envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                    envPairs["GALLIUM_DRIVER"] = "llvmpipe"
+                }
+                val icd = resolvedIcd.turnipIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                if (icd != null) {
+                    envPairs["VK_ICD_FILENAMES"] = icd
+                    envPairs["VK_DRIVER_FILES"] = icd
                 }
             }
             else -> {
@@ -3903,14 +3927,28 @@ object SnapLinuxContainerEngine {
             "usr/share/vulkan/icd.d/turnip_icd.json",
             "etc/vulkan/icd.d/freedreno_icd.aarch64.json",
             "etc/vulkan/icd.d/freedreno_icd.json",
+            "etc/vulkan/icd.d/turnip_icd.aarch64.json",
+            "etc/vulkan/icd.d/turnip_icd.json",
             "usr/local/share/vulkan/icd.d/freedreno_icd.aarch64.json",
-            "usr/local/share/vulkan/icd.d/freedreno_icd.json"
+            "usr/local/share/vulkan/icd.d/freedreno_icd.json",
+            "usr/local/share/vulkan/icd.d/turnip_icd.aarch64.json",
+            "usr/local/share/vulkan/icd.d/turnip_icd.json"
+        )
+        val nonAdrenoHwCandidates = listOf(
+            "usr/share/vulkan/icd.d/panfrost_icd.aarch64.json",
+            "usr/share/vulkan/icd.d/panfrost_icd.json",
+            "usr/share/vulkan/icd.d/virtio_icd.aarch64.json",
+            "usr/share/vulkan/icd.d/virtio_icd.json",
+            "etc/vulkan/icd.d/panfrost_icd.aarch64.json",
+            "etc/vulkan/icd.d/virtio_icd.aarch64.json"
         )
         val lavapipeCandidates = listOf(
             "usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
             "usr/share/vulkan/icd.d/lvp_icd.json",
             "etc/vulkan/icd.d/lvp_icd.aarch64.json",
-            "etc/vulkan/icd.d/lvp_icd.json"
+            "etc/vulkan/icd.d/lvp_icd.json",
+            "usr/local/share/vulkan/icd.d/lvp_icd.aarch64.json",
+            "usr/local/share/vulkan/icd.d/lvp_icd.json"
         )
         val libSearchDirs = listOf(
             "usr/lib/aarch64-linux-gnu",
@@ -3941,11 +3979,12 @@ object SnapLinuxContainerEngine {
         }
 
         val turnipPath = turnipCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
+        val nonAdrenoHwPath = nonAdrenoHwCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
         val lavapipePath = lavapipeCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
         val best = if (preferTurnip) {
-            turnipPath ?: lavapipePath
+            turnipPath ?: nonAdrenoHwPath ?: lavapipePath
         } else {
-            lavapipePath ?: turnipPath
+            nonAdrenoHwPath ?: lavapipePath ?: turnipPath
         }
         return GuestVulkanIcdResolution(
             turnipIcdGuestPath = turnipPath,

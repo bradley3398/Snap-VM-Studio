@@ -721,7 +721,7 @@ fun WineProToolsSheet(
             when (activeTab) {
                 0 -> {
                     Text("Side-by-Side Wine & Proton Slot", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = tokens.textPrimary)
-                    BionicWineRuntimeOption.entries.forEach { opt ->
+                    BionicWineRuntimeOption.visibleUserOptions.forEach { opt ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = if (opt == selectedRuntime) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else tokens.elevatedSurfaceColor,

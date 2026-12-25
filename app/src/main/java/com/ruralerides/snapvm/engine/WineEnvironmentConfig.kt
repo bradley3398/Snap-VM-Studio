@@ -965,13 +965,38 @@ data class WineContainerConfig(
             return dpiScale.coerceIn(96, 240)
         }
         val densityDpi = runCatching { context.resources.displayMetrics.densityDpi }.getOrDefault(0)
-        return when {
-            densityDpi >= 520 -> maxOf(dpiScale, 192)
-            densityDpi >= 400 -> maxOf(dpiScale, 144)
-            densityDpi >= 300 -> maxOf(dpiScale, 120)
-            densityDpi > 0 -> dpiScale.coerceIn(96, 240)
-            else -> dpiScale.coerceIn(96, 240)
-        }.coerceIn(96, 240)
+        return resolveEffectiveDpiScaleForDensity(densityDpi)
+    }
+
+    /**
+     * Resolves effective Wine DPI (`LogPixels`) from host display density while capping the
+     * automatic high-DPI boost to what the Wine virtual desktop's `screenSize` can fit without
+     * pushing dialogs/installers off-screen (e.g., 1280x720 or 1600x900 on a 560 DPI phone).
+     */
+    fun resolveEffectiveDpiScaleForDensity(densityDpi: Int): Int {
+        val explicitDpi = dpiScale.coerceIn(96, 240)
+        if (!autoHighDpiScaling || densityDpi <= 0) {
+            return explicitDpi
+        }
+        val desktopHeight = screenSize.lowercase(Locale.ROOT)
+            .substringAfter('x', "")
+            .trim()
+            .toIntOrNull()
+            ?: 720
+        val maxAutoDpiForDesktop = when {
+            desktopHeight < 900 -> 96
+            desktopHeight < 1200 -> 120
+            desktopHeight < 1600 -> 144
+            else -> 192
+        }
+        val rawAutoDpi = when {
+            densityDpi >= 520 -> 192
+            densityDpi >= 400 -> 144
+            densityDpi >= 300 -> 120
+            else -> 96
+        }
+        val cappedAutoDpi = minOf(rawAutoDpi, maxAutoDpiForDesktop)
+        return maxOf(explicitDpi, cappedAutoDpi).coerceIn(96, 240)
     }
 
     fun effectiveGpuDriverSource(): WineGpuDriverSource =
@@ -2526,6 +2551,7 @@ object WineContainerConfigStore {
         filesDir: File,
         containerId: Int,
         prefixDir: File,
+        isArm64Wine: Boolean = false,
         onLog: ((String, String) -> Unit)? = null
     ): WineCatalogSyncReport {
         val allowedExts = setOf("exe", "msi", "zip", "bat", "reg")
@@ -2557,11 +2583,16 @@ object WineContainerConfigStore {
             if (!dir.isDirectory) continue
             dir.listFiles()
                 ?.filter { f ->
+                    val isWrongArchArm64Installer = !isArm64Wine && (
+                        WineEngineFutureGuard.isExplicitArm64WindowsInstallerName(f.name) ||
+                            WineEngineFutureGuard.inspectPeMachine(f) == WineEngineFutureGuard.PE_MACHINE_ARM64
+                        )
                     f.isFile &&
                         f.length() > 0L &&
                         !f.name.endsWith(".part", ignoreCase = true) &&
                         !f.name.startsWith(".") &&
-                        f.extension.lowercase(Locale.ROOT) in allowedExts
+                        f.extension.lowercase(Locale.ROOT) in allowedExts &&
+                        !isWrongArchArm64Installer
                 }
                 ?.sortedBy { it.name.lowercase(Locale.ROOT) }
                 ?.forEach { candidate ->
@@ -2571,6 +2602,17 @@ object WineContainerConfigStore {
                         discoveredByLowerName[key] = candidate
                     }
                 }
+        }
+
+        // Prune stale ARM64-only Windows installers previously synced into x86_64 Wine prefixes
+        if (!isArm64Wine) {
+            listOf(snapVmAppsDir, publicDownloadsDir, legacySoftwareHubDir).forEach { targetDir ->
+                targetDir.listFiles()?.forEach { existingFile ->
+                    if (existingFile.isFile && WineEngineFutureGuard.isExplicitArm64WindowsInstallerName(existingFile.name)) {
+                        runCatching { existingFile.delete() }
+                    }
+                }
+            }
         }
 
         // Collect all existing real user Downloads directories under drive_c/users/*/Downloads

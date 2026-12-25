@@ -32,7 +32,11 @@ object WineFileWiringAndCustomImport {
         PROTON_11_ARM64EC("PROTON_11_ARM64EC", "Proton 11 ARM64EC Slot (.wcp)"),
         FEXCORE_TRANSLATOR("FEXCORE", "FEXCore / Box64 Translator (.wcp / .so)"),
         GPU_VULKAN_DRIVER("GPU_DRIVER", "Turnip / Vulkan Driver (.zip / .so)"),
-        BIONIC_SYSROOT_SO("BIONIC_SO", "Bionic ARM64 Sysroot (.so)")
+        BIONIC_SYSROOT_SO("BIONIC_SO", "Bionic ARM64 Sysroot (.so)");
+
+        companion object {
+            val visibleUserTargets: List<CustomImportTarget> = entries.filter { it != PROTON_9_10 }
+        }
     }
 
     enum class WiringStatus(val label: String) {
@@ -464,14 +468,24 @@ object WineFileWiringAndCustomImport {
                 if (stagedDx == 0) {
                     stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
                 }
+                if (File(filesDir, "wine_vkd3d").isDirectory) {
+                    val skips = if (stagedDx > 0) setOf("dxgi.dll") else emptySet()
+                    stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_vkd3d"), prefixDir, skips)
+                }
             }
             WineDxWrapperOption.DXVK_STANDARD -> {
                 stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
+                if (File(filesDir, "wine_vkd3d").isDirectory) {
+                    val skips = if (stagedDx > 0) setOf("dxgi.dll") else emptySet()
+                    stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_vkd3d"), prefixDir, skips)
+                }
             }
             WineDxWrapperOption.VKD3D_PROTON -> {
-                stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_gplasync"), prefixDir)
+                val dxvkStaged = WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_gplasync"), prefixDir)
                     .takeIf { it > 0 } ?: WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
-                stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_vkd3d"), prefixDir)
+                stagedDx += dxvkStaged
+                val skips = if (dxvkStaged > 0) setOf("dxgi.dll") else emptySet()
+                stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_vkd3d"), prefixDir, skips)
             }
             WineDxWrapperOption.CNC_DDRAW,
             WineDxWrapperOption.DGVOODOO2_WRAPPER -> {
@@ -492,14 +506,14 @@ object WineFileWiringAndCustomImport {
         val wantsD7vk = config.dxWrapper == WineDxWrapperOption.DXVK_SAREK ||
             config.customDllOverrides.keys.any { it.equals("ddraw", true) || it.equals("d3d7", true) }
         if (wantsD7vk && File(filesDir, "wine_d7vk").isDirectory) {
-            stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_d7vk"), prefixDir)
+            stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_d7vk"), prefixDir, setOf("dxgi.dll"))
         }
-        // Stage NVAPI & OpenAL/FAudio when installed
-        if (File(filesDir, "wine_dxvk_nvapi").isDirectory) {
-            stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_nvapi"), prefixDir)
-        }
-        if (File(filesDir, "wine_faudio_openal").isDirectory) {
-            stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_faudio_openal"), prefixDir)
+        // Stage NVAPI, D3DCompiler, VC++ runtime & OpenAL/FAudio support packs when installed
+        listOf("wine_dxvk_nvapi", "wine_d3dcompiler", "wine_vcredist", "vcredist", "wine_faudio_openal", "wine_openal").forEach { dirName ->
+            val dir = File(filesDir, dirName)
+            if (dir.isDirectory) {
+                stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(dir, prefixDir)
+            }
         }
 
         // 2. Stage FEXCore ARM64EC / WoW64 PE DLLs + companion ARM64 .so libraries ONLY when ARM64EC/FEX is active;

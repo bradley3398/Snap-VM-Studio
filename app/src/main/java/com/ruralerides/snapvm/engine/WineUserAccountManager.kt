@@ -234,6 +234,10 @@ object WineUserAccountManager {
             appendLine("\"__COMPAT_LAYER\"=\"RunAsInvoker\"")
         }
         appendLine()
+        appendLine("[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\winebth]")
+        appendLine("\"Start\"=dword:00000004")
+        appendLine("\"ErrorControl\"=dword:00000000")
+        appendLine()
     }
 
     /**

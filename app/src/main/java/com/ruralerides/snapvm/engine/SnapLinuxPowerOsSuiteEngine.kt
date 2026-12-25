@@ -1507,7 +1507,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 API_BASE="$apiBaseExpr"
                 API_TOK="$apiTokenExpr"
                 if [ -n "${'$'}API_TOK" ]; then
-                  curl -sS --max-time 2 -H "Authorization: Bearer ${'$'}API_TOK" "${'$'}API_BASE/v1/telemetry" 2>/dev/null || echo '{"status":"bridge_offline"}'
+                  curl -sS --max-time 2 -H "Authorization: Bearer ${'$'}API_TOK" -H "X-SnapAPI-Token: ${'$'}API_TOK" "${'$'}API_BASE/v1/telemetry" 2>/dev/null || echo '{"status":"bridge_offline"}'
                 else
                   curl -sS --max-time 2 "${'$'}API_BASE/v1/telemetry" 2>/dev/null || echo '{"status":"bridge_offline"}'
                 fi

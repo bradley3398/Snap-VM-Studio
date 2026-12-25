@@ -1431,7 +1431,7 @@ object SnapOsThemeAndBrandingEngine {
                 API_TOK="$apiTokenExpr"
                 if command -v curl >/dev/null 2>&1; then
                   if [ -n "${'$'}API_TOK" ]; then
-                    curl -sS --max-time 2 -H "Authorization: Bearer ${'$'}API_TOK" "${'$'}API_BASE/v1/telemetry"
+                    curl -sS --max-time 2 -H "Authorization: Bearer ${'$'}API_TOK" -H "X-SnapAPI-Token: ${'$'}API_TOK" "${'$'}API_BASE/v1/telemetry"
                   else
                     curl -sS --max-time 2 "${'$'}API_BASE/v1/telemetry"
                   fi

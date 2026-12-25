@@ -774,7 +774,8 @@ class WineContainerProcessManager(
             WineContainerConfigStore.syncCatalogToWinePrefix(
                 filesDir = context.filesDir,
                 containerId = vm.id,
-                prefixDir = prefixDir
+                prefixDir = prefixDir,
+                isArm64Wine = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
             ) { stream, msg -> appendLog(stream, msg) }
             WineContainerConfigStore.applyConfigToPrefix(
                 filesDir = context.filesDir,
@@ -1611,10 +1612,17 @@ class WineContainerProcessManager(
         val gstreamerMissing = !userProvidedNativeMf && !WineEngineFutureGuard.hasNativeGstreamerLibs(context.filesDir, nativeLibDir)
         runCatching {
             val isArm64EcLaunch = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
+            val gpuForcedWineD3d = gpuResolution.tier == WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL ||
+                gpuResolution.tier == WineEngineFutureGuard.VerifiedGpuTier.SOFTWARE_GL
+            val effectiveAutoDllCfg = if (gpuForcedWineD3d) {
+                wineCfg.copy(dxWrapper = WineDxWrapperOption.WINED3D_OPENGL)
+            } else {
+                wineCfg
+            }
             val autoDllResult = WineAutoDllManager.syncPrefixDlls(
                 filesDir = context.filesDir,
                 prefixDir = prefixDir,
-                config = wineCfg,
+                config = effectiveAutoDllCfg,
                 isArm64EcRuntime = isArm64EcLaunch,
                 existingEnvOverrides = env["WINEDLLOVERRIDES"],
                 gstreamerMissing = gstreamerMissing
@@ -1866,12 +1874,17 @@ class WineContainerProcessManager(
         val recentDiagnosticTraceLines = java.util.Collections.synchronizedList(mutableListOf<String>())
         val stdoutJob = scope.launch(Dispatchers.IO) {
             val reportedDiagCategories = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+            val emittedRepeatedBanners = java.util.Collections.synchronizedSet(mutableSetOf<String>())
             try {
                 BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
                         val clean = stripAnsiControlSequences(line ?: "").trimEnd()
                         if (clean.isNotEmpty() && !isBox64DynarecNoise(clean)) {
+                            val bannerKey = repeatedBenignBannerKey(clean)
+                            if (bannerKey != null && !emittedRepeatedBanners.add(bannerKey)) {
+                                continue
+                            }
                             val low = clean.lowercase()
                             val classification = classifyWineDiagnosticLine(clean)
                             if (!classification.isBenign) {
@@ -2704,7 +2717,12 @@ class WineContainerProcessManager(
                     SandboxContainerManager.enforceHostStorageIsolation(prefixDir)
                 } else {
                     WineContainerConfigStore.ensureWineDosDevices(context.filesDir, prefixDir, wineCfg)
-                    WineContainerConfigStore.syncCatalogToWinePrefix(context.filesDir, vm.id, prefixDir) { _, _ -> }
+                    WineContainerConfigStore.syncCatalogToWinePrefix(
+                        filesDir = context.filesDir,
+                        containerId = vm.id,
+                        prefixDir = prefixDir,
+                        isArm64Wine = WineLaunchSpecBuilder.isArm64EcRuntime(wineRootfs)
+                    ) { _, _ -> }
                 }
                 WineContainerConfigStore.applyConfigToPrefix(
                     filesDir = context.filesDir,
@@ -3035,16 +3053,34 @@ class WineContainerProcessManager(
             )
             _verifiedGpuTier.value = execGpu.tier
 
+            val execUseWineD3d = forceSafeMode ||
+                execGpu.tier == WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL ||
+                execGpu.tier == WineEngineFutureGuard.VerifiedGpuTier.SOFTWARE_GL
             ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                 wineRoot = readyWineRootfs,
                 env = builtEnv,
-                useWineD3dFallback = forceSafeMode ||
-                    execGpu.tier == WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL ||
-                    execGpu.tier == WineEngineFutureGuard.VerifiedGpuTier.SOFTWARE_GL,
+                useWineD3dFallback = execUseWineD3d,
                 filesDir = context.filesDir,
                 nativeLibraryDir = nativeLibDir,
                 userProvidedNativeMf = userProvidedNativeMf
             )
+            val execGstreamerMissing = !userProvidedNativeMf && !WineEngineFutureGuard.hasNativeGstreamerLibs(context.filesDir, nativeLibDir)
+            runCatching {
+                val effectiveExecDllCfg = if (execUseWineD3d) {
+                    wineCfg.copy(dxWrapper = WineDxWrapperOption.WINED3D_OPENGL)
+                } else {
+                    wineCfg
+                }
+                val execAutoDll = WineAutoDllManager.syncPrefixDlls(
+                    filesDir = context.filesDir,
+                    prefixDir = prefixDir,
+                    config = effectiveExecDllCfg,
+                    isArm64EcRuntime = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs),
+                    existingEnvOverrides = builtEnv["WINEDLLOVERRIDES"],
+                    gstreamerMissing = execGstreamerMissing
+                )
+                builtEnv["WINEDLLOVERRIDES"] = execAutoDll.mergedOverrides
+            }
             val execX11SoAudit = ProtonRuntimeAuditor.auditAndEnsureX11ClientLibsInLdPath(
                 wineRoot = readyWineRootfs,
                 env = builtEnv,
@@ -3234,6 +3270,7 @@ class WineContainerProcessManager(
                     var lastErrLine: String? = null
                     var lastMemoryLimitLine: String? = null
                     var lastMissingDll: String? = null
+                    val emittedExecBanners = HashSet<String>()
                     proc.inputStream.bufferedReader().useLines { lines ->
                         lines.forEach { line ->
                             val trimmed = line.trim()
@@ -3242,10 +3279,18 @@ class WineContainerProcessManager(
                                 lastMemoryLimitLine = trimmed
                             }
                             if (!isBox64DynarecNoise(line)) {
-                                appendLog("STDOUT", "[${execTokens.first()}] $line")
-                                if (trimmed.contains("err:", ignoreCase = true) ||
-                                    trimmed.contains("vkCreate", ignoreCase = true) ||
-                                    trimmed.contains("failed to initialize", ignoreCase = true)
+                                val bannerKey = repeatedBenignBannerKey(trimmed)
+                                val isBenign = isBenignWineDiagnosticLine(trimmed)
+                                if (bannerKey == null || emittedExecBanners.add(bannerKey)) {
+                                    if (!isBenign || emittedExecBanners.add("benign:${trimmed.substringAfter(':').take(48)}")) {
+                                        appendLog("STDOUT", "[${execTokens.first()}] $line")
+                                    }
+                                }
+                                if (!isBenign && (
+                                        trimmed.contains("err:", ignoreCase = true) ||
+                                            trimmed.contains("vkCreate", ignoreCase = true) ||
+                                            trimmed.contains("failed to initialize", ignoreCase = true)
+                                        )
                                 ) {
                                     lastErrLine = trimmed
                                 }
@@ -4371,6 +4416,19 @@ class WineContainerProcessManager(
             val isBenign: Boolean
         )
 
+        fun repeatedBenignBannerKey(text: String): String? {
+            val low = text.lowercase(Locale.ROOT)
+            return when {
+                low.startsWith("[box64] box64 ") -> "box64_banner"
+                low.startsWith("wine: overriding cpu configuration") -> "wine_cpu_override"
+                low.contains("err:seh:install_bpf") && low.contains("not installing seccomp") -> "seh_install_bpf_1"
+                low.contains("err:seh:install_bpf") && low.contains("legacy_va_layout") -> "seh_install_bpf_2"
+                low.contains("err:kerberos:kerberos_lsaapinitializepackage") -> "kerberos_stub"
+                low.contains("err:wgl:x11drv_winegl_initopenglinfo") -> "wgl_init_opengl"
+                else -> null
+            }
+        }
+
         fun isBenignWineDiagnosticLine(text: String): Boolean {
             val low = text.lowercase()
             if (low.contains("try_map_free_area") || low.contains("map_fixed_area")) return true
@@ -4391,6 +4449,11 @@ class WineContainerProcessManager(
                 low.contains("err:ole:comarshalinterface") ||
                 low.contains("err:ole:apartment_get_local_server_stream") ||
                 low.contains("err:comdlg:dllmain") ||
+                low.contains("err:seh:install_bpf") ||
+                low.contains("err:kerberos:kerberos_lsaapinitializepackage") ||
+                low.contains("err:wgl:x11drv_winegl_initopenglinfo") ||
+                (low.contains("err:ntoskrnl:zwloaddriver") &&
+                    (low.contains("services\\winebth") || low.contains("services\\\\winebth") || low.contains("services\\bthserv"))) ||
                 low.contains("sh: lscpu: inaccessible or not found") ||
                 low.contains("nsi:poll_events") ||
                 (low.contains("err:nsi:") && (low.contains("bind failed") || low.contains("errno 13")))
