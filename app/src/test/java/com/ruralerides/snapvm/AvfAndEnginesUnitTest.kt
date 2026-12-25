@@ -1518,9 +1518,13 @@ class AvfAndEnginesUnitTest {
             wineAsset.defaultUrl.contains("wine-9.21-amd64-wow64.tar.xz")
         )
         val fallback = wineAsset.fallbackUrl.orEmpty()
-        assertTrue(
-            "Fallback Wine URL must be a valid proton-wine release, got $fallback",
-            fallback.contains("proton-wine") || fallback.contains("winlator-contents")
+        assertFalse(
+            "Proton 10 / 9.0 fallback URL must never point to Proton 11, got $fallback",
+            fallback.contains("11.0") || fallback.contains("proton-11", ignoreCase = true)
+        )
+        assertFalse(
+            "Fallback Wine URL must not use broken glibc wine-9.21-amd64-wow64.tar.xz",
+            fallback.contains("wine-9.21-amd64-wow64.tar.xz")
         )
     }
 

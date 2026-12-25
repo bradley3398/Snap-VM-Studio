@@ -2362,7 +2362,7 @@ object WinlatorSysrootProvisioner {
         "libexpat", "zlib", "libbz2", "brotli", "zstd", "liblz4", "xz-utils",
         "libuuid", "libandroid-support", "libiconv", "harfbuzz", "glib", "pcre2", "libffi",
         "libgmp", "nettle", "libtasn1", "libidn2", "libunistring", "p11-kit", "ca-certificates",
-        "krb5", "libgcrypt", "libgpg-error", "libgnutls", "openssl", "libxml2", "libxslt",
+        "libandroid-glob", "krb5", "libgcrypt", "libgpg-error", "libgnutls", "openssl", "libxml2", "libxslt",
         "libcurl", "libsqlite", "libarchive", "libunwind", "libpcap",
         "vulkan-loader-generic", "libdrm", "libepoxy", "libwayland", "shaderc", "ocl-icd",
         "libglvnd", "mesa",

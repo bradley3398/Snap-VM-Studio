@@ -35,6 +35,35 @@ class SnapOsFixesAndStoreTest {
         }
         val realErr = SnapLinuxContainerLogStore.detectSeverity("FATAL: Segmentation fault in desktop")
         assertEquals(SnapLinuxContainerLogStore.LogSeverity.ERROR, realErr)
+
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.INFO,
+            SnapLinuxContainerLogStore.detectSeverity("[CMD] WINEDEBUG=err+all,fixme-all,warn-all")
+        )
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.INFO,
+            SnapLinuxContainerLogStore.detectSeverity(
+                "[SYSTEM] [WINE-ARM64EC-CXX-AUDIT] runtime=bionic_proton_11_x86_64 libc++_shared=[nativeLibDir:/lib/libc++_shared.so(1423696B,assignSym=false)] quarantined_libc++.so=[none]"
+            )
+        )
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.INFO,
+            SnapLinuxContainerLogStore.detectSeverity(
+                "** Message: 13:14:24.627: Unable to migrate old setting /backdrop/screen0/monitor1/brightness; monitor 1 is not currently attached"
+            )
+        )
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.ERROR,
+            SnapLinuxContainerLogStore.detectSeverity("0024:err:module:import_dll Library foo.dll not found")
+        )
+        val mmapLine = "anon mmap error Out of memory, size 0x15800010000"
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.ERROR,
+            SnapLinuxContainerLogStore.detectSeverity(mmapLine)
+        )
+        assertTrue(
+            SnapLinuxContainerLogStore.diagnoseErrors(listOf(mmapLine)).any { it.code == "ELECTRON_VA_OOM" }
+        )
     }
 
     @Test

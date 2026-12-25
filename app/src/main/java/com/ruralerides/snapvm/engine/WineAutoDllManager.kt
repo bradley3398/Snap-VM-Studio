@@ -571,6 +571,11 @@ object WineAutoDllManager {
             .filter { it.isNotEmpty() }
             .toSet()
 
+        val rejectedKeys = rejected
+            .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
+            .filter { it.isNotEmpty() && it !in stagedKeys }
+            .toSet()
+
         val mergedOverrides = buildMergedOverrides(
             wrapper = config.dxWrapper,
             stagedKeys = stagedKeys,
@@ -579,7 +584,8 @@ object WineAutoDllManager {
             ddrawActive = activePacks.any { it.category == DllPackCategory.DDRAW_D7VK } && !isWineD3d,
             userCustomOverrides = config.customDllOverrides,
             existingEnvOverrides = existingEnvOverrides,
-            gstreamerMissing = gstreamerMissing
+            gstreamerMissing = gstreamerMissing,
+            rejectedKeys = rejectedKeys
         )
 
         writeManifest(
@@ -644,7 +650,8 @@ object WineAutoDllManager {
         ddrawActive: Boolean = false,
         userCustomOverrides: Map<String, String> = emptyMap(),
         existingEnvOverrides: String? = null,
-        gstreamerMissing: Boolean = false
+        gstreamerMissing: Boolean = false,
+        rejectedKeys: Set<String> = emptySet()
     ): String {
         val ordered = LinkedHashMap<String, String>()
 
@@ -717,6 +724,15 @@ object WineAutoDllManager {
         if (!isWineD3d && (dxvkActive || vkd3dActive)) {
             if (ordered["winevulkan"] == "d") ordered["winevulkan"] = "b"
             if (ordered["vulkan-1"] == "d") ordered["vulkan-1"] = "b"
+        }
+
+        // 4c. Drop overrides for DLLs rejected during PE compatibility checks (e.g., ARM64 nvapi64.dll on x86_64)
+        rejectedKeys.forEach { badKey ->
+            if (badKey !in stagedKeys) {
+                ordered.remove(badKey)
+                // Keep related nvapi aliases clean when nvapi64/nvofapi64 was rejected on non-NVIDIA/ARM64 mismatch
+                if (badKey == "nvapi64") ordered.remove("nvapi")
+            }
         }
 
         // 5. User custom overrides ALWAYS win

@@ -743,17 +743,17 @@ enum class VmAssetId(
         title = "Android Bionic Vanilla Wine 11 / 10 (x86_64 .wcp)",
         subtitle = "Latest live Android Bionic x86_64 Vanilla Wine 11 / 10 (.wcp) without Steam/Gamescope winex11 patches",
         defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/wine-9.20.wcp",
-        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-x86_64.wcp.xz",
+        fallbackUrl = null,
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~65 MB"
     ),
     WINE_BOX64_MINIMAL_ROOTFS(
-        fileName = "Proton-9.0-Bionic-x86_64.wcp",
-        title = "Android Bionic Proton 9.0 / 11 (x86_64)",
-        subtitle = "Verified Android Bionic Proton x86_64 (.wcp) compatible with native Bionic Box64",
+        fileName = "Proton-10-9-Bionic-x86_64.wcp",
+        title = "Android Bionic Proton 10 / 9.0 (x86_64)",
+        subtitle = "Verified Android Bionic Proton 10 / 9.0 x86_64 (.wcp) — strictly excludes Proton 11 builds",
         defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp",
-        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-x86_64.wcp.xz",
+        fallbackUrl = null,
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~85 MB"
@@ -1553,11 +1553,14 @@ class VmAssetDownloadManager(
                         val resolved = resolveVanillaWineBionicLiveUrls()
                         val candidates = (resolved + listOfNotNull(assetId.defaultUrl))
                             .map { it.trim() }
-                            .filter { it.startsWith("http://") || it.startsWith("https://") }
+                            .filter {
+                                (it.startsWith("http://") || it.startsWith("https://")) &&
+                                    matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.VANILLA_WINE, it)
+                            }
                             .distinct()
                             .take(6)
                         if (candidates.isEmpty()) {
-                            throw IOException("No live Android Bionic Vanilla Wine x86_64 .wcp release found in Winlator catalogs")
+                            throw IOException("No live Android Bionic Vanilla Wine x86_64 .wcp release found (Proton builds excluded)")
                         }
                         candidates
                     }
@@ -1567,16 +1570,19 @@ class VmAssetDownloadManager(
                             current.copy(
                                 phase = AssetDownloadPhase.DOWNLOADING,
                                 errorMessage = null,
-                                statusMessage = "Querying live Android Bionic Proton 11 / 10 / 9.0 catalogs..."
+                                statusMessage = "Querying live Android Bionic Proton 10 / 9.0 catalogs (excluding Proton 11)..."
                             )
                         )
-                        val resolved = resolveProtonBionicLiveUrls()
-                        val candidates = (resolved + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
+                        val resolved = resolveProtonBionicLiveUrls(allowedMajors = setOf(10, 9))
+                        val candidates = (resolved + listOfNotNull(assetId.defaultUrl))
                             .map { it.trim() }
-                            .filter { it.startsWith("http://") || it.startsWith("https://") }
+                            .filter {
+                                (it.startsWith("http://") || it.startsWith("https://")) &&
+                                    matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.PROTON_9_0, it)
+                            }
                             .distinct()
                         if (candidates.isEmpty()) {
-                            throw IOException("No live Android Bionic Proton x86_64 .wcp release found")
+                            throw IOException("No live Android Bionic Proton 10 / 9.0 x86_64 .wcp release found (Proton 11 builds excluded — pick a specific version or import a local .wcp)")
                         }
                         candidates
                     }
@@ -1775,7 +1781,9 @@ class VmAssetDownloadManager(
                             maxResults = 6
                         ) { name ->
                             val low = name.lowercase()
+                            val major = extractProtonMajorVersion(name)
                             low.contains("proton") &&
+                                major != null && major >= 11 &&
                                 low.contains("x86_64") &&
                                 !low.contains("arm64ec") &&
                                 !low.contains("arm64") &&
@@ -1784,6 +1792,7 @@ class VmAssetDownloadManager(
                         }
                         (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
                             .filterNot { it.endsWith(".json", ignoreCase = true) }
+                            .filter { matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.PROTON_11_X64, it) }
                             .distinct()
                     }
                     VmAssetId.PROTON_11_ARM64EC_ROOTFS -> {
@@ -1799,10 +1808,15 @@ class VmAssetDownloadManager(
                             maxResults = 6
                         ) { name ->
                             val low = name.lowercase()
-                            low.contains("proton") && low.contains("arm64ec") && (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz"))
+                            val major = extractProtonMajorVersion(name)
+                            low.contains("proton") &&
+                                major != null && major >= 11 &&
+                                low.contains("arm64ec") &&
+                                (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz"))
                         }
                         (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
                             .filterNot { it.endsWith(".json", ignoreCase = true) }
+                            .filter { matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.PROTON_11_ARM64EC, it) }
                             .distinct()
                     }
                     VmAssetId.DXVK_SAREK_PACK -> {
@@ -2205,7 +2219,7 @@ class VmAssetDownloadManager(
                             }
 
                             try {
-                                postProcessDownloadedAsset(assetId, targetFile)
+                                postProcessDownloadedAsset(assetId, targetFile, explicitVersionLabel ?: remoteName)
                             } catch (ce: CancellationException) {
                                 throw ce
                             } catch (ex: Throwable) {
@@ -2213,9 +2227,19 @@ class VmAssetDownloadManager(
                                 extractionFailures++
                                 lastError = ex
                                 val msg = ex.message.orEmpty()
+                                val isMislabeledArch = msg.contains("Rejected ARM64", ignoreCase = true) ||
+                                    msg.contains("Rejected x86_64", ignoreCase = true)
+                                val displayMsg = if (isMislabeledArch && urlIdx >= urlsToTry.lastIndex) {
+                                    "$msg — the upstream archive '$remoteName' appears mislabeled. Pick another release version or use the matching architecture slot."
+                                } else {
+                                    msg
+                                }
+                                if (displayMsg != msg) {
+                                    lastError = java.io.IOException(displayMsg, ex)
+                                }
                                 runtimeLogCallback?.invoke(
                                     "STDERR",
-                                    "[RUNTIME-CATALOG] REJECTED_MIRROR (${urlIdx + 1}/${urlsToTry.size}, $remoteName): $msg"
+                                    "[RUNTIME-CATALOG] REJECTED_MIRROR (${urlIdx + 1}/${urlsToTry.size}, $remoteName): $displayMsg"
                                 )
                                 val isFatalDiskError = msg.contains("No space left", ignoreCase = true) ||
                                     msg.contains("ENOSPC", ignoreCase = true) ||
@@ -2331,7 +2355,8 @@ class VmAssetDownloadManager(
         archiveFile: File,
         runtimeOption: BionicWineRuntimeOption,
         explicitUserChoice: Boolean = (runtimeOption == BionicWineRuntimeOption.VANILLA_WINE),
-        slotLockAlreadyAcquired: Boolean = false
+        slotLockAlreadyAcquired: Boolean = false,
+        versionHint: String? = null
     ): File {
         val acquiredHere = if (!slotLockAlreadyAcquired) {
             if (!activeExtractionSlots.add(runtimeOption)) {
@@ -2352,6 +2377,26 @@ class VmAssetDownloadManager(
 
             val detectedRoot = Box64WineRootfsHelper.findTrueWineRoot(stageDir, maxDepth = 4)
             WineEngineFutureGuard.ensureWine64Alias(detectedRoot)
+
+            // Reject mismatched Proton/Vanilla major versions before touching the live slot
+            val profileVersion = runCatching {
+                val pFile = File(detectedRoot, "profile.json").takeIf { it.isFile }
+                    ?: File(stageDir, "profile.json").takeIf { it.isFile }
+                if (pFile != null) {
+                    val obj = JSONObject(pFile.readText())
+                    listOf(obj.optString("type", ""), obj.optString("versionName", ""), obj.optString("description", ""))
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                } else ""
+            }.getOrDefault("")
+            val combinedVersionHint = listOfNotNull(versionHint, profileVersion, archiveFile.name)
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+            detectSlotVersionMismatch(runtimeOption, combinedVersionHint)?.let { mismatchErr ->
+                runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED (version_mismatch: $mismatchErr)")
+                stageDir.deleteRecursively()
+                throw IOException(mismatchErr)
+            }
 
             WineRuntimeElfValidator.inspectWinePackCompatibility(detectedRoot).getOrThrow()
 
@@ -2477,6 +2522,22 @@ class VmAssetDownloadManager(
         if (isSameActive) {
             return
         }
+        val mismatch = detectSlotVersionMismatch(release.targetSlot, "${release.versionLabel} ${release.fileName}")
+        if (mismatch != null) {
+            runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] BLOCKED_SLOT_ROUTE ($mismatch)")
+            val blocked = (currentState ?: ManagedVmAssetState(
+                assetId = release.assetId,
+                localFilePath = File(assetsDir, release.assetId.fileName).absolutePath,
+                downloadUrl = release.downloadUrl,
+                expectedSha256 = release.assetId.expectedSha256
+            )).copy(
+                phase = AssetDownloadPhase.ERROR,
+                errorMessage = mismatch,
+                statusMessage = null
+            )
+            onComplete?.invoke(blocked)
+            return
+        }
         val expectedArch = if (release.targetSlot == BionicWineRuntimeOption.PROTON_11_ARM64EC) "ARM64 / ARM64EC" else "x86_64"
         val tab = release.track.title
         runtimeLogCallback?.invoke("SYSTEM", "[RUNTIME-CATALOG] SLOT_ROUTE (tab=$tab, targetSlot=${release.targetSlot.label}, expectedArch=$expectedArch, asset=${release.assetId.name})")
@@ -2576,14 +2637,19 @@ class VmAssetDownloadManager(
         }
     }
 
-    private fun postProcessDownloadedAsset(assetId: VmAssetId, targetFile: File) {
+    private fun postProcessDownloadedAsset(
+        assetId: VmAssetId,
+        targetFile: File,
+        versionHint: String? = null
+    ) {
         when (assetId) {
             VmAssetId.WINE_VANILLA_BIONIC_ROOTFS -> {
                 extractAndVerifyBionicWineRootfs(
                     archiveFile = targetFile,
                     runtimeOption = BionicWineRuntimeOption.VANILLA_WINE,
                     explicitUserChoice = true,
-                    slotLockAlreadyAcquired = true
+                    slotLockAlreadyAcquired = true,
+                    versionHint = versionHint
                 )
             }
 
@@ -2592,7 +2658,8 @@ class VmAssetDownloadManager(
                     archiveFile = targetFile,
                     runtimeOption = BionicWineRuntimeOption.PROTON_9_0,
                     explicitUserChoice = false,
-                    slotLockAlreadyAcquired = true
+                    slotLockAlreadyAcquired = true,
+                    versionHint = versionHint
                 )
             }
 
@@ -2601,7 +2668,8 @@ class VmAssetDownloadManager(
                     archiveFile = targetFile,
                     runtimeOption = BionicWineRuntimeOption.PROTON_11_X64,
                     explicitUserChoice = true,
-                    slotLockAlreadyAcquired = true
+                    slotLockAlreadyAcquired = true,
+                    versionHint = versionHint
                 )
             }
 
@@ -2610,7 +2678,8 @@ class VmAssetDownloadManager(
                     archiveFile = targetFile,
                     runtimeOption = BionicWineRuntimeOption.PROTON_11_ARM64EC,
                     explicitUserChoice = true,
-                    slotLockAlreadyAcquired = true
+                    slotLockAlreadyAcquired = true,
+                    versionHint = versionHint
                 )
             }
 
@@ -3535,16 +3604,32 @@ class VmAssetDownloadManager(
         return versionScore + bionicScore + archScore
     }
 
-    private fun resolveProtonBionicLiveUrls(): List<String> {
+    private fun resolveProtonBionicLiveUrls(allowedMajors: Set<Int>? = null): List<String> {
         val protonPreferred = LinkedHashMap<String, Int>()
         val protonFallback = LinkedHashMap<String, Int>()
 
         fun classifyAndAdd(url: String, label: String, explicitType: String = "") {
             val cleanUrl = url.trim()
-            if (!isCompatibleBionicX64WineArchive(cleanUrl, label, explicitType, requireProton = true)) return
+            if (
+                !isCompatibleBionicX64WineArchive(
+                    url = cleanUrl,
+                    label = label,
+                    explicitType = explicitType,
+                    requireProton = true,
+                    requiredProtonMajors = allowedMajors
+                )
+            ) return
             val lowerUrl = cleanUrl.lowercase()
             val combined = "$lowerUrl ${label.lowercase()} ${explicitType.lowercase()}"
-            val score = scoreWineOrProtonArchiveVersion(cleanUrl, label)
+            val major = extractProtonMajorVersion(combined) ?: 0
+            val score = if (allowedMajors != null && allowedMajors == setOf(10, 9)) {
+                // Strongly prefer Proton 10 over 9 when querying the Proton 10 / 9.0 slot (11 is excluded above)
+                (if (major == 10) 1200 else 900) +
+                    (if (lowerUrl.endsWith(".wcp") || lowerUrl.endsWith(".wcp.xz") || lowerUrl.endsWith(".wcp.zst")) 30 else 0) +
+                    (if (combined.contains("x86_64") || combined.contains("amd64")) 25 else 0)
+            } else {
+                scoreWineOrProtonArchiveVersion(cleanUrl, label)
+            }
             val isBionic = combined.contains("bionic") || combined.contains("android") || combined.contains("cmod") ||
                 lowerUrl.endsWith(".wcp") || lowerUrl.endsWith(".wcp.xz") || lowerUrl.endsWith(".wcp.zst")
             val targetMap = if (isBionic) protonPreferred else protonFallback
@@ -3774,6 +3859,83 @@ class VmAssetDownloadManager(
         val activeExtractionSlots = java.util.Collections.synchronizedSet(mutableSetOf<BionicWineRuntimeOption>())
 
         /**
+         * Extracts the Proton major version (e.g., `9`, `10`, `11`, `12`) from an archive filename,
+         * release tag, or profile description. Returns `null` for non-Proton or unversioned strings.
+         */
+        fun extractProtonMajorVersion(text: String): Int? {
+            val low = text.lowercase()
+            if (!low.contains("proton") && !low.contains("wine-ge") && !low.contains("ge-proton")) {
+                return null
+            }
+            val direct = Regex("""(?:proton|wine-ge|ge-proton)[^0-9]{0,12}(\d{1,2})(?:\.\d+)?""")
+                .find(low)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull()
+            if (direct != null && direct in 4..20) return direct
+            val fallbackVer = Regex("""\b(9|10|11|12|13)\.\d+\b""")
+                .find(low)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull()
+            return fallbackVer
+        }
+
+        /**
+         * Verifies whether an archive URL, label, or version tag belongs to [slot]'s major line.
+         * Guarantees Proton 11 builds NEVER enter the Proton 10 / 9.0 slot and Proton never enters Vanilla Wine.
+         */
+        fun matchesRuntimeSlotMajorVersion(slot: BionicWineRuntimeOption, text: String): Boolean {
+            val low = text.lowercase()
+            val isProton = low.contains("proton") || low.contains("ge-proton") || low.contains("wine-ge")
+            val major = extractProtonMajorVersion(low)
+            return when (slot) {
+                BionicWineRuntimeOption.VANILLA_WINE -> !isProton
+                BionicWineRuntimeOption.PROTON_9_0 -> isProton && (major == 9 || major == 10)
+                BionicWineRuntimeOption.PROTON_11_X64 -> isProton && (major != null && major >= 11) &&
+                    !low.contains("arm64ec") && !low.contains("aarch64")
+                BionicWineRuntimeOption.PROTON_11_ARM64EC -> isProton && (major != null && major >= 11) &&
+                    low.contains("arm64ec")
+            }
+        }
+
+        /**
+         * Returns a clear user-facing mismatch message if [versionOrArchiveText] belongs to a different
+         * major line than [slot], or `null` when compatible or indeterminate.
+         */
+        fun detectSlotVersionMismatch(slot: BionicWineRuntimeOption, versionOrArchiveText: String?): String? {
+            val raw = versionOrArchiveText?.trim().orEmpty()
+            if (raw.isEmpty()) return null
+            val low = raw.lowercase()
+            val isProton = low.contains("proton") || low.contains("ge-proton") || low.contains("wine-ge")
+            val major = extractProtonMajorVersion(low)
+            return when (slot) {
+                BionicWineRuntimeOption.VANILLA_WINE -> {
+                    if (isProton) "Mismatch: '$raw' is a Proton build, not Vanilla Wine." else null
+                }
+                BionicWineRuntimeOption.PROTON_9_0 -> {
+                    if (isProton && major != null && major >= 11) {
+                        "Mismatch: '$raw' is Proton $major, not Proton 10 / 9.0. Install Proton 11 builds into the Proton 11 slot instead."
+                    } else if (!isProton && low.contains("wine") && !low.contains("proton-wine")) {
+                        "Mismatch: '$raw' appears to be Vanilla Wine, not Proton 10 / 9.0."
+                    } else {
+                        null
+                    }
+                }
+                BionicWineRuntimeOption.PROTON_11_X64,
+                BionicWineRuntimeOption.PROTON_11_ARM64EC -> {
+                    if (isProton && major != null && major in 1..10) {
+                        "Mismatch: '$raw' is Proton $major, not Proton 11. Install Proton 10 / 9.0 builds into the Proton 10 / 9.0 slot instead."
+                    } else if (!isProton && low.contains("wine") && !low.contains("proton-wine")) {
+                        "Mismatch: '$raw' appears to be Vanilla Wine, not Proton 11."
+                    } else {
+                        null
+                    }
+                }
+            }
+        }
+
+        /**
          * Strict URL/label classifier for Android Bionic x86_64 Wine & Proton runtime archives.
          * Rejects ARM64/aarch64/ARM64EC builds, ambiguous wow64 packs without explicit x86_64/amd64,
          * glibc-only builds, and non-Wine component packs so x86_64 slots never download incompatible
@@ -3783,7 +3945,8 @@ class VmAssetDownloadManager(
             url: String,
             label: String,
             explicitType: String = "",
-            requireProton: Boolean
+            requireProton: Boolean,
+            requiredProtonMajors: Set<Int>? = null
         ): Boolean {
             val cleanUrl = url.trim()
             if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return false
@@ -3819,7 +3982,14 @@ class VmAssetDownloadManager(
 
             val isProton = combined.contains("proton") || explicitType.contains("Proton", ignoreCase = true)
             return if (requireProton) {
-                isProton || combined.contains("wine-ge") || combined.contains("ge-proton")
+                val matchesProton = isProton || combined.contains("wine-ge") || combined.contains("ge-proton")
+                if (!matchesProton) return false
+                if (requiredProtonMajors != null) {
+                    val major = extractProtonMajorVersion(combined)
+                    major != null && major in requiredProtonMajors
+                } else {
+                    true
+                }
             } else {
                 val looksWine = explicitType.equals("Wine", ignoreCase = true) ||
                     combined.contains("wine") || combined.contains("ge")

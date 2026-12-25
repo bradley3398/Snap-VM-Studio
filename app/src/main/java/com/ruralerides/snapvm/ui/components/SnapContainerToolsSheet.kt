@@ -1793,7 +1793,7 @@ private fun GpuBenchTabContent(
                 Column(modifier = Modifier.padding(10.dp)) {
                     Text("GPU Shader Cache Manager", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ToolsAccent)
                     Text(
-                        "Mesa / RADV / DXVK cache: ${formatBytes(cacheBytes)} • Cap: ${instance.config.mesaShaderCacheMaxSize}",
+                        "Mesa / RADV shader cache: ${formatBytes(cacheBytes)} • Cap: ${instance.config.mesaShaderCacheMaxSize}",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         color = Color(0xFFCBD5E1),

@@ -148,6 +148,7 @@ class RealDeviceLabMatrixTest {
      */
     @Test
     fun test02_Wine_Box64_DefaultGpu_AutoSync() {
+        com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.raiseNoFileLimitOrNull()
         val topology = WineSyncAndTopologyEngine.probeCpuTopology()
         val syncProbe = WineSyncAndTopologyEngine.probeKernelSync()
         val (cpuMask, coreCount) = SnapLabAutomationHooks.readCpuTopology()

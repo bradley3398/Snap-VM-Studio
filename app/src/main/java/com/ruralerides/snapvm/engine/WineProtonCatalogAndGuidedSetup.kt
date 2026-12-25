@@ -39,7 +39,7 @@ object WineProtonCatalogAndGuidedSetup {
             id = "PROTON_VANILLA",
             title = "Proton Vanilla (x86_64)",
             shortTitle = "Proton x86_64",
-            description = "Standard x86_64 Proton builds (11 / 10 / 9.0) — broad DirectX 9–12, Steam, Unity & Unreal game compatibility."
+            description = "x86_64 Proton builds — Proton 11 and Proton 10 / 9.0 install into separate side-by-side slots so versions never mix."
         ),
         PROTON_ARM64EC(
             id = "PROTON_ARM64EC",
@@ -407,7 +407,8 @@ object WineProtonCatalogAndGuidedSetup {
             if (!lowHint.contains("proton")) return
         }
         val isProton = lowHint.contains("proton")
-        val isProton11 = isProton && (lowHint.contains("11.") || lowHint.contains("proton-11") || lowHint.contains("proton11"))
+        val protonMajor = VmAssetDownloadManager.extractProtonMajorVersion(lowHint)
+        val isProton11 = isProton && (protonMajor != null && protonMajor >= 11)
 
         val track: RuntimeTrack
         val slot: BionicWineRuntimeOption
@@ -479,15 +480,25 @@ object WineProtonCatalogAndGuidedSetup {
         return stripped.ifBlank { release.versionLabel.lowercase().trim() }
     }
 
+    fun slotBadgeLabel(slot: BionicWineRuntimeOption): String = when (slot) {
+        BionicWineRuntimeOption.VANILLA_WINE -> "Vanilla Wine slot"
+        BionicWineRuntimeOption.PROTON_9_0 -> "Proton 10 / 9.0 slot"
+        BionicWineRuntimeOption.PROTON_11_X64 -> "Proton 11 x64 slot"
+        BionicWineRuntimeOption.PROTON_11_ARM64EC -> "Proton 11 ARM64EC slot"
+    }
+
     /**
      * Groups repetitive daily/nightly snapshot builds under the latest build of each series
      * so the Version Picker stays scannable while still letting users expand older snapshots.
      */
     fun groupTrackReleases(
         releases: List<WineProtonReleaseOption>,
-        track: RuntimeTrack
+        track: RuntimeTrack,
+        slotFilter: BionicWineRuntimeOption? = null
     ): List<GroupedReleaseSeries> {
-        val trackReleases = releases.filter { it.track == track }
+        val trackReleases = releases.filter {
+            it.track == track && (slotFilter == null || it.targetSlot == slotFilter)
+        }
         if (trackReleases.isEmpty()) return emptyList()
         val grouped = LinkedHashMap<String, MutableList<WineProtonReleaseOption>>()
         for (rel in trackReleases) {

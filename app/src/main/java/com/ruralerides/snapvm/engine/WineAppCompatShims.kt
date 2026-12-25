@@ -304,7 +304,12 @@ object WineAppCompatShims {
             }
         }
 
-        val logLine = profileName?.let { "[WINE-SHIM] Applied $it workaround for $cleanExeName" }
+        val vaWarning = if (profileName == "Electron / Chromium App" &&
+            runCatching { VirtualAddressSpaceProber.probe().is39BitKernel }.getOrDefault(false)
+        ) {
+            " (warning: 39-bit Android VA ceiling is 512 GB; large V8 memory cages may OOM)"
+        } else ""
+        val logLine = profileName?.let { "[WINE-SHIM] Applied $it workaround for $cleanExeName$vaWarning" }
         return ShimResult(extraArgs, extraEnv, profileName, logLine)
     }
 

@@ -106,7 +106,7 @@ object SnapLinuxContainerLogStore {
     private val healthFlows = ConcurrentHashMap<String, MutableStateFlow<LogHealthSummary>>()
     private val exitCodeRegex = Regex("""exit(?:\s*code)?\s*[=:]\s*(-?\d+)""", RegexOption.IGNORE_CASE)
     private val errorLineRegex = Regex(
-        """(\bERROR\b|\bFATAL\b|\bException\b|\bSIGSYS\b|\bENOENT\b|\bENOSPC\b|\bEACCES\b|Address already in use|^E:\s|\bERR\b|libc\+\+|nodrv_CreateWindow|failed to bind|has no installation candidate|exit(?:\s*code)?\s*[=:]\s*[1-9]\d*)""",
+        """(\bERROR\b|\bFATAL\b|\bException\b|\bSIGSYS\b|\bENOENT\b|\bENOSPC\b|\bEACCES\b|Address already in use|^E:\s|\berr:[a-z0-9_]+:|libc\+\+\S*\s+(?:not found|error|failed|missing)|cannot locate symbol|dlopen failed|nodrv_CreateWindow|failed to bind|has no installation candidate|anon mmap error|exit(?:\s*code)?\s*[=:]\s*[1-9]\d*)""",
         RegexOption.IGNORE_CASE
     )
     private val warnLineRegex = Regex("""(\bWARN\b|\bWARNING\b|^W:\s|retrying|timeout|fallback)""", RegexOption.IGNORE_CASE)
@@ -193,6 +193,12 @@ object SnapLinuxContainerLogStore {
         if (trimmed.isEmpty()) return LogSeverity.INFO
         val low = trimmed.lowercase(Locale.ROOT)
         if (low.startsWith("[snaplinux info] (non-fatal)") ||
+            low.startsWith("[cmd] ") ||
+            low.contains("** message:") ||
+            (low.contains("[wine-arm64ec-cxx-audit]") &&
+                !low.contains("fail") &&
+                !low.contains("missing") &&
+                !low.contains("error")) ||
             (low.contains("oom_score_adj") && low.contains("permission denied")) ||
             (low.contains("dbus-daemon") && (
                 low.contains("oom_score_adj") ||
@@ -507,6 +513,16 @@ object SnapLinuxContainerLogStore {
                         explanation = "A runtime library conflicted with host/guest libc++. Try Safe Mode or Repair Container.",
                         severity = LogSeverity.ERROR,
                         actions = listOf(AutoFixActionId.BOOT_SAFE_MODE, AutoFixActionId.REPAIR_CONTAINER),
+                        sampleLine = line.take(180)
+                    )
+                }
+                !found.containsKey("ELECTRON_VA_OOM") && low.contains("anon mmap error") -> {
+                    found["ELECTRON_VA_OOM"] = LogDiagnosis(
+                        code = "ELECTRON_VA_OOM",
+                        title = "App Exceeded Android Virtual Address Space (39-bit VA)",
+                        explanation = "This Windows Electron/Chromium app tried to reserve a massive V8 memory cage larger than Android's 512 GB virtual address ceiling. Use the web version or a native Android/Linux client instead.",
+                        severity = LogSeverity.ERROR,
+                        actions = emptyList(),
                         sampleLine = line.take(180)
                     )
                 }

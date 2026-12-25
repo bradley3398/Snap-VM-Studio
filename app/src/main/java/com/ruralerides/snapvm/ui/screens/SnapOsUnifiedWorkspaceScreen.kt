@@ -132,7 +132,6 @@ import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
 import com.ruralerides.snapvm.engine.SnapSyncAndSnapboxEngine
 import com.ruralerides.snapvm.engine.SnapWorkstationEcosystemEngine
 import com.ruralerides.snapvm.engine.UniversalDeviceProfiler
-import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
 import com.ruralerides.snapvm.ui.components.SnapCommandPaletteDialog
 import com.ruralerides.snapvm.ui.components.SnapLinuxContainerConfigSheet
 import com.ruralerides.snapvm.ui.components.SnapOnboardingWizardDialog
@@ -211,9 +210,6 @@ fun SnapOsUnifiedWorkspaceScreen(
     val desktopSession by SnapLinuxDesktopSessionManager.state.collectAsState()
     val packQueue by SnapLinuxHardeningAndProvisionEngine.packQueueState.collectAsState()
     var masterTemplates by remember { mutableStateOf<List<SnapPrefixStudioEngine.ReusableMasterTemplate>>(emptyList()) }
-    var winePrefixDirs by remember { mutableStateOf<List<File>>(emptyList()) }
-    var selectedWinePrefix by remember { mutableStateOf<File?>(null) }
-    var installedRuntimePacks by remember { mutableStateOf<Set<String>>(emptySet()) }
     var containerHealthMap by remember {
         mutableStateOf<Map<String, SnapLinuxHardeningAndProvisionEngine.ContainerHealthSummary>>(emptyMap())
     }
@@ -409,20 +405,10 @@ fun SnapOsUnifiedWorkspaceScreen(
     var crashReport by remember { mutableStateOf<SnapAiLocalEngine.CrashAnalysisReport?>(null) }
     var mcpOutput by remember { mutableStateOf("") }
 
-    // SnapDrop & DLL Editor state
+    // SnapDrop LAN Server state
     var snapDropInfo by remember {
         mutableStateOf(SnapSyncAndSnapboxEngine.SnapDropServerInfo(false, "", "", 0, ""))
     }
-    var dllEntries by remember {
-        mutableStateOf(
-            listOf(
-                WineV2SharpnessAndStorageEngine.DllOverrideEntry("d3d11", WineV2SharpnessAndStorageEngine.DllOverrideMode.NATIVE_THEN_BUILTIN),
-                WineV2SharpnessAndStorageEngine.DllOverrideEntry("dxgi", WineV2SharpnessAndStorageEngine.DllOverrideMode.NATIVE_THEN_BUILTIN),
-                WineV2SharpnessAndStorageEngine.DllOverrideEntry("winegstreamer", WineV2SharpnessAndStorageEngine.DllOverrideMode.DISABLED)
-            )
-        )
-    }
-    var newDllName by remember { mutableStateOf("") }
     var macros by remember { mutableStateOf<List<SnapCaptureAndMacrosEngine.ContainerMacro>>(emptyList()) }
     var newMacroCmd by remember { mutableStateOf("") }
 
@@ -571,15 +557,11 @@ fun SnapOsUnifiedWorkspaceScreen(
             )
             val linux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
             val templates = SnapPrefixStudioEngine.listMasterTemplates(context.filesDir)
-            val prefixes = File(context.filesDir, "wine_prefixes").listFiles()
-                ?.filter { it.isDirectory }
-                ?.sortedBy { it.name }
-                .orEmpty()
             val archives = SnapLinuxContainerEngine.scanLocalRootfsDropFolders(context.filesDir)
             val apps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
             val drop = SnapSyncAndSnapboxEngine.currentSnapDropInfo(context.filesDir)
             val loadedMacros = SnapCaptureAndMacrosEngine.loadMacros(context.filesDir)
-            arrayOf(safe, simple, storage, linux, templates, prefixes, archives, apps, drop, loadedMacros)
+            arrayOf(safe, simple, storage, linux, templates, archives, apps, drop, loadedMacros)
         }
         @Suppress("UNCHECKED_CAST")
         run {
@@ -588,28 +570,15 @@ fun SnapOsUnifiedWorkspaceScreen(
             storageSummary = snapshot[2] as SnapStorageManager.StorageAuditSummary
             installedLinux = snapshot[3] as List<SnapLinuxContainerEngine.InstalledSnapLinuxInstance>
             masterTemplates = snapshot[4] as List<SnapPrefixStudioEngine.ReusableMasterTemplate>
-            winePrefixDirs = snapshot[5] as List<File>
-            if (selectedWinePrefix == null) selectedWinePrefix = winePrefixDirs.firstOrNull()
-            localRootfsArchives = snapshot[6] as List<SnapLinuxContainerEngine.LocalRootfsArchiveCandidate>
+            localRootfsArchives = snapshot[5] as List<SnapLinuxContainerEngine.LocalRootfsArchiveCandidate>
             if (storeTargetDistroId == null) {
                 storeTargetDistroId = installedLinux.firstOrNull()?.containerId
             }
-            unifiedApps = snapshot[7] as List<SnapStoreAndAppHubEngine.UnifiedAppEntry>
-            snapDropInfo = snapshot[8] as SnapSyncAndSnapboxEngine.SnapDropServerInfo
-            macros = snapshot[9] as List<SnapCaptureAndMacrosEngine.ContainerMacro>
+            unifiedApps = snapshot[6] as List<SnapStoreAndAppHubEngine.UnifiedAppEntry>
+            snapDropInfo = snapshot[7] as SnapSyncAndSnapboxEngine.SnapDropServerInfo
+            macros = snapshot[8] as List<SnapCaptureAndMacrosEngine.ContainerMacro>
         }
         aiStatus = SnapAiLocalEngine.probeServerStatus(aiEndpoint)
-    }
-
-    LaunchedEffect(selectedWinePrefix) {
-        val prefix = selectedWinePrefix
-        installedRuntimePacks = if (prefix == null) {
-            emptySet()
-        } else {
-            withContext(Dispatchers.IO) {
-                SnapPrefixStudioEngine.inspectInstalledRuntimePacks(prefix)
-            }
-        }
     }
 
     LaunchedEffect(installedLinux, snapshotRefreshTick, deviceProfile, isProvisioning) {
@@ -2604,7 +2573,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                     item {
                         SharpSectionCard(title = "Unified SnapOS App Drawer (${unifiedApps.size} Entries)", icon = Icons.Default.PlayArrow, cardBg = cardBg, border = border, accent = secondary) {
                             if (unifiedApps.isEmpty()) {
-                                Text("No desktop apps discovered yet. Provision a SnapLinux distro or Wine container.", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                                Text("No Linux desktop apps discovered yet. Provision a SnapLinux distro to populate the app drawer.", color = Color(0xFF94A3B8), fontSize = 12.sp)
                             } else {
                                 unifiedApps.take(20).forEach { app ->
                                     Row(
@@ -2831,7 +2800,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                             OutlinedTextField(
                                 value = crashLogInput,
                                 onValueChange = { crashLogInput = it },
-                                label = { Text("Paste Wine / QEMU / Android crash line") },
+                                label = { Text("Paste Linux / container crash line") },
                                 modifier = Modifier.fillMaxWidth().testTag("crash_analyzer_input")
                             )
                             Spacer(Modifier.height(6.dp))
@@ -2880,22 +2849,6 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("Compact Caches")
                                 }
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            val res = withContext(Dispatchers.IO) {
-                                                val firstPrefix = context.filesDir.listFiles()?.firstOrNull { it.isDirectory && it.name.startsWith("wine_prefix") }
-                                                if (firstPrefix != null) {
-                                                    WineV2SharpnessAndStorageEngine.backupContainerSavesToSnapShared(context.filesDir, firstPrefix, firstPrefix.name).summary
-                                                } else {
-                                                    "No Wine prefix created yet to back up saves."
-                                                }
-                                            }
-                                            statusNotice = res
-                                        }
-                                    },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("backup_wine_saves_btn")
-                                ) { Text("Backup Saves") }
                             }
                         }
                     }
@@ -2933,7 +2886,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                                             val res = SnapSyncAndSnapboxEngine.exportSnapboxV2(
                                                 filesDir = context.filesDir,
                                                 containerName = "SnapVM_Workspace",
-                                                engineDomain = "WINE",
+                                                engineDomain = "LINUX",
                                                 sourceFiles = emptyList(),
                                                 deviceProfile = deviceProfile
                                             )
@@ -2949,143 +2902,6 @@ fun SnapOsUnifiedWorkspaceScreen(
                         }
                     }
 
-                    item {
-                        SharpSectionCard(title = "Visual DLL Override Editor (WINEDLLOVERRIDES)", icon = Icons.Default.FolderShared, cardBg = cardBg, border = border, accent = accent) {
-                            Text(
-                                text = "WINEDLLOVERRIDES=${WineV2SharpnessAndStorageEngine.serializeDllOverrides(dllEntries)}",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = accent
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = newDllName,
-                                    onValueChange = { newDllName = it },
-                                    label = { Text("DLL name (e.g. d3d9)") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f).testTag("dll_override_input")
-                                )
-                                Button(
-                                    onClick = {
-                                        val clean = newDllName.trim()
-                                        if (clean.isNotEmpty()) {
-                                            dllEntries = dllEntries + WineV2SharpnessAndStorageEngine.DllOverrideEntry(clean, WineV2SharpnessAndStorageEngine.DllOverrideMode.NATIVE_THEN_BUILTIN)
-                                            newDllName = ""
-                                        }
-                                    },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("dll_override_add_btn")
-                                ) { Text("Add") }
-                            }
-                        }
-                    }
-
-                    // Wine/Proton Prefix Studio — Pure-Kotlin Runtime & DLL Manager, WinVersion Switcher, Save Vault & Safe Reset
-                    item {
-                        SharpSectionCard(
-                            title = "Wine / Proton Prefix Studio & Runtime DLL Manager",
-                            icon = Icons.Default.Build,
-                            cardBg = cardBg,
-                            border = border,
-                            accent = secondary
-                        ) {
-                            if (winePrefixDirs.isEmpty()) {
-                                Text(
-                                    text = "Create a Wine/Proton prefix in the Wine tab to manage Runtime & DLL packs, Windows version, Save Vault, or non-destructive Registry Reset.",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 12.sp
-                                )
-                            } else {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    winePrefixDirs.forEach { dir ->
-                                        FilterChip(
-                                            selected = selectedWinePrefix?.absolutePath == dir.absolutePath,
-                                            onClick = { selectedWinePrefix = dir },
-                                            label = { Text(dir.name, fontSize = 11.sp) },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        )
-                                    }
-                                }
-                                selectedWinePrefix?.let { activePrefix ->
-                                    Spacer(Modifier.height(8.dp))
-                                    Text("Windows Version Target (safe post-boot update)", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    Spacer(Modifier.height(4.dp))
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        SnapPrefixStudioEngine.WindowsVersionTarget.entries.forEach { ver ->
-                                            OutlinedButton(
-                                                onClick = {
-                                                    scope.launch {
-                                                        val ok = SnapPrefixStudioEngine.updateWindowsVersionSafe(activePrefix, ver)
-                                                        statusNotice = if (ok) {
-                                                            "Switched '${activePrefix.name}' to ${ver.label}"
-                                                        } else {
-                                                            "Boot '${activePrefix.name}' once first so Wine generates user.reg safely."
-                                                        }
-                                                    }
-                                                },
-                                                modifier = Modifier.heightIn(min = 48.dp).testTag("wine_ver_${ver.id}"),
-                                                contentPadding = PaddingValues(horizontal = 10.dp)
-                                            ) { Text(ver.label, fontSize = 11.sp) }
-                                        }
-                                    }
-
-                                    Spacer(Modifier.height(8.dp))
-                                    Text("Pure-Kotlin Runtime & DLL Packs (${installedRuntimePacks.size}/${SnapPrefixStudioEngine.RUNTIME_DLL_CATALOG.size} staged)", color = secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    Spacer(Modifier.height(4.dp))
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        SnapPrefixStudioEngine.RUNTIME_DLL_CATALOG.forEach { pack ->
-                                            val installed = pack.id in installedRuntimePacks
-                                            FilterChip(
-                                                selected = installed,
-                                                onClick = {
-                                                    scope.launch {
-                                                        val res = SnapPrefixStudioEngine.applyRuntimeDllPack(
-                                                            prefixDir = activePrefix,
-                                                            pack = pack,
-                                                            wineRoot = null
-                                                        )
-                                                        installedRuntimePacks = SnapPrefixStudioEngine.inspectInstalledRuntimePacks(activePrefix)
-                                                        statusNotice = res.summary
-                                                    }
-                                                },
-                                                label = { Text(if (installed) "${pack.title} ✓" else pack.title, fontSize = 11.sp) },
-                                                modifier = Modifier.heightIn(min = 48.dp).testTag("runtime_pack_${pack.id}")
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(Modifier.height(8.dp))
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    val res = SnapPrefixStudioEngine.restorePrefixSavesFromVault(
-                                                        filesDir = context.filesDir,
-                                                        prefixDir = activePrefix,
-                                                        containerSlug = activePrefix.name
-                                                    )
-                                                    statusNotice = res.summary
-                                                }
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp).testTag("wine_restore_saves_btn")
-                                        ) { Text("Restore Saves Vault", fontSize = 11.sp) }
-                                        OutlinedButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    val res = SnapPrefixStudioEngine.resetRegistryAndSystem32KeepingUserData(activePrefix)
-                                                    statusNotice = res.summary
-                                                }
-                                            },
-                                            modifier = Modifier.heightIn(min = 48.dp).testTag("wine_reset_registry_btn"),
-                                            border = BorderStroke(1.dp, Color(0xFFF59E0B))
-                                        ) {
-                                            Text("Reset Registry & System32 (Keep Games)", color = Color(0xFFFDE68A), fontSize = 11.sp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
 
                 SnapOsHubSection.THEMES_RECIPES -> {

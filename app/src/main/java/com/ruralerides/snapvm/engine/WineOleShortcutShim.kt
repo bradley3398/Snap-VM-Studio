@@ -87,14 +87,20 @@ object WineOleShortcutShim {
             runCatching {
                 val lines = sysReg.readText(Charsets.UTF_8).lines().toMutableList()
                 val targetSections = setOf(
-                    "system\\\\controlset001\\\\services\\\\winebth",
-                    "system\\\\currentcontrolset\\\\services\\\\winebth"
+                    "system\\controlset001\\services\\winebth",
+                    "system\\controlset002\\services\\winebth",
+                    "system\\currentcontrolset\\services\\winebth"
                 )
                 var i = 0
                 while (i < lines.size) {
                     val trimmed = lines[i].trim()
                     if (trimmed.startsWith("[") && trimmed.contains("]")) {
-                        val secName = trimmed.substringAfter("[").substringBefore("]").trim().lowercase()
+                        val secName = trimmed
+                            .substringAfter("[")
+                            .substringBefore("]")
+                            .trim()
+                            .lowercase()
+                            .replace("\\\\", "\\")
                         if (secName in targetSections) {
                             var j = i + 1
                             var foundStart = false

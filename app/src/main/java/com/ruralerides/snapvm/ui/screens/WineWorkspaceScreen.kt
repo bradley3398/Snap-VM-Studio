@@ -58,6 +58,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -96,9 +97,12 @@ import com.ruralerides.snapvm.engine.InstalledTurnipDriver
 import com.ruralerides.snapvm.engine.ManagedVmAssetState
 import com.ruralerides.snapvm.engine.QemuProcessState
 import com.ruralerides.snapvm.engine.SafeModeCrashPrompt
+import com.ruralerides.snapvm.engine.SnapPrefixStudioEngine
 import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
+import com.ruralerides.snapvm.engine.VmAssetDownloadManager
 import com.ruralerides.snapvm.engine.VmAssetId
+import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
 import com.ruralerides.snapvm.engine.VmSoftwareDownloadState
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineAudioDriverOption
@@ -1888,6 +1892,9 @@ private fun WineBinariesTab(
                     val installedVer = remember(option, optionInstalled) {
                         Box64WineRootfsHelper.getInstalledVersionLabel(context, option)
                     }
+                    val mismatchWarn = remember(option, optionInstalled, installedVer) {
+                        if (optionInstalled) VmAssetDownloadManager.detectSlotVersionMismatch(option, installedVer) else null
+                    }
                     val isSelected = selectedBionicRuntime == option
                     FilterChip(
                         selected = isSelected,
@@ -1900,6 +1907,7 @@ private fun WineBinariesTab(
                                 BionicWineRuntimeOption.PROTON_11_ARM64EC -> "Proton 11 ARM64EC"
                             }
                             val statusSuffix = when {
+                                mismatchWarn != null -> " (Mismatch: ${installedVer?.take(14).orEmpty()})"
                                 optionInstalled && !installedVer.isNullOrBlank() -> " (${installedVer.take(18)})"
                                 optionInstalled -> " (Installed)"
                                 else -> " (Not Installed)"
@@ -1912,8 +1920,13 @@ private fun WineBinariesTab(
                         leadingIcon = if (isSelected || optionInstalled) {
                             {
                                 Icon(
-                                    imageVector = if (optionInstalled) Icons.Default.CheckCircle else Icons.Default.Build,
-                                    contentDescription = null,
+                                    imageVector = when {
+                                        mismatchWarn != null -> Icons.Default.ErrorOutline
+                                        optionInstalled -> Icons.Default.CheckCircle
+                                        else -> Icons.Default.Build
+                                    },
+                                    contentDescription = if (mismatchWarn != null) "Version mismatch" else null,
+                                    tint = if (mismatchWarn != null) Color(0xFFF59E0B) else Color.Unspecified,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -2037,12 +2050,24 @@ private fun WineBinariesTab(
         )
 
         // 1B. Android Bionic Proton 10 / 9.0 (x86_64) Runtime Pack
+        val proton9InstalledLabel = remember(protonReady) {
+            Box64WineRootfsHelper.getInstalledVersionLabel(context, BionicWineRuntimeOption.PROTON_9_0)
+        }
+        val proton9Mismatch = remember(protonReady, proton9InstalledLabel) {
+            if (protonReady) {
+                VmAssetDownloadManager.detectSlotVersionMismatch(BionicWineRuntimeOption.PROTON_9_0, proton9InstalledLabel)
+            } else null
+        }
         WineAssetDownloadCard(
             title = "Android Bionic Proton 10 / 9.0 (x86_64)",
-            subtitle = if (protonReady) {
-                "Verified Android Bionic Proton 10 / 9.0 ELF runtime installed (bin/wine64 & wineserver)"
-            } else {
-                "Android Bionic Proton 10 / 9.0 compatibility runtime (.wcp) — download or import a local Proton .wcp"
+            subtitle = when {
+                proton9Mismatch != null -> "$proton9Mismatch — tap Download or Pick Specific Version to replace with Proton 10 / 9.0."
+                protonReady && !proton9InstalledLabel.isNullOrBlank() ->
+                    "Installed: $proton9InstalledLabel (strictly separated from Proton 11)"
+                protonReady ->
+                    "Verified Android Bionic Proton 10 / 9.0 ELF runtime installed (bin/wine64 & wineserver)"
+                else ->
+                    "Android Bionic Proton 10 / 9.0 compatibility runtime (.wcp) — strictly excludes Proton 11 builds"
             },
             state = wineState,
             isInstalledOverride = protonReady,
@@ -3302,7 +3327,10 @@ private fun WineSettingsTab(
             )
         }
 
-        // 2c. Simple/Advanced Mode, Windows XP-11 Era Chrome, Phase 7 Engine Suite & Permanent Signing About Card
+        // 2c. Wine Prefix Studio, Save Vault Backup/Restore, Registry Reset & WINEDLLOVERRIDES Editor
+        WinePrefixStudioAndDllToolsCard(activeContainer = activeContainer)
+
+        // 2d. Simple/Advanced Mode, Windows XP-11 Era Chrome, Phase 7 Engine Suite & Permanent Signing About Card
         SnapVmAdvancedSettingsSuite(activeContainer = activeContainer)
 
         // 3. Wine & Userspace Stack Open-Source Licenses
@@ -3342,3 +3370,270 @@ private fun WineSettingsTab(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WinePrefixStudioAndDllToolsCard(
+    activeContainer: VirtualMachineEntity?
+) {
+    val context = LocalContext.current
+    val tokens = LocalSnapVmThemeTokens.current
+    val scope = rememberCoroutineScope()
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var dllEntries by remember {
+        mutableStateOf(
+            listOf(
+                WineV2SharpnessAndStorageEngine.DllOverrideEntry("d3d11", WineV2SharpnessAndStorageEngine.DllOverrideMode.NATIVE_THEN_BUILTIN),
+                WineV2SharpnessAndStorageEngine.DllOverrideEntry("dxgi", WineV2SharpnessAndStorageEngine.DllOverrideMode.NATIVE_THEN_BUILTIN),
+                WineV2SharpnessAndStorageEngine.DllOverrideEntry("winegstreamer", WineV2SharpnessAndStorageEngine.DllOverrideMode.DISABLED)
+            )
+        )
+    }
+    var newDllName by remember { mutableStateOf("") }
+
+    val winePrefixDirs by produceState<List<File>>(initialValue = emptyList(), key1 = context.filesDir) {
+        value = withContext(Dispatchers.IO) {
+            val topLevel = context.filesDir.listFiles()
+                ?.filter { it.isDirectory && it.name.startsWith("wine_prefix_vm_") }
+                .orEmpty()
+            val nested = File(context.filesDir, "wine_prefixes").listFiles()
+                ?.filter { it.isDirectory }
+                .orEmpty()
+            (topLevel + nested).distinctBy { it.absolutePath }.sortedBy { it.name }
+        }
+    }
+    var selectedPrefix by remember(activeContainer, winePrefixDirs) {
+        mutableStateOf(
+            activeContainer?.let { vm -> winePrefixDirs.firstOrNull { it.name == "wine_prefix_vm_${vm.id}" } }
+                ?: winePrefixDirs.firstOrNull()
+        )
+    }
+    val installedPacks by produceState<Set<String>>(initialValue = emptySet(), key1 = selectedPrefix, key2 = statusMessage) {
+        val prefix = selectedPrefix
+        value = if (prefix == null) emptySet() else withContext(Dispatchers.IO) {
+            SnapPrefixStudioEngine.inspectInstalledRuntimePacks(prefix)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .snapVmCardChrome(tokens)
+            .padding(14.dp)
+            .testTag("wine_prefix_studio_card"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Backup,
+                contentDescription = null,
+                tint = tokens.primaryAccent,
+                modifier = Modifier.size(18.dp)
+            )
+            Column {
+                Text(
+                    text = "Wine Prefix Studio, Save Vault & DLL Overrides",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary
+                )
+                Text(
+                    text = "Windows version target, runtime DLL packs, Save Vault backups & registry reset",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary
+                )
+            }
+        }
+
+        if (winePrefixDirs.isEmpty()) {
+            Text(
+                text = "Create a Wine container to manage Windows version, DLL packs, Save Vault backups, or safe registry reset.",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textSecondary
+            )
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                winePrefixDirs.forEach { dir ->
+                    val selected = selectedPrefix?.absolutePath == dir.absolutePath
+                    FilterChip(
+                        selected = selected,
+                        onClick = { selectedPrefix = dir },
+                        label = { Text(dir.name) },
+                        colors = snapVmFilterChipColors(tokens),
+                        border = snapVmFilterChipBorder(tokens, selected),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+            }
+
+            selectedPrefix?.let { activePrefix ->
+                Text(
+                    text = "Windows Version Target",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.textSecondary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SnapPrefixStudioEngine.WindowsVersionTarget.entries.forEach { ver ->
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val ok = SnapPrefixStudioEngine.updateWindowsVersionSafe(activePrefix, ver)
+                                    statusMessage = if (ok) {
+                                        "Switched '${activePrefix.name}' to ${ver.label}"
+                                    } else {
+                                        "Boot '${activePrefix.name}' once first so Wine generates user.reg safely."
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("wine_ver_${ver.id}"),
+                            contentPadding = PaddingValues(horizontal = 10.dp)
+                        ) { Text(ver.label) }
+                    }
+                }
+
+                Text(
+                    text = "Runtime & DLL Packs (${installedPacks.size}/${SnapPrefixStudioEngine.RUNTIME_DLL_CATALOG.size} staged)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.textSecondary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SnapPrefixStudioEngine.RUNTIME_DLL_CATALOG.forEach { pack ->
+                        val installed = pack.id in installedPacks
+                        FilterChip(
+                            selected = installed,
+                            onClick = {
+                                scope.launch {
+                                    val res = SnapPrefixStudioEngine.applyRuntimeDllPack(
+                                        prefixDir = activePrefix,
+                                        pack = pack,
+                                        wineRoot = null
+                                    )
+                                    statusMessage = res.summary
+                                }
+                            },
+                            label = { Text(if (installed) "${pack.title} ✓" else pack.title) },
+                            colors = snapVmFilterChipColors(tokens),
+                            border = snapVmFilterChipBorder(tokens, installed),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("runtime_pack_${pack.id}")
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val res = WineV2SharpnessAndStorageEngine.backupContainerSavesToSnapShared(
+                                    filesDir = context.filesDir,
+                                    prefixDir = activePrefix,
+                                    containerSlug = activePrefix.name
+                                )
+                                statusMessage = res.summary
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("backup_wine_saves_btn")
+                    ) { Text("Backup Saves") }
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val res = SnapPrefixStudioEngine.restorePrefixSavesFromVault(
+                                    filesDir = context.filesDir,
+                                    prefixDir = activePrefix,
+                                    containerSlug = activePrefix.name
+                                )
+                                statusMessage = res.summary
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_restore_saves_btn")
+                    ) { Text("Restore Saves Vault") }
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val res = SnapPrefixStudioEngine.resetRegistryAndSystem32KeepingUserData(activePrefix)
+                                statusMessage = res.summary
+                            }
+                        },
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_reset_registry_btn")
+                    ) {
+                        Text("Reset Registry & System32 (Keep Games)", color = Color(0xFFF59E0B))
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
+
+        Text(
+            text = "WINEDLLOVERRIDES=${WineV2SharpnessAndStorageEngine.serializeDllOverrides(dllEntries)}",
+            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.primaryAccent
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = newDllName,
+                onValueChange = { newDllName = it },
+                label = { Text("DLL name (e.g. d3d9)") },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("dll_override_input")
+            )
+            Button(
+                onClick = {
+                    val clean = newDllName.trim()
+                    if (clean.isNotEmpty()) {
+                        dllEntries = dllEntries + WineV2SharpnessAndStorageEngine.DllOverrideEntry(
+                            clean,
+                            WineV2SharpnessAndStorageEngine.DllOverrideMode.NATIVE_THEN_BUILTIN
+                        )
+                        newDllName = ""
+                    }
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("dll_override_add_btn")
+            ) { Text("Add") }
+        }
+
+        statusMessage?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.secondaryAccent
+            )
+        }
+    }
+}
+

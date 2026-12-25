@@ -2414,6 +2414,86 @@ class EngineAndAssistantLogicTest {
     }
 
     @Test
+    fun `Proton 10_9 slot strictly rejects Proton 11 and detects existing slot mismatches`() {
+        val mgr = com.ruralerides.snapvm.engine.VmAssetDownloadManager.Companion
+        // Major extraction
+        assertEquals(11, mgr.extractProtonMajorVersion("Proton-11.0-5-x86_64.wcp"))
+        assertEquals(11, mgr.extractProtonMajorVersion("proton-wine-11.0-3-x86_64.wcp.xz"))
+        assertEquals(10, mgr.extractProtonMajorVersion("Proton-10.0-4-x86_64.wcp"))
+        assertEquals(9, mgr.extractProtonMajorVersion("Proton.9.0-x86_64.wcp"))
+        assertEquals(null, mgr.extractProtonMajorVersion("wine-10.0-x86_64-ref41k.wcp"))
+
+        // Strict slot matching
+        assertFalse(mgr.matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.PROTON_9_0, "https://example.com/Proton-11.0-5-x86_64.wcp"))
+        assertFalse(mgr.matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.PROTON_9_0, "https://example.com/proton-wine-11.0-3-x86_64.wcp.xz"))
+        assertTrue(mgr.matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.PROTON_9_0, "https://example.com/Proton-10.0-x86_64.wcp"))
+        assertTrue(mgr.matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.PROTON_9_0, "https://example.com/Proton.9.0-x86_64.wcp"))
+        assertFalse(mgr.matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.PROTON_11_X64, "https://example.com/Proton-10.0-x86_64.wcp"))
+        assertTrue(mgr.matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.PROTON_11_X64, "https://example.com/proton-wine-11.0-3-x86_64.wcp.xz"))
+        assertFalse(mgr.matchesRuntimeSlotMajorVersion(BionicWineRuntimeOption.VANILLA_WINE, "https://example.com/proton-wine-11.0-3-x86_64.wcp.xz"))
+
+        // Live archive resolver filter
+        assertFalse(
+            mgr.isCompatibleBionicX64WineArchive(
+                url = "https://example.com/Proton-11.0-5-x86_64.wcp",
+                label = "Proton 11 x86_64",
+                requireProton = true,
+                requiredProtonMajors = setOf(10, 9)
+            )
+        )
+        assertTrue(
+            mgr.isCompatibleBionicX64WineArchive(
+                url = "https://example.com/Proton-10.0-x86_64.wcp",
+                label = "Proton 10 x86_64",
+                requireProton = true,
+                requiredProtonMajors = setOf(10, 9)
+            )
+        )
+
+        // Exact bug from device video: Proton-11.0-5-x86_64.wcp installed in PROTON_9_0 slot must warn!
+        val mismatch = mgr.detectSlotVersionMismatch(BionicWineRuntimeOption.PROTON_9_0, "Proton-11.0-5-x86_64.wcp")
+        assertTrue("Expected mismatch warning for Proton 11 in Proton 10/9.0 slot", mismatch != null && mismatch.contains("Proton 11"))
+        assertEquals(null, mgr.detectSlotVersionMismatch(BionicWineRuntimeOption.PROTON_9_0, "Proton-10.0-x86_64.wcp"))
+        assertEquals(null, mgr.detectSlotVersionMismatch(BionicWineRuntimeOption.PROTON_11_X64, "proton-wine-11.0-3-x86_64.wcp.xz"))
+
+        // Asset metadata must never fall back to Proton 11 for Proton 10/9.0 or Vanilla Wine
+        assertFalse(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS.title.contains("11"))
+        assertFalse((VmAssetId.WINE_BOX64_MINIMAL_ROOTFS.fallbackUrl ?: "").contains("11"))
+        assertFalse((VmAssetId.WINE_VANILLA_BIONIC_ROOTFS.fallbackUrl ?: "").contains("proton", ignoreCase = true))
+
+        // Track slot filtering separates Proton 11 vs Proton 10 / 9.0 cleanly
+        val catalog = listOf(
+            com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption(
+                id = "p11",
+                track = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.RuntimeTrack.PROTON_VANILLA,
+                targetSlot = BionicWineRuntimeOption.PROTON_11_X64,
+                assetId = VmAssetId.PROTON_11_X86_64_ROOTFS,
+                versionLabel = "proton-wine-11.0-3-x86_64",
+                fileName = "proton-wine-11.0-3-x86_64.wcp.xz",
+                sourceRepo = "GameNative/proton-wine",
+                downloadUrl = "https://example.com/proton-wine-11.0-3-x86_64.wcp.xz"
+            ),
+            com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption(
+                id = "p10",
+                track = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.RuntimeTrack.PROTON_VANILLA,
+                targetSlot = BionicWineRuntimeOption.PROTON_9_0,
+                assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
+                versionLabel = "Proton-10.0-x86_64",
+                fileName = "Proton-10.0-x86_64.wcp",
+                sourceRepo = "K11MCH1/Winlator101",
+                downloadUrl = "https://example.com/Proton-10.0-x86_64.wcp"
+            )
+        )
+        val only10 = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.groupTrackReleases(
+            catalog,
+            com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.RuntimeTrack.PROTON_VANILLA,
+            slotFilter = BionicWineRuntimeOption.PROTON_9_0
+        )
+        assertEquals(1, only10.size)
+        assertEquals("p10", only10.first().latest.id)
+    }
+
+    @Test
     fun `WineProtonCatalogAndGuidedSetup recommends hardware-matched runtime and separates Required Recommended Optional downloads`() {
         val flagshipSpecs = HostSystemSpecs(
             socLabel = "Snapdragon 8 Elite",

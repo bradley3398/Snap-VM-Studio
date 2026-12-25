@@ -758,11 +758,11 @@ object SnapLinuxDesktopSessionManager {
                 append("        DESKTOP_PID=\$!\n")
                 append("    fi\n")
                 append("    if [ -s /tmp/xfdesktop.log ]; then\n")
-                append("        _desk_errs=\"\$(grep -iE 'critical|error|failed|pixbuf|couldn.t|unable' /tmp/xfdesktop.log 2>/dev/null | head -n 5 || true)\"\n")
+                append("        _desk_errs=\"\$(grep -viE '\\*\\* message:|unable to migrate' /tmp/xfdesktop.log 2>/dev/null | grep -iE 'critical|error|failed|pixbuf|couldn.t|unable' | head -n 5 || true)\"\n")
                 append("        [ -n \"\$_desk_errs\" ] && echo \"[SnapLinux WARN] xfdesktop diagnostics: \$_desk_errs\"\n")
                 append("    fi\n")
                 append("    if [ -s /tmp/xfce4-panel.log ]; then\n")
-                append("        _panel_errs=\"\$(grep -iE 'critical|error|failed|pixbuf|couldn.t|unable' /tmp/xfce4-panel.log 2>/dev/null | head -n 5 || true)\"\n")
+                append("        _panel_errs=\"\$(grep -viE '\\*\\* message:' /tmp/xfce4-panel.log 2>/dev/null | grep -iE 'critical|error|failed|pixbuf|couldn.t|unable' | head -n 5 || true)\"\n")
                 append("        [ -n \"\$_panel_errs\" ] && echo \"[SnapLinux WARN] xfce4-panel diagnostics: \$_panel_errs\"\n")
                 append("    fi\n")
                 append("    WM_ALIVE=0\n")
@@ -775,7 +775,7 @@ object SnapLinuxDesktopSessionManager {
                 append("    fi\n")
                 append("    # Keep session alive in foreground with crash-loop-capped auto-respawn (max 5 restarts, 1s cooldown, clean stop on exit)\n")
                 append("    _SNAP_STOPPING=0\n")
-                append("    trap '_SNAP_STOPPING=1; kill \"\$WM_PID\" \"\$PANEL_PID\" \"\$DESKTOP_PID\" \"\$XFCONFD_PID\" \"\${XORG_VNC_PID:-}\" \"\${SYS_DBUS_PID:-}\" \"\${SESSION_DBUS_PID:-}\" 2>/dev/null || true; rm -f /tmp/.X11-unix/X$displayNumber /tmp/.X$displayNumber-lock /run/dbus/system_bus_socket /tmp/runtime-root/bus 2>/dev/null || true; exit 0' INT TERM HUP EXIT\n")
+                append("    trap '_SNAP_STOPPING=1; kill \"\$WM_PID\" \"\$PANEL_PID\" \"\$DESKTOP_PID\" \"\$XFCONFD_PID\" \"\${XORG_VNC_PID:-}\" \"\${SYS_DBUS_PID:-}\" \"\${SESSION_DBUS_PID:-}\" 2>/dev/null || true; rm -f /tmp/xorg-vnc.pid /tmp/.X11-unix/X$displayNumber /tmp/.X$displayNumber-lock /run/dbus/system_bus_socket /tmp/runtime-root/bus 2>/dev/null || true; exit 0' INT TERM HUP EXIT\n")
                 append("    _wm_respawns=0\n")
                 append("    _panel_respawns=0\n")
                 append("    _desktop_respawns=0\n")
@@ -1129,7 +1129,7 @@ object SnapLinuxDesktopSessionManager {
             append("SNAPDBUS\n")
             append("    dbus-daemon --config-file=/tmp/snapvm-system-dbus.conf --nofork --nopidfile >/dev/null 2>&1 &\n")
             append("    SYS_DBUS_PID=\$!\n")
-            append("    trap '[ -n \"\${XORG_VNC_PID:-}\" ] && kill \"\$XORG_VNC_PID\" 2>/dev/null || true; [ -n \"\${SYS_DBUS_PID:-}\" ] && kill \"\$SYS_DBUS_PID\" 2>/dev/null || true; [ -n \"\${SESSION_DBUS_PID:-}\" ] && kill \"\$SESSION_DBUS_PID\" 2>/dev/null || true; rm -f /tmp/.X11-unix/X$displayNumber /tmp/.X$displayNumber-lock /run/dbus/system_bus_socket /tmp/runtime-root/bus 2>/dev/null || true' EXIT INT TERM\n")
+            append("    trap '[ -n \"\${XORG_VNC_PID:-}\" ] && kill \"\$XORG_VNC_PID\" 2>/dev/null || true; [ -n \"\${SYS_DBUS_PID:-}\" ] && kill \"\$SYS_DBUS_PID\" 2>/dev/null || true; [ -n \"\${SESSION_DBUS_PID:-}\" ] && kill \"\$SESSION_DBUS_PID\" 2>/dev/null || true; rm -f /tmp/xorg-vnc.pid /tmp/.X11-unix/X$displayNumber /tmp/.X$displayNumber-lock /run/dbus/system_bus_socket /tmp/runtime-root/bus 2>/dev/null || true' EXIT INT TERM\n")
             append("    _sys_dbus_wait=0\n")
             append("    while [ \"\$_sys_dbus_wait\" -lt 20 ]; do\n")
             append("        [ -S /run/dbus/system_bus_socket ] && break\n")
@@ -1154,19 +1154,21 @@ object SnapLinuxDesktopSessionManager {
                 append("    echo \"[XORG-NATIVE ERROR] Neither Xtigervnc nor Xvnc is installed in guest rootfs.\"\n")
                 append("    exit 1\n")
                 append("fi\n")
-                append("rm -f /tmp/.X$displayNumber-lock /tmp/.X11-unix/X$displayNumber 2>/dev/null || true\n")
+                append("rm -f /tmp/xorg-vnc.pid /tmp/.X$displayNumber-lock /tmp/.X11-unix/X$displayNumber 2>/dev/null || true\n")
                 append("mkdir -p /tmp/.X11-unix 2>/dev/null || true\n")
                 append("chmod 1777 /tmp /tmp/.X11-unix 2>/dev/null || true\n")
                 append("echo \"[XORG-NATIVE] Launching real upstream X.Org (\$XORG_BIN :$displayNumber, RFB 127.0.0.1:$vncPort, ${safeW}x${safeH} @ ${safeDpi} DPI)...\"\n")
                 append("\"\$XORG_BIN\" :$displayNumber -rfbport $vncPort -localhost -SecurityTypes None -geometry ${safeW}x${safeH} -dpi $safeDpi -depth 24 -AlwaysShared -AcceptSetDesktopSize=1 -pn -nolisten tcp -noreset >/tmp/xorg-vnc.log 2>&1 &\n")
                 append("XORG_VNC_PID=\$!\n")
+                append("echo \"\$XORG_VNC_PID\" > /tmp/xorg-vnc.pid 2>/dev/null || true\n")
                 append("sleep 0.35\n")
                 append("if ! kill -0 \"\$XORG_VNC_PID\" 2>/dev/null; then\n")
                 append("    echo \"[XORG-NATIVE WARN] Retrying X.Org with compatibility flags; initial log:\"\n")
                 append("    cat /tmp/xorg-vnc.log 2>/dev/null | head -n 12 || true\n")
-                append("    rm -f /tmp/.X$displayNumber-lock /tmp/.X11-unix/X$displayNumber 2>/dev/null || true\n")
+                append("    rm -f /tmp/xorg-vnc.pid /tmp/.X$displayNumber-lock /tmp/.X11-unix/X$displayNumber 2>/dev/null || true\n")
                 append("    \"\$XORG_BIN\" :$displayNumber -rfbport $vncPort -localhost -SecurityTypes None -geometry ${safeW}x${safeH} -depth 24 -AlwaysShared -nolisten tcp >/tmp/xorg-vnc.log 2>&1 &\n")
                 append("    XORG_VNC_PID=\$!\n")
+                append("    echo \"\$XORG_VNC_PID\" > /tmp/xorg-vnc.pid 2>/dev/null || true\n")
                 append("fi\n")
                 append("_xorg_wait=0\n")
                 append("while [ \"\$_xorg_wait\" -lt 30 ]; do\n")
@@ -2216,6 +2218,8 @@ object SnapLinuxDesktopSessionManager {
                     vncObserverJob?.cancel()
                     vncObserverJob = launch {
                         launch {
+                            var loggedInitialConnect = false
+                            var lastLoggedSize = Pair(0, 0)
                             vncClient.connectionState.collect { st ->
                                 when (st) {
                                     is VncConnectionState.Connected -> {
@@ -2230,7 +2234,15 @@ object SnapLinuxDesktopSessionManager {
                                                 statusMessage = "${effectiveInstance.displayTitle} Live (X.Org Native :$boundDisplay • ${st.width}×${st.height})"
                                             )
                                         }
-                                        appendLog("[XORG-NATIVE] Connected RFB 3.8 TrueColor to 127.0.0.1:$rfbPort (${st.width}×${st.height}, desktop='${st.desktopName}')")
+                                        val sizePair = st.width to st.height
+                                        if (!loggedInitialConnect) {
+                                            loggedInitialConnect = true
+                                            lastLoggedSize = sizePair
+                                            appendLog("[XORG-NATIVE] Connected RFB 3.8 TrueColor to 127.0.0.1:$rfbPort (${st.width}×${st.height}, desktop='${st.desktopName}')")
+                                        } else if (sizePair != lastLoggedSize) {
+                                            lastLoggedSize = sizePair
+                                            appendLog("[XORG-NATIVE] RFB desktop resized -> ${st.width}×${st.height}")
+                                        }
                                     }
                                     is VncConnectionState.Error -> {
                                         if (!stopRequested && sessionGeneration.get() == myGeneration) {
@@ -3063,13 +3075,42 @@ object SnapLinuxDesktopSessionManager {
 
     private fun stopInternal(clearLogs: Boolean) {
         stopRequested = true
+        val rootDirSnapshot = activeInstance?.rootDir
+        val xorgPid = rootDirSnapshot?.let { readVerifiedXorgVncPid(it) }
         val p = desktopProcess
         desktopProcess = null
         if (p != null) {
             runCatching {
-                if (p.isAlive) p.destroy()
+                if (p.isAlive) {
+                    p.destroy()
+                    var waitedMs = 0L
+                    while (p.isAlive && waitedMs < 900L) {
+                        Thread.sleep(50L)
+                        waitedMs += 50L
+                    }
+                }
                 if (p.isAlive) p.destroyForcibly()
             }
+        }
+        // Explicitly reap any detached Xtigervnc/Xvnc child recorded in tmp/xorg-vnc.pid so
+        // warm restarts reuse :10/5910 cleanly instead of leaking ports :11, :12, ...
+        if (xorgPid != null && xorgPid > 1) {
+            runCatching {
+                if (isPidMatchingXorgVnc(xorgPid)) {
+                    android.os.Process.sendSignal(xorgPid, android.system.OsConstants.SIGTERM)
+                    var waitedMs = 0L
+                    while (isPidMatchingXorgVnc(xorgPid) && waitedMs < 600L) {
+                        Thread.sleep(50L)
+                        waitedMs += 50L
+                    }
+                    if (isPidMatchingXorgVnc(xorgPid)) {
+                        android.os.Process.sendSignal(xorgPid, android.os.Process.SIGNAL_KILL)
+                    }
+                }
+            }
+        }
+        rootDirSnapshot?.let { root ->
+            runCatching { File(root, "tmp/xorg-vnc.pid").delete() }
         }
         watchdogId?.let { SessionProcessWatchdog.unregister(it) }
         watchdogId = null
@@ -3098,11 +3139,12 @@ object SnapLinuxDesktopSessionManager {
             activeDisplayLease = null
             SnapDisplayPortPool.releaseLinuxDisplay(lease.ownerId)
             // Clean stale X11 lock, socket, and D-Bus sockets so warm reboots never collide
-            activeInstance?.rootDir?.let { root ->
+            rootDirSnapshot?.let { root ->
                 runCatching {
                     val tmp = File(root, "tmp")
                     File(tmp, ".X${lease.displayNumber}-lock").delete()
                     File(tmp, ".X11-unix/X${lease.displayNumber}").delete()
+                    File(tmp, "xorg-vnc.pid").delete()
                     tmp.listFiles()?.forEach { child ->
                         if (child.name.startsWith("dbus-")) RootfsSafeIo.unlinkQuietly(child.toPath())
                     }
@@ -3151,5 +3193,19 @@ object SnapLinuxDesktopSessionManager {
     fun writeGuestResolvConfAtomic(distroRoot: File, dnsServers: List<String>) {
         val content = AndroidHostDnsSync.buildResolvConfContent(dnsServers)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/resolv.conf", content)
+    }
+
+    private fun readVerifiedXorgVncPid(rootDir: File): Int? {
+        val pidFile = File(rootDir, "tmp/xorg-vnc.pid")
+        if (!pidFile.isFile) return null
+        val pid = runCatching { pidFile.readText(Charsets.UTF_8).trim().toIntOrNull() }.getOrNull()
+        return pid?.takeIf { it > 1 && isPidMatchingXorgVnc(it) }
+    }
+
+    private fun isPidMatchingXorgVnc(pid: Int): Boolean {
+        val cmdlineFile = File("/proc/$pid/cmdline")
+        if (!cmdlineFile.isFile) return false
+        val cmd = runCatching { cmdlineFile.readText(Charsets.UTF_8) }.getOrDefault("")
+        return cmd.contains("Xtigervnc", ignoreCase = true) || cmd.contains("Xvnc", ignoreCase = true)
     }
 }

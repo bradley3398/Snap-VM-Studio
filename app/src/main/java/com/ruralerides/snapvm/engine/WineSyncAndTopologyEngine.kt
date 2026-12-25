@@ -484,12 +484,39 @@ object WineSyncAndTopologyEngine {
     fun ensurePosixLscpuShim(filesDir: File): File {
         val binDir = File(filesDir, "snap_bin").apply { mkdirs() }
         val shim = File(binDir, "lscpu")
+        val archFallback = runCatching { android.os.Build.SUPPORTED_ABIS?.firstOrNull().orEmpty() }.getOrDefault("").let { abi ->
+            when {
+                abi.contains("arm64") -> "aarch64"
+                abi.contains("armeabi") -> "armv7l"
+                abi.contains("x86_64") -> "x86_64"
+                abi.contains("x86") -> "i686"
+                else -> "aarch64"
+            }
+        }
         val script = """
             #!/system/bin/sh
-            CORES=${'$'}(ls -d /sys/devices/system/cpu/cpu[0-9]* 2>/dev/null | wc -l | tr -d ' ')
-            [ -z "${'$'}CORES" ] || [ "${'$'}CORES" = "0" ] && CORES=4
-            ARCH=${'$'}(uname -m 2>/dev/null || echo aarch64)
-            MODEL=${'$'}(grep -m1 -E '^(Hardware|Model name|model name)' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^ *//')
+            CORES=0
+            for _cpu_dir in /sys/devices/system/cpu/cpu[0-9]*; do
+                [ -d "${'$'}_cpu_dir" ] && CORES=${'$'}((CORES + 1))
+            done
+            [ "${'$'}CORES" -le 0 ] && CORES=4
+            ARCH=${'$'}(uname -m 2>/dev/null)
+            [ -z "${'$'}ARCH" ] && ARCH="$archFallback"
+            MODEL=""
+            if [ -r /proc/cpuinfo ]; then
+                while IFS=: read -r _k _v; do
+                    case "${'$'}_k" in
+                        Hardware*|Model\ name*|model\ name*)
+                            while [ "${'$'}_v" != "${'$'}{_v# }" ]; do _v="${'$'}{_v# }"; done
+                            while [ "${'$'}_v" != "${'$'}{_v#	}" ]; do _v="${'$'}{_v#	}"; done
+                            if [ -n "${'$'}_v" ]; then
+                                MODEL="${'$'}_v"
+                                break
+                            fi
+                            ;;
+                    esac
+                done < /proc/cpuinfo
+            fi
             [ -z "${'$'}MODEL" ] && MODEL="ARM64 Processor"
             echo "Architecture:        ${'$'}ARCH"
             echo "Byte Order:          Little Endian"

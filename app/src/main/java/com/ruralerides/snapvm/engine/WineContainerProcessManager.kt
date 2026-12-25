@@ -613,9 +613,10 @@ class WineContainerProcessManager(
             val warn = "[RUNTIME-FALLBACK] ${resolvedContainerRuntime.warningMessage}"
             appendLog("SYSTEM", warn)
         } else if (resolvedContainerRuntime != null) {
+            val slotSource = if (resolvedContainerRuntime.requestedSlot != null) "pinned" else "global-default"
             appendLog(
                 "SYSTEM",
-                "[WINE-RUNTIME-SLOT] Container '${vm.name}' resolved slot=${resolvedContainerRuntime.slot.label} (${readyWineRootfs.name})"
+                "[WINE-RUNTIME-SLOT] Container '${vm.name}' resolved slot=${resolvedContainerRuntime.slot.label} (${readyWineRootfs.name}, source=$slotSource)"
             )
         }
 
@@ -1793,7 +1794,9 @@ class WineContainerProcessManager(
             val postBootAccount = WineUserAccountManager.resolveAccount(wineCfg)
             WineUserAccountManager.upsertWinlogonInSystemReg(prefixDir, postBootAccount)
             WineUserAccountManager.writeLiveUacAndAccountRegFile(prefixDir, postBootAccount)
-            WineOleShortcutShim.disableUnsupportedAndroidDriversInSystemReg(prefixDir)
+            if (WineOleShortcutShim.disableUnsupportedAndroidDriversInSystemReg(prefixDir)) {
+                appendLog("SYSTEM", "[WINE-DRV-GUARD] Disabled unsupported winebth service (Start=4) in system.reg")
+            }
             if (WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir, cleanDisabledVulkan = vulkanTierActive)) {
                 appendLog("SYSTEM", "[WINE-X11-DRV-AUDIT] Verified user.reg/system.reg [Software\\\\Wine\\\\Drivers] Graphics=x11")
                 appendLog(
@@ -3166,6 +3169,7 @@ class WineContainerProcessManager(
                 WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir, cleanDisabledVulkan = execVulkanActive)
                 WineUserAccountManager.upsertWinlogonInSystemReg(prefixDir, execAccount)
                 WineUserAccountManager.writeLiveUacAndAccountRegFile(prefixDir, execAccount)
+                WineOleShortcutShim.disableUnsupportedAndroidDriversInSystemReg(prefixDir)
                 val preExecDisplayDiag = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(
                     prefixDir = prefixDir,
                     screenSize = wineCfg.screenSize,
@@ -3274,7 +3278,11 @@ class WineContainerProcessManager(
                     val elapsed = System.currentTimeMillis() - launchStartMs
                     if (isMsiLaunch) {
                         val pkgName = guestExecutable.replace('\\', '/').substringAfterLast('/')
-                        appendLog("SYSTEM", "[WINE-MSI] Installed $pkgName exitCode=$code")
+                        when (code) {
+                            0, 1641, 3010 -> appendLog("SYSTEM", "[WINE-MSI] Installed $pkgName cleanly (exitCode=$code)")
+                            1638 -> appendLog("SYSTEM", "[WINE-MSI] $pkgName already installed or newer version present (exitCode=1638)")
+                            else -> appendLog("STDERR", "[WINE-MSI] $pkgName failed with exitCode=$code (check if already installed or partially registered)")
+                        }
                     }
                     appendLog("SYSTEM", "[WINE-EXEC] $guestExecutable exited with code $code")
                     _wineAppExitTick.value = System.currentTimeMillis()

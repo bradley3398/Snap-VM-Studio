@@ -105,6 +105,7 @@ fun GuidedDeviceSetupSheet(
     var step by remember { mutableIntStateOf(0) }
     var selectedGoal by remember { mutableStateOf(GuidedWorkloadGoal.BALANCED_ALL_ROUND) }
     var selectedTrackFilter by remember { mutableStateOf<RuntimeTrack?>(null) }
+    var selectedProtonSlotFilter by remember { mutableStateOf<BionicWineRuntimeOption?>(null) }
     var chosenRelease by remember { mutableStateOf<WineProtonReleaseOption?>(null) }
     var createNewContainer by remember { mutableStateOf(true) }
 
@@ -294,11 +295,26 @@ fun GuidedDeviceSetupSheet(
                         val slotInfo = installedSlotsSnapshot[slot]
                         val installed = slotInfo?.first == true
                         val versionTag = slotInfo?.second
+                        val mismatchWarning = if (installed) {
+                            com.ruralerides.snapvm.engine.VmAssetDownloadManager.detectSlotVersionMismatch(slot, versionTag)
+                        } else null
                         val isActive = selectedRuntime == slot
+                        val hasMismatch = mismatchWarning != null
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (isActive) tokens.primaryAccent.copy(alpha = 0.14f) else tokens.elevatedSurfaceColor,
-                            border = BorderStroke(1.dp, if (isActive) tokens.primaryAccent else tokens.borderColor),
+                            color = when {
+                                isActive -> tokens.primaryAccent.copy(alpha = 0.14f)
+                                hasMismatch -> Color(0xFFF59E0B).copy(alpha = 0.10f)
+                                else -> tokens.elevatedSurfaceColor
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    hasMismatch -> Color(0xFFF59E0B)
+                                    isActive -> tokens.primaryAccent
+                                    else -> tokens.borderColor
+                                }
+                            ),
                             onClick = { onSelectInstalledSlot(slot) },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -319,18 +335,35 @@ fun GuidedDeviceSetupSheet(
                                     )
                                     Text(
                                         text = when {
+                                            hasMismatch -> "$mismatchWarning Open Step 2 to install a matching build."
                                             installed && !versionTag.isNullOrBlank() -> "Installed: $versionTag"
                                             installed -> "Installed & verified Bionic ELF"
                                             else -> "Not downloaded yet"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (installed) Color(0xFF10B981) else tokens.textSecondary
+                                        color = when {
+                                            hasMismatch -> Color(0xFFF59E0B)
+                                            installed -> Color(0xFF10B981)
+                                            else -> tokens.textSecondary
+                                        }
                                     )
                                 }
                                 Icon(
-                                    imageVector = if (installed) Icons.Default.CheckCircle else Icons.Default.CloudDownload,
-                                    contentDescription = if (installed) "Installed" else "Not installed",
-                                    tint = if (installed) Color(0xFF10B981) else tokens.textSecondary,
+                                    imageVector = when {
+                                        hasMismatch -> Icons.Default.Warning
+                                        installed -> Icons.Default.CheckCircle
+                                        else -> Icons.Default.CloudDownload
+                                    },
+                                    contentDescription = when {
+                                        hasMismatch -> "Version mismatch"
+                                        installed -> "Installed"
+                                        else -> "Not installed"
+                                    },
+                                    tint = when {
+                                        hasMismatch -> Color(0xFFF59E0B)
+                                        installed -> Color(0xFF10B981)
+                                        else -> tokens.textSecondary
+                                    },
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -459,6 +492,27 @@ fun GuidedDeviceSetupSheet(
                     }
 
                     val activeTrack = selectedTrackFilter ?: plan.recommendedTrack
+                    if (activeTrack == RuntimeTrack.PROTON_VANILLA) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf<Pair<BionicWineRuntimeOption?, String>>(
+                                null to "All Proton x64",
+                                BionicWineRuntimeOption.PROTON_11_X64 to "Proton 11 only",
+                                BionicWineRuntimeOption.PROTON_9_0 to "Proton 10 / 9.0 only"
+                            ).forEach { (slotOption, label) ->
+                                FilterChip(
+                                    selected = selectedProtonSlotFilter == slotOption,
+                                    onClick = { selectedProtonSlotFilter = slotOption },
+                                    label = { Text(label, maxLines = 1) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("guided_proton_filter_${slotOption?.id?.lowercase() ?: "all"}")
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = activeTrack.description,
                         style = MaterialTheme.typography.bodySmall,
@@ -479,10 +533,11 @@ fun GuidedDeviceSetupSheet(
                             )
                         }
                     } else {
-                        val groupedSeries = remember(liveVersions, activeTrack) {
-                            WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, activeTrack)
+                        val effectiveSlotFilter = if (activeTrack == RuntimeTrack.PROTON_VANILLA) selectedProtonSlotFilter else null
+                        val groupedSeries = remember(liveVersions, activeTrack, effectiveSlotFilter) {
+                            WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, activeTrack, effectiveSlotFilter)
                         }
-                        var expandedSeriesKeys by remember(activeTrack) { mutableStateOf(emptySet<String>()) }
+                        var expandedSeriesKeys by remember(activeTrack, effectiveSlotFilter) { mutableStateOf(emptySet<String>()) }
                         if (groupedSeries.isEmpty()) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
@@ -579,7 +634,7 @@ fun GuidedDeviceSetupSheet(
                                                         }
                                                     }
                                                     Text(
-                                                        text = "${rel.sourceRepo} • ${rel.formattedSize}" +
+                                                        text = "${WineProtonCatalogAndGuidedSetup.slotBadgeLabel(rel.targetSlot)} • ${rel.sourceRepo} • ${rel.formattedSize}" +
                                                             if (rel.publishedAt.isNotBlank()) " • ${rel.publishedAt}" else "",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = tokens.textSecondary
@@ -1094,7 +1149,8 @@ fun WineProtonVersionPickerSheet(
     val tokens = LocalSnapVmThemeTokens.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTrack by remember { mutableStateOf(RuntimeTrack.PROTON_VANILLA) }
-    var expandedSeriesKeys by remember(selectedTrack) { mutableStateOf(emptySet<String>()) }
+    var selectedProtonSlotFilter by remember { mutableStateOf<BionicWineRuntimeOption?>(null) }
+    var expandedSeriesKeys by remember(selectedTrack, selectedProtonSlotFilter) { mutableStateOf(emptySet<String>()) }
 
     val managedPhases = remember(managedAssets) {
         managedAssets.values.map { it.phase }
@@ -1180,6 +1236,28 @@ fun WineProtonVersionPickerSheet(
                 }
             }
 
+            if (selectedTrack == RuntimeTrack.PROTON_VANILLA) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf<Pair<BionicWineRuntimeOption?, String>>(
+                        null to "All Proton x64",
+                        BionicWineRuntimeOption.PROTON_11_X64 to "Proton 11 only",
+                        BionicWineRuntimeOption.PROTON_9_0 to "Proton 10 / 9.0 only"
+                    ).forEach { (slotOption, label) ->
+                        FilterChip(
+                            selected = selectedProtonSlotFilter == slotOption,
+                            onClick = { selectedProtonSlotFilter = slotOption },
+                            label = { Text(label, maxLines = 1) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("version_picker_proton_filter_${slotOption?.id?.lowercase() ?: "all"}")
+                        )
+                    }
+                }
+            }
+
             Text(
                 text = selectedTrack.description,
                 style = MaterialTheme.typography.bodySmall,
@@ -1198,11 +1276,26 @@ fun WineProtonVersionPickerSheet(
                 val slotInfo = installedSlotsSnapshot[slot]
                 val installed = slotInfo?.first == true
                 val verLabel = slotInfo?.second
+                val mismatchWarning = if (installed) {
+                    com.ruralerides.snapvm.engine.VmAssetDownloadManager.detectSlotVersionMismatch(slot, verLabel)
+                } else null
+                val hasMismatch = mismatchWarning != null
                 val isActive = selectedRuntime == slot
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (isActive) tokens.primaryAccent.copy(alpha = 0.14f) else tokens.elevatedSurfaceColor,
-                    border = BorderStroke(1.dp, if (isActive) tokens.primaryAccent else tokens.borderColor),
+                    color = when {
+                        isActive -> tokens.primaryAccent.copy(alpha = 0.14f)
+                        hasMismatch -> Color(0xFFF59E0B).copy(alpha = 0.10f)
+                        else -> tokens.elevatedSurfaceColor
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            hasMismatch -> Color(0xFFF59E0B)
+                            isActive -> tokens.primaryAccent
+                            else -> tokens.borderColor
+                        }
+                    ),
                     onClick = { onSelectInstalledSlot(slot) },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1223,15 +1316,27 @@ fun WineProtonVersionPickerSheet(
                             )
                             Text(
                                 text = when {
+                                    hasMismatch -> "$mismatchWarning"
                                     installed && !verLabel.isNullOrBlank() -> "Installed: $verLabel"
                                     installed -> "Installed on device"
                                     else -> "Empty slot — pick a version below to install"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (installed) Color(0xFF10B981) else tokens.textSecondary
+                                color = when {
+                                    hasMismatch -> Color(0xFFF59E0B)
+                                    installed -> Color(0xFF10B981)
+                                    else -> tokens.textSecondary
+                                }
                             )
                         }
-                        if (isActive) {
+                        if (hasMismatch) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = "Version mismatch",
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else if (isActive) {
                             Text(
                                 text = "ACTIVE",
                                 style = MaterialTheme.typography.labelSmall,
@@ -1259,8 +1364,9 @@ fun WineProtonVersionPickerSheet(
                     )
                 }
             } else {
-                val groupedSeries = remember(liveVersions, selectedTrack) {
-                    WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, selectedTrack)
+                val effectiveSlotFilter = if (selectedTrack == RuntimeTrack.PROTON_VANILLA) selectedProtonSlotFilter else null
+                val groupedSeries = remember(liveVersions, selectedTrack, effectiveSlotFilter) {
+                    WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, selectedTrack, effectiveSlotFilter)
                 }
                 if (groupedSeries.isEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1345,7 +1451,7 @@ fun WineProtonVersionPickerSheet(
                                                 }
                                             }
                                             Text(
-                                                text = "${rel.sourceRepo} • ${rel.formattedSize}" +
+                                                text = "${WineProtonCatalogAndGuidedSetup.slotBadgeLabel(rel.targetSlot)} • ${rel.sourceRepo} • ${rel.formattedSize}" +
                                                     if (rel.publishedAt.isNotBlank()) " • ${rel.publishedAt}" else "",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = tokens.textSecondary
