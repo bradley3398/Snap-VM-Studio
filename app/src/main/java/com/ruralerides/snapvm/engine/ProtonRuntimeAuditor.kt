@@ -550,7 +550,8 @@ object ProtonRuntimeAuditor {
             }
         }
         val shadowSummary = if (quarantinedShadows.isEmpty()) "none" else quarantinedShadows.joinToString(",")
-        val logLine = "[WINE-ARM64EC-CXX-AUDIT] runtime=${wineRoot.name} " +
+        val severity = if (foundShared.isNotEmpty() && systemOrderedAfter) "INFO" else "WARN"
+        val logLine = "[WINE-ARM64EC-CXX-AUDIT] severity=$severity runtime=${wineRoot.name} " +
             "libc++_shared=[$sharedSummary] quarantined_libc++.so=[$shadowSummary] " +
             "sysLibsTailOrdered=$systemOrderedAfter ldEntries=${orderedLd.size}"
 

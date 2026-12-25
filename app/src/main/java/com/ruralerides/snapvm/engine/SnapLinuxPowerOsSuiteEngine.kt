@@ -110,6 +110,8 @@ object SnapLinuxPowerOsSuiteEngine {
         append("    <property name=\"show\" type=\"bool\" value=\"true\"/>\n")
         append("  </property>\n")
         append("  <property name=\"backdrop\" type=\"empty\">\n")
+        append("    <property name=\"single-workspace-mode\" type=\"bool\" value=\"true\"/>\n")
+        append("    <property name=\"single-workspace-number\" type=\"int\" value=\"0\"/>\n")
         append("    <property name=\"screen0\" type=\"empty\">\n")
         append("      <property name=\"monitor0\" type=\"empty\">\n")
         appendWorkspace("workspace0")
@@ -549,6 +551,7 @@ object SnapLinuxPowerOsSuiteEngine {
         val needsWrite = existing.isBlank() ||
             !existing.contains("monitorSnapVM-0") ||
             !existing.contains("SnapOS-Desktop-v3") ||
+            !existing.contains("single-workspace-mode") ||
             !existing.contains("name=\"rgba1\"") ||
             !existing.contains("name=\"rgba2\"") ||
             existing.contains("name=\"monitor1\"") ||
@@ -884,32 +887,36 @@ object SnapLinuxPowerOsSuiteEngine {
                 alignment = 'top_right',
                 background = true,
                 double_buffer = true,
-                gap_x = 18,
-                gap_y = 48,
-                minimum_width = 230,
+                gap_x = 14,
+                gap_y = 44,
+                border_inner_margin = 10,
+                minimum_width = 238,
                 own_window = true,
                 own_window_class = 'Conky',
                 own_window_type = 'desktop',
                 own_window_transparent = false,
-                own_window_colour = '0B0F14',
+                own_window_colour = '070B12',
                 own_window_hints = 'undecorated,below,sticky,skip_taskbar,skip_pager',
                 draw_borders = true,
                 border_width = 1,
-                default_color = 'F1F5F9',
-                color1 = '0EA5E9',
-                color2 = '10B981',
+                draw_shades = false,
+                draw_outline = false,
+                default_color = 'E2E8F0',
+                color1 = '38BDF8',
+                color2 = '34D399',
                 font = 'DejaVu Sans Mono:size=9',
-                update_interval = 3.0,
+                update_interval = 4.0,
             }
             conky.text = [[
             ${'$'}{color1}SNAPOS v2.0 • OBSIDIAN HUD${'$'}color
             ${'$'}{hr 1}
             ${'$'}{color2}Host :${'$'}color ${'$'}nodename (${'$'}machine)
-            ${'$'}{color2}CPU  :${'$'}color ${'$'}{cpu}%  ${'$'}{cpubar 6,95}
-            ${'$'}{color2}RAM  :${'$'}color ${'$'}mem / ${'$'}memmax (${'$'}memperc%)
+            ${'$'}{color2}CPU  :${'$'}color ${'$'}cpu%  ${'$'}{cpubar 6,95}
+            ${'$'}{color2}RAM* :${'$'}color ${'$'}mem / ${'$'}memmax (${'$'}memperc%)
             ${'$'}{color2}Disk :${'$'}color ${'$'}{fs_used /} / ${'$'}{fs_size /}
-            ${'$'}{color2}GPU  :${'$'}color ${'$'}{execi 30 snap-gpu-label 2>/dev/null || echo 'LLVMpipe (CPU)'}
-            ${'$'}{color2}Power:${'$'}color ${'$'}{execi 20 snap-battery-label 2>/dev/null || echo 'Online'}
+            ${'$'}{color2}GPU  :${'$'}color ${'$'}{execi 60 snap-gpu-label 2>/dev/null || echo 'LLVMpipe (CPU)'}
+            ${'$'}{color2}Power:${'$'}color ${'$'}{execi 30 snap-battery-label 2>/dev/null || echo 'Online'}
+            ${'$'}{color1}*Host shared /proc/meminfo${'$'}color
             ]]
             """.trimIndent() + "\n"
         )
@@ -2146,7 +2153,7 @@ object SnapLinuxPowerOsSuiteEngine {
 
         // Write SnapOS Settings + Mousepad + Steam `.desktop` files so pinned launchers always resolve
         val extraEntries = listOf(
-            Triple("snapos-settings.desktop", "SnapOS Settings", "/usr/local/bin/snapos-settings") to "preferences-system",
+            Triple("snapos-settings.desktop", "Settings", "/usr/local/bin/snapos-settings") to "preferences-system",
             Triple("mousepad.desktop", "Text Editor (Mousepad)", "/usr/local/bin/snap-editor") to "accessories-text-editor",
             Triple("steam-snapos.desktop", "Steam (SnapOS Gaming)", "/usr/local/bin/snap-steam") to "steam"
         )
@@ -2195,7 +2202,7 @@ object SnapLinuxPowerOsSuiteEngine {
             "SnapShell.desktop" to ("SnapShell" to ("/usr/local/bin/snap-shell" to "snapshell")),
             "SnapStore.desktop" to ("SnapStore" to ("/usr/local/bin/snap-store-gui" to "snapstore")),
             "Steam.desktop" to ("Steam" to ("/usr/local/bin/snap-steam" to "steam")),
-            "SnapOS-Settings.desktop" to ("SnapOS Settings" to ("/usr/local/bin/snapos-settings" to "preferences-system"))
+            "SnapOS-Settings.desktop" to ("Settings" to ("/usr/local/bin/snapos-settings" to "preferences-system"))
         ).forEach { (fileName, spec) ->
             val (title, execIcon) = spec
             RootfsSafeIo.safeWriteRootfsText(

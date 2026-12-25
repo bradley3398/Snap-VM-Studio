@@ -2604,12 +2604,31 @@ object WineContainerConfigStore {
                 }
         }
 
-        // Prune stale ARM64-only Windows installers previously synced into x86_64 Wine prefixes
+        // Losslessly stash ARM64-only Windows installers when switching to x86_64, and restore them on ARM64EC
+        val arm64StashDir = File(driveC, ".arch_stash_arm64")
+        var stashedArm64Count = 0
         if (!isArm64Wine) {
             listOf(snapVmAppsDir, publicDownloadsDir, legacySoftwareHubDir).forEach { targetDir ->
                 targetDir.listFiles()?.forEach { existingFile ->
                     if (existingFile.isFile && WineEngineFutureGuard.isExplicitArm64WindowsInstallerName(existingFile.name)) {
-                        runCatching { existingFile.delete() }
+                        runCatching {
+                            arm64StashDir.mkdirs()
+                            val stashDst = File(arm64StashDir, existingFile.name)
+                            if (!stashDst.exists() || existingFile.length() > stashDst.length()) {
+                                existingFile.copyTo(stashDst, overwrite = true)
+                            }
+                            if (existingFile.delete()) stashedArm64Count++
+                        }
+                    }
+                }
+            }
+        } else if (arm64StashDir.isDirectory) {
+            arm64StashDir.listFiles()?.filter { it.isFile && it.length() > 0L }?.forEach { stashed ->
+                runCatching {
+                    val dst = File(snapVmAppsDir, stashed.name)
+                    if (!dst.exists() || dst.length() != stashed.length()) {
+                        stashed.copyTo(dst, overwrite = true)
+                        dst.setReadable(true, false)
                     }
                 }
             }
@@ -2660,7 +2679,7 @@ object WineContainerConfigStore {
             ?.sortedBy { it.lowercase(Locale.ROOT) }
             .orEmpty()
 
-        val logLine = "[WINE-APPS-AUDIT] prefix=${prefixDir.name} | cacheFound=${discoveredByLowerName.size} | inSnapVM_Apps=${appsFiles.size}:${appsFiles.joinToString(",")}"
+        val logLine = "[WINE-APPS-AUDIT] prefix=${prefixDir.name} | cacheFound=${discoveredByLowerName.size} | inSnapVM_Apps=${appsFiles.size}:${appsFiles.joinToString(",")} | stashedArm64=$stashedArm64Count"
         onLog?.invoke("SYSTEM", logLine)
         return WineCatalogSyncReport(
             prefixName = prefixDir.name,

@@ -195,12 +195,11 @@ object Box64WineRootfsHelper {
             }
         }
 
-        val machine = WineEngineFutureGuard.getElfMachine(activeWineBin)
+        val archReport = WineEngineFutureGuard.inspectWineArchiveArch(root)
         val isArm64Target = runtimeOption == BionicWineRuntimeOption.PROTON_11_ARM64EC
         if (isArm64Target) {
-            if (machine != WineEngineFutureGuard.ELF_MACHINE_AARCH64 && machine > 0) {
-                val detected = WineEngineFutureGuard.getElfMachineName(machine)
-                return Result.failure(java.io.IOException("Rejected $detected binaries in ARM64EC runtime slot '${runtimeOption.label}' (detected wineArch=$detected)"))
+            if (archReport.effectiveArch == "x86_64") {
+                return Result.failure(java.io.IOException("Rejected x86_64 binaries in ARM64EC runtime slot '${runtimeOption.label}' (${archReport.summary})"))
             }
             val hasArm64EcDirs = root.walkTopDown().maxDepth(5).any {
                 it.isDirectory && (
@@ -215,12 +214,13 @@ object Box64WineRootfsHelper {
                 return Result.failure(java.io.IOException("Staging validation failed: ARM64EC runtime root missing aarch64-unix / aarch64-windows or arm64ec directory"))
             }
         } else {
-            if (machine == WineEngineFutureGuard.ELF_MACHINE_AARCH64) {
-                return Result.failure(java.io.IOException("Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot '${runtimeOption.label}' (detected wineArch=ARM64)"))
+            if (archReport.effectiveArch == "ARM64" && !archReport.hasX64Dirs) {
+                return Result.failure(java.io.IOException("Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot '${runtimeOption.label}' (detected wineArch=ARM64, ${archReport.summary})"))
             }
-            if (machine != WineEngineFutureGuard.ELF_MACHINE_X86_64 && machine > 0) {
+            val machine = archReport.binWineMachine
+            if (archReport.effectiveArch != "x86_64" && !archReport.hasX64Dirs && machine > 0 && machine != WineEngineFutureGuard.ELF_MACHINE_X86_64) {
                 val detected = WineEngineFutureGuard.getElfMachineName(machine)
-                return Result.failure(java.io.IOException("Staging validation failed: Architecture mismatch — target slot is x86_64, but binary is $detected"))
+                return Result.failure(java.io.IOException("Staging validation failed: Architecture mismatch — target slot is x86_64, but binary is $detected (${archReport.summary})"))
             }
         }
 

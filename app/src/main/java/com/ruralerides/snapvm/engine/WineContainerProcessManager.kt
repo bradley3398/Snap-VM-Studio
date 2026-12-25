@@ -1838,6 +1838,7 @@ class WineContainerProcessManager(
             forceSafeMode = isWineDirectSafe
         )
         appendLog("CMD", buildVulkanAndDisplayLaunchDiagLine(prefixDir, env, vm.name))
+        appendLog("SYSTEM", auditBox64SeccompAndStackLimit(env))
 
         val process = try {
             pb.start()
@@ -2463,6 +2464,8 @@ class WineContainerProcessManager(
                     // When wine-preloader aliases bin/wine or under Bionic Proton 11 Unified WoW64,
                     // preloader execv indirection breaks under Box64 and triggers run_wineboot failed to start wineboot 1.
                     initEnv["WINELOADERNOEXEC"] = "1"
+                } else {
+                    initEnv.putIfAbsent("WINELOADERNOEXEC", "0")
                 }
                 val winebootPeMachine = if (winebootExe.exists() && winebootExe.length() > 0L) {
                     WineEngineFutureGuard.inspectPeMachine(winebootExe)
@@ -3272,11 +3275,15 @@ class WineContainerProcessManager(
                     var lastErrLine: String? = null
                     var lastMemoryLimitLine: String? = null
                     var lastMissingDll: String? = null
+                    val msiCapturedLines = java.util.Collections.synchronizedList(mutableListOf<String>())
                     val emittedExecBanners = HashSet<String>()
                     proc.inputStream.bufferedReader().useLines { lines ->
                         lines.forEach { line ->
                             val trimmed = line.trim()
                             val lowLine = trimmed.lowercase()
+                            if (isMsiLaunch && trimmed.isNotEmpty() && !isBox64DynarecNoise(trimmed)) {
+                                addBoundedCapturedLine(msiCapturedLines, trimmed, 24)
+                            }
                             if (lowLine.contains("map_fixed_area") || lowLine.contains("try_map_free_area")) {
                                 lastMemoryLimitLine = trimmed
                             }
@@ -3325,10 +3332,55 @@ class WineContainerProcessManager(
                     val elapsed = System.currentTimeMillis() - launchStartMs
                     if (isMsiLaunch) {
                         val pkgName = guestExecutable.replace('\\', '/').substringAfterLast('/')
-                        when (code) {
-                            0, 1641, 3010 -> appendLog("SYSTEM", "[WINE-MSI] Installed $pkgName cleanly (exitCode=$code)")
+                        var finalMsiCode = code
+                        if (finalMsiCode == 1 && pkgName.contains("wine-mono", ignoreCase = true)) {
+                            appendLog("SYSTEM", "[WINE-MSI] Retrying $pkgName once with /qn /norestart and stderr capture...")
+                            runCatching {
+                                val retryEnv = LinkedHashMap(builtEnv).apply {
+                                    this["WINEDLLOVERRIDES"] = WineLaunchSpecBuilder.buildWineDllOverrides(
+                                        existingOverrides = this["WINEDLLOVERRIDES"],
+                                        isWinebootInit = false,
+                                        hasLibGl = WineLaunchSpecBuilder.hasBionicLibGl(context.filesDir)
+                                    )
+                                }
+                                val retryArgs = buildArchRoutedWineCommand(
+                                    translatorBin = translatorBinaryForCmd,
+                                    wineBin = wineBin,
+                                    args = listOf("msiexec.exe", "/i", guestExecutable, "/qn", "/norestart")
+                                )
+                                val retryProc = ProcessBuilder(retryArgs).apply {
+                                    directory(workingDir)
+                                    redirectErrorStream(true)
+                                    environment().clear()
+                                    environment().putAll(retryEnv)
+                                }.start()
+                                val retryLines = java.util.Collections.synchronizedList(mutableListOf<String>())
+                                retryProc.inputStream.bufferedReader().useLines { rLines ->
+                                    rLines.forEach { rl ->
+                                        val cl = stripAnsiControlSequences(rl).trim()
+                                        if (cl.isNotEmpty() && !isBox64DynarecNoise(cl)) {
+                                            addBoundedCapturedLine(retryLines, cl, 24)
+                                        }
+                                    }
+                                }
+                                if (retryProc.waitFor(90L, TimeUnit.SECONDS)) {
+                                    finalMsiCode = retryProc.exitValue()
+                                } else {
+                                    runCatching { retryProc.destroyForcibly() }
+                                }
+                                val retryTail = synchronized(retryLines) { retryLines.takeLast(6).joinToString(" | ") }
+                                if (retryTail.isNotBlank()) {
+                                    addBoundedCapturedLine(msiCapturedLines, "retry: $retryTail", 36)
+                                }
+                            }
+                        }
+                        val tailSuffix = synchronized(msiCapturedLines) {
+                            msiCapturedLines.takeLast(6).joinToString(" | ").takeIf { it.isNotBlank() }?.let { " — stderr: $it" }.orEmpty()
+                        }
+                        when (finalMsiCode) {
+                            0, 1641, 3010 -> appendLog("SYSTEM", "[WINE-MSI] Installed $pkgName cleanly (exitCode=$finalMsiCode)")
                             1638 -> appendLog("SYSTEM", "[WINE-MSI] $pkgName already installed or newer version present (exitCode=1638)")
-                            else -> appendLog("STDERR", "[WINE-MSI] $pkgName failed with exitCode=$code (check if already installed or partially registered)")
+                            else -> appendLog("STDERR", "[WINE-MSI] $pkgName failed with exitCode=$finalMsiCode (check if already installed or partially registered)$tailSuffix")
                         }
                     }
                     appendLog("SYSTEM", "[WINE-EXEC] $guestExecutable exited with code $code")
@@ -3914,7 +3966,55 @@ class WineContainerProcessManager(
             raw.replace(ANSI_CSI_OSC_REGEX, "")
 
         internal fun shouldSuppressWineExitError(exitCode: Int, userRequestedStop: Boolean): Boolean =
-            userRequestedStop && (exitCode == 0 || exitCode == 137 || exitCode == 143 || exitCode == -1)
+            userRequestedStop && (exitCode == 0 || exitCode == 1 || exitCode == 129 || exitCode == 130 || exitCode == 137 || exitCode == 143 || exitCode == -1)
+
+        /**
+         * Reads `Max stack size` from `/proc/self/limits` and `/proc/sys/vm/legacy_va_layout` so
+         * Box64 spawn diagnostics surface tight stack limits or Android seccomp state before launch.
+         */
+        fun auditBox64SeccompAndStackLimit(env: Map<String, String>): String {
+            val stackLine = runCatching {
+                File("/proc/self/limits").takeIf { it.isFile }?.useLines { lines ->
+                    lines.firstOrNull { it.startsWith("Max stack size") }?.trim()
+                }
+            }.getOrNull() ?: "unknown"
+            val legacyVa = runCatching {
+                File("/proc/sys/vm/legacy_va_layout").takeIf { it.isFile }?.readText()?.trim()
+            }.getOrNull() ?: "n/a"
+            val seccomp = WineSyncAndTopologyEngine.isAndroidSeccompActive()
+            return "[WINE-SECCOMP-AUDIT] seccomp=$seccomp legacyVa=$legacyVa limits=($stackLine) strongmem=${env["BOX64_DYNAREC_STRONGMEM"] ?: "default"}"
+        }
+
+        /**
+         * Reaps lingering orphan `box64`/`wine`/`wineserver` child PIDs strictly matching
+         * `WINEPREFIX=<prefixDir.absolutePath>` inside `/proc/<pid>/environ`.
+         */
+        fun drainOrphanPrefixProcesses(prefixDir: File): Int {
+            val targetEnv = "WINEPREFIX=${prefixDir.absolutePath}"
+            val selfPid = android.os.Process.myPid()
+            val procRoot = File("/proc")
+            if (!procRoot.isDirectory) return 0
+            var drained = 0
+            procRoot.listFiles()?.forEach { entry ->
+                val pid = entry.name.toIntOrNull() ?: return@forEach
+                if (pid <= 1 || pid == selfPid) return@forEach
+                val matched = runCatching {
+                    val cmdline = File(entry, "cmdline").readBytes().toString(Charsets.UTF_8)
+                    val isWineProc = cmdline.contains("box64", ignoreCase = true) ||
+                        cmdline.contains("wine", ignoreCase = true)
+                    if (!isWineProc) return@runCatching false
+                    val environ = File(entry, "environ").readBytes().toString(Charsets.UTF_8)
+                    environ.split('\u0000').any { it == targetEnv }
+                }.getOrDefault(false)
+                if (matched) {
+                    runCatching {
+                        android.os.Process.sendSignal(pid, android.system.OsConstants.SIGTERM)
+                        drained++
+                    }
+                }
+            }
+            return drained
+        }
 
         internal fun shouldTriggerSystemRegRepair(systemRegSizeBytes: Long): Boolean =
             systemRegSizeBytes < WineContainerConfigStore.MIN_HEALTHY_SYSTEM_REG_BYTES
@@ -4036,6 +4136,11 @@ class WineContainerProcessManager(
 
             val flushEnv = LinkedHashMap(env).apply {
                 this["WINEPREFIX"] = prefixDir.absolutePath
+                this["WINEDLLOVERRIDES"] = WineLaunchSpecBuilder.buildWineDllOverrides(
+                    existingOverrides = this["WINEDLLOVERRIDES"],
+                    isWinebootInit = false,
+                    hasLibGl = false
+                )
             }
             val devNull = File("/dev/null").takeIf { it.exists() }
 
@@ -4103,6 +4208,7 @@ class WineContainerProcessManager(
                 }
             }
 
+            var orphanDrained = 0
             if (!waitFinishedCleanly) {
                 WineLaunchSpecBuilder.buildBox64WineserverKillCommand(translatorBin, wineRootfs)?.let { killCmd ->
                     ranKill = true
@@ -4115,14 +4221,28 @@ class WineContainerProcessManager(
                             environment().putAll(flushEnv)
                         }.start()
                         runCatching { kProc.outputStream.close() }
-                        if (!kProc.waitFor(3L, TimeUnit.SECONDS)) {
+                        if (!kProc.waitFor(4L, TimeUnit.SECONDS)) {
                             runCatching { kProc.destroyForcibly() }
+                        } else if (kProc.exitValue() == 0) {
+                            waitFinishedCleanly = true
                         }
                     }
                 }
+                orphanDrained = drainOrphanPrefixProcesses(prefixDir)
+                if (orphanDrained > 0) {
+                    runCatching { Thread.sleep(150L) }
+                } else if (ranKill && !waitFinishedCleanly) {
+                    val residual = drainOrphanPrefixProcesses(prefixDir)
+                    if (residual == 0) {
+                        waitFinishedCleanly = true
+                    }
+                    orphanDrained = residual
+                }
+            } else {
+                orphanDrained = drainOrphanPrefixProcesses(prefixDir)
             }
 
-            val summary = "wineboot-e=$ranEndSession wineserver-w=$ranWait(clean=$waitFinishedCleanly) wineserver-k=$ranKill prefix=${prefixDir.name}"
+            val summary = "wineboot-e=$ranEndSession wineserver-w=$ranWait(clean=$waitFinishedCleanly) wineserver-k=$ranKill orphansDrained=$orphanDrained prefix=${prefixDir.name}"
             return PrefixWineserverFlushResult(
                 ranWinebootEndSession = ranEndSession,
                 ranWineserverWait = ranWait,
@@ -4505,6 +4625,9 @@ class WineContainerProcessManager(
                     low.contains("err:font:") ||
                     low.contains("cannot find any font") ->
                     "font" to "[WINE-DIAG-ERROR] Font subsystem error: $clean"
+                (low.contains("map_view") || low.contains("anon mmap")) &&
+                    (low.contains("out of memory") || low.contains("0x15800") || low.contains("0x80000") || low.contains("0x40000")) ->
+                    "electron_mmap" to "[WINE-DIAG-INFO] Electron/Chromium virtual-memory reservation exceeded Box64 WoW64/Android mmap limits (use --js-flags=--max-old-space-size=512 --disable-gpu-sandbox or a native Android app): $clean"
                 low.contains("err:winediag:") ||
                     low.contains("err:ntdll:") ||
                     low.contains("err:win32u:") ||

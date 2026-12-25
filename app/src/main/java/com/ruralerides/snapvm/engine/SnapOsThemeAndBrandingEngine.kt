@@ -1296,7 +1296,7 @@ object SnapOsThemeAndBrandingEngine {
             appendLine("[Desktop Entry]")
             appendLine("Version=1.0")
             appendLine("Type=Application")
-            appendLine("Name=SnapOS Video Player")
+            appendLine("Name=Video Player")
             appendLine("Comment=Watch YouTube streams & local MP4/MKV/WebM videos smoothly (MPV + FFmpeg)")
             appendLine("Exec=/usr/local/bin/snap-video %U")
             appendLine("Path=/root")
@@ -1330,7 +1330,7 @@ object SnapOsThemeAndBrandingEngine {
             PanelLauncherSpec(6, "snapstore.desktop", "SnapStore Hub", "/usr/local/bin/snap-store-gui", "snapstore", "System;PackageManager;"),
             PanelLauncherSpec(7, "steam-snapos.desktop", "Steam (SnapOS Gaming)", "/usr/local/bin/snap-steam", "steam", "Game;"),
             PanelLauncherSpec(8, "snapai.desktop", "SnapAI Local", "/usr/local/bin/snap-ai-gui", "snapai", "Utility;Development;"),
-            PanelLauncherSpec(9, "snapos-settings.desktop", "SnapOS Settings", "/usr/local/bin/snapos-settings", "preferences-system", "Settings;System;")
+            PanelLauncherSpec(9, "snapos-settings.desktop", "Settings", "/usr/local/bin/snapos-settings", "preferences-system", "Settings;System;")
         )
 
         panelLaunchers.forEach { spec ->

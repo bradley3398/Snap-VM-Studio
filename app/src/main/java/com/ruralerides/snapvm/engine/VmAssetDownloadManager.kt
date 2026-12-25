@@ -2046,7 +2046,7 @@ class VmAssetDownloadManager(
                 var lastError: Throwable? = null
                 var downloadedOk = false
                 var extractionFailures = 0
-                val maxExtractionFailures = 2
+                val maxExtractionFailures = 4
                 var abortRetryLoop = false
 
                 for ((urlIdx, url) in urlsToTry.withIndex()) {
@@ -2373,6 +2373,19 @@ class VmAssetDownloadManager(
         }
         val destDir = Box64WineRootfsHelper.runtimeDir(context.filesDir, runtimeOption)
         try {
+            val isX64SlotPrecheck = runtimeOption == BionicWineRuntimeOption.VANILLA_WINE ||
+                runtimeOption == BionicWineRuntimeOption.PROTON_9_0 ||
+                runtimeOption == BionicWineRuntimeOption.PROTON_11_X64
+            val archiveNameLow = archiveFile.name.lowercase()
+            if (isX64SlotPrecheck && (archiveNameLow.contains("arm64ec") || archiveNameLow.contains("aarch64"))) {
+                throw IOException("Rejected ARM64 / ARM64EC archive '${archiveFile.name}' before extraction for x86_64 slot '${runtimeOption.label}'")
+            }
+            if (runtimeOption == BionicWineRuntimeOption.PROTON_11_ARM64EC &&
+                (archiveNameLow.contains("x86_64") || archiveNameLow.contains("amd64")) &&
+                !archiveNameLow.contains("arm64ec")
+            ) {
+                throw IOException("Rejected x86_64 archive '${archiveFile.name}' before extraction for ARM64EC slot '${runtimeOption.label}'")
+            }
             unpackArchiveToDirectory(archiveFile, stageDir)
 
             val detectedRoot = Box64WineRootfsHelper.findTrueWineRoot(stageDir, maxDepth = 4)
@@ -2400,18 +2413,24 @@ class VmAssetDownloadManager(
 
             WineRuntimeElfValidator.inspectWinePackCompatibility(detectedRoot).getOrThrow()
 
-            val loaderAudit = WineEngineFutureGuard.auditWineLoader(detectedRoot)
+            val rawProfileJson = runCatching {
+                val pFile = File(detectedRoot, "profile.json").takeIf { it.isFile }
+                    ?: File(stageDir, "profile.json").takeIf { it.isFile }
+                pFile?.readText()
+            }.getOrNull()
+            val archReport = WineEngineFutureGuard.inspectWineArchiveArch(detectedRoot, rawProfileJson)
+            runtimeLogCallback?.invoke("SYSTEM", "${archReport.summary} | archive=${archiveFile.name}")
             val isX64Slot = runtimeOption == BionicWineRuntimeOption.VANILLA_WINE ||
                 runtimeOption == BionicWineRuntimeOption.PROTON_9_0 ||
                 runtimeOption == BionicWineRuntimeOption.PROTON_11_X64
-            if (isX64Slot && loaderAudit.wineArch == "ARM64") {
-                val err = "Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot '${runtimeOption.label}' (detected wineArch=ARM64)"
+            if (isX64Slot && archReport.effectiveArch == "ARM64" && !archReport.hasX64Dirs) {
+                val err = "Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot '${runtimeOption.label}' (detected wineArch=ARM64, ${archReport.summary})"
                 runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED (extraction: $err)")
                 stageDir.deleteRecursively()
                 throw IOException(err)
             }
-            if (runtimeOption == BionicWineRuntimeOption.PROTON_11_ARM64EC && loaderAudit.wineArch == "x86_64") {
-                val err = "Rejected x86_64 binaries in ARM64EC runtime slot '${runtimeOption.label}' (detected wineArch=x86_64)"
+            if (runtimeOption == BionicWineRuntimeOption.PROTON_11_ARM64EC && archReport.effectiveArch == "x86_64") {
+                val err = "Rejected x86_64 binaries in ARM64EC runtime slot '${runtimeOption.label}' (detected wineArch=x86_64, ${archReport.summary})"
                 runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED (extraction: $err)")
                 stageDir.deleteRecursively()
                 throw IOException(err)

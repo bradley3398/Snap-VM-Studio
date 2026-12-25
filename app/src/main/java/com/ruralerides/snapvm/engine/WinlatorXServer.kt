@@ -6853,11 +6853,11 @@ class WinlatorXServer(
                 if (replyBytes != null) {
                     if (replyBytes.isNotEmpty() && replyBytes[0] == 0.toByte()) {
                         // X11 Error packet (e.g. BadAccess on SysV X_ShmAttach or BadShmSeg)
-                        client.send(replyBytes)
+                        client.sendSequencedPacket(seq, replyBytes)
                     } else if (fdToSend != null) {
                         val lenWords = ((replyBytes.size - 32).coerceAtLeast(0)) / 4
                         client.recordReply(opcode, seq, lenWords, replyBytes.size)
-                        client.sendWithOptionalFd(replyBytes, fdToSend)
+                        client.sendSequencedPacket(seq, replyBytes, fdToSend)
                     } else {
                         sendReply(client, opcode, seq, replyBytes)
                     }
@@ -8157,19 +8157,11 @@ class WinlatorXServer(
     private fun sendEventToWindow(win: XWindow, event32: ByteArray) {
         val owner = win.ownerClient
         if (owner != null && !owner.closed.get()) {
-            val stamped = event32.copyOf()
-            val seq = owner.lastSequence()
-            stamped[2] = (seq and 0xFF).toByte()
-            stamped[3] = ((seq ushr 8) and 0xFF).toByte()
-            owner.send(stamped)
+            owner.sendEvent(event32)
         } else {
             clients.forEach { c ->
                 if (!c.closed.get()) {
-                    val stamped = event32.copyOf()
-                    val seq = c.lastSequence()
-                    stamped[2] = (seq and 0xFF).toByte()
-                    stamped[3] = ((seq ushr 8) and 0xFF).toByte()
-                    c.send(stamped)
+                    c.sendEvent(event32)
                 }
             }
         }
@@ -8619,7 +8611,7 @@ class WinlatorXServer(
             0
         }
         client.recordReply(opcode = opcode, seq = seq, replyLenWords = replyLenWords, bytesWritten = replyBytes.size)
-        client.send(replyBytes)
+        client.sendSequencedPacket(seq, replyBytes)
     }
 
     fun createdWindowCount(): Int = windowsCreatedLogged.get()
@@ -9380,6 +9372,7 @@ class WinlatorXServer(
         val closed = AtomicBoolean(false)
         private val seqCounter = AtomicInteger(0)
         private val writeLock = Any()
+        private var lastWrittenSeq: Int = 0
         private val recentOps = ArrayDeque<String>(24)
         private val recentReplies = ArrayDeque<String>(12)
         private var putImagePixels: IntArray = IntArray(0)
@@ -9456,32 +9449,76 @@ class WinlatorXServer(
             }
         }
 
+        private fun stampSeqBytes(buf: ByteArray, seq: Int) {
+            val s = seq and 0xFFFF
+            if (byteOrder == ByteOrder.LITTLE_ENDIAN) {
+                buf[2] = (s and 0xFF).toByte()
+                buf[3] = ((s ushr 8) and 0xFF).toByte()
+            } else {
+                buf[2] = ((s ushr 8) and 0xFF).toByte()
+                buf[3] = (s and 0xFF).toByte()
+            }
+        }
+
+        private fun advanceLastWrittenSeqLocked(candidate: Int): Int {
+            // Keep X11 event/reply sequence order strictly monotonic on the wire
+            // (prevents xcb_xlib_threads_sequence_lost aborts across concurrent Wine/Box64 threads).
+            if (candidate - lastWrittenSeq > 0) {
+                lastWrittenSeq = candidate
+            }
+            return lastWrittenSeq
+        }
+
+        fun sendSequencedPacket(seq: Int, bytes: ByteArray, fd: FileDescriptor? = null) {
+            if (closed.get()) return
+            synchronized(writeLock) {
+                try {
+                    advanceLastWrittenSeqLocked(seq)
+                    if (fd != null) {
+                        runCatching { localSocket?.setFileDescriptorsForSend(arrayOf(fd)) }
+                    }
+                    output.write(bytes)
+                    output.flush()
+                } catch (_: IOException) {
+                    close()
+                } finally {
+                    if (fd != null) {
+                        runCatching { localSocket?.setFileDescriptorsForSend(null) }
+                    }
+                }
+            }
+        }
+
         fun sendEvent(event32: ByteArray) {
             if (closed.get() || event32.size < 32) return
             val copy = event32.copyOf(32)
-            val seq = lastSequence().toShort()
-            if (byteOrder == ByteOrder.LITTLE_ENDIAN) {
-                copy[2] = (seq.toInt() and 0xFF).toByte()
-                copy[3] = ((seq.toInt() ushr 8) and 0xFF).toByte()
-            } else {
-                copy[2] = ((seq.toInt() ushr 8) and 0xFF).toByte()
-                copy[3] = (seq.toInt() and 0xFF).toByte()
+            synchronized(writeLock) {
+                if (closed.get()) return
+                val seq = advanceLastWrittenSeqLocked(seqCounter.get())
+                stampSeqBytes(copy, seq)
+                try {
+                    output.write(copy)
+                    output.flush()
+                } catch (_: IOException) {
+                    close()
+                }
             }
-            send(copy)
         }
 
         fun sendGenericEvent(eventBytes: ByteArray) {
             if (closed.get() || eventBytes.size < 32) return
             val copy = eventBytes.copyOf()
-            val seq = lastSequence().toShort()
-            if (byteOrder == ByteOrder.LITTLE_ENDIAN) {
-                copy[2] = (seq.toInt() and 0xFF).toByte()
-                copy[3] = ((seq.toInt() ushr 8) and 0xFF).toByte()
-            } else {
-                copy[2] = ((seq.toInt() ushr 8) and 0xFF).toByte()
-                copy[3] = (seq.toInt() and 0xFF).toByte()
+            synchronized(writeLock) {
+                if (closed.get()) return
+                val seq = advanceLastWrittenSeqLocked(seqCounter.get())
+                stampSeqBytes(copy, seq)
+                try {
+                    output.write(copy)
+                    output.flush()
+                } catch (_: IOException) {
+                    close()
+                }
             }
-            send(copy)
         }
 
         fun close() {

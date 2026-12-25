@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        Align androidTest classpath on API 28+ (including Android 17 / API 37) so
+        AndroidJUnitRunner's ScanningTestLoader never emits missing-runner warnings
+        for optional legacy android.test.* framework classes.
+    -->
+    <application>
+        <uses-library
+            android:name="android.test.runner"
+            android:required="false" />
+        <uses-library
+            android:name="android.test.base"
+            android:required="false" />
+    </application>
+
+</manifest>

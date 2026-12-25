@@ -107,6 +107,10 @@ object SnapLinuxDesktopSessionManager {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + sessionExceptionHandler)
     private var autoFitResizeJob: Job? = null
+    private var deferredCodecsJob: Job? = null
+    @Volatile private var pendingDeferredCodecAction: (suspend () -> Unit)? = null
+    @Volatile private var desktopSessionReadyAtMs: Long = 0L
+    @Volatile private var lastAutoFitSentAtMs: Long = 0L
 
     private val _state = MutableStateFlow(DesktopSessionState())
     val state: StateFlow<DesktopSessionState> = _state.asStateFlow()
@@ -454,7 +458,20 @@ object SnapLinuxDesktopSessionManager {
             }
         }
         if (transitioned) {
+            if (desktopSessionReadyAtMs == 0L) desktopSessionReadyAtMs = System.currentTimeMillis()
             appendLog("[SNAPVM-X11] First mapped X11 desktop frame received — cross-fading splash to Pure Fullscreen.")
+            triggerDeferredVideoCodecsIfPending()
+        }
+    }
+
+    private fun triggerDeferredVideoCodecsIfPending() {
+        val action = pendingDeferredCodecAction ?: return
+        pendingDeferredCodecAction = null
+        deferredCodecsJob?.cancel()
+        deferredCodecsJob = scope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(8_000L)
+            if (stopRequested) return@launch
+            action()
         }
     }
 
@@ -832,33 +849,40 @@ object SnapLinuxDesktopSessionManager {
                 append("        echo \"[SnapLinux ERROR] XFCE components failed to stay attached to \$DISPLAY\"\n")
                 append("        exit 1\n")
                 append("    fi\n")
-                append("    # Keep session alive in foreground with crash-loop-capped auto-respawn (max 5 restarts, 1s cooldown, clean stop on exit)\n")
+                append("    # Keep session alive in foreground with crash-loop-capped auto-respawn (max 3 restarts, 5s cooldown, clean teardown order)\n")
                 append("    _SNAP_STOPPING=0\n")
-                append("    trap '_SNAP_STOPPING=1; kill \"\$WM_PID\" \"\$PANEL_PID\" \"\$DESKTOP_PID\" \"\$XFCONFD_PID\" \"\${XORG_VNC_PID:-}\" \"\${SYS_DBUS_PID:-}\" \"\${SESSION_DBUS_PID:-}\" 2>/dev/null || true; rm -f /tmp/xorg-vnc.pid /tmp/.X11-unix/X$displayNumber /tmp/.X$displayNumber-lock /run/dbus/system_bus_socket /tmp/runtime-root/bus 2>/dev/null || true; exit 0' INT TERM HUP EXIT\n")
+                append("    trap '_SNAP_STOPPING=1; kill \"\$DESKTOP_PID\" \"\$PANEL_PID\" \"\$WM_PID\" 2>/dev/null || true; pkill -x xfce4-notifyd 2>/dev/null || true; pkill -x conky 2>/dev/null || true; pkill -x xfsettingsd 2>/dev/null || true; sleep 0.25; kill \"\$XFCONFD_PID\" 2>/dev/null || true; sleep 0.1; kill \"\${SESSION_DBUS_PID:-}\" \"\${SYS_DBUS_PID:-}\" \"\${XORG_VNC_PID:-}\" 2>/dev/null || true; rm -f /tmp/xorg-vnc.pid /tmp/.X11-unix/X$displayNumber /tmp/.X$displayNumber-lock /run/dbus/system_bus_socket /tmp/runtime-root/bus 2>/dev/null || true; exit 0' INT TERM HUP EXIT\n")
                 append("    _wm_respawns=0\n")
                 append("    _panel_respawns=0\n")
                 append("    _desktop_respawns=0\n")
+                append("    _panel_last_ts=0\n")
+                append("    _desktop_last_ts=0\n")
                 append("    while [ \"\$_SNAP_STOPPING\" -eq 0 ] && { kill -0 \"\$WM_PID\" 2>/dev/null || { [ -n \"\$PANEL_PID\" ] && kill -0 \"\$PANEL_PID\" 2>/dev/null; }; }; do\n")
-                append("        sleep 1\n")
+                append("        sleep 2\n")
                 append("        [ \"\$_SNAP_STOPPING\" -ne 0 ] && break\n")
-                append("        if ! kill -0 \"\$WM_PID\" 2>/dev/null && [ -n \"\$PANEL_PID\" ] && kill -0 \"\$PANEL_PID\" 2>/dev/null && [ \"\$_wm_respawns\" -lt 5 ]; then\n")
+                append("        if [ -n \"\${XORG_VNC_PID:-}\" ] && ! kill -0 \"\$XORG_VNC_PID\" 2>/dev/null; then break; fi\n")
+                append("        if [ -n \"\${SESSION_DBUS_PID:-}\" ] && ! kill -0 \"\$SESSION_DBUS_PID\" 2>/dev/null; then break; fi\n")
+                append("        _now_ts=\$(date +%s 2>/dev/null || echo 0)\n")
+                append("        if ! kill -0 \"\$WM_PID\" 2>/dev/null && [ -n \"\$PANEL_PID\" ] && kill -0 \"\$PANEL_PID\" 2>/dev/null && [ \"\$_wm_respawns\" -lt 3 ]; then\n")
                 append("            _wm_respawns=\$((_wm_respawns + 1))\n")
-                append("            echo \"[SnapLinux WARN] xfwm4 stopped — respawning (#\$_wm_respawns/5)\"\n")
+                append("            echo \"[SnapLinux WARN] xfwm4 stopped — respawning (#\$_wm_respawns/3)\"\n")
                 append("            _ensure_xfconfd\n")
                 append("            env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfwm4 --compositor=off --replace >>/tmp/xfwm4.log 2>&1 &\n")
                 append("            WM_PID=\$!\n")
                 append("        fi\n")
                 append("        if kill -0 \"\$WM_PID\" 2>/dev/null; then\n")
-                append("            if [ -n \"\$PANEL_PID\" ] && ! kill -0 \"\$PANEL_PID\" 2>/dev/null && [ \"\$_panel_respawns\" -lt 5 ]; then\n")
+                append("            if [ -n \"\$PANEL_PID\" ] && ! kill -0 \"\$PANEL_PID\" 2>/dev/null && [ \"\$_panel_respawns\" -lt 3 ] && [ \$((_now_ts - _panel_last_ts)) -ge 5 ]; then\n")
                 append("                _panel_respawns=\$((_panel_respawns + 1))\n")
-                append("                echo \"[SnapLinux WARN] xfce4-panel stopped — respawning (#\$_panel_respawns/5)\"\n")
+                append("                _panel_last_ts=\$_now_ts\n")
+                append("                echo \"[SnapLinux WARN] xfce4-panel stopped — respawning (#\$_panel_respawns/3)\"\n")
                 append("                _ensure_xfconfd\n")
                 append("                LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfce4-panel --disable-wm-check --sm-client-disable >>/tmp/xfce4-panel.log 2>&1 &\n")
                 append("                PANEL_PID=\$!\n")
                 append("            fi\n")
-                append("            if [ -n \"\$DESKTOP_PID\" ] && ! kill -0 \"\$DESKTOP_PID\" 2>/dev/null && [ \"\$_desktop_respawns\" -lt 5 ]; then\n")
+                append("            if [ -n \"\$DESKTOP_PID\" ] && ! kill -0 \"\$DESKTOP_PID\" 2>/dev/null && [ \"\$_desktop_respawns\" -lt 3 ] && [ \$((_now_ts - _desktop_last_ts)) -ge 5 ]; then\n")
                 append("                _desktop_respawns=\$((_desktop_respawns + 1))\n")
-                append("                echo \"[SnapLinux WARN] xfdesktop stopped — respawning (#\$_desktop_respawns/5)\"\n")
+                append("                _desktop_last_ts=\$_now_ts\n")
+                append("                echo \"[SnapLinux WARN] xfdesktop stopped — respawning (#\$_desktop_respawns/3)\"\n")
                 append("                _ensure_xfconfd\n")
                 append("                LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfdesktop --disable-wm-check --sm-client-disable >>/tmp/xfdesktop.log 2>&1 &\n")
                 append("                DESKTOP_PID=\$!\n")
@@ -1836,12 +1860,12 @@ object SnapLinuxDesktopSessionManager {
                     if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY &&
                         !SnapLinuxHardeningAndProvisionEngine.hasVideoCodecStack(effectiveInstance.rootDir)
                     ) {
-                        appendLog("[SNAP-VIDEO] Scheduling background FFmpeg + MPV local codec upgrade (web/YouTube streams use Android Hardware 60fps Offload)...")
+                        appendLog("[SNAP-VIDEO] Deferring background FFmpeg + MPV codec upgrade until after desktop readiness...")
                         val appCtxForCodecs = context.applicationContext
                         val rootDirForCodecs = effectiveInstance.rootDir
                         val cfgForCodecs = effectiveConfig
                         val adrenoForCodecs = isAdreno
-                        scope.launch(Dispatchers.IO) {
+                        pendingDeferredCodecAction = {
                             runCatching {
                                 SnapLinuxContainerEngine.runProotScriptFileStreaming(
                                     context = appCtxForCodecs,
@@ -2307,7 +2331,9 @@ object SnapLinuxDesktopSessionManager {
                                         if (!loggedInitialConnect) {
                                             loggedInitialConnect = true
                                             lastLoggedSize = sizePair
+                                            if (desktopSessionReadyAtMs == 0L) desktopSessionReadyAtMs = System.currentTimeMillis()
                                             appendLog("[XORG-NATIVE] Connected RFB 3.8 TrueColor to 127.0.0.1:$rfbPort (${st.width}×${st.height}, desktop='${st.desktopName}')")
+                                            triggerDeferredVideoCodecsIfPending()
                                         } else if (sizePair != lastLoggedSize) {
                                             lastLoggedSize = sizePair
                                             appendLog("[XORG-NATIVE] RFB desktop resized -> ${st.width}×${st.height}")
@@ -2939,6 +2965,7 @@ object SnapLinuxDesktopSessionManager {
      * so XFCE/LXQt and open Linux windows adapt seamlessly to portrait or landscape without restarting!
      */
     fun applyAutoFitResolution(viewportWidthPx: Int, viewportHeightPx: Int) {
+        if (viewportWidthPx < 320 || viewportHeightPx < 320) return
         val vnc = activeVncClient
         val srv = activeXServer
         if (vnc == null && srv == null) return
@@ -2947,6 +2974,7 @@ object SnapLinuxDesktopSessionManager {
             viewportWidthPx = viewportWidthPx,
             viewportHeightPx = viewportHeightPx
         )
+        if (targetW < 480 || targetH < 480) return
         val (curW, curH) = if (vnc != null) {
             val sz = vnc.currentFramebufferSize()
             if (sz.first > 0 && sz.second > 0) sz else (_state.value.screenWidth to _state.value.screenHeight)
@@ -2956,13 +2984,19 @@ object SnapLinuxDesktopSessionManager {
         if (curW == targetW && curH == targetH) return
         autoFitResizeJob?.cancel()
         autoFitResizeJob = scope.launch {
-            kotlinx.coroutines.delay(120L)
+            val now = System.currentTimeMillis()
+            val readyAt = desktopSessionReadyAtMs
+            val settleRemaining = if (readyAt > 0L) (1_800L - (now - readyAt)).coerceAtLeast(0L) else 1_800L
+            val minIntervalRemaining = (700L - (now - lastAutoFitSentAtMs)).coerceAtLeast(0L)
+            val delayMs = maxOf(450L, settleRemaining, minIntervalRemaining)
+            kotlinx.coroutines.delay(delayMs)
             if (!_state.value.autoFitOrientation) return@launch
             val liveVnc = activeVncClient
             if (liveVnc != null) {
                 val (lw, lh) = liveVnc.currentFramebufferSize()
                 if (lw == targetW && lh == targetH) return@launch
                 if (liveVnc.sendSetDesktopSize(targetW, targetH)) {
+                    lastAutoFitSentAtMs = System.currentTimeMillis()
                     _state.update { cur ->
                         cur.copy(
                             screenWidth = targetW,
@@ -3144,6 +3178,13 @@ object SnapLinuxDesktopSessionManager {
 
     private fun stopInternal(clearLogs: Boolean) {
         stopRequested = true
+        pendingDeferredCodecAction = null
+        deferredCodecsJob?.cancel()
+        deferredCodecsJob = null
+        autoFitResizeJob?.cancel()
+        autoFitResizeJob = null
+        desktopSessionReadyAtMs = 0L
+        lastAutoFitSentAtMs = 0L
         val rootDirSnapshot = activeInstance?.rootDir
         val xorgPid = rootDirSnapshot?.let { readVerifiedXorgVncPid(it) }
         val p = desktopProcess

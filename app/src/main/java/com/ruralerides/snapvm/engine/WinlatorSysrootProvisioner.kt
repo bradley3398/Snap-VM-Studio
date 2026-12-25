@@ -3265,6 +3265,11 @@ object WinlatorSysrootProvisioner {
                 if (termuxPkg != null) missingTermuxPkgs += termuxPkg
             }
         }
+        // libkrb5.so.3 links against Termux libandroid-glob.so; auto-repair it whenever krb5 is present.
+        if ((hasLib("libkrb5.so.3") || hasLib("libkrb5.so")) && !hasLib("libandroid-glob.so")) {
+            missingSo += "bionic/libandroid-glob.so"
+            missingTermuxPkgs += "libandroid-glob"
+        }
         for (wineSo in listOf(
             "ntdll.so", "win32u.so", "bcrypt.so", "secur32.so",
             "ws2_32.so", "crypt32.so", "dnsapi.so", "nsiproxy.so",

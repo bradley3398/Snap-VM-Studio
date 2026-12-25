@@ -156,6 +156,8 @@ object WineSyncAndTopologyEngine {
             ActiveSyncMode.ESYNC -> "RLIMIT_NOFILE=$nofile >= $MIN_ESYNC_RAISED_NOFILE (eventfd active)"
             ActiveSyncMode.SERVER -> if (preferredOption == WineSyncPrimitiveOption.SERVER) {
                 "Container configured for Wineserver sync (RLIMIT_NOFILE=$nofile; ESYNC=0)"
+            } else if (esyncEligible) {
+                "Kernel lacks ntsync/futex_waitv; using Wineserver sync (NOFILE=$nofile >= $MIN_ESYNC_RAISED_NOFILE; ESYNC=0)"
             } else {
                 "Kernel lacks ntsync/futex_waitv and NOFILE=$nofile < $MIN_ESYNC_RAISED_NOFILE; forcing ESYNC=0"
             }
@@ -511,7 +513,7 @@ object WineSyncAndTopologyEngine {
                 [ -d "${'$'}_cpu_dir" ] && CORES=${'$'}((CORES + 1))
             done
             [ "${'$'}CORES" -le 0 ] && CORES=4
-            ARCH=${'$'}(uname -m 2>/dev/null)
+            ARCH=${'$'}(/system/bin/uname -m 2>/dev/null || /system/bin/toybox uname -m 2>/dev/null || uname -m 2>/dev/null)
             [ -z "${'$'}ARCH" ] && ARCH="$archFallback"
             MODEL=""
             if [ -r /proc/cpuinfo ]; then
@@ -544,6 +546,22 @@ object WineSyncAndTopologyEngine {
         }
         shim.setExecutable(true, false)
         shim.setReadable(true, false)
+        // Ship POSIX toybox wrappers for wc, tr, cut, sed so Box64/Wine shell probes never fail on minimal PATHs
+        for (tool in listOf("wc", "tr", "cut", "sed")) {
+            val wrapper = File(binDir, tool)
+            val body = """
+                #!/system/bin/sh
+                if [ -x /system/bin/$tool ]; then exec /system/bin/$tool "${'$'}@"; fi
+                if [ -x /system/bin/toybox ]; then exec /system/bin/toybox $tool "${'$'}@"; fi
+                if [ -x /system/xbin/$tool ]; then exec /system/xbin/$tool "${'$'}@"; fi
+                exit 127
+            """.trimIndent() + "\n"
+            if (!wrapper.isFile || runCatching { wrapper.readText() }.getOrNull() != body) {
+                ContainerLockManager.atomicWriteText(wrapper, body, Charsets.UTF_8)
+            }
+            wrapper.setExecutable(true, false)
+            wrapper.setReadable(true, false)
+        }
         return binDir
     }
 

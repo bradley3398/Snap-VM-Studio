@@ -1761,6 +1761,81 @@ object WineEngineFutureGuard {
         return WineLoaderAuditInfo(archStr, arch64Str, hasPreloader, loaderPath, wrapped, log)
     }
 
+    data class WineArchiveArchReport(
+        val effectiveArch: String,
+        val binWineMachine: Int,
+        val binWine64Machine: Int,
+        val hasX64Dirs: Boolean,
+        val hasArm64Dirs: Boolean,
+        val profileArch: String,
+        val summary: String
+    )
+
+    /**
+     * Inspects a staged Wine/Proton rootfs holistically (`profile.json`, `bin/wine`, `bin/wine64`,
+     * and `lib{,64}/wine/{x86_64,aarch64,arm64ec}-{unix,windows}` directories) so x86_64 `.wcp`
+     * packs carrying an ARM64 launcher wrapper are never falsely rejected as ARM64-only builds.
+     */
+    fun inspectWineArchiveArch(wineRoot: File, profileJsonText: String? = null): WineArchiveArchReport {
+        val wineBin = File(wineRoot, "bin/wine")
+        val wine64Bin = File(wineRoot, "bin/wine64")
+        val mWine = getElfMachine(wineBin)
+        val mWine64 = getElfMachine(wine64Bin)
+
+        val archSubdirs = listOf(
+            File(wineRoot, "lib/wine"),
+            File(wineRoot, "lib64/wine")
+        ).filter { it.isDirectory }
+            .flatMap { it.listFiles()?.filter { c -> c.isDirectory }.orEmpty() }
+            .map { it.name.lowercase() }
+            .toSet()
+
+        val hasX64Dirs = archSubdirs.any { it == "x86_64-unix" || it == "x86_64-windows" }
+        val hasArm64Dirs = archSubdirs.any {
+            it == "aarch64-unix" || it == "aarch64-windows" ||
+                it == "arm64ec-unix" || it == "arm64ec-windows" ||
+                it.contains("arm64ec")
+        }
+
+        val profileArch = profileJsonText?.let { raw ->
+            Regex(""""(?:arch|architecture|type)"\s*:\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
+                .findAll(raw)
+                .map { it.groupValues[1].trim() }
+                .firstOrNull {
+                    it.contains("x86_64", ignoreCase = true) ||
+                        it.contains("amd64", ignoreCase = true) ||
+                        it.contains("arm64", ignoreCase = true) ||
+                        it.contains("aarch64", ignoreCase = true)
+                }
+        }.orEmpty()
+
+        val effectiveArch = when {
+            mWine64 == ELF_MACHINE_X86_64 && hasX64Dirs -> "x86_64"
+            mWine == ELF_MACHINE_X86_64 && !hasArm64Dirs -> "x86_64"
+            hasX64Dirs && !hasArm64Dirs -> "x86_64"
+            mWine == ELF_MACHINE_AARCH64 && hasArm64Dirs -> "ARM64"
+            mWine64 == ELF_MACHINE_AARCH64 && hasArm64Dirs -> "ARM64"
+            hasArm64Dirs && !hasX64Dirs -> "ARM64"
+            mWine == ELF_MACHINE_AARCH64 && mWine64 != ELF_MACHINE_X86_64 -> "ARM64"
+            mWine == ELF_MACHINE_X86_64 -> "x86_64"
+            mWine64 == ELF_MACHINE_X86_64 -> "x86_64"
+            profileArch.contains("arm64", ignoreCase = true) || profileArch.contains("aarch64", ignoreCase = true) -> "ARM64"
+            profileArch.contains("x86_64", ignoreCase = true) || profileArch.contains("amd64", ignoreCase = true) -> "x86_64"
+            else -> "UNKNOWN"
+        }
+
+        val summary = "[WINE-ARCH-AUDIT] effectiveArch=$effectiveArch binWine=${getElfMachineName(mWine)} binWine64=${getElfMachineName(mWine64)} hasX64Dirs=$hasX64Dirs hasArm64Dirs=$hasArm64Dirs profileArch=${profileArch.ifBlank { "none" }}"
+        return WineArchiveArchReport(
+            effectiveArch = effectiveArch,
+            binWineMachine = mWine,
+            binWine64Machine = mWine64,
+            hasX64Dirs = hasX64Dirs,
+            hasArm64Dirs = hasArm64Dirs,
+            profileArch = profileArch,
+            summary = summary
+        )
+    }
+
     fun getElfMachineName(machine: Int): String = when (machine) {
         ELF_MACHINE_AARCH64 -> "ARM64"
         ELF_MACHINE_X86_64 -> "x86_64"

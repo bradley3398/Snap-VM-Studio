@@ -545,12 +545,14 @@ object WineLaunchSpecBuilder {
                 mode.equals("d", ignoreCase = true)
         }
 
-        val hasWinemenubuilder = tokens.any {
-            it.substringBefore('=').trim().equals("winemenubuilder.exe", ignoreCase = true)
+        // Always force winemenubuilder.exe=d (even if an existing override set =b or =n,b) so wineboot
+        // never attempts Linux desktop-menu integration or hangs on xdg-desktop-menu during runtime switches.
+        tokens.removeAll { token ->
+            val key = token.substringBefore('=').trim()
+            key.equals("winemenubuilder.exe", ignoreCase = true) ||
+                key.equals("winemenubuilder", ignoreCase = true)
         }
-        if (!hasWinemenubuilder) {
-            tokens.add("winemenubuilder.exe=d")
-        }
+        tokens.add("winemenubuilder.exe=d")
 
         // Never disable mscoree (Wine Mono) or mshtml (Wine Gecko) in normal user sessions / msiexec runs
         tokens.removeAll { token ->
@@ -714,6 +716,10 @@ object WineLaunchSpecBuilder {
         env["BOX64_DYNAREC"] = "1"
         env["BOX64_DYNACACHE"] = "0"
         env["BOX64_ALLOW_SEGV"] = "1"
+        env.putIfAbsent("WINELOADERNOEXEC", "0")
+        // Note: Electron/Chromium apps (e.g. FreeTube) attempt V8/PartitionAlloc anonymous mmap
+        // reservations (0x4000010000–0x15800010000) that exceed Android/Box64 WoW64 virtual address
+        // space limits; pass --js-flags=--max-old-space-size=512 --disable-gpu-sandbox or prefer native apps.
         env["BOX64_LOG"] = "0"
         env["BOX64_DYNAREC_LOG"] = "0"
         env["BOX64_SHOWSEGV"] = "0"
@@ -735,6 +741,7 @@ object WineLaunchSpecBuilder {
         } else {
             env.remove("BOX64_LD_LIBRARY_PATH")
         }
+        applyMissingGlobKrb5Guard(env, filesDir)
 
         val hasLibGl = hasBionicLibGl(filesDir)
         val swLlvm = isSwLlvmPipe
@@ -1171,6 +1178,36 @@ object WineLaunchSpecBuilder {
             tokens.add(cleanToken)
         }
         return tokens.joinToString(" ")
+    }
+
+    /**
+     * Prevents recurring `dlopen failed: library "libandroid-glob.so" not found` errors from
+     * native Termux `libkrb5.so.3` forwarding by adding `libkrb5.so.3:libkrb5.so` to
+     * `BOX64_EMULATED_LIBS` whenever `libkrb5.so.3` is present without `libandroid-glob.so`.
+     */
+    fun applyMissingGlobKrb5Guard(env: MutableMap<String, String>, filesDir: File): Boolean {
+        val sysLibDir = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+        if (!sysLibDir.isDirectory) return false
+        val hasKrb5 = File(sysLibDir, "libkrb5.so.3").let { it.exists() && it.length() > 0L } ||
+            File(sysLibDir, "libkrb5.so").let { it.exists() && it.length() > 0L }
+        val hasAndroidGlob = File(sysLibDir, "libandroid-glob.so").let { it.exists() && it.length() > 0L }
+        if (!hasKrb5 || hasAndroidGlob) return false
+        val existing = env["BOX64_EMULATED_LIBS"].orEmpty()
+            .split(':')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+        var changed = false
+        for (lib in listOf("libkrb5.so.3", "libkrb5.so")) {
+            if (existing.none { it.equals(lib, ignoreCase = true) }) {
+                existing.add(lib)
+                changed = true
+            }
+        }
+        if (changed) {
+            env["BOX64_EMULATED_LIBS"] = existing.joinToString(":")
+        }
+        return true
     }
 }
 
