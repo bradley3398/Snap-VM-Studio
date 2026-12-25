@@ -57,6 +57,11 @@ object SnapMemoryHygieneBridge {
     external fun nativeRaiseNoFileLimit(): Long
 
     fun probeFutexWaitvOrNull(): Boolean? {
+        if (com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine.isAndroidRuntime() ||
+            com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine.isAndroidSeccompActive()
+        ) {
+            return false
+        }
         if (!isNativeLoaded) return null
         return runCatching { nativeProbeFutexWaitv() }.getOrNull()
     }

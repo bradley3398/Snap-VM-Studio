@@ -139,7 +139,7 @@ Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeFreeReusab
 
 static bool isSeccompActive() {
     FILE* f = fopen("/proc/self/status", "r");
-    if (!f) return false;
+    if (!f) return true;
     char buf[256];
     bool active = false;
     while (fgets(buf, sizeof(buf), f)) {
@@ -161,6 +161,11 @@ JNIEXPORT jboolean JNICALL
 Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeProbeFutexWaitv(
     JNIEnv*, jclass
 ) {
+#if defined(__ANDROID__)
+    // Android app processes run under seccomp-bpf (Seccomp: 2) which kills the process with
+    // SIGSYS on syscall 449 (__NR_futex_waitv). Never invoke futex_waitv on Android.
+    return JNI_FALSE;
+#else
     if (isSeccompActive()) {
         return JNI_FALSE;
     }
@@ -172,6 +177,7 @@ Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeProbeFutex
     return (rc == -1 && errno == EINVAL) ? JNI_TRUE : JNI_FALSE;
 #else
     return JNI_FALSE;
+#endif
 #endif
 }
 

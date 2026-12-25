@@ -72,18 +72,29 @@ object WineSyncAndTopologyEngine {
         val summary: String
     )
 
+    fun isAndroidRuntime(): Boolean {
+        val sdkInt = runCatching { android.os.Build.VERSION.SDK_INT }.getOrDefault(0)
+        if (sdkInt > 0) return true
+        val vmName = runCatching { System.getProperty("java.vm.name").orEmpty() }.getOrDefault("")
+        val vendor = runCatching { System.getProperty("java.vendor").orEmpty() }.getOrDefault("")
+        return vmName.contains("Dalvik", ignoreCase = true) ||
+            vmName.contains("ART", ignoreCase = true) ||
+            vendor.contains("Android", ignoreCase = true)
+    }
+
     fun isAndroidSeccompActive(): Boolean {
+        val onAndroid = isAndroidRuntime()
         return runCatching {
             val file = File("/proc/self/status")
-            if (!file.isFile) return@runCatching false
+            if (!file.isFile) return@runCatching onAndroid
             file.readLines().forEach { line ->
                 if (line.startsWith("Seccomp:")) {
                     val mode = line.substringAfter(':').trim().toIntOrNull() ?: 0
                     return@runCatching mode > 0
                 }
             }
-            false
-        }.getOrDefault(false)
+            onAndroid
+        }.getOrDefault(onAndroid)
     }
 
     fun probeKernelSync(
@@ -95,7 +106,7 @@ object WineSyncAndTopologyEngine {
     ): SyncProbeResult {
         val hasNtsync = ntsyncDeviceFile.exists() && ntsyncDeviceFile.canRead() && ntsyncDeviceFile.canWrite()
         val kernelVer = procVersionText ?: readProcVersion()
-        val seccompActive = isAndroidSeccompActive()
+        val seccompActive = isAndroidRuntime() || isAndroidSeccompActive()
         val liveSyscallProbe = futexWaitvSyscallOverride
             ?: if (seccompActive) {
                 false

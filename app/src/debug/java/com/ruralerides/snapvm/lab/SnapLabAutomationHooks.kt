@@ -268,17 +268,41 @@ object SnapLabAutomationHooks {
             extraNotes = extraNotes
         )
 
-        val targetDir = context.getExternalFilesDir("snapvm_lab")
-            ?: File(context.filesDir, "snapvm_lab")
-        if (!targetDir.exists()) targetDir.mkdirs()
+        val payloadBytes = snapshot.toJson().toString(2).toByteArray(Charsets.UTF_8)
+        val extDir = context.getExternalFilesDir("snapvm_lab")
+        val intDir = File(context.filesDir, "snapvm_lab")
 
-        val jsonFile = File(targetDir, "${testName}.json")
-        jsonFile.writeText(snapshot.toJson().toString(2), Charsets.UTF_8)
-        return snapshot to jsonFile
+        fun writeAndSync(dir: File): File {
+            if (!dir.exists()) dir.mkdirs()
+            val outFile = File(dir, "${testName}.json")
+            java.io.FileOutputStream(outFile).use { fos ->
+                fos.write(payloadBytes)
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            return outFile
+        }
+
+        val extFile = extDir?.let { runCatching { writeAndSync(it) }.getOrNull() }
+        val intFile = runCatching { writeAndSync(intDir) }.getOrNull()
+        val primaryFile = extFile ?: intFile ?: writeAndSync(extDir ?: intDir)
+        return snapshot to primaryFile
     }
 
     /**
-     * Purges all laboratory test artifacts between test executions.
+     * Cleans only temporary test cache artifacts (`test_lab_*`, `test_cow_*`) while preserving
+     * all persisted `snapvm_lab/<test_name>.json` telemetry files.
+     */
+    fun purgeTempTestCacheArtifacts(context: Context) {
+        runCatching {
+            context.cacheDir.listFiles()?.filter {
+                it.name.startsWith("test_lab_") || it.name.startsWith("test_cow_")
+            }?.forEach { it.deleteRecursively() }
+        }
+    }
+
+    /**
+     * Purges all laboratory test artifacts (intended for one-time pre-suite cleanup only).
      */
     fun purgeAllLabArtifacts(context: Context) {
         runCatching {
@@ -290,10 +314,7 @@ object SnapLabAutomationHooks {
             if (intLab.exists()) {
                 intLab.listFiles()?.forEach { if (it.isFile) it.delete() }
             }
-            // Clean test cache artifacts
-            context.cacheDir.listFiles()?.filter {
-                it.name.startsWith("test_lab_") || it.name.startsWith("test_cow_")
-            }?.forEach { it.deleteRecursively() }
+            purgeTempTestCacheArtifacts(context)
         }
     }
 }

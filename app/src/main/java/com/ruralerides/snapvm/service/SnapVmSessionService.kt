@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -59,6 +60,8 @@ class SnapVmSessionService : Service() {
     private var activeContainerName: String = "SnapVM Session"
     private var activeStatusText: String = "Running in SnapVM Studio"
     private val shuttingDown = AtomicBoolean(false)
+    private val channelEnsured = AtomicBoolean(false)
+    private val wakeLockMonitor = Any()
 
     private var prevCpuTotalJiffies: Long = 0L
     private var prevCpuIdleJiffies: Long = 0L
@@ -68,33 +71,51 @@ class SnapVmSessionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_SESSION -> {
-                triggerGracefulShutdownAsync(reason = "user_stop_action")
+                triggerGracefulShutdownAsync(reason = "user_stop_action", startId = startId)
                 return START_NOT_STICKY
             }
             ACTION_RELEASE_WAKELOCK -> {
-                releaseWakeLockSafely()
+                serviceScope.launch { releaseWakeLockSafely() }
                 return START_NOT_STICKY
             }
             null -> {
                 // Avoid resurrecting a stale notification after system process kill
-                releaseWakeLockSafely()
                 stopTelemetryLoop()
                 stopForegroundCompat(removeNotification = true)
-                runCatching { stopSelf() }
+                serviceScope.launch {
+                    releaseWakeLockSafely()
+                    runCatching { stopSelf(startId) }
+                }
                 return START_NOT_STICKY
             }
             else -> {
                 shuttingDown.set(false)
-                activeContainerName = intent.getStringExtra(EXTRA_CONTAINER_NAME) ?: "SnapVM Session"
-                activeStatusText = intent.getStringExtra(EXTRA_STATUS_TEXT) ?: "Running in SnapVM Studio"
+                val containerName = intent.getStringExtra(EXTRA_CONTAINER_NAME) ?: "SnapVM Session"
+                val statusText = intent.getStringExtra(EXTRA_STATUS_TEXT) ?: "Running in SnapVM Studio"
                 val acquireWake = intent.getBooleanExtra(EXTRA_HOLD_WAKELOCK, false)
-                if (acquireWake) {
-                    acquireWakeLockSafely()
-                }
+                activeContainerName = containerName
+                activeStatusText = statusText
                 ensureChannel()
-                val snapshot = sampleProcTelemetry(activeContainerName, activeStatusText, active = true)
-                _telemetry.value = snapshot
-                startForegroundSpecialUse(buildNotification(snapshot))
+                // Never perform blocking /proc or smaps_rollup I/O on the main thread inside onStartCommand.
+                val initialSnapshot = SessionTelemetry(
+                    active = true,
+                    containerName = containerName,
+                    statusText = statusText,
+                    sampledAtEpochMs = System.currentTimeMillis()
+                )
+                _telemetry.value = initialSnapshot
+                startForegroundSpecialUse(buildNotification(initialSnapshot))
+                serviceScope.launch {
+                    if (acquireWake && !shuttingDown.get()) {
+                        acquireWakeLockSafely()
+                    }
+                    if (!shuttingDown.get()) {
+                        val liveSnap = sampleProcTelemetry(activeContainerName, activeStatusText, active = true)
+                        _telemetry.value = liveSnap
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        runCatching { nm?.notify(NOTIFICATION_ID, buildNotification(liveSnap)) }
+                    }
+                }
                 startTelemetryLoop()
             }
         }
@@ -107,20 +128,34 @@ class SnapVmSessionService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
-    private fun triggerGracefulShutdownAsync(reason: String) {
-        if (!shuttingDown.compareAndSet(false, true)) return
+    private fun triggerGracefulShutdownAsync(reason: String, startId: Int? = null) {
+        if (!shuttingDown.compareAndSet(false, true)) {
+            if (startId != null) {
+                stopForegroundCompat(removeNotification = true)
+                runCatching { stopSelf(startId) }
+            }
+            return
+        }
         stopTelemetryLoop()
-        releaseWakeLockSafely()
-        WineProcessHibernator.resumeAll()
+        stopForegroundCompat(removeNotification = true)
         val hooks = shutdownHooks.values.toList()
         serviceScope.launch {
+            releaseWakeLockSafely()
+            runCatching { WineProcessHibernator.resumeAll() }
             for (hook in hooks) {
-                runCatching { hook.invoke(reason) }
+                runCatching {
+                    withTimeoutOrNull(3_000L) {
+                        hook.invoke(reason)
+                    }
+                }
             }
-            SnapMemoryHygieneBridge.onSessionShutdown()
+            runCatching { SnapMemoryHygieneBridge.onSessionShutdown() }
             _telemetry.value = SessionTelemetry(active = false)
-            stopForegroundCompat(removeNotification = true)
-            runCatching { stopSelf() }
+            if (startId != null) {
+                runCatching { stopSelf(startId) }
+            } else {
+                runCatching { stopSelf() }
+            }
         }
     }
 
@@ -182,24 +217,28 @@ class SnapVmSessionService : Service() {
     }
 
     private fun acquireWakeLockSafely() {
-        runCatching {
-            val existing = cpuWakeLock
-            if (existing != null && existing.isHeld) return
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SnapVMStudio:ProvisioningWakeLock").apply {
-                setReferenceCounted(false)
-                acquire(45L * 60L * 1000L) // 45-minute safety cap
+        synchronized(wakeLockMonitor) {
+            runCatching {
+                val existing = cpuWakeLock
+                if (existing != null && existing.isHeld) return
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SnapVMStudio:ProvisioningWakeLock").apply {
+                    setReferenceCounted(false)
+                    acquire(45L * 60L * 1000L) // 45-minute safety cap
+                }
+                cpuWakeLock = wl
             }
-            cpuWakeLock = wl
         }
     }
 
     private fun releaseWakeLockSafely() {
-        runCatching {
-            cpuWakeLock?.let { wl ->
-                if (wl.isHeld) wl.release()
+        synchronized(wakeLockMonitor) {
+            runCatching {
+                cpuWakeLock?.let { wl ->
+                    if (wl.isHeld) wl.release()
+                }
+                cpuWakeLock = null
             }
-            cpuWakeLock = null
         }
     }
 
@@ -229,23 +268,38 @@ class SnapVmSessionService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        releaseWakeLockSafely()
+        shuttingDown.set(true)
         stopTelemetryLoop()
-        WineProcessHibernator.resumeAll()
         stopForegroundCompat(removeNotification = false)
-        runCatching { stopSelf(startId) }
+        serviceScope.launch {
+            releaseWakeLockSafely()
+            runCatching { WineProcessHibernator.resumeAll() }
+            runCatching { stopSelf(startId) }
+        }
     }
 
     override fun onDestroy() {
+        shuttingDown.set(true)
         stopTelemetryLoop()
-        releaseWakeLockSafely()
-        WineProcessHibernator.resumeAll()
+        val wlSnapshot = synchronized(wakeLockMonitor) {
+            val wl = cpuWakeLock
+            cpuWakeLock = null
+            wl
+        }
+        Thread {
+            runCatching { if (wlSnapshot != null && wlSnapshot.isHeld) wlSnapshot.release() }
+            runCatching { WineProcessHibernator.resumeAll() }
+        }.apply {
+            isDaemon = true
+            start()
+        }
         serviceScope.cancel()
         _telemetry.value = SessionTelemetry(active = false)
         super.onDestroy()
     }
 
     private fun ensureChannel() {
+        if (!channelEnsured.compareAndSet(false, true)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val channel = NotificationChannel(
@@ -372,17 +426,15 @@ class SnapVmSessionService : Service() {
         }
 
         fun readSelfProcessMemoryMb(): Pair<Int, Int> {
-            val rollup = runCatching { File("/proc/self/smaps_rollup").readText() }.getOrNull()
-            if (!rollup.isNullOrBlank()) {
-                val parsed = parseSmapsRollupMb(rollup)
-                if (parsed.first > 0 || parsed.second > 0) return parsed
-            }
+            // Prefer O(1) /proc/self/status VmRSS over /proc/self/smaps_rollup so telemetry sampling
+            // never contends on kernel mmap_lock across heavy Wine/QEMU virtual address spaces.
             val status = runCatching { File("/proc/${Process.myPid()}/status").readText() }.getOrNull()
-                ?: return 0 to 0
-            for (line in status.lineSequence()) {
-                if (line.startsWith("VmRSS:")) {
-                    val kb = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
-                    return (kb / 1024L).toInt() to 0
+            if (!status.isNullOrBlank()) {
+                for (line in status.lineSequence()) {
+                    if (line.startsWith("VmRSS:")) {
+                        val kb = line.substringAfter(':').trim().substringBefore(' ').toLongOrNull() ?: 0L
+                        return (kb / 1024L).toInt() to 0
+                    }
                 }
             }
             return 0 to 0
@@ -399,14 +451,15 @@ class SnapVmSessionService : Service() {
             statusText: String = "Desktop active",
             holdCpuWakeLock: Boolean = false
         ) {
+            val appCtx = context.applicationContext
             runCatching {
-                val intent = Intent(context, SnapVmSessionService::class.java).apply {
+                val intent = Intent(appCtx, SnapVmSessionService::class.java).apply {
                     action = ACTION_START_SESSION
                     putExtra(EXTRA_CONTAINER_NAME, containerName)
                     putExtra(EXTRA_STATUS_TEXT, statusText)
                     putExtra(EXTRA_HOLD_WAKELOCK, holdCpuWakeLock)
                 }
-                ContextCompat.startForegroundService(context, intent)
+                ContextCompat.startForegroundService(appCtx, intent)
             }
         }
 
@@ -415,20 +468,22 @@ class SnapVmSessionService : Service() {
         }
 
         fun releaseProvisioningWakeLock(context: Context) {
+            val appCtx = context.applicationContext
             runCatching {
-                val intent = Intent(context, SnapVmSessionService::class.java).apply {
+                val intent = Intent(appCtx, SnapVmSessionService::class.java).apply {
                     action = ACTION_RELEASE_WAKELOCK
                 }
-                context.startService(intent)
+                appCtx.startService(intent)
             }
         }
 
         fun stop(context: Context) {
+            val appCtx = context.applicationContext
             runCatching {
-                val intent = Intent(context, SnapVmSessionService::class.java).apply {
+                val intent = Intent(appCtx, SnapVmSessionService::class.java).apply {
                     action = ACTION_STOP_SESSION
                 }
-                context.startService(intent)
+                appCtx.startService(intent)
             }
         }
     }

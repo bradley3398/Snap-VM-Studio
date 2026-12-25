@@ -3842,7 +3842,11 @@ class WineContainerProcessManager(
 
     fun shutdown() {
         monitorJob?.cancel()
-        forceKillContainerInternal()
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            scope.launch(Dispatchers.IO) { forceKillContainerInternal() }
+        } else {
+            forceKillContainerInternal()
+        }
     }
 
     companion object {
