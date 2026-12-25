@@ -142,6 +142,9 @@ class WineContainerProcessManager(
 
     @Volatile
     private var userRequestedStop: Boolean = false
+    private var lastLogStream: String? = null
+    private var lastLogText: String? = null
+    private var lastLogAtMs: Long = 0L
     @Volatile
     private var processLaunchedAtMs: Long = 0L
     @Volatile
@@ -316,7 +319,14 @@ class WineContainerProcessManager(
             stream = stream,
             text = text
         )
+        val nowMs = System.currentTimeMillis()
         synchronized(logUpdateLock) {
+            if (stream == lastLogStream && text == lastLogText && (nowMs - lastLogAtMs) < 2_500L) {
+                return
+            }
+            lastLogStream = stream
+            lastLogText = text
+            lastLogAtMs = nowMs
             _wineLogs.value = (_wineLogs.value + entry).takeLast(400)
             val curId = _activeWineContainerId.value
             if (curId != null && (stream == "STDERR" || stream == "ERROR") && !isBenignWineDiagnosticLine(text)) {
@@ -340,9 +350,11 @@ class WineContainerProcessManager(
         stderrLines: List<String> = emptyList(),
         userStopped: Boolean = false
     ) {
-        _wineLastExitCode.value = exitCode
+        val normalizedExit = normalizeWineExitCode(exitCode, userStopped)
+        _wineLastExitCode.value = normalizedExit
         if (shouldSuppressWineExitError(exitCode, userStopped)) {
-            appendLog("SYSTEM", "[EXIT] Wine/Box64 stopped cleanly by user request (code $exitCode)")
+            val rawSuffix = if (exitCode != 0) " (normalized from raw code $exitCode)" else ""
+            appendLog("SYSTEM", "[EXIT] Wine/Box64 stopped cleanly by user request (code 0)$rawSuffix")
             _wineErrorBanner.value = null
             _wineRuntimeState.value = QemuProcessState.STOPPED
             return
@@ -1976,9 +1988,11 @@ class WineContainerProcessManager(
             kotlinx.coroutines.withTimeoutOrNull(850L) {
                 stdoutJob.join()
             }
-            _wineLastExitCode.value = exitCode
+            val normalizedExit = normalizeWineExitCode(exitCode, userRequestedStop)
+            _wineLastExitCode.value = normalizedExit
             if (shouldSuppressWineExitError(exitCode, userRequestedStop)) {
-                appendLog("SYSTEM", "[EXIT] Wine/Box64 stopped cleanly by user request (code $exitCode)")
+                val rawSuffix = if (exitCode != 0) " (normalized from raw code $exitCode)" else ""
+                appendLog("SYSTEM", "[EXIT] Wine/Box64 stopped cleanly by user request (code 0)$rawSuffix")
                 _wineErrorBanner.value = null
                 _wineRuntimeState.value = QemuProcessState.STOPPED
                 cleanupAfterExit()
@@ -3749,8 +3763,14 @@ class WineContainerProcessManager(
                         environment().clear()
                         environment().putAll(killEnv)
                     }.start()
-                    if (!wsKill.waitFor(2L, TimeUnit.SECONDS)) {
+                    if (!wsKill.waitFor(4L, TimeUnit.SECONDS)) {
                         runCatching { wsKill.destroyForcibly() }
+                    }
+                    // Allow exiting wine/box64 children a short grace window after wineserver -k
+                    // so normal shutdown settles with orphanPidsKilled=0 instead of racing termination.
+                    val drainDeadline = System.currentTimeMillis() + 750L
+                    while (System.currentTimeMillis() < drainDeadline && hasActiveOrphanWinePrefixProcesses(prefixDir)) {
+                        Thread.sleep(150L)
                     }
                 }
             }
@@ -3968,6 +3988,9 @@ class WineContainerProcessManager(
         internal fun shouldSuppressWineExitError(exitCode: Int, userRequestedStop: Boolean): Boolean =
             userRequestedStop && (exitCode == 0 || exitCode == 1 || exitCode == 129 || exitCode == 130 || exitCode == 137 || exitCode == 143 || exitCode == -1)
 
+        internal fun normalizeWineExitCode(exitCode: Int, userRequestedStop: Boolean): Int =
+            if (shouldSuppressWineExitError(exitCode, userRequestedStop)) 0 else exitCode
+
         /**
          * Reads `Max stack size` from `/proc/self/limits` and `/proc/sys/vm/legacy_va_layout` so
          * Box64 spawn diagnostics surface tight stack limits or Android seccomp state before launch.
@@ -3989,6 +4012,9 @@ class WineContainerProcessManager(
          * Reaps lingering orphan `box64`/`wine`/`wineserver` child PIDs strictly matching
          * `WINEPREFIX=<prefixDir.absolutePath>` inside `/proc/<pid>/environ`.
          */
+        fun hasActiveOrphanWinePrefixProcesses(prefixDir: File): Boolean =
+            prefixDir.isDirectory && sweepOrphanWinePrefixProcesses(prefixDir = prefixDir, killer = {}) > 0
+
         fun drainOrphanPrefixProcesses(prefixDir: File): Int {
             val targetEnv = "WINEPREFIX=${prefixDir.absolutePath}"
             val selfPid = android.os.Process.myPid()

@@ -471,6 +471,7 @@ object SnapLinuxDesktopSessionManager {
         deferredCodecsJob = scope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(8_000L)
             if (stopRequested) return@launch
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
             action()
         }
     }
@@ -547,7 +548,8 @@ object SnapLinuxDesktopSessionManager {
         useNativeXorgVnc: Boolean = false,
         vncPort: Int = 5900 + displayNumber,
         screenWidth: Int = config?.screenWidth ?: 1280,
-        screenHeight: Int = config?.screenHeight ?: 720
+        screenHeight: Int = config?.screenHeight ?: 720,
+        isMaliGpu: Boolean = false
     ): String {
         val resolvedDisplay = if (useNativeXorgVnc || preferUnixSocket) ":$displayNumber" else "127.0.0.1:$displayNumber"
         val disableShmFlag = if (useNativeXorgVnc || preferUnixSocket) "0" else "1"
@@ -598,19 +600,29 @@ object SnapLinuxDesktopSessionManager {
             append("    fi\n")
             append("}\n")
             append("_snap_pick_fallback_vk_icd() {\n")
-            append("    for _icd in /usr/share/vulkan/icd.d/panfrost_icd.aarch64.json /usr/share/vulkan/icd.d/panfrost_icd.json /usr/share/vulkan/icd.d/virtio_icd.aarch64.json /usr/share/vulkan/icd.d/virtio_icd.json /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json /etc/vulkan/icd.d/lvp_icd.aarch64.json /etc/vulkan/icd.d/lvp_icd.json /usr/local/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/local/share/vulkan/icd.d/lvp_icd.json; do\n")
+            append("    _mode=\"\${1:-software}\"\n")
+            append("    unset VK_ICD_FILENAMES VK_DRIVER_FILES\n")
+            append("    _cands=\"\"\n")
+            append("    if [ \"\$_mode\" = \"virgl\" ]; then\n")
+            append("        _cands=\"/usr/share/vulkan/icd.d/virtio_icd.aarch64.json /usr/share/vulkan/icd.d/virtio_icd.json /etc/vulkan/icd.d/virtio_icd.aarch64.json /etc/vulkan/icd.d/virtio_icd.json\"\n")
+            if (isMaliGpu) {
+                append("    elif [ \"\$_mode\" = \"mali\" ]; then\n")
+                append("        _cands=\"/usr/share/vulkan/icd.d/panfrost_icd.aarch64.json /usr/share/vulkan/icd.d/panfrost_icd.json /etc/vulkan/icd.d/panfrost_icd.aarch64.json /etc/vulkan/icd.d/panfrost_icd.json\"\n")
+            }
+            append("    fi\n")
+            append("    _cands=\"\$_cands /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json /etc/vulkan/icd.d/lvp_icd.aarch64.json /etc/vulkan/icd.d/lvp_icd.json /usr/local/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/local/share/vulkan/icd.d/lvp_icd.json\"\n")
+            append("    for _icd in \$_cands; do\n")
             append("        if _snap_icd_ok \"\$_icd\"; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
             append("    done\n")
             append("}\n")
+            append("_SNAP_DRI_NODE=\"\$(ls /dev/dri/renderD* 2>/dev/null | head -n1 || true)\"\n")
             when (effectiveGpuBackend) {
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE -> {
                     append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
                     append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
                     append("export MESA_LOADER_DRIVER_OVERRIDE=\"swrast\"\n")
                     append("echo \"LLVMpipe (Safe Mode)\" > /tmp/snapvm-gpu-status\n")
-                    append("for _icd in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json /etc/vulkan/icd.d/lvp_icd.aarch64.json /etc/vulkan/icd.d/lvp_icd.json /usr/local/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/local/share/vulkan/icd.d/lvp_icd.json; do\n")
-                    append("    if _snap_icd_ok \"\$_icd\"; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
-                    append("done\n")
+                    append("_snap_pick_fallback_vk_icd software\n")
                 }
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK,
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO -> {
@@ -634,33 +646,36 @@ object SnapLinuxDesktopSessionManager {
                             append("    export MESA_GLES_VERSION_OVERRIDE=\"3.2\"\n")
                         }
                         append("elif [ -S /tmp/.virgl_test ]; then\n")
-                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
+                        append("    unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
                         append("    export GALLIUM_DRIVER=\"virpipe\"\n")
+                        append("    export MESA_LOADER_DRIVER_OVERRIDE=\"virgl\"\n")
                         append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
                         append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
                         append("    echo \"VirGL 3D (Host GPU)\" > /tmp/snapvm-gpu-status\n")
-                        append("    _snap_pick_fallback_vk_icd\n")
+                        append("    _snap_pick_fallback_vk_icd virgl\n")
                         append("else\n")
-                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
-                        append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("    unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
                         append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
-                        append("    if [ -r /dev/kgsl-3d0 ]; then echo \"LLVMpipe (no Turnip ICD)\" > /tmp/snapvm-gpu-status; else echo \"LLVMpipe (CPU/KGSL)\" > /tmp/snapvm-gpu-status; fi\n")
-                        append("    _snap_pick_fallback_vk_icd\n")
+                        append("    export MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\"\n")
+                        append("    if [ -r /dev/kgsl-3d0 ]; then echo \"LLVMpipe (no Turnip ICD)\" > /tmp/snapvm-gpu-status; elif [ -z \"\$_SNAP_DRI_NODE\" ]; then echo \"LLVMpipe (no KGSL/DRI)\" > /tmp/snapvm-gpu-status; else echo \"LLVMpipe (CPU/KGSL)\" > /tmp/snapvm-gpu-status; fi\n")
+                        append("    _snap_pick_fallback_vk_icd software\n")
                         append("fi\n")
                     } else {
                         append("if [ -S /tmp/.virgl_test ]; then\n")
-                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
+                        append("    unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
                         append("    export GALLIUM_DRIVER=\"virpipe\"\n")
+                        append("    export MESA_LOADER_DRIVER_OVERRIDE=\"virgl\"\n")
                         append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
                         append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
                         append("    echo \"VirGL 3D (Host GPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("    _snap_pick_fallback_vk_icd virgl\n")
                         append("else\n")
-                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
-                        append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("    unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
                         append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
-                        append("    echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("    export MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\"\n")
+                        append("    if [ ! -e /dev/kgsl-3d0 ] && [ -z \"\$_SNAP_DRI_NODE\" ]; then echo \"LLVMpipe (no KGSL/DRI)\" > /tmp/snapvm-gpu-status; else echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status; fi\n")
+                        append("    _snap_pick_fallback_vk_icd ${if (isMaliGpu) "mali" else "software"}\n")
                         append("fi\n")
-                        append("_snap_pick_fallback_vk_icd\n")
                     }
                 }
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.FREEDRENO -> {
@@ -671,54 +686,61 @@ object SnapLinuxDesktopSessionManager {
                         append("    export MESA_LOADER_DRIVER_OVERRIDE=\"kgsl\"\n")
                         append("    echo \"Freedreno (Adreno HW)\" > /tmp/snapvm-gpu-status\n")
                         append("elif [ -S /tmp/.virgl_test ]; then\n")
-                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
+                        append("    unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
                         append("    export GALLIUM_DRIVER=\"virpipe\"\n")
+                        append("    export MESA_LOADER_DRIVER_OVERRIDE=\"virgl\"\n")
                         append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
                         append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
                         append("    echo \"VirGL 3D (Host GPU)\" > /tmp/snapvm-gpu-status\n")
-                        append("    _snap_pick_fallback_vk_icd\n")
+                        append("    _snap_pick_fallback_vk_icd virgl\n")
                         append("else\n")
-                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG\n")
-                        append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("    unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
                         append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
-                        append("    echo \"LLVMpipe (CPU/KGSL)\" > /tmp/snapvm-gpu-status\n")
-                        append("    _snap_pick_fallback_vk_icd\n")
+                        append("    export MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\"\n")
+                        append("    if [ -z \"\$_SNAP_DRI_NODE\" ]; then echo \"LLVMpipe (no KGSL/DRI)\" > /tmp/snapvm-gpu-status; else echo \"LLVMpipe (CPU/KGSL)\" > /tmp/snapvm-gpu-status; fi\n")
+                        append("    _snap_pick_fallback_vk_icd software\n")
                         append("fi\n")
                     } else {
                         append("if [ -S /tmp/.virgl_test ]; then\n")
-                        append("    unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
+                        append("    unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
                         append("    export GALLIUM_DRIVER=\"virpipe\"\n")
+                        append("    export MESA_LOADER_DRIVER_OVERRIDE=\"virgl\"\n")
                         append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
                         append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
                         append("    echo \"VirGL 3D (Host GPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("    _snap_pick_fallback_vk_icd virgl\n")
                         append("else\n")
-                        append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("    unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
                         append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
-                        append("    echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status\n")
+                        append("    export MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\"\n")
+                        append("    if [ ! -e /dev/kgsl-3d0 ] && [ -z \"\$_SNAP_DRI_NODE\" ]; then echo \"LLVMpipe (no KGSL/DRI)\" > /tmp/snapvm-gpu-status; else echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status; fi\n")
+                        append("    _snap_pick_fallback_vk_icd ${if (isMaliGpu) "mali" else "software"}\n")
                         append("fi\n")
-                        append("_snap_pick_fallback_vk_icd\n")
                     }
                 }
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL -> {
                     append("if [ -S /tmp/.virgl_test ]; then\n")
-                    append("    unset LIBGL_ALWAYS_SOFTWARE MESA_LOADER_DRIVER_OVERRIDE\n")
+                    append("    unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
                     append("    export GALLIUM_DRIVER=\"virpipe\"\n")
+                    append("    export MESA_LOADER_DRIVER_OVERRIDE=\"virgl\"\n")
                     append("    export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
                     append("    export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
                     append("    echo \"VirGL 3D (Host GPU)\" > /tmp/snapvm-gpu-status\n")
+                    append("    _snap_pick_fallback_vk_icd virgl\n")
                     append("else\n")
-                    append("    export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                    append("    unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE\n")
                     append("    export GALLIUM_DRIVER=\"llvmpipe\"\n")
-                    append("    echo \"LLVMpipe (CPU)\" > /tmp/snapvm-gpu-status\n")
+                    append("    export MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\"\n")
+                    append("    echo \"LLVMpipe (no live VirGL socket)\" > /tmp/snapvm-gpu-status\n")
+                    append("    _snap_pick_fallback_vk_icd ${if (isMaliGpu) "mali" else "software"}\n")
                     append("fi\n")
-                    append("_snap_pick_fallback_vk_icd\n")
                 }
             }
             if (config?.enableMangoHud == true) {
                 append("export MANGOHUD=\"1\"\n")
                 append("export MANGOHUD_CONFIGFILE=\"/root/.config/MangoHud/MangoHud.conf\"\n")
             }
-            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) virgl_s=\$([ -S /tmp/.virgl_test ] && echo yes || echo no) GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} VK_ICD=\${VK_ICD_FILENAMES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
+            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) dri=\${_SNAP_DRI_NODE:-none} virgl_s=\$([ -S /tmp/.virgl_test ] && echo yes || echo no) GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} VK_ICD=\${VK_ICD_FILENAMES:-unset} VK_DRV=\${VK_DRIVER_FILES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
         }
 
         val deLaunchBlock = when (desktopProfile) {
@@ -759,7 +781,7 @@ object SnapLinuxDesktopSessionManager {
                 append("command -v xfconf-query >/dev/null 2>&1 && xfconf-query -c thunar -p /misc-thumbnail-draw-frames -n -t bool -s false >/dev/null 2>&1 || true\n\n")
                 append("if command -v xfwm4 >/dev/null 2>&1; then\n")
                 append("    echo \"[SnapLinux] Starting XFCE4 components foreground-attached on DISPLAY=\$DISPLAY\"\n")
-                append("    env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfwm4 --compositor=off --replace >/tmp/xfwm4.log 2>&1 &\n")
+                append("    env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG GDK_GL=disable xfwm4 --compositor=off --replace >/tmp/xfwm4.log 2>&1 &\n")
                 append("    WM_PID=\$!\n")
                 append("    _wm_wait=0\n")
                 append("    _wm_registered=0\n")
@@ -792,26 +814,26 @@ object SnapLinuxDesktopSessionManager {
                 append("        cat /tmp/xfwm4.log 2>/dev/null | head -n 20 || true\n")
                 append("    fi\n")
                 append("    if command -v xfsettingsd >/dev/null 2>&1; then\n")
-                append("        env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfsettingsd --sm-client-disable >/tmp/xfsettingsd.log 2>&1 &\n")
+                append("        GDK_GL=disable xfsettingsd --sm-client-disable >/tmp/xfsettingsd.log 2>&1 &\n")
                 append("        sleep 0.25\n")
                 append("    fi\n")
                 append("    if command -v thunar >/dev/null 2>&1; then\n")
-                append("        env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable thunar --daemon >/dev/null 2>&1 &\n")
+                append("        GDK_GL=disable thunar --daemon >/dev/null 2>&1 &\n")
                 append("        sleep 0.15\n")
                 append("    fi\n")
                 append("    _ensure_xfconfd\n")
                 append("    PANEL_PID=\"\"\n")
                 append("    if command -v xfce4-panel >/dev/null 2>&1; then\n")
-                append("        env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfce4-panel --disable-wm-check --sm-client-disable >/tmp/xfce4-panel.log 2>&1 &\n")
+                append("        GDK_GL=disable xfce4-panel --disable-wm-check --sm-client-disable >/tmp/xfce4-panel.log 2>&1 &\n")
                 append("        PANEL_PID=\$!\n")
                 append("    fi\n")
                 append("    DESKTOP_PID=\"\"\n")
                 append("    if command -v xfdesktop >/dev/null 2>&1; then\n")
-                append("        env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfdesktop --disable-wm-check --sm-client-disable >/tmp/xfdesktop.log 2>&1 &\n")
+                append("        GDK_GL=disable xfdesktop --disable-wm-check --sm-client-disable >/tmp/xfdesktop.log 2>&1 &\n")
                 append("        DESKTOP_PID=\$!\n")
                 append("    fi\n")
                 append("    if command -v xfce4-notifyd >/dev/null 2>&1; then\n")
-                append("        env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfce4-notifyd >/dev/null 2>&1 &\n")
+                append("        GDK_GL=disable xfce4-notifyd >/dev/null 2>&1 &\n")
                 append("    fi\n")
                 if (enableConkyHud) {
                     append("    if command -v conky >/dev/null 2>&1 && [ -f /root/.config/conky/conky.conf ]; then\n")
@@ -820,17 +842,17 @@ object SnapLinuxDesktopSessionManager {
                 }
                 append("    sleep 1.2\n")
                 append("    if [ -n \"\$PANEL_PID\" ] && ! kill -0 \"\$PANEL_PID\" 2>/dev/null; then\n")
-                append("        echo \"[SnapLinux WARN] xfce4-panel exited early; retrying with software GTK2D:\"\n")
+                append("        echo \"[SnapLinux WARN] xfce4-panel exited early; retrying with GDK_GL=disable:\"\n")
                 append("        cat /tmp/xfce4-panel.log 2>/dev/null | head -n 20 || true\n")
                 append("        _ensure_xfconfd\n")
-                append("        LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfce4-panel --disable-wm-check --sm-client-disable >/tmp/xfce4-panel.log 2>&1 &\n")
+                append("        GDK_GL=disable xfce4-panel --disable-wm-check --sm-client-disable >/tmp/xfce4-panel.log 2>&1 &\n")
                 append("        PANEL_PID=\$!\n")
                 append("    fi\n")
                 append("    if [ -n \"\$DESKTOP_PID\" ] && ! kill -0 \"\$DESKTOP_PID\" 2>/dev/null; then\n")
-                append("        echo \"[SnapLinux WARN] xfdesktop exited early; retrying with software GTK2D:\"\n")
+                append("        echo \"[SnapLinux WARN] xfdesktop exited early; retrying with GDK_GL=disable:\"\n")
                 append("        cat /tmp/xfdesktop.log 2>/dev/null | head -n 20 || true\n")
                 append("        _ensure_xfconfd\n")
-                append("        LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfdesktop --disable-wm-check --sm-client-disable >/tmp/xfdesktop.log 2>&1 &\n")
+                append("        GDK_GL=disable xfdesktop --disable-wm-check --sm-client-disable >/tmp/xfdesktop.log 2>&1 &\n")
                 append("        DESKTOP_PID=\$!\n")
                 append("    fi\n")
                 append("    if [ -s /tmp/xfdesktop.log ]; then\n")
@@ -867,7 +889,7 @@ object SnapLinuxDesktopSessionManager {
                 append("            _wm_respawns=\$((_wm_respawns + 1))\n")
                 append("            echo \"[SnapLinux WARN] xfwm4 stopped — respawning (#\$_wm_respawns/3)\"\n")
                 append("            _ensure_xfconfd\n")
-                append("            env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfwm4 --compositor=off --replace >>/tmp/xfwm4.log 2>&1 &\n")
+                append("            env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG GDK_GL=disable xfwm4 --compositor=off --replace >>/tmp/xfwm4.log 2>&1 &\n")
                 append("            WM_PID=\$!\n")
                 append("        fi\n")
                 append("        if kill -0 \"\$WM_PID\" 2>/dev/null; then\n")
@@ -876,7 +898,7 @@ object SnapLinuxDesktopSessionManager {
                 append("                _panel_last_ts=\$_now_ts\n")
                 append("                echo \"[SnapLinux WARN] xfce4-panel stopped — respawning (#\$_panel_respawns/3)\"\n")
                 append("                _ensure_xfconfd\n")
-                append("                LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfce4-panel --disable-wm-check --sm-client-disable >>/tmp/xfce4-panel.log 2>&1 &\n")
+                append("                GDK_GL=disable xfce4-panel --disable-wm-check --sm-client-disable >>/tmp/xfce4-panel.log 2>&1 &\n")
                 append("                PANEL_PID=\$!\n")
                 append("            fi\n")
                 append("            if [ -n \"\$DESKTOP_PID\" ] && ! kill -0 \"\$DESKTOP_PID\" 2>/dev/null && [ \"\$_desktop_respawns\" -lt 3 ] && [ \$((_now_ts - _desktop_last_ts)) -ge 5 ]; then\n")
@@ -884,7 +906,7 @@ object SnapLinuxDesktopSessionManager {
                 append("                _desktop_last_ts=\$_now_ts\n")
                 append("                echo \"[SnapLinux WARN] xfdesktop stopped — respawning (#\$_desktop_respawns/3)\"\n")
                 append("                _ensure_xfconfd\n")
-                append("                LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfdesktop --disable-wm-check --sm-client-disable >>/tmp/xfdesktop.log 2>&1 &\n")
+                append("                GDK_GL=disable xfdesktop --disable-wm-check --sm-client-disable >>/tmp/xfdesktop.log 2>&1 &\n")
                 append("                DESKTOP_PID=\$!\n")
                 append("            fi\n")
                 append("        fi\n")
@@ -1227,8 +1249,16 @@ object SnapLinuxDesktopSessionManager {
             append("        ln -sf /run/dbus/system_bus_socket /var/run/dbus/system_bus_socket 2>/dev/null || true\n")
             append("    fi\n")
             append("    export DBUS_SYSTEM_BUS_ADDRESS=\"unix:path=/run/dbus/system_bus_socket\"\n")
+            append("    mkdir -p /var/run/snap-svc 2>/dev/null || true\n")
+            append("    [ -n \"\${SYS_DBUS_PID:-}\" ] && echo \"\$SYS_DBUS_PID\" > /var/run/snap-svc/dbus.pid 2>/dev/null || true\n")
             append("elif [ -n \"\${DBUS_SESSION_BUS_ADDRESS:-}\" ]; then\n")
             append("    export DBUS_SYSTEM_BUS_ADDRESS=\"\$DBUS_SESSION_BUS_ADDRESS\"\n")
+            append("fi\n")
+            append("if [ -x /usr/local/bin/snap-svc ]; then\n")
+            append("    /usr/local/bin/snap-svc start clipboard-sync >/dev/null 2>&1 || true\n")
+            if (pulseEnabled) {
+                append("    /usr/local/bin/snap-svc start pulseaudio-bridge >/dev/null 2>&1 || true\n")
+            }
             append("fi\n")
             if (useNativeXorgVnc) {
                 append("XORG_VNC_PID=\"\"\n")
@@ -1343,7 +1373,8 @@ object SnapLinuxDesktopSessionManager {
         useNativeXorgVnc: Boolean = false,
         vncPort: Int = 5900 + displayNumber,
         screenWidth: Int = config?.screenWidth ?: 1280,
-        screenHeight: Int = config?.screenHeight ?: 720
+        screenHeight: Int = config?.screenHeight ?: 720,
+        isMaliGpu: Boolean = false
     ): File {
         runCatching { SnapLinuxUniversalAdapters.ensureThumbnailerDbusService(distroRoot) }
         val distroProfile = SnapLinuxUniversalAdapters.detectDistroRuntime(distroRoot)
@@ -1368,7 +1399,8 @@ object SnapLinuxDesktopSessionManager {
             useNativeXorgVnc = useNativeXorgVnc,
             vncPort = vncPort,
             screenWidth = screenWidth,
-            screenHeight = screenHeight
+            screenHeight = screenHeight,
+            isMaliGpu = isMaliGpu
         )
         val universalHeader = buildString {
             appendLine("# Universal Distro Adapter: ${distroProfile.prettyName} (${distroProfile.family.id}, ${distroProfile.libc.id}, pm=${distroProfile.packageManager.id})")
@@ -1403,7 +1435,8 @@ object SnapLinuxDesktopSessionManager {
         isAdrenoGpu: Boolean = false,
         extraEnv: Map<String, String> = emptyMap(),
         displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN,
-        bypassEnvBinary: Boolean = false
+        bypassEnvBinary: Boolean = false,
+        isMaliGpu: Boolean = false
     ): Pair<List<String>, Map<String, String>> {
         val guestShell = if (SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "bash")) "/bin/bash" else "/bin/sh"
         return SnapLinuxContainerEngine.buildProotCommand(
@@ -1416,7 +1449,8 @@ object SnapLinuxDesktopSessionManager {
             config = config,
             isAdrenoGpu = isAdrenoGpu,
             displayNumber = displayNumber,
-            bypassEnvBinary = bypassEnvBinary
+            bypassEnvBinary = bypassEnvBinary,
+            isMaliGpu = isMaliGpu
         )
     }
 
@@ -1487,6 +1521,7 @@ object SnapLinuxDesktopSessionManager {
             val bootStartMs = System.currentTimeMillis()
             val deviceProfile = runCatching { UniversalDeviceProfiler.probeDevice(context) }.getOrNull()
             val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
+            val isMali = deviceProfile?.gpuVendorFamily == UniversalDeviceProfiler.GpuVendorFamily.MALI_VALHALL_IMMORTALIS
             val warmReady = SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(
                 effectiveInstance.rootDir,
                 desktopProfile
@@ -2146,9 +2181,11 @@ object SnapLinuxDesktopSessionManager {
             val virglTag = "linux_${effectiveInstance.containerId}"
             val preBootGuestIcd = SnapLinuxContainerEngine.resolveGuestVulkanIcd(
                 distroRoot = effectiveInstance.rootDir,
-                preferTurnip = isAdreno
+                preferTurnip = isAdreno,
+                isMaliGpu = isMali
             )
             val kgslReadableByApp = runCatching { File("/dev/kgsl-3d0").canRead() }.getOrDefault(false)
+            val driNodes = SnapLinuxContainerEngine.detectDriRenderNodes()
             val turnipReadyForGuest = isAdreno && preBootGuestIcd.turnipIcdGuestPath != null && kgslReadableByApp
             val shouldStartVirgl = !effectiveConfig.safeModeForced &&
                 effectiveConfig.gpuBackend != SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE &&
@@ -2165,7 +2202,9 @@ object SnapLinuxDesktopSessionManager {
                     onLog = { appendLog(it) }
                 )
                 if (virglReady) {
-                    appendLog("[SNAPVM-GPU] VirGL 3D sidecar active on /tmp/.virgl_test -> GALLIUM_DRIVER=virpipe (turnipReady=$turnipReadyForGuest, kgslReadable=$kgslReadableByApp)")
+                    appendLog("[SNAPVM-GPU] VirGL 3D sidecar active on /tmp/.virgl_test -> GALLIUM_DRIVER=virpipe MESA_LOADER_DRIVER_OVERRIDE=virgl (turnipReady=$turnipReadyForGuest, kgslReadable=$kgslReadableByApp, dri=${if (driNodes.isEmpty()) "none" else driNodes.joinToString(",")})")
+                } else {
+                    appendLog("[SNAPVM-GPU] WARN: GPU_BACKEND=${effectiveConfig.gpuBackend.id} requested, but VirGL socket /tmp/.virgl_test is NOT live (kgslReadable=$kgslReadableByApp, dri=${if (driNodes.isEmpty()) "none" else driNodes.joinToString(",")}) — hardware acceleration is NOT active.")
                 }
             } else {
                 SnapVirgl3dSidecar.stop(virglTag)
@@ -2187,7 +2226,8 @@ object SnapLinuxDesktopSessionManager {
                 useNativeXorgVnc = useNativeXorgVnc,
                 vncPort = rfbPort,
                 screenWidth = effectiveConfig.screenWidth,
-                screenHeight = effectiveConfig.screenHeight
+                screenHeight = effectiveConfig.screenHeight,
+                isMaliGpu = isMali
             )
             val extraEnv = linkedMapOf(
                 "DISPLAY" to boundDisplayEnv,
@@ -2258,7 +2298,8 @@ object SnapLinuxDesktopSessionManager {
                 isAdrenoGpu = isAdreno,
                 extraEnv = extraEnv,
                 displayNumber = boundDisplay,
-                bypassEnvBinary = forceBypassEnv
+                bypassEnvBinary = forceBypassEnv,
+                isMaliGpu = isMali
             )
             runCatching {
                 val deviceReport = UniversalDeviceProfileEngine.inspect(context)
@@ -2269,7 +2310,8 @@ object SnapLinuxDesktopSessionManager {
                     env = hostEnv,
                     distroRoot = effectiveInstance.rootDir,
                     isAdrenoGpu = isAdreno,
-                    prootCmd = cmd
+                    prootCmd = cmd,
+                    isMaliGpu = isMali
                 )
             )
             appendLog("[SnapLinux] Executing $DESKTOP_SESSION_SCRIPT_GUEST_PATH (${desktopProfile.startCommand}, DISPLAY=$boundDisplayEnv, backend=${if (useNativeXorgVnc) "xorg_native" else "embedded_x11"}, gpu=${effectiveConfig.gpuBackend.id}, safeMode=${effectiveConfig.safeModeForced})")

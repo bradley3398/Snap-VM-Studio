@@ -166,7 +166,7 @@ class LabAudit06AuthNetworkPermissionsTest {
             assertFalse(RootfsSafeIo.constantTimeEquals("abc123", "abc124"))
             assertFalse(RootfsSafeIo.constantTimeEquals("abc123", "abc12"))
             assertFalse(RootfsSafeIo.constantTimeEquals("", "a"))
-            assertTrue(RootfsSafeIo.constantTimeEquals("", ""))
+            assertFalse("Empty expected token must fail closed", RootfsSafeIo.constantTimeEquals("", ""))
             notes["ctEqualsOk"] = "true"
         }
     }

@@ -947,69 +947,170 @@ object SnapLinuxPowerOsSuiteEngine {
         )
 
         val scripts = linkedMapOf(
-            // PRoot Service Manager (replaces systemd inside PRoot cleanly with PID files)
+            // PRoot Service Manager (replaces systemd inside PRoot cleanly with PID files, lock hygiene, and accurate state reporting)
             "snap-svc" to """
                 #!/bin/sh
                 PID_DIR="/var/run/snap-svc"
-                mkdir -p "${'$'}PID_DIR"
-                CMD="${'$'}{1:-list}"
+                mkdir -p "${'$'}PID_DIR" 2>/dev/null || true
+                CMD="${'$'}{1:-status}"
                 SVC="${'$'}2"
+
+                CORE_SVCS="dbus clipboard-sync pulseaudio-bridge"
+                OPTIONAL_SVCS="ssh-server vnc-server local-http code-server syncthing aria2-rpc snapai-server"
 
                 lan_ip() {
                   ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(${'$'}i=="src") print ${'$'}(i+1)}' | head -n1
                 }
 
+                pid_alive() {
+                  _p="${'$'}1"
+                  [ -n "${'$'}_p" ] && kill -0 "${'$'}_p" 2>/dev/null
+                }
+
+                clear_stale_pid() {
+                  _pf="${'$'}PID_DIR/${'$'}1.pid"
+                  if [ -f "${'$'}_pf" ]; then
+                    _p="${'$'}(cat "${'$'}_pf" 2>/dev/null)"
+                    if ! pid_alive "${'$'}_p"; then
+                      rm -f "${'$'}_pf" 2>/dev/null || true
+                    fi
+                  fi
+                }
+
+                pulse_port_open() {
+                  _host="127.0.0.1"
+                  _port="4713"
+                  case "${'$'}{PULSE_SERVER:-}" in
+                    tcp:*:*) _hp="${'$'}{PULSE_SERVER#tcp:}"; _host="${'$'}{_hp%%:*}"; _port="${'$'}{_hp##*:}" ;;
+                  esac
+                  if command -v python3 >/dev/null 2>&1; then
+                    python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.25); sys.exit(0 if s.connect_ex(('${'$'}_host',int('${'$'}_port')))==0 else 1)" 2>/dev/null
+                    return ${'$'}?
+                  elif command -v nc >/dev/null 2>&1; then
+                    nc -z -w 1 "${'$'}_host" "${'$'}_port" >/dev/null 2>&1
+                    return ${'$'}?
+                  fi
+                  return 1
+                }
+
+                svc_installed() {
+                  case "${'$'}1" in
+                    dbus) command -v dbus-daemon >/dev/null 2>&1 ;;
+                    clipboard-sync) return 0 ;;
+                    pulseaudio-bridge) return 0 ;;
+                    ssh-server) command -v dropbear >/dev/null 2>&1 || command -v sshd >/dev/null 2>&1 ;;
+                    vnc-server) command -v x11vnc >/dev/null 2>&1 || command -v Xtigervnc >/dev/null 2>&1 ;;
+                    local-http) command -v python3 >/dev/null 2>&1 ;;
+                    code-server) command -v code-server >/dev/null 2>&1 ;;
+                    syncthing) command -v syncthing >/dev/null 2>&1 ;;
+                    aria2-rpc) command -v aria2c >/dev/null 2>&1 ;;
+                    snapai-server) command -v llama-server >/dev/null 2>&1 ;;
+                    *) return 1 ;;
+                  esac
+                }
+
+                ensure_dbus_dirs_and_clean_lock() {
+                  mkdir -p /run/dbus /var/run/dbus 2>/dev/null || true
+                  chmod 0755 /run/dbus /var/run/dbus 2>/dev/null || true
+                  clear_stale_pid dbus
+                  if [ -e /run/dbus/system_bus_socket ] && ! pgrep -f 'dbus-daemon.*(--system|snapvm-system-dbus)' >/dev/null 2>&1; then
+                    rm -f /run/dbus/system_bus_socket /var/run/dbus/system_bus_socket 2>/dev/null || true
+                  fi
+                }
+
                 start_svc() {
                   case "${'$'}1" in
+                    core)
+                      start_svc dbus
+                      start_svc clipboard-sync
+                      start_svc pulseaudio-bridge
+                      ;;
                     dbus)
-                      mkdir -p /run/dbus
-                      if [ -S /run/dbus/system_bus_socket ] && pgrep -f 'dbus-daemon.*--system' >/dev/null 2>&1; then
-                        echo "[snap-svc] dbus already running"
+                      ensure_dbus_dirs_and_clean_lock
+                      if [ -S /run/dbus/system_bus_socket ]; then
+                        _dp="${'$'}(pgrep -f 'dbus-daemon.*(--system|snapvm-system-dbus)' 2>/dev/null | head -n1)"
+                        [ -n "${'$'}_dp" ] && echo "${'$'}_dp" > "${'$'}PID_DIR/dbus.pid"
+                        echo "[snap-svc] dbus already running${'$'}{_dp:+ (PID=${'$'}_dp)}"
+                      elif command -v dbus-daemon >/dev/null 2>&1; then
+                        rm -f /run/dbus/system_bus_socket 2>/dev/null || true
+                        if [ -f /tmp/snapvm-system-dbus.conf ]; then
+                          dbus-daemon --config-file=/tmp/snapvm-system-dbus.conf --nofork --nopidfile >/tmp/snap-dbus.log 2>&1 &
+                          echo ${'$'}! > "${'$'}PID_DIR/dbus.pid"
+                        else
+                          dbus-daemon --system --fork >/tmp/snap-dbus.log 2>&1 || echo "[snap-svc] dbus system bus skipped (session bus active)"
+                          _dp="${'$'}(pgrep -f 'dbus-daemon.*--system' 2>/dev/null | head -n1)"
+                          [ -n "${'$'}_dp" ] && echo "${'$'}_dp" > "${'$'}PID_DIR/dbus.pid"
+                        fi
+                        _w=0
+                        while [ "${'$'}_w" -lt 15 ]; do
+                          [ -S /run/dbus/system_bus_socket ] && break
+                          sleep 0.05
+                          _w=${'$'}((_w + 1))
+                        done
+                        if [ -S /run/dbus/system_bus_socket ]; then
+                          chmod 0666 /run/dbus/system_bus_socket 2>/dev/null || true
+                          ln -sf /run/dbus/system_bus_socket /var/run/dbus/system_bus_socket 2>/dev/null || true
+                          echo "[snap-svc] dbus ready (/run/dbus/system_bus_socket)"
+                        fi
                       else
-                        dbus-daemon --system --fork 2>/dev/null || echo "[snap-svc] dbus system bus skipped (session bus active)"
+                        echo "[snap-svc] dbus-daemon not installed."
+                        exit 1
                       fi
                       ;;
                     clipboard-sync)
+                      clear_stale_pid clipboard-sync
+                      if [ -f "${'$'}PID_DIR/clipboard-sync.pid" ]; then
+                        echo "[snap-svc] clipboard-sync already running (PID=${'$'}(cat "${'$'}PID_DIR/clipboard-sync.pid"))"
+                        return 0
+                      fi
                       (while true; do sleep 3; done) >/dev/null 2>&1 &
                       echo ${'$'}! > "${'$'}PID_DIR/clipboard-sync.pid"
                       echo "[snap-svc] clipboard-sync running (PID=${'$'}!)"
                       ;;
                     pulseaudio-bridge)
-                      export PULSE_SERVER="tcp:127.0.0.1:4713"
-                      echo "[snap-svc] pulseaudio-bridge active -> ${'$'}PULSE_SERVER"
+                      export PULSE_SERVER="${'$'}{PULSE_SERVER:-tcp:127.0.0.1:4713}"
+                      echo "${'$'}PULSE_SERVER" > "${'$'}PID_DIR/pulseaudio-bridge.endpoint"
+                      if pulse_port_open; then
+                        echo "[snap-svc] pulseaudio-bridge active -> ${'$'}PULSE_SERVER"
+                      else
+                        echo "[snap-svc] pulseaudio-bridge configured -> ${'$'}PULSE_SERVER (host endpoint not reachable yet)"
+                      fi
                       ;;
                     ssh-server)
+                      clear_stale_pid ssh-server
                       IP=${'$'}(lan_ip); IP=${'$'}{IP:-127.0.0.1}
                       if command -v dropbear >/dev/null 2>&1; then
-                        dropbear -R -E -p 2222 -P "${'$'}PID_DIR/ssh-server.pid" >/tmp/snap-ssh.log 2>&1 &
+                        dropbear -R -E -p 127.0.0.1:2222 -P "${'$'}PID_DIR/ssh-server.pid" >/tmp/snap-ssh.log 2>&1 &
                       elif command -v sshd >/dev/null 2>&1; then
                         mkdir -p /run/sshd
                         ssh-keygen -A >/dev/null 2>&1 || true
-                        /usr/sbin/sshd -p 2222 -o PermitRootLogin=yes -o PidFile="${'$'}PID_DIR/ssh-server.pid" >/tmp/snap-ssh.log 2>&1 &
+                        /usr/sbin/sshd -p 2222 -o ListenAddress=127.0.0.1 -o PermitRootLogin=yes -o PidFile="${'$'}PID_DIR/ssh-server.pid" >/tmp/snap-ssh.log 2>&1 &
                       else
                         echo "[snap-svc] Install dropbear or openssh-server first via SnapStore."
                         exit 1
                       fi
-                      echo "[snap-svc] ssh-server listening on port 2222"
-                      echo "  Connect: ssh -p 2222 root@${'$'}IP"
-                      echo "  VS Code Remote-SSH: ssh://root@${'$'}IP:2222/root"
+                      echo "[snap-svc] ssh-server listening on loopback port 2222"
+                      echo "  Connect: ssh -p 2222 root@127.0.0.1 (LAN: ${'$'}IP via adb forward)"
                       ;;
                     vnc-server)
+                      clear_stale_pid vnc-server
                       if command -v x11vnc >/dev/null 2>&1; then
-                        x11vnc -display "${'$'}{DISPLAY:-127.0.0.1:10}" -rfbport 5901 -forever -shared -bg >/tmp/snap-vnc.log 2>&1 &
+                        x11vnc -localhost -display "${'$'}{DISPLAY:-127.0.0.1:10}" -rfbport 5901 -forever -shared -bg >/tmp/snap-vnc.log 2>&1 &
                         echo ${'$'}! > "${'$'}PID_DIR/vnc-server.pid"
-                        echo "[snap-svc] vnc-server active on port 5901"
+                        echo "[snap-svc] vnc-server active on 127.0.0.1:5901"
                       else
                         echo "[snap-svc] Install x11vnc or tigervnc-standalone-server first."
                         exit 1
                       fi
                       ;;
                     local-http)
+                      clear_stale_pid local-http
                       python3 -m http.server 8080 --bind 127.0.0.1 --directory /root/SnapShared >/tmp/snap-http.log 2>&1 &
                       echo ${'$'}! > "${'$'}PID_DIR/local-http.pid"
                       echo "[snap-svc] local-http serving /root/SnapShared on http://127.0.0.1:8080"
                       ;;
                     code-server)
+                      clear_stale_pid code-server
                       if command -v code-server >/dev/null 2>&1; then
                         code-server --bind-addr 127.0.0.1:8443 --auth none /root/SnapShared >/tmp/snap-code.log 2>&1 &
                         echo ${'$'}! > "${'$'}PID_DIR/code-server.pid"
@@ -1020,8 +1121,9 @@ object SnapLinuxPowerOsSuiteEngine {
                       fi
                       ;;
                     syncthing)
+                      clear_stale_pid syncthing
                       if command -v syncthing >/dev/null 2>&1; then
-                        syncthing serve --no-browser >/tmp/snap-syncthing.log 2>&1 &
+                        syncthing serve --no-browser --gui-address=127.0.0.1:8384 >/tmp/snap-syncthing.log 2>&1 &
                         echo ${'$'}! > "${'$'}PID_DIR/syncthing.pid"
                         echo "[snap-svc] syncthing running (PID=${'$'}!)"
                       else
@@ -1030,6 +1132,7 @@ object SnapLinuxPowerOsSuiteEngine {
                       fi
                       ;;
                     aria2-rpc)
+                      clear_stale_pid aria2-rpc
                       if command -v aria2c >/dev/null 2>&1; then
                         mkdir -p /root/SnapShared/Downloads
                         aria2c --enable-rpc --rpc-listen-all=false --rpc-listen-port=6800 --dir=/root/SnapShared/Downloads --daemon=false >/tmp/snap-aria2.log 2>&1 &
@@ -1055,31 +1158,78 @@ object SnapLinuxPowerOsSuiteEngine {
                 }
 
                 stop_svc() {
-                  if [ -f "${'$'}PID_DIR/${'$'}1.pid" ]; then
-                    PID=${'$'}(cat "${'$'}PID_DIR/${'$'}1.pid")
-                    kill "${'$'}PID" 2>/dev/null || true
-                    rm -f "${'$'}PID_DIR/${'$'}1.pid"
-                    echo "[snap-svc] Stopped ${'$'}1 (PID=${'$'}PID)"
+                  _pf="${'$'}PID_DIR/${'$'}1.pid"
+                  if [ -f "${'$'}_pf" ]; then
+                    PID=${'$'}(cat "${'$'}_pf" 2>/dev/null)
+                    if pid_alive "${'$'}PID"; then
+                      kill "${'$'}PID" 2>/dev/null || true
+                      echo "[snap-svc] Stopped ${'$'}1 (PID=${'$'}PID)"
+                    else
+                      echo "[snap-svc] Cleared stale PID lock for ${'$'}1 (PID=${'$'}PID)"
+                    fi
+                    rm -f "${'$'}_pf" 2>/dev/null || true
                   else
                     echo "[snap-svc] ${'$'}1 is not running"
+                  fi
+                  [ "${'$'}1" = "dbus" ] && rm -f /run/dbus/system_bus_socket /var/run/dbus/system_bus_socket 2>/dev/null || true
+                  [ "${'$'}1" = "pulseaudio-bridge" ] && rm -f "${'$'}PID_DIR/pulseaudio-bridge.endpoint" 2>/dev/null || true
+                }
+
+                status_one() {
+                  s="${'$'}1"
+                  _pf="${'$'}PID_DIR/${'$'}s.pid"
+                  if [ -f "${'$'}_pf" ]; then
+                    _p="${'$'}(cat "${'$'}_pf" 2>/dev/null)"
+                    if pid_alive "${'$'}_p"; then
+                      echo "  [RUNNING] ${'$'}s (PID=${'$'}_p)"
+                      return 0
+                    else
+                      echo "  [CRASHED] ${'$'}s (stale PID=${'$'}_p)"
+                      return 0
+                    fi
+                  fi
+                  if [ "${'$'}s" = "dbus" ]; then
+                    if [ -S /run/dbus/system_bus_socket ]; then
+                      _dp="${'$'}(pgrep -f 'dbus-daemon.*(--system|snapvm-system-dbus)' 2>/dev/null | head -n1)"
+                      echo "  [UNMONITORED] dbus (socket active${'$'}{_dp:+, PID=${'$'}_dp})"
+                      return 0
+                    elif ! svc_installed dbus; then
+                      echo "  [NOT INSTALLED] dbus"
+                      return 0
+                    fi
+                  elif [ "${'$'}s" = "pulseaudio-bridge" ]; then
+                    if pulse_port_open; then
+                      if [ -f "${'$'}PID_DIR/pulseaudio-bridge.endpoint" ]; then
+                        echo "  [RUNNING] pulseaudio-bridge (-> ${'$'}(cat "${'$'}PID_DIR/pulseaudio-bridge.endpoint"))"
+                      else
+                        echo "  [UNMONITORED] pulseaudio-bridge (host TCP endpoint live)"
+                      fi
+                      return 0
+                    elif [ -f "${'$'}PID_DIR/pulseaudio-bridge.endpoint" ]; then
+                      echo "  [CRASHED] pulseaudio-bridge (endpoint unreachable)"
+                      return 0
+                    fi
+                  fi
+                  if ! svc_installed "${'$'}s"; then
+                    echo "  [NOT INSTALLED] ${'$'}s (optional)"
+                  else
+                    echo "  [STOPPED] ${'$'}s (never started)"
                   fi
                 }
 
                 case "${'$'}CMD" in
                   start) start_svc "${'$'}SVC" ;;
                   stop) stop_svc "${'$'}SVC" ;;
-                  status)
-                    for s in dbus clipboard-sync pulseaudio-bridge ssh-server vnc-server local-http code-server syncthing aria2-rpc snapai-server; do
-                      if [ -f "${'$'}PID_DIR/${'$'}s.pid" ] && kill -0 "${'$'}(cat "${'$'}PID_DIR/${'$'}s.pid")" 2>/dev/null; then
-                        echo "  [RUNNING] ${'$'}s (PID=${'$'}(cat "${'$'}PID_DIR/${'$'}s.pid"))"
-                      else
-                        echo "  [STOPPED] ${'$'}s"
-                      fi
-                    done
+                  status|list)
+                    echo "Core services:"
+                    for s in ${'$'}CORE_SVCS; do status_one "${'$'}s"; done
+                    echo "Optional services (opt-in):"
+                    for s in ${'$'}OPTIONAL_SVCS; do status_one "${'$'}s"; done
                     ;;
                   *)
-                    echo "Usage: snap-svc {start|stop|status|list} <service>"
-                    echo "Services: dbus, clipboard-sync, pulseaudio-bridge, ssh-server (port 2222), vnc-server, local-http, code-server, syncthing, aria2-rpc, snapai-server"
+                    echo "Usage: snap-svc {start|stop|status|list} <service|core>"
+                    echo "Core: dbus, clipboard-sync, pulseaudio-bridge"
+                    echo "Optional: ssh-server (port 2222), vnc-server, local-http, code-server, syncthing, aria2-rpc, snapai-server"
                     ;;
                 esac
             """.trimIndent(),
@@ -1109,7 +1259,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 export NO_AT_BRIDGE=1
                 export GDK_DISABLE_SHM=1
                 export GDK_GL=disable
-                export LIBGL_ALWAYS_SOFTWARE=1
+                unset LIBGL_ALWAYS_SOFTWARE
                 export PULSE_SERVER="${'$'}{PULSE_SERVER:-tcp:127.0.0.1:4713}"
                 unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER TU_DEBUG
                 if [ -f /etc/firefox-esr/snapvm-proot.js ]; then
@@ -1312,7 +1462,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 fi
             """.trimIndent(),
 
-            // Verified GPU Launcher (probes real guest Glibc Vulkan ICDs + /dev/kgsl-3d0 before enabling Turnip+Zink)
+            // Verified GPU Launcher (probes real guest Glibc Vulkan ICDs + /dev/kgsl-3d0 + live VirGL socket)
             "snap-gpu-run" to """
                 #!/bin/sh
                 _ICD=""
@@ -1330,10 +1480,24 @@ object SnapLinuxPowerOsSuiteEngine {
                   export ZINK_DESCRIPTORS=lazy
                   export MESA_GL_VERSION_OVERRIDE=4.6
                   export MESA_GLES_VERSION_OVERRIDE=3.2
+                elif [ -S /tmp/.virgl_test ]; then
+                  unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE
+                  export GALLIUM_DRIVER=virpipe
+                  export MESA_LOADER_DRIVER_OVERRIDE=virgl
+                  export MESA_GL_VERSION_OVERRIDE=4.3
+                  unset VK_ICD_FILENAMES VK_DRIVER_FILES
+                  for _v in /usr/share/vulkan/icd.d/virtio_icd.aarch64.json /usr/share/vulkan/icd.d/virtio_icd.json /etc/vulkan/icd.d/virtio_icd.aarch64.json /etc/vulkan/icd.d/virtio_icd.json; do
+                    if [ -f "${'$'}_v" ]; then
+                      export VK_ICD_FILENAMES="${'$'}_v"
+                      export VK_DRIVER_FILES="${'$'}_v"
+                      break
+                    fi
+                  done
                 else
-                  unset MESA_LOADER_DRIVER_OVERRIDE TU_DEBUG
-                  export LIBGL_ALWAYS_SOFTWARE=1
+                  unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE
                   export GALLIUM_DRIVER=llvmpipe
+                  export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
+                  unset VK_ICD_FILENAMES VK_DRIVER_FILES
                   for _l in /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json; do
                     if [ -f "${'$'}_l" ]; then
                       export VK_ICD_FILENAMES="${'$'}_l"
@@ -1359,11 +1523,16 @@ object SnapLinuxPowerOsSuiteEngine {
                 for _c in /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json /usr/share/vulkan/icd.d/freedreno_icd.json /etc/vulkan/icd.d/freedreno_icd.aarch64.json /etc/vulkan/icd.d/freedreno_icd.json; do
                   if [ -f "${'$'}_c" ]; then _ICD="${'$'}_c"; break; fi
                 done
+                _DRI=${'$'}(ls /dev/dri/renderD* 2>/dev/null | head -n1)
                 if [ "${'$'}{LIBGL_ALWAYS_SOFTWARE:-0}" = "1" ]; then
                   if [ -r /dev/kgsl-3d0 ] && [ -z "${'$'}_ICD" ]; then
                     echo "LLVMpipe (no Turnip ICD)"
                   elif [ -e /dev/kgsl-3d0 ] && [ ! -r /dev/kgsl-3d0 ]; then
                     echo "LLVMpipe (KGSL blocked)"
+                  elif [ "${'$'}{SNAPVM_GPU_BACKEND:-}" = "system_vulkan_virgl" ] && [ ! -S /tmp/.virgl_test ]; then
+                    echo "LLVMpipe (no live VirGL socket)"
+                  elif [ ! -e /dev/kgsl-3d0 ] && [ -z "${'$'}_DRI" ]; then
+                    echo "LLVMpipe (no KGSL/DRI)"
                   else
                     echo "LLVMpipe (CPU)"
                   fi
@@ -1375,10 +1544,14 @@ object SnapLinuxPowerOsSuiteEngine {
                   fi
                 elif [ -S /tmp/.virgl_test ]; then
                   echo "VirGL (HW)"
+                elif [ "${'$'}{SNAPVM_GPU_BACKEND:-}" = "system_vulkan_virgl" ]; then
+                  echo "LLVMpipe (no live VirGL socket)"
                 elif [ -r /dev/kgsl-3d0 ] && [ -z "${'$'}_ICD" ]; then
                   echo "LLVMpipe (no Turnip ICD)"
                 elif [ -e /dev/kgsl-3d0 ] && [ ! -r /dev/kgsl-3d0 ]; then
                   echo "LLVMpipe (KGSL blocked)"
+                elif [ ! -e /dev/kgsl-3d0 ] && [ -z "${'$'}_DRI" ]; then
+                  echo "LLVMpipe (no KGSL/DRI)"
                 elif [ -f /tmp/snapvm-gpu-status ]; then
                   head -n1 /tmp/snapvm-gpu-status
                 else
@@ -1413,14 +1586,21 @@ object SnapLinuxPowerOsSuiteEngine {
                 if [ -r /dev/kgsl-3d0 ]; then
                   echo "KGSL Node     : /dev/kgsl-3d0 (readable)"
                 elif [ -e /dev/kgsl-3d0 ]; then
-                  echo "KGSL Node     : /dev/kgsl-3d0 (SELinux restricted — falling back to llvmpipe)"
+                  echo "KGSL Node     : /dev/kgsl-3d0 (SELinux restricted)"
                 else
-                  echo "KGSL Node     : absent (non-Adreno or restricted)"
+                  echo "KGSL Node     : ABSENT (no /dev/kgsl-3d0 exposed)"
+                fi
+                _DRI_NODES=${'$'}(ls /dev/dri/renderD* 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
+                [ -n "${'$'}_DRI_NODES" ] && echo "DRM Render    : ${'$'}_DRI_NODES" || echo "DRM Render    : ABSENT (no /dev/dri/renderD* exposed)"
+                [ -S /tmp/.virgl_test ] && echo "VirGL Socket  : /tmp/.virgl_test (LIVE)" || echo "VirGL Socket  : ABSENT (not wired to a live VirGL server)"
+                if [ "${'$'}{SNAPVM_GPU_BACKEND:-}" = "system_vulkan_virgl" ] && [ ! -S /tmp/.virgl_test ]; then
+                  echo "DIAGNOSTIC    : GPU_BACKEND=system_vulkan_virgl requested, but /tmp/.virgl_test is NOT live — HW accel inactive"
                 fi
                 echo "VK_ICD_FILES  : ${'$'}{VK_ICD_FILENAMES:-unset}"
                 echo "VK_DRIVER     : ${'$'}{VK_DRIVER_FILES:-unset}"
-                echo "GALLIUM       : ${'$'}{GALLIUM_DRIVER:-auto}"
-                echo "MESA_OVERRIDE : ${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-auto}"
+                echo "GALLIUM       : ${'$'}{GALLIUM_DRIVER:-unset}"
+                echo "MESA_OVERRIDE : ${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-unset}"
+                echo "LIBGL_SW      : ${'$'}{LIBGL_ALWAYS_SOFTWARE:-0}"
                 echo "Installed ICDs:"
                 ls -1 /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json 2>/dev/null || echo "  (none found)"
                 if [ -r /dev/kgsl-3d0 ] && ! ls /usr/share/vulkan/icd.d/freedreno_icd*.json >/dev/null 2>&1; then

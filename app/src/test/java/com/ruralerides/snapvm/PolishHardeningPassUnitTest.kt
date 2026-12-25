@@ -56,6 +56,9 @@ class PolishHardeningPassUnitTest {
         assertTrue(WineContainerProcessManager.shouldSuppressWineExitError(137, userRequestedStop = true))
         assertTrue(WineContainerProcessManager.shouldSuppressWineExitError(143, userRequestedStop = true))
         assertFalse(WineContainerProcessManager.shouldSuppressWineExitError(1, userRequestedStop = false))
+        assertEquals(0, WineContainerProcessManager.normalizeWineExitCode(1, userRequestedStop = true))
+        assertEquals(0, WineContainerProcessManager.normalizeWineExitCode(143, userRequestedStop = true))
+        assertEquals(1, WineContainerProcessManager.normalizeWineExitCode(1, userRequestedStop = false))
     }
 
     @Test
@@ -186,6 +189,117 @@ class PolishHardeningPassUnitTest {
             futexWaitvSyscallOverride = false
         )
         assertFalse("Must never claim 524288 < 16384", probe.reason.contains("< 16384"))
+    }
+
+    @Test
+    fun snapLinuxGpuEnvAndIcdSelection_avoidsPanfrostAndForcedSoftwareFallback() {
+        val workDir = Files.createTempDirectory("snapvm_gpu_fix_").toFile()
+        try {
+            val rootfs = File(workDir, "rootfs").apply { mkdirs() }
+            val icdDir = File(rootfs, "usr/share/vulkan/icd.d").apply { mkdirs() }
+            val libDir = File(rootfs, "usr/lib/aarch64-linux-gnu").apply { mkdirs() }
+            File(libDir, "libvulkan_panfrost.so").writeBytes(ByteArray(16))
+            File(libDir, "libvulkan_virtio.so").writeBytes(ByteArray(16))
+            File(libDir, "libvulkan_freedreno.so").writeBytes(ByteArray(16))
+            File(icdDir, "panfrost_icd.json").writeText("""{"ICD":{"library_path":"libvulkan_panfrost.so"}}""")
+            File(icdDir, "virtio_icd.json").writeText("""{"ICD":{"library_path":"libvulkan_virtio.so"}}""")
+            File(icdDir, "freedreno_icd.json").writeText("""{"ICD":{"library_path":"libvulkan_freedreno.so"}}""")
+
+            // 1. Non-Mali without live VirGL socket must NEVER select panfrost_icd.json or virtio_icd.json
+            val nonMaliNoSock = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.resolveGuestVulkanIcd(
+                distroRoot = rootfs,
+                preferTurnip = false,
+                isMaliGpu = false,
+                hasVirglSocket = false
+            )
+            assertEquals(null, nonMaliNoSock.bestAvailableIcdGuestPath)
+
+            // 2. Non-Mali WITH live VirGL socket selects virtio_icd.json (never panfrost_icd.json)
+            val nonMaliWithSock = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.resolveGuestVulkanIcd(
+                distroRoot = rootfs,
+                preferTurnip = false,
+                isMaliGpu = false,
+                hasVirglSocket = true
+            )
+            assertEquals("/usr/share/vulkan/icd.d/virtio_icd.json", nonMaliWithSock.bestAvailableIcdGuestPath)
+
+            // 3. Adreno selects freedreno_icd.json
+            val adrenoRes = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.resolveGuestVulkanIcd(
+                distroRoot = rootfs,
+                preferTurnip = true,
+                isMaliGpu = false,
+                hasVirglSocket = false
+            )
+            assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.json", adrenoRes.bestAvailableIcdGuestPath)
+
+            // 4. Genuine Mali selects panfrost_icd.json
+            val maliRes = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.resolveGuestVulkanIcd(
+                distroRoot = rootfs,
+                preferTurnip = false,
+                isMaliGpu = true,
+                hasVirglSocket = false
+            )
+            assertEquals("/usr/share/vulkan/icd.d/panfrost_icd.json", maliRes.bestAvailableIcdGuestPath)
+
+            // 5. Desktop session script for non-Mali system_vulkan_virgl never forces LIBGL_ALWAYS_SOFTWARE=1,
+            //    never references panfrost_icd, sets MESA_LOADER_DRIVER_OVERRIDE explicitly, and does not
+            //    strip GPU env from xfce4-panel/xfdesktop.
+            val cfgVirgl = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = "gpu_test",
+                name = "GPU Test",
+                distroId = "debian_13",
+                gpuBackend = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL
+            )
+            val scriptNonMali = com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                config = cfgVirgl,
+                isAdrenoGpu = false,
+                isMaliGpu = false
+            )
+            assertFalse("Non-safe-mode session script must not force LIBGL_ALWAYS_SOFTWARE=1", scriptNonMali.contains("LIBGL_ALWAYS_SOFTWARE=\"1\""))
+            assertFalse("Non-safe-mode XFCE launch must not pass LIBGL_ALWAYS_SOFTWARE=1", scriptNonMali.contains("LIBGL_ALWAYS_SOFTWARE=1"))
+            assertFalse("Non-Mali script must not reference panfrost_icd", scriptNonMali.contains("panfrost_icd"))
+            assertTrue("VirGL branch must set MESA_LOADER_DRIVER_OVERRIDE=\"virgl\"", scriptNonMali.contains("export MESA_LOADER_DRIVER_OVERRIDE=\"virgl\""))
+            assertTrue("Fallback branch must set MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\"", scriptNonMali.contains("export MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\""))
+            assertTrue("xfce4-panel must inherit active GPU env", scriptNonMali.contains("GDK_GL=disable xfce4-panel"))
+            assertFalse("xfce4-panel must not unset MESA_LOADER_DRIVER_OVERRIDE", scriptNonMali.contains("env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG GDK_GL=disable xfce4-panel"))
+
+            // 6. Summary diagnostic flags system_vulkan_virgl when VirGL socket is absent
+            val summary = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.summarizeGuestGpuEnv(
+                env = mapOf(
+                    "SNAPVM_GPU_BACKEND" to "system_vulkan_virgl",
+                    "GALLIUM_DRIVER" to "llvmpipe",
+                    "MESA_LOADER_DRIVER_OVERRIDE" to "llvmpipe"
+                ),
+                distroRoot = rootfs,
+                isAdrenoGpu = false,
+                isMaliGpu = false
+            )
+            assertTrue("Summary must report system_vulkan_virgl missing socket", summary.contains("system_vulkan_virgl requested but /tmp/.virgl_test socket is NOT live"))
+            assertTrue("Summary must report /dev/dri render nodes", summary.contains("dri="))
+
+            // 7. buildProotCommand with VirGL socket sets virpipe/virgl/virtio_icd and no LIBGL_ALWAYS_SOFTWARE
+            val fakeProot = File(workDir, "proot").apply { writeBytes(elfHeader(183)); setExecutable(true) }
+            File(rootfs, "tmp").mkdirs()
+            File(rootfs, "tmp/.virgl_test").writeText("")
+            val (virglCmd, _) = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = workDir,
+                cacheDir = workDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "true"),
+                config = cfgVirgl,
+                isAdrenoGpu = false,
+                isMaliGpu = false
+            )
+            assertTrue(virglCmd.any { it == "GALLIUM_DRIVER=virpipe" })
+            assertTrue(virglCmd.any { it == "MESA_LOADER_DRIVER_OVERRIDE=virgl" })
+            assertTrue(virglCmd.any { it == "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.json" })
+            assertTrue(virglCmd.any { it == "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio_icd.json" })
+            assertFalse(virglCmd.any { it == "LIBGL_ALWAYS_SOFTWARE=1" })
+        } finally {
+            workDir.deleteRecursively()
+        }
     }
 
     private fun elfHeader(eMachine: Int): ByteArray {

@@ -16,49 +16,71 @@ import java.net.Inet4Address
 class AndroidHostDnsSync(private val context: Context) {
 
     private var registeredCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastCallbackAtMs: Long = 0L
+    @Volatile private var lastReportedDns: List<String> = emptyList()
 
     data class SyncResult(
         val resolvConfFile: File,
         val activeDnsServers: List<String>,
-        val hostDetectedCount: Int
+        val hostDetectedCount: Int,
+        val changed: Boolean = true
     )
 
     /**
      * Reads the current active Android network's IPv4 DNS servers from [ConnectivityManager] and
-     * writes `<filesDir>/resolv.conf`. Safe to call before every VM launch and on network switches.
+     * writes `<filesDir>/resolv.conf` only when missing or content actually changed.
      */
-    fun syncNow(): SyncResult {
+    fun syncNow(forceWrite: Boolean = false): SyncResult {
         val detectedIpv4 = readLiveHostIpv4Dns(context)
         val finalDns = mergeWithReliableFallbacks(detectedIpv4)
         val content = buildResolvConfContent(finalDns)
 
         val resolvFile = File(context.filesDir, RESOLV_CONF_FILENAME)
         resolvFile.parentFile?.mkdirs()
-        resolvFile.writeText(content, Charsets.UTF_8)
-        // Ensure mtime advances so libslirp's cached stat() reloads immediately on live network switch
-        resolvFile.setLastModified(System.currentTimeMillis() + 1000L)
+        val existing = if (!forceWrite && resolvFile.isFile) runCatching { resolvFile.readText(Charsets.UTF_8) }.getOrNull() else null
+        val changed = existing != content
+        if (changed) {
+            resolvFile.writeText(content, Charsets.UTF_8)
+            // Ensure mtime advances so libslirp's cached stat() reloads immediately on live network switch
+            resolvFile.setLastModified(System.currentTimeMillis() + 1000L)
+        }
 
         return SyncResult(
             resolvConfFile = resolvFile,
             activeDnsServers = finalDns,
-            hostDetectedCount = detectedIpv4.size
+            hostDetectedCount = detectedIpv4.size,
+            changed = changed
         )
     }
 
     /**
      * Registers a live [ConnectivityManager.NetworkCallback] so switching Wi-Fi / 5G while a VM
      * is running automatically updates `resolv.conf` and keeps guest internet access alive.
+     * Debounces duplicate Android link-property bursts and skips identical DNS lists.
      */
-    fun startLiveMonitoring(onDnsSynced: (SyncResult) -> Unit) {
+    fun startLiveMonitoring(minDebounceMs: Long = DEFAULT_DEBOUNCE_MS, onDnsSynced: (SyncResult) -> Unit) {
         stopLiveMonitoring()
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val handleEvent: () -> Unit = {
+            runCatching {
+                val now = System.currentTimeMillis()
+                val elapsed = now - lastCallbackAtMs
+                val result = syncNow()
+                val dnsListChanged = result.activeDnsServers != lastReportedDns
+                if ((result.changed || dnsListChanged) && elapsed >= minDebounceMs) {
+                    lastCallbackAtMs = now
+                    lastReportedDns = result.activeDnsServers
+                    onDnsSynced(result)
+                }
+            }
+        }
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                runCatching { onDnsSynced(syncNow()) }
+                handleEvent()
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                runCatching { onDnsSynced(syncNow()) }
+                handleEvent()
             }
         }
         runCatching {
@@ -76,6 +98,7 @@ class AndroidHostDnsSync(private val context: Context) {
 
     companion object {
         const val RESOLV_CONF_FILENAME = "resolv.conf"
+        const val DEFAULT_DEBOUNCE_MS = 3_000L
         private val RELIABLE_FALLBACK_DNS = listOf("8.8.8.8", "1.1.1.1", "9.9.9.9")
 
         fun readLiveHostIpv4Dns(context: Context): List<String> {

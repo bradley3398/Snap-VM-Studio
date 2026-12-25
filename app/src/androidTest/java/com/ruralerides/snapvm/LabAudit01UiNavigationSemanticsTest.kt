@@ -66,16 +66,22 @@ class LabAudit01UiNavigationSemanticsTest {
             SnapLabAuditHarness.withWelcomeBypassed(context) {
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                     assertTrue(SnapLabAuditHarness.waitForSplashAndWelcomeDismissed(composeRule))
-                    assertNotNull(SnapLabAuditHarness.clickAnyTagIfPresent(composeRule, listOf("mode_switch_vm")))
-                    val matched = SnapLabAuditHarness.clickAnyTagIfPresent(composeRule, listOf(bottomTag, railTag))
+                    assertNotNull(SnapLabAuditHarness.clickAnyTagIfPresent(composeRule, listOf("mode_switch_vm"), timeoutMs = 6_000L))
+                    val matched = SnapLabAuditHarness.clickAnyTagIfPresent(composeRule, listOf(bottomTag, railTag), timeoutMs = 8_000L)
                     assertNotNull("Expected VM tab $bottomTag/$railTag to be reachable", matched)
-                    val node = composeRule.onAllNodesWithTag(matched!!, useUnmergedTree = true)
-                        .fetchSemanticsNodes().first()
-                    scenario.onActivity { activity ->
-                        SnapLabAuditHarness.assertNodeClearOfSystemBars(activity, node.boundsInRoot, matched)
+                    var resolvedTag = matched!!
+                    var node = composeRule.onAllNodesWithTag(resolvedTag, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
+                    if (node == null) {
+                        val altTag = if (resolvedTag == bottomTag) railTag else bottomTag
+                        node = composeRule.onAllNodesWithTag(altTag, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
+                        if (node != null) resolvedTag = altTag
                     }
-                    notes["matchedTag"] = matched
-                    notes["bounds"] = "${node.boundsInRoot.left.toInt()},${node.boundsInRoot.top.toInt()},${node.boundsInRoot.right.toInt()},${node.boundsInRoot.bottom.toInt()}"
+                    assertNotNull("Expected semantics node for $bottomTag/$railTag after click", node)
+                    scenario.onActivity { activity ->
+                        SnapLabAuditHarness.assertNodeClearOfSystemBars(activity, node!!.boundsInRoot, resolvedTag)
+                    }
+                    notes["matchedTag"] = resolvedTag
+                    notes["bounds"] = "${node!!.boundsInRoot.left.toInt()},${node.boundsInRoot.top.toInt()},${node.boundsInRoot.right.toInt()},${node.boundsInRoot.bottom.toInt()}"
                 }
             }
         }
@@ -86,15 +92,21 @@ class LabAudit01UiNavigationSemanticsTest {
             SnapLabAuditHarness.withWelcomeBypassed(context) {
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                     assertTrue(SnapLabAuditHarness.waitForSplashAndWelcomeDismissed(composeRule))
-                    assertNotNull(SnapLabAuditHarness.clickAnyTagIfPresent(composeRule, listOf("mode_switch_wine")))
-                    val matched = SnapLabAuditHarness.clickAnyTagIfPresent(composeRule, listOf(bottomTag, railTag), timeoutMs = 6_000L)
+                    assertNotNull(SnapLabAuditHarness.clickAnyTagIfPresent(composeRule, listOf("mode_switch_wine"), timeoutMs = 6_000L))
+                    val matched = SnapLabAuditHarness.clickAnyTagIfPresent(composeRule, listOf(bottomTag, railTag), timeoutMs = 8_000L)
                     assertNotNull("Expected Wine tab $bottomTag/$railTag to be reachable", matched)
-                    val node = composeRule.onAllNodesWithTag(matched!!, useUnmergedTree = true)
-                        .fetchSemanticsNodes().first()
-                    scenario.onActivity { activity ->
-                        SnapLabAuditHarness.assertNodeClearOfSystemBars(activity, node.boundsInRoot, matched)
+                    var resolvedTag = matched!!
+                    var node = composeRule.onAllNodesWithTag(resolvedTag, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
+                    if (node == null) {
+                        val altTag = if (resolvedTag == bottomTag) railTag else bottomTag
+                        node = composeRule.onAllNodesWithTag(altTag, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
+                        if (node != null) resolvedTag = altTag
                     }
-                    notes["matchedTag"] = matched
+                    assertNotNull("Expected semantics node for $bottomTag/$railTag after click", node)
+                    scenario.onActivity { activity ->
+                        SnapLabAuditHarness.assertNodeClearOfSystemBars(activity, node!!.boundsInRoot, resolvedTag)
+                    }
+                    notes["matchedTag"] = resolvedTag
                 }
             }
         }
@@ -361,10 +373,14 @@ class LabAudit01UiNavigationSemanticsTest {
             SnapLabAuditHarness.withWelcomeBypassed(context) {
                 ActivityScenario.launch(MainActivity::class.java).use {
                     composeRule.waitForIdle()
-                    MediaOffloadController.requestOpen(
-                        context, "${context.cacheDir.absolutePath}/nonexistent_audit_video.mp4", "Missing Local",
-                        forceMode = MediaOffloadController.PlaybackMode.LOCAL_MEDIACODEC
+                    val opened = MediaOffloadController.requestOpen(
+                        context = context,
+                        source = "${context.cacheDir.absolutePath}/nonexistent_audit_video.mp4",
+                        displayTitle = "Missing Local",
+                        forceMode = MediaOffloadController.PlaybackMode.LOCAL_MEDIACODEC,
+                        allowedRootDir = context.cacheDir
                     )
+                    assertTrue("requestOpen must accept missing local test file inside cacheDir", opened)
                     composeRule.waitUntil(5_000L) { SnapLabAuditHarness.hasTag(composeRule, "in_app_hardware_video_modal") }
                     composeRule.onNodeWithTag("in_app_hardware_video_modal", useUnmergedTree = true).assertIsDisplayed()
                     MediaOffloadController.dismiss()

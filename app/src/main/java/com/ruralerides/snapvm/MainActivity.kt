@@ -35,17 +35,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import android.content.ComponentCallbacks2
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
@@ -2927,7 +2932,7 @@ private fun SnapVmTopAppBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(topBarBg)
-            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
     ) {
         when (activeOsTheme) {
             OsVisualTheme.WINDOWS_95_CLASSIC -> {
@@ -3553,7 +3558,12 @@ private fun SnapVmNavigationRail(
     )
     NavigationRail(
         containerColor = if (tokens.theme == OsVisualTheme.WINDOWS_7_AERO) Color(0xCC1E4F82) else tokens.surfaceColor,
-        modifier = Modifier.fillMaxHeight()
+        windowInsets = WindowInsets(0),
+        modifier = Modifier
+            .fillMaxHeight()
+            .verticalScroll(rememberScrollState())
+            .semantics { isTraversalGroup = true }
+            .testTag("vm_navigation_rail")
     ) {
         NavigationRailItem(
             selected = selectedTab == AppTab.MACHINES,
@@ -3743,7 +3753,12 @@ private fun SnapVmWineNavigationRail(
     )
     NavigationRail(
         containerColor = if (tokens.theme == OsVisualTheme.WINDOWS_7_AERO) Color(0xCC1E4F82) else tokens.surfaceColor,
-        modifier = Modifier.fillMaxHeight()
+        windowInsets = WindowInsets(0),
+        modifier = Modifier
+            .fillMaxHeight()
+            .verticalScroll(rememberScrollState())
+            .semantics { isTraversalGroup = true }
+            .testTag("wine_navigation_rail")
     ) {
         NavigationRailItem(
             selected = selectedTab == WineWorkspaceTab.CONTAINERS,

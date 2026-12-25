@@ -428,7 +428,6 @@ object SnapLinuxUniversalAdapters {
             sessionEnv = mapOf(
                 "XDG_CURRENT_DESKTOP" to "X-Cinnamon",
                 "DESKTOP_SESSION" to "cinnamon2d",
-                "LIBGL_ALWAYS_SOFTWARE" to "1",
                 "GDK_BACKEND" to "x11"
             ),
             preLaunchHardeningSnippet = "gsettings set org.cinnamon desktop-effects false 2>/dev/null || true"

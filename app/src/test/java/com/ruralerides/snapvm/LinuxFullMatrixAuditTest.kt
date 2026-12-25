@@ -2990,8 +2990,8 @@ class LinuxFullMatrixAuditTest {
         assertTrue("Script must poll xfconfd readiness before launching XFCE components", script.contains("_ensure_xfconfd") && script.contains("xfconf-query -l"))
         assertTrue("Script must capture xfce4-panel logs to /tmp/xfce4-panel.log", script.contains("xfce4-panel --disable-wm-check --sm-client-disable >/tmp/xfce4-panel.log 2>&1 &"))
         assertTrue("Script must capture xfdesktop logs to /tmp/xfdesktop.log", script.contains("xfdesktop --disable-wm-check --sm-client-disable >/tmp/xfdesktop.log 2>&1 &"))
-        assertTrue("Script must auto-retry exited xfce4-panel with software GTK2D", script.contains("xfce4-panel exited early; retrying with software GTK2D"))
-        assertTrue("Script must auto-retry exited xfdesktop with software GTK2D", script.contains("xfdesktop exited early; retrying with software GTK2D"))
+        assertTrue("Script must auto-retry exited xfce4-panel with GDK_GL=disable", script.contains("xfce4-panel exited early; retrying with GDK_GL=disable"))
+        assertTrue("Script must auto-retry exited xfdesktop with GDK_GL=disable", script.contains("xfdesktop exited early; retrying with GDK_GL=disable"))
         assertTrue("Script watchdog must respawn stopped panel/desktop components", script.contains("xfce4-panel stopped — respawning") && script.contains("xfdesktop stopped — respawning"))
     }
 

@@ -1473,7 +1473,16 @@ object SnapOsThemeAndBrandingEngine {
                 echo "GALLIUM_DRIVER=${'$'}{GALLIUM_DRIVER:-unset} | MESA_LOADER_DRIVER_OVERRIDE=${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-unset}"
                 echo "VK_ICD_FILENAMES=${'$'}{VK_ICD_FILENAMES:-unset} | VK_DRIVER_FILES=${'$'}{VK_DRIVER_FILES:-unset}"
                 echo "LIBGL_ALWAYS_SOFTWARE=${'$'}{LIBGL_ALWAYS_SOFTWARE:-0}"
-                [ -r /dev/kgsl-3d0 ] && echo "Adreno KGSL device: READABLE (/dev/kgsl-3d0)" || { [ -e /dev/kgsl-3d0 ] && echo "Adreno KGSL device: PRESENT BUT SELINUX-BLOCKED" || echo "Adreno KGSL device: not exposed"; }
+                [ -r /dev/kgsl-3d0 ] && echo "Adreno KGSL device: READABLE (/dev/kgsl-3d0)" || { [ -e /dev/kgsl-3d0 ] && echo "Adreno KGSL device: PRESENT BUT SELINUX-BLOCKED" || echo "Adreno KGSL device: ABSENT (/dev/kgsl-3d0 not exposed)"; }
+                _DRI_NODES=${'$'}(ls /dev/dri/renderD* 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
+                [ -n "${'$'}_DRI_NODES" ] && echo "DRM render nodes: ${'$'}_DRI_NODES" || echo "DRM render nodes: ABSENT (no /dev/dri/renderD* exposed)"
+                [ -S /tmp/.virgl_test ] && echo "VirGL socket (/tmp/.virgl_test): LIVE (socket active)" || echo "VirGL socket (/tmp/.virgl_test): ABSENT (not wired to a live VirGL server)"
+                if [ "${'$'}{SNAPVM_GPU_BACKEND:-}" = "system_vulkan_virgl" ] && [ ! -S /tmp/.virgl_test ]; then
+                  echo "DIAGNOSTIC: GPU_BACKEND=system_vulkan_virgl requested, but /tmp/.virgl_test is NOT live — hardware acceleration is NOT active."
+                fi
+                if [ ! -e /dev/kgsl-3d0 ] && [ -z "${'$'}_DRI_NODES" ] && [ ! -S /tmp/.virgl_test ]; then
+                  echo "DIAGNOSTIC: Both Adreno KGSL and /dev/dri render nodes are absent and no VirGL socket is live; software rasterization will be used."
+                fi
                 ls -la /usr/share/vulkan/icd.d/ 2>/dev/null || echo "No guest Vulkan ICD manifests found in /usr/share/vulkan/icd.d/"
                 if [ -r /dev/kgsl-3d0 ] && ! ls /usr/share/vulkan/icd.d/freedreno_icd*.json >/dev/null 2>&1; then
                   echo "TIP: Install Turnip Vulkan ICD -> apt: mesa-vulkan-drivers | apk: mesa-vulkan-freedreno | pacman: vulkan-freedreno | dnf: mesa-vulkan-drivers"

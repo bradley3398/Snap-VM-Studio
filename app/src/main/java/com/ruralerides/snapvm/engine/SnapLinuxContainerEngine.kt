@@ -1440,7 +1440,8 @@ object SnapLinuxContainerEngine {
         isAdrenoGpu: Boolean = false,
         overrideForceNoSeccomp: Boolean = false,
         displayNumber: Int = 0,
-        bypassEnvBinary: Boolean = false
+        bypassEnvBinary: Boolean = false,
+        isMaliGpu: Boolean = false
     ): Pair<List<String>, Map<String, String>> {
         val sharedHost = SnapShellEngine.sharedDir(filesDir).apply { mkdirs() }
         // Place PROOT_TMP_DIR under filesDir/proot_tmp (durable writable app-private storage) with 0777/0755 perms
@@ -1528,8 +1529,13 @@ object SnapLinuxContainerEngine {
         //    dangling ICD path or an Android Bionic .so!).
         // 2) Set BOTH VK_ICD_FILENAMES and VK_DRIVER_FILES (Vulkan Loader 1.3.234+ / Debian Trixie standard).
         // 3) Only activate GALLIUM_DRIVER=virpipe when an active VirGL server socket exists; otherwise use llvmpipe.
-        val resolvedIcd = resolveGuestVulkanIcd(distroRoot = distroRoot, preferTurnip = isAdrenoGpu)
         val hasVirglSocket = File(distroRoot, "tmp/.virgl_test").exists()
+        val resolvedIcd = resolveGuestVulkanIcd(
+            distroRoot = distroRoot,
+            preferTurnip = isAdrenoGpu,
+            isMaliGpu = isMaliGpu,
+            hasVirglSocket = hasVirglSocket
+        )
         when {
             safeMode || gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE -> {
                 envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
@@ -1546,6 +1552,7 @@ object SnapLinuxContainerEngine {
                 val canUseTurnipKgsl = isAdrenoGpu && resolvedIcd.kgslDevicePresent &&
                     (explicitTurnip || resolvedIcd.turnipIcdGuestPath != null)
                 if (canUseTurnipKgsl && resolvedIcd.turnipIcdGuestPath != null) {
+                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
                     envPairs["GALLIUM_DRIVER"] = "zink"
                     envPairs["TU_DEBUG"] = "noconform"
@@ -1555,13 +1562,17 @@ object SnapLinuxContainerEngine {
                     envPairs["VK_DRIVER_FILES"] = resolvedIcd.turnipIcdGuestPath
                 } else if (hasVirglSocket) {
                     // Tier-2 Host-GPU 3D acceleration via bundled VirGL sidecar when Turnip/KGSL is unavailable
+                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virgl"
                     envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.3"
-                    if (resolvedIcd.bestAvailableIcdGuestPath != null) {
-                        envPairs["VK_ICD_FILENAMES"] = resolvedIcd.bestAvailableIcdGuestPath
-                        envPairs["VK_DRIVER_FILES"] = resolvedIcd.bestAvailableIcdGuestPath
+                    val virglIcd = resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                    if (virglIcd != null) {
+                        envPairs["VK_ICD_FILENAMES"] = virglIcd
+                        envPairs["VK_DRIVER_FILES"] = virglIcd
                     }
                 } else if (isAdrenoGpu && explicitTurnip) {
+                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
                     envPairs["GALLIUM_DRIVER"] = "zink"
                     envPairs["TU_DEBUG"] = "noconform"
@@ -1572,9 +1583,10 @@ object SnapLinuxContainerEngine {
                         envPairs["VK_DRIVER_FILES"] = resolvedIcd.turnipIcdGuestPath
                     }
                 } else {
-                    // Verified safe fallback when guest Turnip ICD is not installed yet or GPU is non-Adreno
-                    envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                    // Safe fallback without forcing LIBGL_ALWAYS_SOFTWARE=1 or wrong-vendor ICDs
+                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["GALLIUM_DRIVER"] = "llvmpipe"
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "llvmpipe"
                     if (resolvedIcd.bestAvailableIcdGuestPath != null) {
                         envPairs["VK_ICD_FILENAMES"] = resolvedIcd.bestAvailableIcdGuestPath
                         envPairs["VK_DRIVER_FILES"] = resolvedIcd.bestAvailableIcdGuestPath
@@ -1583,15 +1595,26 @@ object SnapLinuxContainerEngine {
             }
             gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.FREEDRENO && isAdrenoGpu -> {
                 if (resolvedIcd.kgslDevicePresent) {
+                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["GALLIUM_DRIVER"] = "freedreno"
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "kgsl"
                 } else if (hasVirglSocket) {
+                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virgl"
                     envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.3"
                 } else {
-                    envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["GALLIUM_DRIVER"] = "llvmpipe"
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "llvmpipe"
                 }
-                val icd = resolvedIcd.turnipIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                val icd = if (resolvedIcd.kgslDevicePresent) {
+                    resolvedIcd.turnipIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                } else if (hasVirglSocket) {
+                    resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                } else {
+                    resolvedIcd.bestAvailableIcdGuestPath
+                }
                 if (icd != null) {
                     envPairs["VK_ICD_FILENAMES"] = icd
                     envPairs["VK_DRIVER_FILES"] = icd
@@ -1599,15 +1622,23 @@ object SnapLinuxContainerEngine {
             }
             else -> {
                 if (hasVirglSocket) {
+                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virgl"
                     envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+                    val virglIcd = resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                    if (virglIcd != null) {
+                        envPairs["VK_ICD_FILENAMES"] = virglIcd
+                        envPairs["VK_DRIVER_FILES"] = virglIcd
+                    }
                 } else {
-                    envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["GALLIUM_DRIVER"] = "llvmpipe"
-                }
-                if (resolvedIcd.bestAvailableIcdGuestPath != null) {
-                    envPairs["VK_ICD_FILENAMES"] = resolvedIcd.bestAvailableIcdGuestPath
-                    envPairs["VK_DRIVER_FILES"] = resolvedIcd.bestAvailableIcdGuestPath
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "llvmpipe"
+                    if (resolvedIcd.bestAvailableIcdGuestPath != null) {
+                        envPairs["VK_ICD_FILENAMES"] = resolvedIcd.bestAvailableIcdGuestPath
+                        envPairs["VK_DRIVER_FILES"] = resolvedIcd.bestAvailableIcdGuestPath
+                    }
                 }
             }
         }
@@ -3855,8 +3886,20 @@ object SnapLinuxContainerEngine {
         val turnipIcdGuestPath: String?,
         val lavapipeIcdGuestPath: String?,
         val bestAvailableIcdGuestPath: String?,
-        val kgslDevicePresent: Boolean = false
+        val kgslDevicePresent: Boolean = false,
+        val panfrostIcdGuestPath: String? = null,
+        val virtioIcdGuestPath: String? = null,
+        val driRenderNodes: List<String> = emptyList()
     )
+
+    fun detectDriRenderNodes(driDir: File = File("/dev/dri")): List<String> =
+        runCatching {
+            if (!driDir.isDirectory) return@runCatching emptyList()
+            driDir.listFiles { f -> f.name.startsWith("renderD") }
+                ?.sortedBy { it.name }
+                ?.map { "/dev/dri/${it.name}" }
+                ?: emptyList()
+        }.getOrDefault(emptyList())
 
     /**
      * Produces a single truthful diagnostic summary of which GPU driver / Vulkan ICD / fallback
@@ -3866,7 +3909,8 @@ object SnapLinuxContainerEngine {
         env: Map<String, String>,
         distroRoot: File,
         isAdrenoGpu: Boolean,
-        prootCmd: List<String> = emptyList()
+        prootCmd: List<String> = emptyList(),
+        isMaliGpu: Boolean = false
     ): String {
         val cmdEnv = linkedMapOf<String, String>()
         prootCmd.forEach { token ->
@@ -3881,6 +3925,7 @@ object SnapLinuxContainerEngine {
         fun lookup(key: String): String =
             cmdEnv[key]?.ifBlank { null } ?: env[key]?.ifBlank { null } ?: "unset"
 
+        val backendReq = lookup("SNAPVM_GPU_BACKEND")
         val gallium = lookup("GALLIUM_DRIVER")
         val override = lookup("MESA_LOADER_DRIVER_OVERRIDE")
         val vkIcd = lookup("VK_ICD_FILENAMES")
@@ -3888,37 +3933,59 @@ object SnapLinuxContainerEngine {
         val kgslFile = File("/dev/kgsl-3d0")
         val kgsl = kgslFile.exists()
         val kgslReadable = kgsl && kgslFile.canRead()
+        val driNodes = detectDriRenderNodes()
         val hasVirgl = File(distroRoot, "tmp/.virgl_test").exists()
-        val resolved = resolveGuestVulkanIcd(distroRoot = distroRoot, preferTurnip = isAdrenoGpu)
+        val resolved = resolveGuestVulkanIcd(
+            distroRoot = distroRoot,
+            preferTurnip = isAdrenoGpu,
+            isMaliGpu = isMaliGpu,
+            hasVirglSocket = hasVirgl
+        )
         val tier = when {
-            gallium == "zink" && resolved.turnipIcdGuestPath != null -> "HW-TURNIP+ZINK"
-            gallium == "freedreno" -> "HW-FREEDRENO"
+            gallium == "zink" && resolved.turnipIcdGuestPath != null && kgslReadable -> "HW-TURNIP+ZINK"
+            gallium == "freedreno" && kgslReadable -> "HW-FREEDRENO"
             gallium == "virpipe" && hasVirgl -> "HW-VIRGL"
-            sw -> "SW-LLVMPIPE"
+            sw || gallium == "llvmpipe" -> "SW-LLVMPIPE"
             else -> "AUTO"
         }
-        val reason = when {
-            sw && isAdrenoGpu && resolved.turnipIcdGuestPath == null ->
-                " (guest Turnip ICD missing — install mesa-vulkan-drivers inside container)"
-            isAdrenoGpu && kgsl && !kgslReadable ->
-                " (/dev/kgsl-3d0 exists but host process cannot read it — SELinux may force llvmpipe)"
-            sw && !isAdrenoGpu && !hasVirgl ->
-                " (non-Adreno GPU & no VirGL socket)"
-            else -> ""
+        val reasons = mutableListOf<String>()
+        if (backendReq == SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL.id && !hasVirgl) {
+            reasons.add("GPU_BACKEND=system_vulkan_virgl requested but /tmp/.virgl_test socket is NOT live — HW accel inactive")
         }
-        return "[SNAPVM-GPU] tier=$tier isAdreno=$isAdrenoGpu kgsl=$kgsl(r=$kgslReadable) virgl=$hasVirgl " +
-            "GALLIUM_DRIVER=$gallium MESA_OVERRIDE=$override VK_ICD=$vkIcd " +
-            "turnipIcd=${resolved.turnipIcdGuestPath ?: "none"} lvpIcd=${resolved.lavapipeIcdGuestPath ?: "none"}$reason"
+        if (!kgsl && driNodes.isEmpty()) {
+            reasons.add("Adreno KGSL (/dev/kgsl-3d0) and /dev/dri render nodes are absent")
+        } else if (isAdrenoGpu && kgsl && !kgslReadable) {
+            reasons.add("/dev/kgsl-3d0 exists but host process cannot read it — SELinux may force software fallback")
+        }
+        if (isAdrenoGpu && resolved.turnipIcdGuestPath == null && tier == "SW-LLVMPIPE") {
+            reasons.add("guest Turnip ICD missing — install mesa-vulkan-drivers inside container")
+        }
+        if (vkIcd.contains("panfrost_icd") && !isMaliGpu) {
+            reasons.add("WARNING: panfrost_icd selected on non-Mali GPU")
+        }
+        val reasonSuffix = if (reasons.isEmpty()) "" else " (${reasons.joinToString("; ")})"
+        return "[SNAPVM-GPU] tier=$tier backend=$backendReq isAdreno=$isAdrenoGpu isMali=$isMaliGpu " +
+            "kgsl=$kgsl(r=$kgslReadable) dri=${if (driNodes.isEmpty()) "none" else driNodes.joinToString(",")} " +
+            "virgl=$hasVirgl GALLIUM_DRIVER=$gallium MESA_OVERRIDE=$override VK_ICD=$vkIcd " +
+            "turnipIcd=${resolved.turnipIcdGuestPath ?: "none"} virtioIcd=${resolved.virtioIcdGuestPath ?: "none"} " +
+            "panfrostIcd=${resolved.panfrostIcdGuestPath ?: "none"} lvpIcd=${resolved.lavapipeIcdGuestPath ?: "none"}$reasonSuffix"
     }
 
     /**
      * Probes real guest Vulkan ICD JSON manifests inside [distroRoot] (`/usr/share/vulkan/icd.d` and
      * `/etc/vulkan/icd.d`) and verifies that each manifest's `library_path` `.so` exists inside the
      * guest rootfs (never returning a dangling path or cross-loading an Android Bionic `.so`).
+     *
+     * Vendor safety:
+     * - `freedreno_icd` / `turnip_icd` is prioritized only on Adreno GPUs ([preferTurnip]).
+     * - `panfrost_icd` is ONLY selected when [isMaliGpu] is true.
+     * - `virtio_icd` is ONLY selected when routing to an active VirGL/Venus socket ([hasVirglSocket]).
      */
     fun resolveGuestVulkanIcd(
         distroRoot: File,
-        preferTurnip: Boolean
+        preferTurnip: Boolean,
+        isMaliGpu: Boolean = false,
+        hasVirglSocket: Boolean = false
     ): GuestVulkanIcdResolution {
         val turnipCandidates = listOf(
             "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
@@ -3934,13 +4001,17 @@ object SnapLinuxContainerEngine {
             "usr/local/share/vulkan/icd.d/turnip_icd.aarch64.json",
             "usr/local/share/vulkan/icd.d/turnip_icd.json"
         )
-        val nonAdrenoHwCandidates = listOf(
+        val panfrostCandidates = listOf(
             "usr/share/vulkan/icd.d/panfrost_icd.aarch64.json",
             "usr/share/vulkan/icd.d/panfrost_icd.json",
+            "etc/vulkan/icd.d/panfrost_icd.aarch64.json",
+            "etc/vulkan/icd.d/panfrost_icd.json"
+        )
+        val virtioCandidates = listOf(
             "usr/share/vulkan/icd.d/virtio_icd.aarch64.json",
             "usr/share/vulkan/icd.d/virtio_icd.json",
-            "etc/vulkan/icd.d/panfrost_icd.aarch64.json",
-            "etc/vulkan/icd.d/virtio_icd.aarch64.json"
+            "etc/vulkan/icd.d/virtio_icd.aarch64.json",
+            "etc/vulkan/icd.d/virtio_icd.json"
         )
         val lavapipeCandidates = listOf(
             "usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
@@ -3979,18 +4050,23 @@ object SnapLinuxContainerEngine {
         }
 
         val turnipPath = turnipCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
-        val nonAdrenoHwPath = nonAdrenoHwCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
+        val panfrostPath = panfrostCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
+        val virtioPath = virtioCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
         val lavapipePath = lavapipeCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
-        val best = if (preferTurnip) {
-            turnipPath ?: nonAdrenoHwPath ?: lavapipePath
-        } else {
-            nonAdrenoHwPath ?: lavapipePath ?: turnipPath
+        val best = when {
+            preferTurnip -> turnipPath ?: (if (hasVirglSocket) virtioPath else null) ?: lavapipePath
+            isMaliGpu -> panfrostPath ?: (if (hasVirglSocket) virtioPath else null) ?: lavapipePath
+            hasVirglSocket -> virtioPath ?: lavapipePath
+            else -> lavapipePath
         }
         return GuestVulkanIcdResolution(
             turnipIcdGuestPath = turnipPath,
             lavapipeIcdGuestPath = lavapipePath,
             bestAvailableIcdGuestPath = best,
-            kgslDevicePresent = File("/dev/kgsl-3d0").exists()
+            kgslDevicePresent = File("/dev/kgsl-3d0").exists(),
+            panfrostIcdGuestPath = panfrostPath,
+            virtioIcdGuestPath = virtioPath,
+            driRenderNodes = detectDriRenderNodes()
         )
     }
 }

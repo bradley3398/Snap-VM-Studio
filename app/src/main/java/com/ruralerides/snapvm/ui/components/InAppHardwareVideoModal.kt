@@ -397,7 +397,11 @@ private fun SandboxedHardwareWebVideoView(
         onDispose {
             runCatching {
                 webView.stopLoading()
+                webView.loadUrl("about:blank")
+                webView.clearHistory()
+                webView.clearCache(false)
                 webView.onPause()
+                webView.removeAllViews()
                 webView.destroy()
             }
         }
