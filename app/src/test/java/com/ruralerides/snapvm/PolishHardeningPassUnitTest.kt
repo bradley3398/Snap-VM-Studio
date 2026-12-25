@@ -385,6 +385,39 @@ class PolishHardeningPassUnitTest {
         }
     }
 
+    @Test
+    fun restoredHardeningFixes_zipArm64AndConkyCpuGpuLabels_areActive() {
+        assertTrue(WineEngineFutureGuard.isExplicitArm64WindowsInstallerName("app-arm64.zip"))
+        assertTrue(WineEngineFutureGuard.isExplicitArm64WindowsInstallerName("tool_aarch64.zip"))
+        assertFalse(WineEngineFutureGuard.isExplicitArm64WindowsInstallerName("app-x64.zip"))
+
+        val root = Files.createTempDirectory("snapvm_restored_hud_").toFile()
+        try {
+            val home = File(root, "root").apply { mkdirs() }
+            SnapLinuxPowerOsSuiteEngine.writeRofiAndConkyConfigs(
+                home,
+                SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN
+            )
+            val conky = File(home, ".config/conky/conky.conf").readText()
+            assertTrue("conky.conf must invoke snap-cpu-label", conky.contains("snap-cpu-label"))
+            assertTrue("conky.conf must invoke snap-gpu-label", conky.contains("snap-gpu-label"))
+
+            SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(root, apiPort = 17891, apiToken = "tok")
+            val cpuLabel = File(root, "usr/local/bin/snap-cpu-label")
+            assertTrue("snap-cpu-label must exist", cpuLabel.isFile)
+            val cpuText = cpuLabel.readText()
+            assertTrue("snap-cpu-label must read /proc/stat", cpuText.contains("/proc/stat"))
+            assertTrue("snap-cpu-label must fall back to /proc/loadavg", cpuText.contains("/proc/loadavg"))
+
+            val gpuLabel = File(root, "usr/local/bin/snap-gpu-label").readText()
+            assertTrue("snap-gpu-label must check glxinfo -B 2>&1", gpuLabel.contains("glxinfo -B 2>&1"))
+            assertTrue("snap-gpu-label must require Accelerated: yes", gpuLabel.contains("Accelerated:"))
+            assertTrue("snap-gpu-label must reject llvmpipe/softpipe", gpuLabel.contains("llvmpipe|softpipe|swrast"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun elfHeader(eMachine: Int): ByteArray {
         val hdr = ByteArray(24)
         hdr[0] = 0x7F

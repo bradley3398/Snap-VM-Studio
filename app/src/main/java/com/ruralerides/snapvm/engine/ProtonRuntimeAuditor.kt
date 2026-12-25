@@ -262,7 +262,7 @@ object ProtonRuntimeAuditor {
             addAll(missingShare)
         }.distinct()
 
-        val missingManifestUnix = FULL_UNIX_SO_MANIFEST.filterNot { findUnix(it) }
+        val missingManifestUnix = FULL_UNIX_SO_MANIFEST.filterNot { findUnixOrAlias(it) }
         val summary = if (healthy) {
             val missingNote = if (missingManifestUnix.isNotEmpty()) {
                 ", optionalMissing=[${missingManifestUnix.joinToString(", ")}]"

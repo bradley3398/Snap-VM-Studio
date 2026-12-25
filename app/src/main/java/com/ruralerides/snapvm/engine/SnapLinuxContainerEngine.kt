@@ -1566,9 +1566,10 @@ object SnapLinuxContainerEngine {
                     envPairs["VK_DRIVER_FILES"] = resolvedIcd.turnipIcdGuestPath
                 } else if (hasVirglSocket) {
                     // Tier-2 Host-GPU 3D acceleration via bundled VirGL sidecar when Turnip/KGSL is unavailable
-                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
+                    envPairs["LIBGL_ALWAYS_SOFTWARE"] = "0"
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
-                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virgl"
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
+                    envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"
                     envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.3"
                     val virglIcd = resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
                     if (virglIcd != null) {
@@ -1603,9 +1604,10 @@ object SnapLinuxContainerEngine {
                     envPairs["GALLIUM_DRIVER"] = "freedreno"
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "kgsl"
                 } else if (hasVirglSocket) {
-                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
+                    envPairs["LIBGL_ALWAYS_SOFTWARE"] = "0"
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
-                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virgl"
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
+                    envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"
                     envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.3"
                 } else {
                     envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
@@ -1626,9 +1628,10 @@ object SnapLinuxContainerEngine {
             }
             else -> {
                 if (hasVirglSocket) {
-                    envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
+                    envPairs["LIBGL_ALWAYS_SOFTWARE"] = "0"
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
-                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virgl"
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
+                    envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"
                     envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.5"
                     val virglIcd = resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
                     if (virglIcd != null) {

@@ -113,7 +113,7 @@ def main():
                 continue
             if dep in aliases:
                 target = aliases[dep]
-                if target.startswith("/system/") or target in bundled:
+                if target != name and (target.startswith("/system/") or target in bundled):
                     continue
             unresolved.setdefault(dep, []).append(name)
 

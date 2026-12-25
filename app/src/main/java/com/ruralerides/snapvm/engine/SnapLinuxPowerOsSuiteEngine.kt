@@ -911,7 +911,7 @@ object SnapLinuxPowerOsSuiteEngine {
             ${'$'}{color1}SNAPOS v2.0 • OBSIDIAN HUD${'$'}color
             ${'$'}{hr 1}
             ${'$'}{color2}Host :${'$'}color ${'$'}nodename (${'$'}machine)
-            ${'$'}{color2}CPU  :${'$'}color ${'$'}cpu%  ${'$'}{cpubar 6,95}
+            ${'$'}{color2}CPU  :${'$'}color ${'$'}{execi 4 snap-cpu-label 2>/dev/null || echo 'Active'}  ${'$'}{cpubar 6,85}
             ${'$'}{color2}RAM* :${'$'}color ${'$'}mem / ${'$'}memmax (${'$'}memperc%)
             ${'$'}{color2}Disk :${'$'}color ${'$'}{fs_used /} / ${'$'}{fs_size /}
             ${'$'}{color2}GPU  :${'$'}color ${'$'}{execi 60 snap-gpu-label 2>/dev/null || echo 'LLVMpipe (CPU)'}
@@ -1516,7 +1516,45 @@ object SnapLinuxPowerOsSuiteEngine {
                 exec "${'$'}@"
             """.trimIndent(),
 
-            // Live concise GPU label for Conky HUD and diagnostics (never blindly echoes raw env var)
+            // Live concise CPU label for Conky HUD (safe on Android 8+ where /proc/stat may be SELinux-restricted)
+            "snap-cpu-label" to """
+                #!/bin/sh
+                _CORES=${'$'}(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo "?")
+                if [ -r /proc/stat ]; then
+                  _LINE=${'$'}(head -n1 /proc/stat 2>/dev/null)
+                  if [ -n "${'$'}_LINE" ]; then
+                    _STATE="/tmp/.snap-cpu-stat"
+                    _CUR=${'$'}(printf '%s' "${'$'}_LINE" | awk '{u=${'$'}2+${'$'}3+${'$'}4; i=${'$'}5+${'$'}6; t=u+${'$'}7+${'$'}8+${'$'}9+i; print u, t}')
+                    _CU=${'$'}(printf '%s' "${'$'}_CUR" | awk '{print ${'$'}1}')
+                    _CT=${'$'}(printf '%s' "${'$'}_CUR" | awk '{print ${'$'}2}')
+                    if [ -f "${'$'}_STATE" ]; then
+                      _PU=${'$'}(awk '{print ${'$'}1}' "${'$'}_STATE" 2>/dev/null)
+                      _PT=${'$'}(awk '{print ${'$'}2}' "${'$'}_STATE" 2>/dev/null)
+                      printf '%s %s\n' "${'$'}_CU" "${'$'}_CT" > "${'$'}_STATE" 2>/dev/null || true
+                      _DU=${'$'}((_CU - ${'$'}{_PU:-0}))
+                      _DT=${'$'}((_CT - ${'$'}{_PT:-0}))
+                      if [ "${'$'}_DT" -gt 0 ] && [ "${'$'}_DU" -ge 0 ]; then
+                        _PCT=${'$'}((_DU * 100 / _DT))
+                        [ "${'$'}_PCT" -gt 100 ] && _PCT=100
+                        echo "${'$'}_PCT% (${'$'}_CORES c)"
+                        exit 0
+                      fi
+                    else
+                      printf '%s %s\n' "${'$'}_CU" "${'$'}_CT" > "${'$'}_STATE" 2>/dev/null || true
+                    fi
+                  fi
+                fi
+                if [ -r /proc/loadavg ]; then
+                  _LOAD=${'$'}(awk '{print ${'$'}1}' /proc/loadavg 2>/dev/null)
+                  if [ -n "${'$'}_LOAD" ]; then
+                    echo "load ${'$'}_LOAD (${'$'}_CORES c)"
+                    exit 0
+                  fi
+                fi
+                echo "${'$'}_CORES cores"
+            """.trimIndent(),
+
+            // Live concise GPU label for Conky HUD and diagnostics (requires real glxinfo Accelerated: yes when available)
             "snap-gpu-label" to """
                 #!/bin/sh
                 _ICD=""
@@ -1524,6 +1562,17 @@ object SnapLinuxPowerOsSuiteEngine {
                   if [ -f "${'$'}_c" ]; then _ICD="${'$'}_c"; break; fi
                 done
                 _DRI=${'$'}(ls /dev/dri/renderD* 2>/dev/null | head -n1)
+                _GLX_HW=""
+                _GLX_SW=""
+                if command -v glxinfo >/dev/null 2>&1 && [ -n "${'$'}{DISPLAY:-}" ]; then
+                  _GLX_OUT=${'$'}(glxinfo -B 2>&1 || true)
+                  if printf '%s' "${'$'}_GLX_OUT" | grep -qi 'Accelerated:[[:space:]]*yes' && \
+                     ! printf '%s' "${'$'}_GLX_OUT" | grep -qiE 'OpenGL renderer string:.*(llvmpipe|softpipe|swrast)'; then
+                    _GLX_HW="1"
+                  elif printf '%s' "${'$'}_GLX_OUT" | grep -qiE 'Accelerated:[[:space:]]*no|OpenGL renderer string:.*(llvmpipe|softpipe|swrast)'; then
+                    _GLX_SW="1"
+                  fi
+                fi
                 if [ "${'$'}{LIBGL_ALWAYS_SOFTWARE:-0}" = "1" ]; then
                   if [ -r /dev/kgsl-3d0 ] && [ -z "${'$'}_ICD" ]; then
                     echo "LLVMpipe (no Turnip ICD)"
@@ -1536,14 +1585,22 @@ object SnapLinuxPowerOsSuiteEngine {
                   else
                     echo "LLVMpipe (CPU)"
                   fi
-                elif [ -n "${'$'}_ICD" ] && [ -r /dev/kgsl-3d0 ]; then
+                elif [ "${'$'}_GLX_SW" = "1" ]; then
+                  if [ -S /tmp/.virgl_test ]; then
+                    echo "LLVMpipe (VirGL fallback)"
+                  else
+                    echo "LLVMpipe (CPU)"
+                  fi
+                elif [ -n "${'$'}_ICD" ] && [ -r /dev/kgsl-3d0 ] && [ "${'$'}_GLX_HW" != "0" ]; then
                   if [ "${'$'}{GALLIUM_DRIVER:-}" = "freedreno" ]; then
                     echo "Freedreno (Adreno HW)"
                   else
                     echo "Turnip+Zink (HW)"
                   fi
-                elif [ -S /tmp/.virgl_test ]; then
+                elif [ -S /tmp/.virgl_test ] && [ "${'$'}_GLX_HW" = "1" ]; then
                   echo "VirGL (HW)"
+                elif [ -S /tmp/.virgl_test ] && ! command -v glxinfo >/dev/null 2>&1; then
+                  echo "VirGL (socket live)"
                 elif [ "${'$'}{SNAPVM_GPU_BACKEND:-}" = "system_vulkan_virgl" ]; then
                   echo "LLVMpipe (no live VirGL socket)"
                 elif [ -r /dev/kgsl-3d0 ] && [ -z "${'$'}_ICD" ]; then

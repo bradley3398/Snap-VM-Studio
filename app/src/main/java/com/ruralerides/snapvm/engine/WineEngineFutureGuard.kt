@@ -587,7 +587,7 @@ object WineEngineFutureGuard {
             .replace('\\', '/')
             .substringAfterLast('/')
             .lowercase()
-        val isWinInstaller = base.endsWith(".exe") || base.endsWith(".msi") || base.endsWith(".msix")
+        val isWinInstaller = base.endsWith(".exe") || base.endsWith(".msi") || base.endsWith(".msix") || base.endsWith(".zip")
         if (!isWinInstaller) return false
         return base.contains("-arm64.") ||
             base.contains("_arm64.") ||

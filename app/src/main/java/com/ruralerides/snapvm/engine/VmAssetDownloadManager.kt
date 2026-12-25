@@ -1,6 +1,7 @@
 package com.ruralerides.snapvm.engine
 
 import android.content.Context
+import android.os.StatFs
 import android.system.Os
 import com.github.luben.zstd.ZstdInputStream
 import kotlinx.coroutines.CancellationException
@@ -4372,6 +4373,24 @@ class VmAssetDownloadManager(
         }
 
         fun unpackArchiveToDirectory(archiveFile: File, destDir: File): TarExtractResult {
+            val archiveBytes = archiveFile.length()
+            if (archiveBytes > 1L * 1024L * 1024L) {
+                destDir.mkdirs()
+                val probeDir = if (destDir.exists()) destDir else destDir.parentFile ?: archiveFile.parentFile ?: destDir
+                val availableBytes = runCatching {
+                    StatFs(probeDir.absolutePath).availableBytes
+                }.getOrElse {
+                    runCatching { probeDir.usableSpace }.getOrDefault(-1L)
+                }
+                val requiredBytes = archiveBytes.coerceAtMost(Long.MAX_VALUE / 3L) * 3L
+                if (availableBytes in 1L until requiredBytes) {
+                    val availMb = availableBytes / (1024L * 1024L)
+                    val reqMb = requiredBytes / (1024L * 1024L)
+                    throw IOException(
+                        "Insufficient storage to unpack ${archiveFile.name}: need at least ${reqMb} MB free (3x archive size), only ${availMb} MB available."
+                    )
+                }
+            }
             val format = detectArchiveFormat(archiveFile)
             return when (format) {
                 ArchiveFormat.XZ -> unpackTarXzToDirectory(archiveFile, destDir)
