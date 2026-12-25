@@ -8,7 +8,7 @@
     <priority>1.0</priority>
     <image:image>
       <image:loc>https://bradley3398.github.io/Snap-VM-Studio/assets/logo.png</image:loc>
-      <image:title>SnapVM Studio v79.0.0 Logo — Native ARM64 &amp; x86_64 QEMU 11.1.4 &amp; Wine X11 Virtualization for Android</image:title>
+      <image:title>SnapVM Studio v79.0.0 Logo — Native ARM64 &amp; x86_64 QEMU 11.2.0 &amp; Wine X11 Virtualization for Android</image:title>
       <image:caption>Official adaptive icon and brand emblem of SnapVM Studio by Lord Bradley Callison.</image:caption>
     </image:image>
     <image:image>
@@ -18,7 +18,7 @@
     </image:image>
     <image:image>
       <image:loc>https://bradley3398.github.io/Snap-VM-Studio/screenshots/03_live_display_console.jpg</image:loc>
-      <image:title>Windows Desktop Running Natively on Android with QEMU 11.1.4</image:title>
+      <image:title>Windows Desktop Running Natively on Android with QEMU 11.2.0</image:title>
       <image:caption>Live 120 Hz triple-buffered display console running desktop Windows x64 inside SnapVM Studio.</image:caption>
     </image:image>
     <image:image>
@@ -38,7 +38,7 @@
     </image:image>
     <image:image>
       <image:loc>https://bradley3398.github.io/Snap-VM-Studio/screenshots/06_qemu_bundled_file_pack.jpg</image:loc>
-      <image:title>Complete Bundled QEMU 11.1.4 ARM64 Native File Pack</image:title>
+      <image:title>Complete Bundled QEMU 11.2.0 ARM64 Native File Pack</image:title>
       <image:caption>136 16 KB ELF-aligned arm64-v8a libraries and 87 open-source BIOS/UEFI firmware ROMs bundled inside SnapVM Studio.</image:caption>
     </image:image>
     <image:image>

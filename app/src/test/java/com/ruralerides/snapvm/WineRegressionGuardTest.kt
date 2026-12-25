@@ -98,6 +98,7 @@ class WineRegressionGuardTest {
             WineLaunchSpecBuilder.STRIPPED_ENV_KEYS.forEach { forbidden ->
                 assertFalse("Key $forbidden must be stripped", env.containsKey(forbidden))
             }
+            assertEquals("0", env["WINELOADERNOEXEC"])
             assertEquals("SnapVM Virtual x86_64 CPU", env["BOX64_CPUNAME"])
             assertEquals("1", env["BOX64_PREFER_WRAPPED"])
             assertEquals("0", env["BOX64_DYNACACHE"])

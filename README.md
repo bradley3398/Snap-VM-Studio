@@ -73,7 +73,11 @@ Automated builds live in `.github/workflows/build-qemu-11-2-android.yml` using A
 ## Build & Verification
 
 ```bash
-./gradlew :app:verifyPermanentSigningKey :app:verify16KbAlignment :app:testDebugUnitTest :app:assembleDebug
+./gradlew :app:verifyPermanentSigningKey :app:verify16KbAlignment :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+bash scripts/check_16kb_alignment.sh app/build/outputs/apk/debug/app-debug.apk
+bash scripts/check_16kb_alignment.sh app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+bash scripts/verify_test_apk_hygiene.sh app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+bash scripts/verify_apk_fingerprint.sh app/build/outputs/apk/debug/app-debug.apk app/signing-fingerprint.txt
 ```
 
 ## GPLv2 & Trademark Compliance

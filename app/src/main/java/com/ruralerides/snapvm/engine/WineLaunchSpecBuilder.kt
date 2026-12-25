@@ -363,7 +363,6 @@ object WineLaunchSpecBuilder {
         "BOX64_PREFER_EMULATED",
         "XAUTHORITY",
         "WAYLAND_DISPLAY",
-        "WINELOADERNOEXEC",
         "BOX64_DYNACACHE_PATH"
     )
 
@@ -716,7 +715,7 @@ object WineLaunchSpecBuilder {
         env["BOX64_DYNAREC"] = "1"
         env["BOX64_DYNACACHE"] = "0"
         env["BOX64_ALLOW_SEGV"] = "1"
-        env.putIfAbsent("WINELOADERNOEXEC", "0")
+        env["WINELOADERNOEXEC"] = "0"
         // Note: Electron/Chromium apps (e.g. FreeTube) attempt V8/PartitionAlloc anonymous mmap
         // reservations (0x4000010000–0x15800010000) that exceed Android/Box64 WoW64 virtual address
         // space limits; pass --js-flags=--max-old-space-size=512 --disable-gpu-sandbox or prefer native apps.
