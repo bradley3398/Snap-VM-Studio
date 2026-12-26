@@ -233,14 +233,25 @@ class PolishHardeningPassUnitTest {
             )
             assertEquals("/usr/share/vulkan/icd.d/freedreno_icd.json", adrenoRes.bestAvailableIcdGuestPath)
 
-            // 4. Genuine Mali selects panfrost_icd.json
-            val maliRes = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.resolveGuestVulkanIcd(
+            // 4a. Android Mali/Immortalis (no /dev/dri/renderD*) must NEVER select panfrost_icd.json
+            val androidMaliRes = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.resolveGuestVulkanIcd(
                 distroRoot = rootfs,
                 preferTurnip = false,
                 isMaliGpu = true,
-                hasVirglSocket = false
+                hasVirglSocket = false,
+                hasDriRenderNode = false
             )
-            assertEquals("/usr/share/vulkan/icd.d/panfrost_icd.json", maliRes.bestAvailableIcdGuestPath)
+            assertEquals(null, androidMaliRes.bestAvailableIcdGuestPath)
+
+            // 4b. Mali WITH a Linux DRM render node (/dev/dri/renderD*) may select panfrost_icd.json
+            val drmMaliRes = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.resolveGuestVulkanIcd(
+                distroRoot = rootfs,
+                preferTurnip = false,
+                isMaliGpu = true,
+                hasVirglSocket = false,
+                hasDriRenderNode = true
+            )
+            assertEquals("/usr/share/vulkan/icd.d/panfrost_icd.json", drmMaliRes.bestAvailableIcdGuestPath)
 
             // 5. Desktop session script for non-Mali system_vulkan_virgl never forces LIBGL_ALWAYS_SOFTWARE=1,
             //    never references panfrost_icd, sets MESA_LOADER_DRIVER_OVERRIDE explicitly, and does not
@@ -380,6 +391,175 @@ class PolishHardeningPassUnitTest {
             assertTrue(com.ruralerides.snapvm.engine.VmAssetId.entries.any { it.name == "VULKAN_VALIDATION_LAYERS" })
             assertTrue(com.ruralerides.snapvm.engine.VmAssetId.entries.any { it.name == "WINE_FFMPEG_MEDIA" })
             assertTrue(com.ruralerides.snapvm.engine.VmAssetId.entries.any { it.name == "WINE_CA_CERTS" })
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun hardeningPass_virglWinsysSysrootChurnUnixX11AndNvapi_verified() {
+        val workDir = Files.createTempDirectory("snapvm_hardening_pass_").toFile()
+        try {
+            // 1. VirGL stderr normalization, fatal vrend detection, mode fallback order, sockdir bind-mount & non-Panfrost Mali script
+            val split = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.normalizeVirglLogLines(
+                "failed to initialize vrend winsysfailed to initialise renderer."
+            )
+            assertEquals(
+                listOf("failed to initialize vrend winsys", "failed to initialise renderer."),
+                split
+            )
+            assertTrue(com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.isVirglFatalErrorLine(split[0]))
+            assertTrue(com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.isVirglFatalErrorLine(split[1]))
+            assertTrue(com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.isVirglFatalErrorLine("dlopen failed: library not found"))
+            assertFalse(com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.isVirglFatalErrorLine("vtest_server: listening on socket"))
+
+            val fakeNativeAngle = File(workDir, "native_angle").apply { mkdirs() }
+            File(fakeNativeAngle, "libEGL_angle.so").writeBytes(elfHeader(183))
+            File(fakeNativeAngle, "libGLESv2_angle.so").writeBytes(elfHeader(183))
+            val modeNames = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar
+                .buildModesForNativeDir(fakeNativeAngle.absolutePath)
+                .map { it.first }
+            assertEquals(listOf("egl-gles", "angle-gl", "angle-egl", "egl-surfaceless"), modeNames)
+
+            val rootfs = File(workDir, "debian_rootfs").apply { mkdirs() }
+            val fakeProot = File(workDir, "proot").apply { writeBytes(elfHeader(183)); setExecutable(true) }
+            val cacheDir = File(workDir, "cache").apply { mkdirs() }
+            val virglSockDir = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.socketDirectoryForLinuxCache(cacheDir)
+            val cacheSock = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.socketFileForLinuxCache(cacheDir, "mali_test")
+            cacheSock.writeText("")
+            val cfgMali = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = "mali_test",
+                name = "Mali Test",
+                distroId = "debian_13",
+                gpuBackend = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL
+            )
+            val (maliCmd, _) = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = workDir,
+                cacheDir = cacheDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "true"),
+                config = cfgMali,
+                isAdrenoGpu = false,
+                isMaliGpu = true
+            )
+            assertTrue(
+                "PRoot command must bind-mount VirGL socket directory for live inode sync",
+                maliCmd.contains("${virglSockDir.absolutePath}:/tmp/snapvm_virgl_sockdir")
+            )
+            val maliScript = com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                config = cfgMali,
+                isAdrenoGpu = false,
+                isMaliGpu = true
+            )
+            assertFalse("Android Mali session script must never reference panfrost_icd", maliScript.contains("panfrost_icd"))
+            assertTrue("Session script must sync live /tmp/snapvm_virgl_sockdir socket", maliScript.contains("/tmp/snapvm_virgl_sockdir"))
+
+            // 2. [WINE-HW-HEAL] zero churn: Kerberos/PRoot aliases survive repeat repair + nativeLibraryDir change without purge
+            val nativeV1 = File(workDir, "app_v1/lib").apply { mkdirs() }
+            val nativeV2 = File(workDir, "app_v2/lib").apply { mkdirs() }
+            val trackedLibs = listOf(
+                "libk5crypto.so" to "libk5crypto.so.3",
+                "libkrb5support.so" to "libkrb5support.so.0",
+                "libtalloc.so" to "libtalloc.so.2",
+                "libcom_err.so" to "libcom_err.so.3",
+                "libverto.so" to "libverto.so.0",
+                "libexpat_1.so" to "libexpat.so.1",
+                "libfontconfig.so" to "libfontconfig.so.1",
+                "libfreetype.so" to "libfreetype.so.6"
+            )
+            val paddedElf = elfHeader(183) + ByteArray(8192)
+            trackedLibs.forEach { (base, _) ->
+                File(nativeV1, base).writeBytes(paddedElf)
+                File(nativeV2, base).writeBytes(paddedElf)
+            }
+            com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(workDir, nativeV1.absolutePath)
+            val sysLibDir = File(workDir, "bionic_arm64_sysroot/usr/lib")
+            val expatLink = File(sysLibDir, "libexpat.so.1").toPath()
+            val fcLink = File(sysLibDir, "libfontconfig.so.1").toPath()
+            val expatBefore = Files.readAttributes(expatLink, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
+            val fcBefore = Files.readAttributes(fcLink, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
+            // Repeat call with same nativeLibraryDir must NOT delete/recreate valid links
+            com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(workDir, nativeV1.absolutePath)
+            val expatAfter = Files.readAttributes(expatLink, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
+            val fcAfter = Files.readAttributes(fcLink, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
+            assertEquals("libexpat.so.1 link must not be churned on repeat call", expatBefore, expatAfter)
+            assertEquals("libfontconfig.so.1 link must not be churned on repeat call", fcBefore, fcAfter)
+            // Simulate app upgrade to new nativeLibraryDir path (v1 removed)
+            nativeV1.deleteRecursively()
+            com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(workDir, nativeV2.absolutePath)
+            val purged = WineContainerProcessManager.purgeBrokenBionicSysrootLibraries(workDir)
+            assertTrue("Expected 0 purged sysroot libs after relink to v2, got: $purged", purged.isEmpty())
+            listOf("libk5crypto.so.3", "libkrb5support.so.0", "libtalloc.so.2", "libcom_err.so.3", "libverto.so.0").forEach { alias ->
+                assertTrue("Expected $alias to stay valid after v2 relink", File(sysLibDir, alias).exists())
+            }
+
+            // 3. Unix-socket X11 + MIT-SHM: TMPDIR/XDG_RUNTIME_DIR align with live socket dir
+            val sockTmp = File(workDir, "x1").apply { mkdirs() }
+            val sockFile = File(sockTmp, ".X11-unix/X1").apply {
+                parentFile?.mkdirs()
+                writeText("")
+            }
+            val wineRoot = File(workDir, "wine_rootfs/bionic_proton_11_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/x86_64-unix").mkdirs()
+                File(this, "bin/wine").writeBytes(elfHeader(62))
+                File(this, "bin/wineserver").writeBytes(elfHeader(62))
+            }
+            val prefixDir = File(workDir, "wine_prefix_vm_1").apply { mkdirs() }
+            val unixEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = emptyMap(),
+                filesDir = workDir,
+                wineRootfs = wineRoot,
+                nativeLibraryDir = nativeV2.absolutePath,
+                prefixDir = prefixDir,
+                preferAbstractUnixDisplay = true,
+                tcpDisplayBound = true,
+                filesystemUnixDisplayBound = true,
+                displayNumber = 1,
+                filesystemUnixSocketPath = sockFile.absolutePath
+            )
+            assertEquals(":1", unixEnv["DISPLAY"])
+            assertEquals(sockTmp.absolutePath, unixEnv["TMPDIR"])
+            assertEquals(sockTmp.absolutePath, unixEnv["XDG_RUNTIME_DIR"])
+            assertEquals("0", unixEnv["QT_X11_NO_MITSHM"])
+            assertEquals("0", unixEnv["GDK_DISABLE_SHM"])
+
+            // 4. Strip nvapi* (including comma-separated keys & ARM64-only nvapi rejections)
+            assertEquals(
+                "msi=b;dxgi=n,b",
+                com.ruralerides.snapvm.engine.WineAutoDllManager.stripUnstagedNvapiOverrides(
+                    rawOverrides = "msi,nvapi,nvapi64=b;nvofapi64=n,b;dxgi=n,b",
+                    stagedKeys = setOf("dxgi")
+                )
+            )
+            val armOnlyNvapi = com.ruralerides.snapvm.engine.WineAutoDllManager.StagedDllInfo(
+                fileName = "nvapi64.dll",
+                targetFolder = "system32",
+                sourcePack = "test",
+                category = com.ruralerides.snapvm.engine.WineAutoDllManager.DllPackCategory.NVAPI,
+                peArch = com.ruralerides.snapvm.engine.WineAutoDllManager.PeTargetArch.ARM64,
+                sizeBytes = 1024L,
+                hadOriginalBackup = false,
+                isDxWrapper = true
+            )
+            assertFalse(
+                "ARM64 nvapi64.dll must never count as a valid x86_64/ARM64EC NVAPI override",
+                com.ruralerides.snapvm.engine.WineAutoDllManager.isValidStagedOverrideEntry(armOnlyNvapi, isArm64EcRuntime = true)
+            )
+            val mergedStripped = com.ruralerides.snapvm.engine.WineAutoDllManager.stripUnstagedNvapiOverrides(
+                rawOverrides = com.ruralerides.snapvm.engine.WineAutoDllManager.buildMergedOverrides(
+                    wrapper = com.ruralerides.snapvm.engine.WineDxWrapperOption.DXVK_STANDARD,
+                    stagedKeys = setOf("dxgi", "d3d11"),
+                    dxvkActive = true,
+                    existingEnvOverrides = "msi,nvapi,nvapi64=b;nvofapi64=n,b;winemenubuilder.exe=d"
+                ),
+                stagedKeys = setOf("dxgi", "d3d11")
+            )
+            assertFalse("Merged overrides must not retain nvapi", mergedStripped.contains("nvapi"))
+            assertFalse("Merged overrides must not retain nvofapi64", mergedStripped.contains("nvofapi64"))
+            assertTrue("Merged overrides must retain msi=b", mergedStripped.contains("msi=b"))
         } finally {
             workDir.deleteRecursively()
         }

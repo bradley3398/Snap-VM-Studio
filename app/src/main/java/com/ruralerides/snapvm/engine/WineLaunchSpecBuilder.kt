@@ -867,30 +867,60 @@ object WineLaunchSpecBuilder {
             setExecutable(true, false)
         }
         val shortTmp = shortTmpDir(filesDir)
+        val fsSocketFile = filesystemUnixSocketPath?.trim()?.takeIf { it.isNotEmpty() }?.let { File(it) }
+        val fsSocketTmpDir = if (!resolvedDisplay.startsWith("127.0.0.1:") && fsSocketFile != null) {
+            fsSocketFile.parentFile?.parentFile?.takeIf { candidate ->
+                val abs = candidate.absolutePath
+                abs.isNotEmpty() &&
+                    !isLegacyGlibcPath(abs) &&
+                    !abs.contains("wine_prefix_") &&
+                    fsSocketFile.absolutePath.toByteArray().size < 104 &&
+                    (candidate.isDirectory || candidate.mkdirs()) &&
+                    candidate.canWrite()
+            }
+        } else {
+            null
+        }
         val existingTmp = env["TMPDIR"]?.trim()?.takeIf { candidate ->
             candidate.isNotEmpty() &&
                 !isLegacyGlibcPath(candidate) &&
                 !candidate.contains("wine_prefix_") &&
                 File(candidate).let { f -> (f.isDirectory || f.mkdirs()) && f.canWrite() }
         }
-        val resolvedTmp = existingTmp ?: shortTmp.absolutePath
+        val resolvedTmp = fsSocketTmpDir?.absolutePath ?: existingTmp ?: shortTmp.absolutePath
         File(resolvedTmp).apply {
             mkdirs()
             setReadable(true, false)
             setWritable(true, false)
             setExecutable(true, false)
         }
-        File(resolvedTmp, ".X11-unix").apply {
+        val resolvedX11UnixDir = File(resolvedTmp, ".X11-unix").apply {
             mkdirs()
             setReadable(true, false)
             setWritable(true, false)
             setExecutable(true, false)
         }
-        File(appTmpDir, ".X11-unix").apply {
+        val appX11UnixDir = File(appTmpDir, ".X11-unix").apply {
             mkdirs()
             setReadable(true, false)
             setWritable(true, false)
             setExecutable(true, false)
+        }
+        if (!resolvedDisplay.startsWith("127.0.0.1:") && fsSocketFile != null) {
+            val sockName = fsSocketFile.name.ifBlank { "X$displayNumber" }
+            val fsCanon = runCatching { fsSocketFile.canonicalPath }.getOrDefault(fsSocketFile.absolutePath)
+            for (x11Dir in listOf(resolvedX11UnixDir, appX11UnixDir)) {
+                val linkTarget = File(x11Dir, sockName)
+                val targetCanon = runCatching { linkTarget.canonicalPath }.getOrDefault(linkTarget.absolutePath)
+                if (targetCanon != fsCanon && fsSocketFile.exists()) {
+                    runCatching {
+                        java.nio.file.Files.deleteIfExists(linkTarget.toPath())
+                        java.nio.file.Files.createSymbolicLink(linkTarget.toPath(), fsSocketFile.toPath())
+                    }
+                }
+            }
+            env["QT_X11_NO_MITSHM"] = "0"
+            env["GDK_DISABLE_SHM"] = "0"
         }
         env["TMPDIR"] = resolvedTmp
         env["TMP"] = resolvedTmp

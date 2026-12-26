@@ -578,6 +578,9 @@ class WineContainerProcessManager(
             runCatching {
                 WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, nativeLibDir)
             }
+            runCatching {
+                SnapVirgl3dSidecar.ensureRuntimeSonameAliases(context.filesDir, nativeLibDir)
+            }
         }
         val purgedBrokenSos = purgeBrokenBionicSysrootLibraries(context.filesDir)
         if (purgedBrokenSos.isNotEmpty()) {
@@ -1672,10 +1675,15 @@ class WineContainerProcessManager(
                 gstreamerMissing = gstreamerMissing
             )
             stagedDllKeys = (autoDllResult.stagedSystem32 + autoDllResult.stagedSyswow64)
+                .filter { WineAutoDllManager.isValidStagedOverrideEntry(it, isArm64EcLaunch) }
                 .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
                 .filter { it.isNotEmpty() }
                 .toSet()
-            env["WINEDLLOVERRIDES"] = autoDllResult.mergedOverrides
+            env["WINEDLLOVERRIDES"] = WineAutoDllManager.stripUnstagedNvapiOverrides(
+                rawOverrides = autoDllResult.mergedOverrides,
+                stagedKeys = stagedDllKeys,
+                userCustomOverrides = effectiveAutoDllCfg.customDllOverrides
+            )
             appendLog("SYSTEM", autoDllResult.logLine)
             val shaderIso = WineAutoDllManager.ensureShaderCacheIsolation(
                 prefixDir = prefixDir,
@@ -3129,19 +3137,25 @@ class WineContainerProcessManager(
                 } else {
                     wineCfg
                 }
+                val execIsArm64Ec = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
                 val execAutoDll = WineAutoDllManager.syncPrefixDlls(
                     filesDir = context.filesDir,
                     prefixDir = prefixDir,
                     config = effectiveExecDllCfg,
-                    isArm64EcRuntime = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs),
+                    isArm64EcRuntime = execIsArm64Ec,
                     existingEnvOverrides = builtEnv["WINEDLLOVERRIDES"],
                     gstreamerMissing = execGstreamerMissing
                 )
                 execStagedKeys = (execAutoDll.stagedSystem32 + execAutoDll.stagedSyswow64)
+                    .filter { WineAutoDllManager.isValidStagedOverrideEntry(it, execIsArm64Ec) }
                     .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
                     .filter { it.isNotEmpty() }
                     .toSet()
-                builtEnv["WINEDLLOVERRIDES"] = execAutoDll.mergedOverrides
+                builtEnv["WINEDLLOVERRIDES"] = WineAutoDllManager.stripUnstagedNvapiOverrides(
+                    rawOverrides = execAutoDll.mergedOverrides,
+                    stagedKeys = execStagedKeys,
+                    userCustomOverrides = effectiveExecDllCfg.customDllOverrides
+                )
             }
             val execX11SoAudit = ProtonRuntimeAuditor.auditAndEnsureX11ClientLibsInLdPath(
                 wineRoot = readyWineRootfs,

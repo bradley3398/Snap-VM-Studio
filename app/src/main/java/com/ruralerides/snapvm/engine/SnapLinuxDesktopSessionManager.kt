@@ -605,16 +605,20 @@ object SnapLinuxDesktopSessionManager {
             append("    _cands=\"\"\n")
             append("    if [ \"\$_mode\" = \"virgl\" ]; then\n")
             append("        _cands=\"/usr/share/vulkan/icd.d/virtio_icd.aarch64.json /usr/share/vulkan/icd.d/virtio_icd.json /etc/vulkan/icd.d/virtio_icd.aarch64.json /etc/vulkan/icd.d/virtio_icd.json\"\n")
-            if (isMaliGpu) {
-                append("    elif [ \"\$_mode\" = \"mali\" ]; then\n")
-                append("        _cands=\"/usr/share/vulkan/icd.d/panfrost_icd.aarch64.json /usr/share/vulkan/icd.d/panfrost_icd.json /etc/vulkan/icd.d/panfrost_icd.aarch64.json /etc/vulkan/icd.d/panfrost_icd.json\"\n")
-            }
             append("    fi\n")
             append("    _cands=\"\$_cands /usr/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/share/vulkan/icd.d/lvp_icd.json /etc/vulkan/icd.d/lvp_icd.aarch64.json /etc/vulkan/icd.d/lvp_icd.json /usr/local/share/vulkan/icd.d/lvp_icd.aarch64.json /usr/local/share/vulkan/icd.d/lvp_icd.json\"\n")
             append("    for _icd in \$_cands; do\n")
             append("        if _snap_icd_ok \"\$_icd\"; then export VK_ICD_FILENAMES=\"\$_icd\"; export VK_DRIVER_FILES=\"\$_icd\"; break; fi\n")
             append("    done\n")
             append("}\n")
+            append("# Re-verify live VirGL socket inode from host socket dir bind-mount so restarted sidecars stay reachable.\n")
+            append("if [ -d /tmp/snapvm_virgl_sockdir ]; then\n")
+            append("    _SNAP_LIVE_VIRGL=\"\$(ls -t /tmp/snapvm_virgl_sockdir/virgl_linux_*.sock 2>/dev/null | head -n1 || true)\"\n")
+            append("    if [ -n \"\$_SNAP_LIVE_VIRGL\" ] && [ -S \"\$_SNAP_LIVE_VIRGL\" ]; then\n")
+            append("        if [ ! -S /tmp/.virgl_test ]; then ln -sf \"\$_SNAP_LIVE_VIRGL\" /tmp/.virgl_test 2>/dev/null || true; fi\n")
+            append("        export SNAPVM_VIRGL_LIVE_SOCK=\"\$_SNAP_LIVE_VIRGL\"\n")
+            append("    fi\n")
+            append("fi\n")
             append("_SNAP_DRI_NODE=\"\$(ls /dev/dri/renderD* 2>/dev/null | head -n1 || true)\"\n")
             when (effectiveGpuBackend) {
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE -> {

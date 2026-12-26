@@ -206,4 +206,38 @@ class WineAutoDllAndBenchmarkTest {
         }
         assertEquals(0, WineAudioBridgeServer.activeClientCount())
     }
+
+    @Test
+    fun stripNvapiOverridesOnBothCacheMissAndCacheHit() {
+        val filesDir = tempDir("nvapi_strip_files")
+        val prefixDir = tempDir("nvapi_strip_prefix")
+        val dllCfg = WineContainerConfig(
+            containerId = 1,
+            name = "NVAPI Strip Test",
+            dxWrapper = WineDxWrapperOption.WINED3D_OPENGL
+        )
+        val missRes = WineAutoDllManager.syncPrefixDlls(
+            filesDir = filesDir,
+            prefixDir = prefixDir,
+            config = dllCfg,
+            isArm64EcRuntime = false,
+            existingEnvOverrides = "msi,nvapi,nvapi64=b;nvofapi64=n,b;winemenubuilder.exe=d"
+        )
+        assertFalse("cache=MISS expected on first sync", missRes.cacheHit)
+        assertFalse("cache=MISS must strip nvapi", missRes.mergedOverrides.contains("nvapi"))
+        assertFalse("cache=MISS must strip nvofapi64", missRes.mergedOverrides.contains("nvofapi64"))
+        assertTrue("cache=MISS must preserve msi=b", missRes.mergedOverrides.contains("msi=b"))
+
+        val hitRes = WineAutoDllManager.syncPrefixDlls(
+            filesDir = filesDir,
+            prefixDir = prefixDir,
+            config = dllCfg,
+            isArm64EcRuntime = false,
+            existingEnvOverrides = "msi,nvapi,nvapi64=b;nvofapi64=n,b;winemenubuilder.exe=d"
+        )
+        assertTrue("Second identical sync must hit cache=HIT", hitRes.cacheHit)
+        assertFalse("cache=HIT must strip nvapi", hitRes.mergedOverrides.contains("nvapi"))
+        assertFalse("cache=HIT must strip nvofapi64", hitRes.mergedOverrides.contains("nvofapi64"))
+        assertTrue("cache=HIT must preserve msi=b", hitRes.mergedOverrides.contains("msi=b"))
+    }
 }

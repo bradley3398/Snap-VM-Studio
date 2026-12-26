@@ -1772,6 +1772,12 @@ object SnapLinuxContainerEngine {
             add("-b")
             add("/sys")
             if (hasVirglCacheSocket) {
+                val virglSockDir = virglCacheSock.parentFile
+                if (virglSockDir != null && virglSockDir.isDirectory) {
+                    File(distroRoot, "tmp/snapvm_virgl_sockdir").mkdirs()
+                    add("-b")
+                    add("${virglSockDir.absolutePath}:/tmp/snapvm_virgl_sockdir")
+                }
                 runCatching {
                     val guestSockMount = File(distroRoot, "tmp/.virgl_test")
                     if (!guestSockMount.exists()) guestSockMount.createNewFile()
@@ -4011,7 +4017,8 @@ object SnapLinuxContainerEngine {
         distroRoot: File,
         preferTurnip: Boolean,
         isMaliGpu: Boolean = false,
-        hasVirglSocket: Boolean = false
+        hasVirglSocket: Boolean = false,
+        hasDriRenderNode: Boolean = detectDriRenderNodes().isNotEmpty()
     ): GuestVulkanIcdResolution {
         val turnipCandidates = listOf(
             "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
@@ -4085,7 +4092,8 @@ object SnapLinuxContainerEngine {
         val lavapipePath = lavapipeCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
         val best = when {
             preferTurnip -> turnipPath ?: (if (hasVirglSocket) virtioPath else null) ?: lavapipePath
-            isMaliGpu -> panfrostPath ?: (if (hasVirglSocket) virtioPath else null) ?: lavapipePath
+            // Android Mali/Immortalis lacks a Panfrost DRM render node; never fall back to panfrost_icd.json unless /dev/dri/renderD* exists.
+            isMaliGpu && hasDriRenderNode -> panfrostPath ?: (if (hasVirglSocket) virtioPath else null) ?: lavapipePath
             hasVirglSocket -> virtioPath ?: lavapipePath
             else -> lavapipePath
         }

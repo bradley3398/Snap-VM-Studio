@@ -114,9 +114,12 @@ object SnapVirgl3dSidecar {
     fun socketFileForLinux(distroRoot: File): File =
         File(distroRoot, "tmp/.virgl_test")
 
+    fun socketDirectoryForLinuxCache(cacheDir: File): File =
+        File(cacheDir, "virgl_tmp").apply { mkdirs() }
+
     fun socketFileForLinuxCache(cacheDir: File, containerId: String): File {
         val safeId = containerId.replace(Regex("[^a-zA-Z0-9_-]+"), "_").ifBlank { "default" }
-        val tmpDir = File(cacheDir, "virgl_tmp").apply { mkdirs() }
+        val tmpDir = socketDirectoryForLinuxCache(cacheDir)
         return File(tmpDir, "virgl_linux_$safeId.sock")
     }
 
@@ -140,6 +143,53 @@ object SnapVirgl3dSidecar {
         val tail = readServerLogTail(cacheDir, tag, maxLines = 40)
         return tail.contains("VTEST_CLIENT_DISCONNECTED", ignoreCase = true) ||
             tail.contains("resource_create_front", ignoreCase = true)
+    }
+
+    /**
+     * Normalizes VirGL stderr/stdout lines where `virgl_test_server_android` omits trailing newlines
+     * between consecutive error strings (e.g. `failed to initialize vrend winsysfailed to initialise renderer.`).
+     */
+    internal fun normalizeVirglLogLines(rawLine: String): List<String> {
+        val normalized = rawLine
+            .replace("\r", "\n")
+            .replace(Regex("(winsys)(failed to\\b)", RegexOption.IGNORE_CASE), "$1\n$2")
+            .replace(Regex("(\\. )(failed to\\b)", RegexOption.IGNORE_CASE), "$1\n$2")
+        return normalized.split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    }
+
+    /**
+     * Detects fatal loader, EGL, or `vrend` winsys/renderer initialization failures that must abort
+     * the current VirGL mode and trigger fallback retry (never falsely reporting `READY`).
+     */
+    internal fun isVirglFatalErrorLine(line: String): Boolean {
+        val low = line.lowercase()
+        return low.contains("couldn't open") ||
+            low.contains("dlopen failed") ||
+            low.contains("eglinitialize failed") ||
+            low.contains("egl_not_initialized") ||
+            low.contains("egl_bad_") ||
+            low.contains("cannot locate symbol") ||
+            low.contains("failed to initialize vrend") ||
+            low.contains("failed to initialise renderer") ||
+            low.contains("failed to initialize renderer") ||
+            low.contains("vrend_winsys") && low.contains("fail") ||
+            low.contains("vrend winsys") && low.contains("fail") ||
+            low.contains("failed to create egl") ||
+            low.contains("no matching config")
+    }
+
+    /**
+     * Returns the ordered list of VirGL launch modes to attempt before falling back to `llvmpipe`.
+     */
+    internal fun buildModesForNativeDir(nativeLibraryDir: String): List<Pair<String, List<String>>> = buildList {
+        add("egl-gles" to listOf("--use-egl-surfaceless", "--use-gles"))
+        if (hasAngleGl(nativeLibraryDir)) {
+            add("angle-gl" to listOf("--angle-gl", "--use-egl-surfaceless", "--use-gles"))
+            add("angle-egl" to listOf("--angle-gl", "--use-egl-surfaceless"))
+        }
+        add("egl-surfaceless" to listOf("--use-egl-surfaceless"))
     }
 
     /**
@@ -203,20 +253,16 @@ object SnapVirgl3dSidecar {
             return false
         }
         val aliasDir = ensureRuntimeSonameAliases(filesDir, nativeLibraryDir)
-        val tmpDir = File(cacheDir, "virgl_tmp").apply { mkdirs() }
+        val tmpDir = socketDirectoryForLinuxCache(cacheDir)
         val logFile = serverLogFile(cacheDir, tag)
         runCatching { if (logFile.exists()) logFile.delete() }
 
-        val modes = buildList {
-            add("egl-gles" to listOf("--use-egl-surfaceless", "--use-gles"))
-            if (hasAngleGl(nativeLibraryDir)) {
-                add("angle-gl" to listOf("--angle-gl", "--use-egl-surfaceless"))
-            }
-        }
+        val modes = buildModesForNativeDir(nativeLibraryDir)
         for ((modeLabel, modeFlags) in modes) {
             val ok = tryStartMode(tag, virglBin, nativeLibraryDir, aliasDir, tmpDir, socketFile, logFile, modeLabel, modeFlags, scope, onLog)
             if (ok) return true
-            onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed — log tail: ${readServerLogTail(cacheDir, tag, 4).replace("\n", " ")}")
+            val tail = readServerLogTail(cacheDir, tag, 4).replace("\n", " | ")
+            onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed — log tail: $tail")
         }
         return false
     }
@@ -246,7 +292,8 @@ object SnapVirgl3dSidecar {
         }
         val pb = ProcessBuilder(cmd)
         pb.directory(tmpDir)
-        pb.redirectErrorStream(true)
+        // Keep stdout & stderr separated so stderr writes without trailing newlines never glue onto stdout/stderr lines.
+        pb.redirectErrorStream(false)
         val env = pb.environment()
         env["LD_LIBRARY_PATH"] = buildList {
             add(nativeLibraryDir)
@@ -258,11 +305,23 @@ object SnapVirgl3dSidecar {
         env["TMPDIR"] = tmpDir.absolutePath
         env["VTEST_USE_EGL_SURFACE"] = "1"
         env["VTEST_USE_EGL_SURFACELESS"] = "1"
-        if (modeLabel == "egl-gles") env["VTEST_USE_GLES"] = "1"
+        if (modeLabel == "egl-gles" || modeLabel == "angle-gl") {
+            env["VTEST_USE_GLES"] = "1"
+        } else {
+            env.remove("VTEST_USE_GLES")
+        }
+        if (modeLabel.startsWith("angle-")) {
+            env["VTEST_USE_ANGLE_GL"] = "1"
+        } else {
+            env.remove("VTEST_USE_ANGLE_GL")
+        }
 
-        runCatching {
-            FileWriter(logFile, true).use { fw ->
-                fw.write("=== VirGL start mode=$modeLabel bin=${virglBin.name} sock=${socketFile.absolutePath} ===\n")
+        val logLock = Any()
+        synchronized(logLock) {
+            runCatching {
+                FileWriter(logFile, true).use { fw ->
+                    fw.write("=== VirGL start mode=$modeLabel bin=${virglBin.name} sock=${socketFile.absolutePath} ===\n")
+                }
             }
         }
 
@@ -271,24 +330,26 @@ object SnapVirgl3dSidecar {
         activeSockets[tag] = socketFile
         activeModes[tag] = modeLabel
 
-        val hadDlopenError = java.util.concurrent.atomic.AtomicBoolean(false)
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
-                    FileWriter(logFile, true).use { fw ->
-                        var line: String?
-                        while (reader.readLine().also { line = it } != null) {
-                            val txt = line?.trim().orEmpty()
-                            if (txt.isNotEmpty()) {
-                                if (txt.contains("Couldn't open", ignoreCase = true) ||
-                                    txt.contains("dlopen failed", ignoreCase = true) ||
-                                    txt.contains("eglInitialize failed", ignoreCase = true) ||
-                                    txt.contains("cannot locate symbol", ignoreCase = true)
-                                ) {
-                                    hadDlopenError.set(true)
+        val hadFatalError = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun drainStream(stream: java.io.InputStream, isStderr: Boolean) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                        var rawLine: String?
+                        while (reader.readLine().also { rawLine = it } != null) {
+                            val pieces = normalizeVirglLogLines(rawLine ?: "")
+                            if (pieces.isEmpty()) continue
+                            for (txt in pieces) {
+                                if (isVirglFatalErrorLine(txt)) {
+                                    hadFatalError.set(true)
                                 }
-                                fw.write("$txt\n")
-                                fw.flush()
+                                synchronized(logLock) {
+                                    runCatching {
+                                        FileWriter(logFile, true).use { fw ->
+                                            fw.write(if (isStderr) "[stderr] $txt\n" else "$txt\n")
+                                        }
+                                    }
+                                }
                                 onLog("[VIRGL-3D:$tag:$modeLabel] $txt")
                             }
                         }
@@ -296,11 +357,13 @@ object SnapVirgl3dSidecar {
                 }
             }
         }
+        drainStream(proc.inputStream, isStderr = false)
+        drainStream(proc.errorStream, isStderr = true)
 
         val deadline = System.currentTimeMillis() + 3_500L
         while (System.currentTimeMillis() < deadline) {
-            if (hadDlopenError.get()) {
-                onLog("[VIRGL-3D:$tag] Mode '$modeLabel' reported dlopen/EGL failure — triggering fallback retry.")
+            if (hadFatalError.get()) {
+                onLog("[VIRGL-3D:$tag] Mode '$modeLabel' reported dlopen/EGL/vrend failure — triggering fallback retry.")
                 stop(tag)
                 return false
             }
@@ -310,9 +373,9 @@ object SnapVirgl3dSidecar {
                 return false
             }
             if (socketFile.exists()) {
-                // Brief settle check so late stderr dlopen errors are caught before declaring READY
-                Thread.sleep(120L)
-                if (hadDlopenError.get() || !proc.isAlive) {
+                // Settle window so late stderr dlopen/vrend winsys errors are caught before declaring READY.
+                Thread.sleep(180L)
+                if (hadFatalError.get() || !proc.isAlive) {
                     onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed shortly after socket creation — retrying fallback.")
                     stop(tag)
                     return false
@@ -326,7 +389,7 @@ object SnapVirgl3dSidecar {
             }
             Thread.sleep(100L)
         }
-        val ready = proc.isAlive && socketFile.exists() && !hadDlopenError.get()
+        val ready = proc.isAlive && socketFile.exists() && !hadFatalError.get()
         if (!ready) {
             onLog("[VIRGL-3D:$tag] Timed out waiting for ${socketFile.name} in mode '$modeLabel'.")
             stop(tag)

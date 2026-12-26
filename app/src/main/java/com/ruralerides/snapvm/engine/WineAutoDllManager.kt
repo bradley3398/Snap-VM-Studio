@@ -444,6 +444,7 @@ object WineAutoDllManager {
             verifyManifestFilesPresent(sys32, syswow64, prevManifest)
         ) {
             val prevStagedKeys = (prevManifest.system32 + prevManifest.syswow64)
+                .filter { isValidStagedOverrideEntry(it, isArm64EcRuntime) }
                 .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
                 .filter { it.isNotEmpty() }
                 .toSet()
@@ -451,16 +452,20 @@ object WineAutoDllManager {
                 .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
                 .filter { it.isNotEmpty() && it !in prevStagedKeys }
                 .toSet()
-            val merged = buildMergedOverrides(
-                wrapper = config.dxWrapper,
+            val merged = stripUnstagedNvapiOverrides(
+                rawOverrides = buildMergedOverrides(
+                    wrapper = config.dxWrapper,
+                    stagedKeys = prevStagedKeys,
+                    dxvkActive = activePacks.any { it.category == DllPackCategory.DXVK } && !isWineD3d,
+                    vkd3dActive = activePacks.any { it.category == DllPackCategory.VKD3D_PROTON } && !isWineD3d,
+                    ddrawActive = activePacks.any { it.category == DllPackCategory.DDRAW_D7VK } && !isWineD3d,
+                    userCustomOverrides = config.customDllOverrides,
+                    existingEnvOverrides = existingEnvOverrides,
+                    gstreamerMissing = gstreamerMissing,
+                    rejectedKeys = prevRejectedKeys
+                ),
                 stagedKeys = prevStagedKeys,
-                dxvkActive = activePacks.any { it.category == DllPackCategory.DXVK } && !isWineD3d,
-                vkd3dActive = activePacks.any { it.category == DllPackCategory.VKD3D_PROTON } && !isWineD3d,
-                ddrawActive = activePacks.any { it.category == DllPackCategory.DDRAW_D7VK } && !isWineD3d,
-                userCustomOverrides = config.customDllOverrides,
-                existingEnvOverrides = existingEnvOverrides,
-                gstreamerMissing = gstreamerMissing,
-                rejectedKeys = prevRejectedKeys
+                userCustomOverrides = config.customDllOverrides
             )
             return@withSyncPrefixLock AutoDllSyncResult(
                 cacheHit = true,
@@ -592,6 +597,7 @@ object WineAutoDllManager {
         val finalSys32List = stagedSys32.values.toList()
         val finalWow64List = stagedWow64.values.toList()
         val stagedKeys = (finalSys32List + finalWow64List)
+            .filter { isValidStagedOverrideEntry(it, isArm64EcRuntime) }
             .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
             .filter { it.isNotEmpty() }
             .toSet()
@@ -601,16 +607,20 @@ object WineAutoDllManager {
             .filter { it.isNotEmpty() && it !in stagedKeys }
             .toSet()
 
-        val mergedOverrides = buildMergedOverrides(
-            wrapper = config.dxWrapper,
+        val mergedOverrides = stripUnstagedNvapiOverrides(
+            rawOverrides = buildMergedOverrides(
+                wrapper = config.dxWrapper,
+                stagedKeys = stagedKeys,
+                dxvkActive = dxvkPresentInActive && !isWineD3d,
+                vkd3dActive = vkd3dPresentInActive && !isWineD3d,
+                ddrawActive = activePacks.any { it.category == DllPackCategory.DDRAW_D7VK } && !isWineD3d,
+                userCustomOverrides = config.customDllOverrides,
+                existingEnvOverrides = existingEnvOverrides,
+                gstreamerMissing = gstreamerMissing,
+                rejectedKeys = rejectedKeys
+            ),
             stagedKeys = stagedKeys,
-            dxvkActive = dxvkPresentInActive && !isWineD3d,
-            vkd3dActive = vkd3dPresentInActive && !isWineD3d,
-            ddrawActive = activePacks.any { it.category == DllPackCategory.DDRAW_D7VK } && !isWineD3d,
-            userCustomOverrides = config.customDllOverrides,
-            existingEnvOverrides = existingEnvOverrides,
-            gstreamerMissing = gstreamerMissing,
-            rejectedKeys = rejectedKeys
+            userCustomOverrides = config.customDllOverrides
         )
 
         writeManifest(
@@ -785,6 +795,16 @@ object WineAutoDllManager {
 
     internal val NVAPI_OVERRIDE_KEYS: Set<String> = setOf("nvapi", "nvapi64", "nvofapi64", "nvofapi")
 
+    /**
+     * Ensures NVAPI/NVOFAPI entries are only considered validly staged when backed by an `x86_64` PE
+     * (or `ARM64EC` PE on ARM64EC runtimes), never ARM64-only or unknown/invalid binaries.
+     */
+    internal fun isValidStagedOverrideEntry(entry: StagedDllInfo, isArm64EcRuntime: Boolean): Boolean {
+        val key = WineDllCatalog.normalizeOverrideKey(entry.fileName)
+        if (key !in NVAPI_OVERRIDE_KEYS) return true
+        return entry.peArch == PeTargetArch.X64 || (isArm64EcRuntime && entry.peArch == PeTargetArch.ARM64EC)
+    }
+
     fun stripUnstagedNvapiOverrides(
         rawOverrides: String?,
         stagedKeys: Set<String>,
@@ -797,16 +817,20 @@ object WineAutoDllManager {
             .toSet()
         return rawOverrides.split(';')
             .map { it.trim() }
-            .filter { segment ->
-                if (segment.isEmpty()) return@filter false
+            .mapNotNull { segment ->
+                if (segment.isEmpty()) return@mapNotNull null
                 val eq = segment.indexOf('=')
-                if (eq <= 0) return@filter true
-                val key = WineDllCatalog.normalizeOverrideKey(segment.substring(0, eq))
-                if (key in NVAPI_OVERRIDE_KEYS && key !in stagedKeys && key !in customLower) {
-                    false
-                } else {
-                    true
-                }
+                if (eq <= 0) return@mapNotNull segment
+                val modePart = segment.substring(eq + 1)
+                val keptKeys = segment.substring(0, eq)
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { rawKey ->
+                        if (rawKey.isEmpty()) return@filter false
+                        val normKey = WineDllCatalog.normalizeOverrideKey(rawKey)
+                        !(normKey in NVAPI_OVERRIDE_KEYS && normKey !in stagedKeys && normKey !in customLower)
+                    }
+                if (keptKeys.isEmpty()) null else "${keptKeys.joinToString(",")}=$modePart"
             }
             .joinToString(";")
     }

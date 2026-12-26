@@ -2824,16 +2824,33 @@ object WinlatorSysrootProvisioner {
 
         var repaired = false
         // 1. Force-replace Termux's broken libexpat (getentropy) and libfontconfig with our bundled 16KB Bionic builds
+        //    only when missing or pointing at a different target (avoid deleting valid symlinks on repeat launches).
         val nativeExpat = File(nativeDir, "libexpat_1.so")
         if (nativeExpat.isFile && nativeExpat.length() > 4096L) {
-            sysLibDir.listFiles()?.forEach { f ->
-                if (f.name == "libexpat.so" || f.name.startsWith("libexpat.so.")) {
-                    runCatching { Files.deleteIfExists(f.toPath()) }
-                }
+            val expatAliases = listOf("libexpat.so.1", "libexpat.so")
+            val expatAlreadyValid = expatAliases.all { alias ->
+                val p = File(sysLibDir, alias).toPath()
+                runCatching { Files.isSymbolicLink(p) && Files.readSymbolicLink(p).toString() == nativeExpat.absolutePath }.getOrDefault(false)
             }
-            for (alias in listOf("libexpat.so.1", "libexpat.so")) {
-                if (createAbsoluteSymlinkOrCopy(File(sysLibDir, alias), nativeExpat)) {
-                    repaired = true
+            if (!expatAlreadyValid) {
+                sysLibDir.listFiles()?.forEach { f ->
+                    if (f.name == "libexpat.so" || f.name.startsWith("libexpat.so.")) {
+                        val isAlreadyCurrent = runCatching {
+                            Files.isSymbolicLink(f.toPath()) && Files.readSymbolicLink(f.toPath()).toString() == nativeExpat.absolutePath
+                        }.getOrDefault(false)
+                        if (!isAlreadyCurrent) {
+                            runCatching { Files.deleteIfExists(f.toPath()) }
+                        }
+                    }
+                }
+                for (alias in expatAliases) {
+                    val linkFile = File(sysLibDir, alias)
+                    val isAlreadyCurrent = runCatching {
+                        Files.isSymbolicLink(linkFile.toPath()) && Files.readSymbolicLink(linkFile.toPath()).toString() == nativeExpat.absolutePath
+                    }.getOrDefault(false)
+                    if (!isAlreadyCurrent && createAbsoluteSymlinkOrCopy(linkFile, nativeExpat)) {
+                        repaired = true
+                    }
                 }
             }
         }
@@ -2843,14 +2860,30 @@ object WinlatorSysrootProvisioner {
         if (nativeFontconfig.isFile && nativeFontconfig.length() > 4096L &&
             nativeFreetype.isFile && nativeFreetype.length() > 4096L
         ) {
-            sysLibDir.listFiles()?.forEach { f ->
-                if (f.name == "libfontconfig.so" || f.name.startsWith("libfontconfig.so.")) {
-                    runCatching { Files.deleteIfExists(f.toPath()) }
-                }
+            val fcAliases = listOf("libfontconfig.so.1", "libfontconfig.so")
+            val fcAlreadyValid = fcAliases.all { alias ->
+                val p = File(sysLibDir, alias).toPath()
+                runCatching { Files.isSymbolicLink(p) && Files.readSymbolicLink(p).toString() == nativeFontconfig.absolutePath }.getOrDefault(false)
             }
-            for (alias in listOf("libfontconfig.so.1", "libfontconfig.so")) {
-                if (createAbsoluteSymlinkOrCopy(File(sysLibDir, alias), nativeFontconfig)) {
-                    repaired = true
+            if (!fcAlreadyValid) {
+                sysLibDir.listFiles()?.forEach { f ->
+                    if (f.name == "libfontconfig.so" || f.name.startsWith("libfontconfig.so.")) {
+                        val isAlreadyCurrent = runCatching {
+                            Files.isSymbolicLink(f.toPath()) && Files.readSymbolicLink(f.toPath()).toString() == nativeFontconfig.absolutePath
+                        }.getOrDefault(false)
+                        if (!isAlreadyCurrent) {
+                            runCatching { Files.deleteIfExists(f.toPath()) }
+                        }
+                    }
+                }
+                for (alias in fcAliases) {
+                    val linkFile = File(sysLibDir, alias)
+                    val isAlreadyCurrent = runCatching {
+                        Files.isSymbolicLink(linkFile.toPath()) && Files.readSymbolicLink(linkFile.toPath()).toString() == nativeFontconfig.absolutePath
+                    }.getOrDefault(false)
+                    if (!isAlreadyCurrent && createAbsoluteSymlinkOrCopy(linkFile, nativeFontconfig)) {
+                        repaired = true
+                    }
                 }
             }
         }
@@ -2987,7 +3020,31 @@ object WinlatorSysrootProvisioner {
             "libvirglrenderer.so" to listOf("libvirglrenderer.so.1", "libvirglrenderer.so"),
             // Keep libc++_shared.so for Termux/Bionic .so deps; NEVER create a libc++.so shadow of /system/lib64/libc++.so.
             "libc++_shared.so" to listOf("libc++_shared.so"),
-            "libSvtAv1Enc.so" to listOf("libSvtAv1Enc.so.2", "libSvtAv1Enc.so.3", "libSvtAv1Enc.so")
+            "libtalloc.so" to listOf("libtalloc.so.2", "libtalloc.so"),
+            "libcom_err.so" to listOf("libcom_err.so.3", "libcom_err.so"),
+            "libkrb5support.so" to listOf("libkrb5support.so.0", "libkrb5support.so"),
+            "libk5crypto.so" to listOf("libk5crypto.so.3", "libk5crypto.so"),
+            "libkrb5.so" to listOf("libkrb5.so.3", "libkrb5.so"),
+            "libgssapi_krb5.so" to listOf("libgssapi_krb5.so.2", "libgssapi_krb5.so"),
+            "libverto.so" to listOf("libverto.so.0", "libverto.so"),
+            "libXxf86vm.so" to listOf("libXxf86vm.so.1", "libXxf86vm.so"),
+            "libandroid-glob.so" to listOf("libandroid-glob.so"),
+            "libandroid-posix-semaphore.so" to listOf("libandroid-posix-semaphore.so"),
+            "libandroid-selinux.so" to listOf("libandroid-selinux.so"),
+            "libresolv_wrapper.so" to listOf("libresolv_wrapper.so"),
+            "libopenal.so" to listOf("libopenal.so"),
+            "libbusybox.so" to listOf("libbusybox.so.1.38.0"),
+            "libcrypto_4.so" to listOf("libcrypto.so.4"),
+            "libEGL_angle.so" to listOf("libEGL_angle.so"),
+            "libGLESv1_CM_angle.so" to listOf("libGLESv1_CM_angle.so"),
+            "libGLESv2_angle.so" to listOf("libGLESv2_angle.so"),
+            "libfeature_support_angle.so" to listOf("libfeature_support_angle.so"),
+            "libvulkan_loader_generic.so" to listOf("libvulkan.so.1"),
+            "libjson-glib-1.0.so" to listOf("libjson-glib-1.0.so"),
+            "libseccomp.so" to listOf("libseccomp.so"),
+            "libtpms.so" to listOf("libtpms.so"),
+            "libswtpm_libtpms.so" to listOf("libswtpm_libtpms.so"),
+            "libcapstone.so" to listOf("libcapstone.so")
         )
         QUARANTINED_SYSROOT_SHADOW_SOS.forEach { shadowName ->
             runCatching {
