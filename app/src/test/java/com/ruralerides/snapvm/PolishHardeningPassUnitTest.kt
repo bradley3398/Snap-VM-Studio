@@ -419,7 +419,122 @@ class PolishHardeningPassUnitTest {
             val modeNames = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar
                 .buildModesForNativeDir(fakeNativeAngle.absolutePath)
                 .map { it.first }
-            assertEquals(listOf("egl-gles", "angle-gl", "angle-egl", "egl-surfaceless"), modeNames)
+            assertEquals(
+                listOf("egl-gles", "angle-gl", "angle-vulkan", "angle-egl", "egl-surfaceless", "gles-default"),
+                modeNames
+            )
+
+            // Verify per-mode VTEST_* and ANGLE_DEFAULT_PLATFORM env isolation
+            val angleGlEnv = mutableMapOf("VTEST_USE_EGL_SURFACELESS" to "1")
+            com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.applyModeEnvironment(
+                env = angleGlEnv,
+                modeLabel = "angle-gl",
+                modeFlags = listOf("--angle-gl", "--use-egl-surfaceless", "--use-gles"),
+                tmpDir = workDir,
+                renderServer = File(workDir, "missing_render_server")
+            )
+            assertEquals("opengles", angleGlEnv["ANGLE_DEFAULT_PLATFORM"])
+            assertEquals("1", angleGlEnv["VTEST_USE_ANGLE_GL"])
+            assertEquals("1", angleGlEnv["VTEST_USE_GLES"])
+
+            val angleVkEnv = mutableMapOf<String, String>()
+            com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.applyModeEnvironment(
+                env = angleVkEnv,
+                modeLabel = "angle-vulkan",
+                modeFlags = listOf("--angle-vulkan", "--use-egl-surfaceless", "--use-gles"),
+                tmpDir = workDir,
+                renderServer = File(workDir, "missing_render_server")
+            )
+            assertEquals("vulkan", angleVkEnv["ANGLE_DEFAULT_PLATFORM"])
+
+            val glesDefaultEnv = mutableMapOf("VTEST_USE_EGL_SURFACELESS" to "1", "VTEST_USE_ANGLE_GL" to "1", "ANGLE_DEFAULT_PLATFORM" to "opengles")
+            com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.applyModeEnvironment(
+                env = glesDefaultEnv,
+                modeLabel = "gles-default",
+                modeFlags = listOf("--use-gles"),
+                tmpDir = workDir,
+                renderServer = File(workDir, "missing_render_server")
+            )
+            assertFalse(glesDefaultEnv.containsKey("VTEST_USE_EGL_SURFACELESS"))
+            assertFalse(glesDefaultEnv.containsKey("VTEST_USE_ANGLE_GL"))
+            assertFalse(glesDefaultEnv.containsKey("ANGLE_DEFAULT_PLATFORM"))
+            assertEquals("1", glesDefaultEnv["VTEST_USE_GLES"])
+
+            // Verify libvirglrenderer.so and libvirgl_render_server.so contain ZERO hardcoded /data/data/com.termux paths
+            val jniLibsDir = File("src/main/jniLibs/arm64-v8a").takeIf { it.isDirectory }
+                ?: File("app/src/main/jniLibs/arm64-v8a")
+            listOf("libvirglrenderer.so", "libvirgl_render_server.so").forEach { libName ->
+                val rawText = String(File(jniLibsDir, libName).readBytes(), Charsets.ISO_8859_1)
+                assertFalse(
+                    "$libName must not contain hardcoded /data/data/com.termux paths",
+                    rawText.contains("/data/data/com.termux")
+                )
+            }
+
+            // Verify lazy vrend probe: egl-gles fails ONLY after probe connects and transitions cleanly to angle-gl
+            val probeStubDir = File(workDir, "probe_stub").apply { mkdirs() }
+            File(probeStubDir, "libEGL_angle.so").writeBytes(elfHeader(183))
+            File(probeStubDir, "libGLESv2_angle.so").writeBytes(elfHeader(183))
+            val probeTriggerFile = File(workDir, "probe_connected.flag")
+            val stubScript = File(probeStubDir, "libvirgl_test_server_android.so")
+            stubScript.writeText(
+                """
+                #!/bin/sh
+                SOCK=""
+                HAS_ANGLE=0
+                while [ "${'$'}#" -gt 0 ]; do
+                  case "${'$'}1" in
+                    --angle-gl|--angle-vulkan) HAS_ANGLE=1 ;;
+                    --socket-path) shift; SOCK="${'$'}1" ;;
+                  esac
+                  shift
+                done
+                : > "${'$'}SOCK"
+                rm -f "${probeTriggerFile.absolutePath}"
+                i=0
+                while [ "${'$'}i" -lt 40 ]; do
+                  if [ -f "${probeTriggerFile.absolutePath}" ]; then
+                    if [ "${'$'}HAS_ANGLE" -eq 0 ]; then
+                      printf 'failed to initialize vrend winsysfailed to initialise renderer.\n' >&2
+                      exit 0
+                    else
+                      echo "VTEST_CLIENT_DISCONNECTED" >&2
+                      sleep 2
+                      exit 0
+                    fi
+                  fi
+                  sleep 0.05
+                  i=${'$'}((i + 1))
+                done
+                """.trimIndent() + "\n"
+            )
+            stubScript.setExecutable(true)
+            val virglSock = File(workDir, "probe.sock")
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+            val sidecarLogs = mutableListOf<String>()
+            val started = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.start(
+                tag = "unit_probe_fallback",
+                nativeLibraryDir = probeStubDir.absolutePath,
+                cacheDir = workDir,
+                socketFile = virglSock,
+                scope = scope,
+                filesDir = workDir,
+                onLog = { synchronized(sidecarLogs) { sidecarLogs.add(it) } },
+                probeClient = {
+                    probeTriggerFile.writeText("1")
+                    true
+                }
+            )
+            try {
+                assertTrue("VirGL should succeed after falling back from failed egl-gles probe to angle-gl", started)
+                assertEquals("angle-gl", com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.activeMode("unit_probe_fallback"))
+                assertFalse(com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.hasFatalError("unit_probe_fallback"))
+                val logTail = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.readServerLogTail(workDir, "unit_probe_fallback", 20)
+                assertFalse("Healthy probe disconnect must not pollute VirGL log", logTail.contains("VTEST_CLIENT_DISCONNECTED"))
+                assertTrue("Final VirGL log must record READY angle-gl", logTail.contains("VirGL READY mode=angle-gl"))
+            } finally {
+                com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.stop("unit_probe_fallback")
+            }
 
             val rootfs = File(workDir, "debian_rootfs").apply { mkdirs() }
             val fakeProot = File(workDir, "proot").apply { writeBytes(elfHeader(183)); setExecutable(true) }
@@ -759,6 +874,281 @@ class PolishHardeningPassUnitTest {
         }
     }
 
+    @Test
+    fun livePathsAndNoTermuxHardcodingRegression() {
+        val jniDir = File("src/main/jniLibs/arm64-v8a").takeIf { it.isDirectory }
+            ?: File("app/src/main/jniLibs/arm64-v8a")
+        assertTrue("jniLibs arm64-v8a dir must exist at ${jniDir.absolutePath}", jniDir.isDirectory)
+
+        // 1. Native runtime binaries must not ship hardcoded Termux runtime traps
+        val binaryChecks = listOf(
+            "libslirp.so" to listOf("/data/data/com.termux/files/usr/etc/resolv.conf"),
+            "libresolv_wrapper.so" to listOf("/data/data/com.termux/files/usr/etc/resolv.conf"),
+            "libandroid-shmem.so" to listOf("/data/data/com.termux/files/usr/tmp/ashv_key_%d"),
+            "libandroid-posix-semaphore.so" to listOf("/data/data/com.termux/files/usr/tmp/sem."),
+            "libvirgl_test_server.so" to listOf(
+                "/data/data/com.termux/files/usr/lib/libEGL.so.1",
+                "/data/data/com.termux/files/usr/lib/libGLESv2.so.2",
+                "/data/data/com.termux/files/usr/opt/angle-android/",
+                "/data/data/com.termux/files/usr/tmp/.virgl_test"
+            ),
+            "libvirgl_test_server_android.so" to listOf(
+                "/data/data/com.termux/files/usr/tmp/.virgl_test"
+            )
+        )
+        for ((soName, forbiddenStrings) in binaryChecks) {
+            val soText = String(File(jniDir, soName).readBytes(), Charsets.ISO_8859_1)
+            for (forbidden in forbiddenStrings) {
+                assertFalse("$soName must not hardcode $forbidden", soText.contains(forbidden))
+            }
+        }
+        assertTrue(String(File(jniDir, "libslirp.so").readBytes(), Charsets.ISO_8859_1).contains("\u0000resolv.conf\u0000"))
+        assertTrue(String(File(jniDir, "libandroid-shmem.so").readBytes(), Charsets.ISO_8859_1).contains("\u0000ashv_key_%d\u0000"))
+        assertTrue(String(File(jniDir, "libandroid-posix-semaphore.so").readBytes(), Charsets.ISO_8859_1).contains("\u0000sem.\u0000"))
+
+        // 2. QemuCommandBuilder.generateCliPreview uses BuildConfig.APPLICATION_ID & honors custom live dirs
+        val vm = com.ruralerides.snapvm.data.VirtualMachineEntity(
+            id = 42,
+            name = "LivePathCheck",
+            osFamily = "Linux",
+            architecture = com.ruralerides.snapvm.engine.QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 2048,
+            primaryImageUri = "/data/user/0/${com.ruralerides.snapvm.BuildConfig.APPLICATION_ID}/files/disks/test.qcow2",
+            primaryImageName = "test.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 10_000_000L
+        )
+        val defaultPreview = com.ruralerides.snapvm.engine.QemuCommandBuilder.generateCliPreview(vm)
+        assertFalse("CLI preview must never use stale com.ruralerides.snapvm package path", defaultPreview.contains("/com.ruralerides.snapvm/"))
+        assertTrue(
+            "CLI preview must use BuildConfig.APPLICATION_ID",
+            defaultPreview.contains("/data/user/0/${com.ruralerides.snapvm.BuildConfig.APPLICATION_ID}/files/vms/vm_42/qmp.sock")
+        )
+        val customPreview = com.ruralerides.snapvm.engine.QemuCommandBuilder.generateCliPreview(
+            vm = vm,
+            nativeLibraryDir = "/custom/native/lib",
+            filesDirPath = "/custom/app/files"
+        )
+        assertTrue(customPreview.contains("/custom/native/lib/libqemu-system-x86_64.so"))
+        assertTrue(customPreview.contains("/custom/app/files/vms/vm_42/qmp.sock"))
+
+        // 3. Live host resolv.conf inherits into Wine RESOLV_WRAPPER_* + Microdroid EL2
+        val workDir = Files.createTempDirectory("snapvm_live_dns_test").toFile()
+        try {
+            File(workDir, "resolv.conf").writeText("nameserver 100.64.0.1\n")
+            val wineEnv = linkedMapOf<String, String>()
+            val netDiag = com.ruralerides.snapvm.engine.WineNetworkBridgeManager.applyNetworkEnvironment(
+                filesDir = workDir,
+                envMap = wineEnv,
+                caDirsOverride = emptyList()
+            )
+            assertTrue(netDiag.dnsServers.first() == "100.64.0.1")
+            assertEquals(
+                File(workDir, "bionic_arm64_sysroot/etc/resolv.conf").absolutePath,
+                wineEnv["RESOLV_WRAPPER_CONF"]
+            )
+            assertEquals(
+                File(workDir, "bionic_arm64_sysroot/etc/hosts").absolutePath,
+                wineEnv["RESOLV_WRAPPER_HOSTS"]
+            )
+
+            val el2Script = com.ruralerides.snapvm.engine.MicrodroidEl2RootfsBridge.generateMicrodroidEl2BootstrapScript(
+                vm = vm,
+                rootfsMountSource = "/data/local/tmp/snapvm_avf/rootfs.tar",
+                box64WineEnabled = false,
+                dnsServers = listOf("100.64.0.2")
+            )
+            assertTrue("Microdroid EL2 script must inject passed live DNS", el2Script.contains("nameserver 100.64.0.2"))
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun missingDependencyGapAudit_nativeStackSysrootAndDebianIsolation() {
+        val jniLibsDir = listOf(
+            File("app/src/main/jniLibs/arm64-v8a"),
+            File("src/main/jniLibs/arm64-v8a")
+        ).firstOrNull { it.isDirectory }
+            ?: error("Missing app/src/main/jniLibs/arm64-v8a directory in test workspace")
+
+        val workDir = Files.createTempDirectory("snapvm_gap_audit_test_").toFile()
+        try {
+            val filesDir = File(workDir, "files").apply { mkdirs() }
+            val cacheDir = File(workDir, "cache").apply { mkdirs() }
+
+            com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(
+                filesDir,
+                jniLibsDir.absolutePath
+            )
+            com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.ensureAndroidSysvShmAndX11Aliases(
+                filesDir,
+                jniLibsDir.absolutePath,
+                null
+            )
+            com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.ensureRuntimeSonameAliases(
+                filesDir,
+                jniLibsDir.absolutePath
+            )
+
+            val sysrootLibDir = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+            val (presentBox64, missingBox64) =
+                com.ruralerides.snapvm.engine.NativeStackVerifier.auditSysrootBox64Coverage(sysrootLibDir)
+            val expectedHostSystemMissing = if (File("/system/lib64/libEGL.so").exists()) {
+                emptySet()
+            } else {
+                setOf("libEGL.so.1", "libGLESv2.so.2")
+            }
+            assertEquals(
+                "Unexpected missing Box64/Wine/VirGL/WSI SONAME aliases: $missingBox64",
+                expectedHostSystemMissing,
+                missingBox64.toSet()
+            )
+            assertEquals(
+                com.ruralerides.snapvm.engine.NativeStackVerifier.BOX64_AND_WINE_REQUIRED_SONAMES.size - expectedHostSystemMissing.size,
+                presentBox64.size
+            )
+
+            assertFalse(
+                com.ruralerides.snapvm.engine.NativeStackVerifier.isDlopenTestableSharedLibrary(
+                    File(jniLibsDir, "libbox64.so")
+                )
+            )
+            assertFalse(
+                com.ruralerides.snapvm.engine.NativeStackVerifier.isDlopenTestableSharedLibrary(
+                    File(jniLibsDir, "libbusybox.so")
+                )
+            )
+            assertTrue(
+                com.ruralerides.snapvm.engine.NativeStackVerifier.isDlopenTestableSharedLibrary(
+                    File(jniLibsDir, "libxcb-dri3.so")
+                )
+            )
+            assertTrue(
+                com.ruralerides.snapvm.engine.NativeStackVerifier.isDlopenTestableSharedLibrary(
+                    File(jniLibsDir, "libharfbuzz.so")
+                )
+            )
+            assertTrue(
+                com.ruralerides.snapvm.engine.NativeStackVerifier.isDlopenTestableSharedLibrary(
+                    File(jniLibsDir, "libvulkan_wrapper.so")
+                )
+            )
+
+            // Verify topological ELF sorter orders DT_NEEDED dependencies first (libpng16 -> libfreetype, libcrypto -> libssl -> libldap)
+            val freetypePath = File(sysrootLibDir, "libfreetype.so.6").absolutePath
+            val pngPath = File(sysrootLibDir, "libpng16.so.16").absolutePath
+            val ldapPath = File(sysrootLibDir, "libldap.so.2").absolutePath
+            val sslPath = File(sysrootLibDir, "libssl.so.4").absolutePath
+            val cryptoPath = File(sysrootLibDir, "libcrypto.so.4").absolutePath
+            val sortedPaths = com.ruralerides.snapvm.engine.NativeStackVerifier.topologicallySortElfPaths(
+                listOf(freetypePath, ldapPath, sslPath, pngPath, cryptoPath)
+            )
+            assertTrue(sortedPaths.indexOf(pngPath) in 0 until sortedPaths.indexOf(freetypePath))
+            assertTrue(sortedPaths.indexOf(cryptoPath) in 0 until sortedPaths.indexOf(sslPath))
+            assertTrue(sortedPaths.indexOf(sslPath) in 0 until sortedPaths.indexOf(ldapPath))
+
+            // Check all 14 Debian 13 glibc runtime packages are covered by Tier 1 + Tier 2 provisioning
+            val allAptPkgs = (
+                com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine.tier1CoreDesktopPackages(
+                    com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                    com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.PackageManagerKind.APT
+                ) + com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(
+                    com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.PackageManagerKind.APT
+                )
+            ).toSet()
+            val missingFromLists = com.ruralerides.snapvm.engine.SnapLinuxUniversalAdapters
+                .DEBIAN_13_REQUIRED_GLIBC_RUNTIME_PACKAGES
+                .filter { it !in allAptPkgs }
+            assertEquals("APT tier1/tier2 must cover all 14 Debian 13 glibc packages", emptyList<String>(), missingFromLists)
+
+            // Verify dpkg/status audit + SixCheckPreflightReport surfacing
+            val rootfs = File(workDir, "debian_rootfs").apply { mkdirs() }
+            File(rootfs, "bin").mkdirs()
+            File(rootfs, "bin/sh").writeText("#!/bin/sh\n")
+            File(rootfs, "etc").mkdirs()
+            File(rootfs, "etc/os-release").writeText("ID=debian\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n")
+            File(rootfs, "usr/bin").mkdirs()
+            File(rootfs, "usr/bin/apt-get").writeText("#!/bin/sh\n")
+            File(rootfs, "lib/aarch64-linux-gnu").mkdirs()
+            File(rootfs, "lib/aarch64-linux-gnu/libc.so.6").writeBytes(ByteArray(8))
+            File(rootfs, "var/lib/dpkg").mkdirs()
+            File(rootfs, "var/lib/dpkg/status").writeText(
+                listOf("dbus-x11", "xkb-data", "libgles2", "mesa-vulkan-drivers").joinToString("\n\n") { pkg ->
+                    "Package: $pkg\nStatus: install ok installed\nVersion: 1.0\n"
+                }
+            )
+            val preflight = com.ruralerides.snapvm.engine.SnapLinuxUniversalAdapters.runSixCheckPreflight(
+                rootDir = rootfs,
+                desktopProfileId = "xfce",
+                username = "root",
+                passwordless = true
+            )
+            assertTrue(preflight.dpkgStatusPresent)
+            assertEquals(4, preflight.glibcRuntimePresentCount)
+            assertEquals(14, preflight.glibcRuntimeTotalCount)
+            assertEquals(10, preflight.missingGlibcRuntimePackages.size)
+            assertTrue("xclip" in preflight.missingGlibcRuntimePackages)
+
+            // Verify strict Bionic/host LD_LIBRARY_PATH isolation on SnapLinux PRoot guests
+            assertEquals(
+                "/usr/local/lib:/usr/lib/aarch64-linux-gnu",
+                com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.sanitizeGuestLdLibraryPath(
+                    "/data/user/0/com.aistudio.snapvmstudio.kxmpzq/files/bionic_arm64_sysroot/usr/lib:/usr/local/lib:/system/lib64:/usr/lib/aarch64-linux-gnu:/data/app/jniLibs/arm64"
+                )
+            )
+            assertEquals(
+                null,
+                com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.sanitizeGuestLdLibraryPath(
+                    "/data/user/0/com.aistudio.snapvmstudio.kxmpzq/files/bionic_arm64_sysroot/usr/lib:/system/lib64"
+                )
+            )
+
+            File(rootfs, "tmp").mkdirs()
+            val prootBin = File(workDir, "proot").apply {
+                writeBytes(elfHeader(183))
+                setExecutable(true)
+            }
+            val cfg = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = "gap_debian",
+                name = "Gap Debian",
+                distroId = "debian_13",
+                customEnvVars = mapOf(
+                    "LD_LIBRARY_PATH" to "/data/user/0/foo/bionic_arm64_sysroot/usr/lib:/system/lib64"
+                )
+            )
+            val (prootCmd, prootEnv) = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = prootBin,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "true"),
+                config = cfg,
+                bypassEnvBinary = true
+            )
+            assertFalse("Bionic LD_LIBRARY_PATH must be scrubbed from PRoot guest env", prootEnv.containsKey("LD_LIBRARY_PATH"))
+            assertTrue(
+                "Direct shell env wrapper must explicitly unset LD_LIBRARY_PATH",
+                prootCmd.any { it.contains("unset LD_LIBRARY_PATH;") }
+            )
+
+            val sessionScript = com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                config = cfg,
+                isAdrenoGpu = false,
+                isMaliGpu = false,
+                displayNumber = 10
+            )
+            assertTrue(
+                "Desktop session script must scrub Bionic/host LD_LIBRARY_PATH entries",
+                sessionScript.contains("*bionic*") && sessionScript.contains("unset LD_LIBRARY_PATH")
+            )
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
     private fun elfHeader(eMachine: Int): ByteArray {
         val hdr = ByteArray(24)
         hdr[0] = 0x7F
@@ -770,3 +1160,4 @@ class PolishHardeningPassUnitTest {
         return hdr
     }
 }
+

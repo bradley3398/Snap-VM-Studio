@@ -1286,7 +1286,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "gnome-keyring", "libsecret-1-0",
             "xfce4-notifyd", "libnotify-bin", "libayatana-appindicator3-1", "xfce4-clipman",
             "rofi", "conky-std", "flameshot", "mousepad", "galculator", "geany",
-            "mesa-utils", "libgl1-mesa-dri", "libglx-mesa0", "libegl-mesa0", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "libasound2-plugins", "pavucontrol",
+            "mesa-utils", "libgl1-mesa-dri", "libglx-mesa0", "libegl-mesa0", "libgles2", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "libasound2-plugins", "pavucontrol",
             "ffmpeg", "unzip", "zip", "p7zip-full", "xz-utils", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh-client", "iproute2", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget",

@@ -149,15 +149,97 @@ object SnapLinuxUniversalAdapters {
         val detail: String
     )
 
+    val DEBIAN_13_REQUIRED_GLIBC_RUNTIME_PACKAGES: List<String> = listOf(
+        "libgl1-mesa-dri",
+        "libglx-mesa0",
+        "libegl-mesa0",
+        "libgles2",
+        "mesa-vulkan-drivers",
+        "mesa-utils",
+        "vulkan-tools",
+        "dbus-x11",
+        "x11-xkb-utils",
+        "xkb-data",
+        "xclip",
+        "ca-certificates",
+        "fonts-dejavu-core",
+        "pulseaudio-utils"
+    )
+
+    data class DebianGlibcRuntimeAudit(
+        val dpkgStatusPresent: Boolean,
+        val presentPackages: List<String>,
+        val missingPackages: List<String>
+    ) {
+        val totalCount: Int get() = DEBIAN_13_REQUIRED_GLIBC_RUNTIME_PACKAGES.size
+        val presentCount: Int get() = presentPackages.size
+        val allPresent: Boolean get() = missingPackages.isEmpty()
+    }
+
     data class SixCheckPreflightReport(
         val distroProfile: DistroRuntimeProfile,
         val desktopDescriptor: DesktopEnvironmentDescriptor,
-        val checks: List<PreflightCheckItem>
+        val checks: List<PreflightCheckItem>,
+        val missingGlibcRuntimePackages: List<String> = emptyList(),
+        val glibcRuntimePresentCount: Int = 0,
+        val glibcRuntimeTotalCount: Int = DEBIAN_13_REQUIRED_GLIBC_RUNTIME_PACKAGES.size,
+        val dpkgStatusPresent: Boolean = false
     ) {
         val passedCount: Int get() = checks.count { it.passed }
         val totalCount: Int get() = checks.size
         val scorePercent: Int get() = if (totalCount == 0) 0 else (passedCount * 100) / totalCount
         val isReady: Boolean get() = passedCount >= 5
+    }
+
+    /**
+     * Parses Debian/Ubuntu/Kali `var/lib/dpkg/status` inside [rootDir] and reports which of the
+     * 14 required Debian 13 glibc GUI/GPU/X11/audio packages (`DEBIAN_13_REQUIRED_GLIBC_RUNTIME_PACKAGES`)
+     * are installed (`Status: install ok installed`).
+     */
+    fun auditDebianGlibcRuntimePackages(rootDir: File): DebianGlibcRuntimeAudit {
+        val statusFile = File(rootDir, "var/lib/dpkg/status")
+        if (!statusFile.isFile) {
+            return DebianGlibcRuntimeAudit(
+                dpkgStatusPresent = false,
+                presentPackages = emptyList(),
+                missingPackages = emptyList()
+            )
+        }
+        val installed = hashSetOf<String>()
+        runCatching {
+            var currentPkg: String? = null
+            var isInstalled = false
+            statusFile.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                lines.forEach { line ->
+                    when {
+                        line.isBlank() -> {
+                            if (currentPkg != null && isInstalled) {
+                                installed += currentPkg!!
+                            }
+                            currentPkg = null
+                            isInstalled = false
+                        }
+                        line.startsWith("Package:") -> {
+                            currentPkg = line.substringAfter("Package:").trim()
+                        }
+                        line.startsWith("Status:") -> {
+                            val status = line.substringAfter("Status:").trim()
+                            isInstalled = status.contains("installed") && !status.contains("not-installed") && !status.contains("deinstall")
+                        }
+                    }
+                }
+                if (currentPkg != null && isInstalled) {
+                    installed += currentPkg
+                }
+            }
+        }
+        val present = DEBIAN_13_REQUIRED_GLIBC_RUNTIME_PACKAGES.filter { it in installed }
+        val missing = DEBIAN_13_REQUIRED_GLIBC_RUNTIME_PACKAGES.filter { it !in installed }
+        return DebianGlibcRuntimeAudit(
+            dpkgStatusPresent = true,
+            presentPackages = present,
+            missingPackages = missing
+        )
     }
 
     /**
@@ -712,10 +794,20 @@ object SnapLinuxUniversalAdapters {
             detail = "user=$cleanUser passwordless=$passwordless"
         )
 
+        val glibcAudit = if (distro.family == DistroFamily.DEBIAN_UBUNTU_KALI) {
+            auditDebianGlibcRuntimePackages(rootDir)
+        } else {
+            DebianGlibcRuntimeAudit(false, emptyList(), emptyList())
+        }
+
         return SixCheckPreflightReport(
             distroProfile = distro,
             desktopDescriptor = de,
-            checks = listOf(check1, check2, check3, check4, check5, check6)
+            checks = listOf(check1, check2, check3, check4, check5, check6),
+            missingGlibcRuntimePackages = glibcAudit.missingPackages,
+            glibcRuntimePresentCount = glibcAudit.presentCount,
+            glibcRuntimeTotalCount = glibcAudit.totalCount,
+            dpkgStatusPresent = glibcAudit.dpkgStatusPresent
         )
     }
 

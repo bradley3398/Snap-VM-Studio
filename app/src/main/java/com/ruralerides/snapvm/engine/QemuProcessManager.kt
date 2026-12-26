@@ -1273,8 +1273,19 @@ class QemuProcessManager(
                     }
                 }
 
-                // Sync live Android Wi-Fi / 5G DNS servers into <filesDir>/resolv.conf for libslirp.so
+                val vmSessionDir = EngineModeRouter.qemuVmDir(context.filesDir, effectiveVm.id).apply { mkdirs() }
+                val mirrorResolvToSessionDir: (AndroidHostDnsSync.SyncResult) -> Unit = { syncRes ->
+                    runCatching {
+                        val sessionResolv = File(vmSessionDir, AndroidHostDnsSync.RESOLV_CONF_FILENAME)
+                        val body = syncRes.resolvConfFile.readText(Charsets.UTF_8)
+                        sessionResolv.writeText(body, Charsets.UTF_8)
+                        sessionResolv.setLastModified(System.currentTimeMillis() + 1000L)
+                    }
+                }
+
+                // Sync live Android Wi-Fi / 5G DNS servers into <filesDir>/resolv.conf and <vmSessionDir>/resolv.conf for libslirp.so
                 val dnsSync = hostDnsSync.syncNow()
+                mirrorResolvToSessionDir(dnsSync)
                 appendLog(
                     "SYSTEM",
                     "[NET] Synced live Android DNS (${dnsSync.hostDetectedCount} host + fallback) -> ${dnsSync.resolvConfFile.name}: ${dnsSync.activeDnsServers.joinToString(", ")}"
@@ -1289,13 +1300,13 @@ class QemuProcessManager(
                     adBlockDnsServer.stop()
                 }
                 hostDnsSync.startLiveMonitoring { updated ->
+                    mirrorResolvToSessionDir(updated)
                     appendLog(
                         "SYSTEM",
                         "[NET] Host network changed — updated ${updated.resolvConfFile.name}: ${updated.activeDnsServers.joinToString(", ")}"
                     )
                 }
 
-                val vmSessionDir = EngineModeRouter.qemuVmDir(context.filesDir, effectiveVm.id).apply { mkdirs() }
                 val pb = ProcessBuilder(plan.commandArgs)
                 pb.directory(vmSessionDir)
 

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -30,11 +32,18 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,6 +51,7 @@ import com.ruralerides.snapvm.engine.AdrenoGpuFamily
 import com.ruralerides.snapvm.engine.DiskImageParser
 import com.ruralerides.snapvm.engine.HostGpuProbeResult
 import com.ruralerides.snapvm.engine.InstalledTurnipDriver
+import com.ruralerides.snapvm.engine.NativeStackVerifier
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.nestedPanelShape
@@ -49,11 +59,15 @@ import com.ruralerides.snapvm.ui.theme.snapVmCardChrome
 import com.ruralerides.snapvm.ui.theme.snapVmPrimaryButtonColors
 import com.ruralerides.snapvm.ui.theme.snapVmSunkenPanel
 import com.ruralerides.snapvm.ui.theme.snapVmSwitchColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Custom Mesa Turnip / Zink Vulkan Driver Loader UI card inside Settings -> GPU Drivers.
  * Shows detected GPU family (Adreno 8xx / 7xx / 6xx vs Non-Adreno), one-tap GitHub Auto-Install,
- * manual SAF import (`.so` / `.adpkg` / `.zip`), installed driver selector, and `TU_DEBUG=sysmem`.
+ * manual SAF import (`.so` / `.adpkg` / `.zip`), installed driver selector, `TU_DEBUG=sysmem`,
+ * and live `dlopen(RTLD_NOW)` Verify Native Stack diagnostics.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,6 +85,10 @@ fun GpuDriversSettingsSection(
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalSnapVmThemeTokens.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var nativeVerifyBusy by remember { mutableStateOf(false) }
+    var nativeVerifyReport by remember { mutableStateOf<NativeStackVerifier.NativeStackReport?>(null) }
     val isAdreno = gpuProbeResult.family.supportsTurnip
 
     Column(
@@ -143,7 +161,9 @@ fun GpuDriversSettingsSection(
                 colors = snapVmPrimaryButtonColors(tokens),
                 shape = tokens.buttonShape(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier.testTag("check_turnip_updates_button")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("check_turnip_updates_button")
             ) {
                 if (autoInstallBusy) {
                     CircularProgressIndicator(
@@ -173,7 +193,9 @@ fun GpuDriversSettingsSection(
                 onClick = onImportCustomDriver,
                 shape = tokens.buttonShape(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                modifier = Modifier.testTag("import_custom_turnip_button")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("import_custom_turnip_button")
             ) {
                 Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -183,6 +205,108 @@ fun GpuDriversSettingsSection(
                     maxLines = 1,
                     softWrap = false
                 )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    if (nativeVerifyBusy) return@OutlinedButton
+                    nativeVerifyBusy = true
+                    scope.launch {
+                        val report = withContext(Dispatchers.IO) {
+                            NativeStackVerifier.verifyNativeStack(context)
+                        }
+                        nativeVerifyReport = report
+                        nativeVerifyBusy = false
+                    }
+                },
+                enabled = !nativeVerifyBusy,
+                shape = tokens.buttonShape(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("verify_native_stack_button")
+            ) {
+                if (nativeVerifyBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Probing dlopen...", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Memory,
+                        contentDescription = "Verify Native Stack",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Verify Native Stack",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+
+        nativeVerifyReport?.let { report ->
+            val allClean = report.failedCount == 0 && report.missingBox64Aliases.isEmpty() && report.jniLoaded
+            val reportColor = if (allClean) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(tokens.nestedPanelShape())
+                    .background(reportColor.copy(alpha = 0.10f))
+                    .border(1.dp, reportColor.copy(alpha = 0.45f), tokens.nestedPanelShape())
+                    .padding(12.dp)
+                    .testTag("native_stack_report_panel"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (allClean) Icons.Default.CheckCircle else Icons.Default.Warning,
+                        contentDescription = if (allClean) "Native stack healthy" else "Native stack warnings",
+                        tint = reportColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = report.summaryLine,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                if (report.missingBox64Aliases.isNotEmpty()) {
+                    Text(
+                        text = "Missing Box64/WSI sysroot aliases (${report.missingBox64Aliases.size}): ${report.missingBox64Aliases.joinToString(", ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                if (report.failures.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        report.failures.take(12).forEach { fail ->
+                            Text(
+                                text = "FAIL ${fail.label}: ${fail.dlerror.ifBlank { "dlopen returned null" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        if (report.failures.size > 12) {
+                            Text(
+                                text = "...and ${report.failures.size - 12} more dlopen() failures.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
             }
         }
 

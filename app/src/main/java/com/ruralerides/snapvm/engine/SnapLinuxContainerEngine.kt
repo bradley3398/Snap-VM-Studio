@@ -1422,6 +1422,30 @@ object SnapLinuxContainerEngine {
         }
     }
 
+    internal fun isBionicOrHostLibPath(entry: String): Boolean {
+        val norm = entry.trim().lowercase(Locale.ROOT)
+        if (norm.isEmpty()) return true
+        return norm.contains("bionic") ||
+            norm.contains("bionic_arm64_sysroot") ||
+            norm.contains("jnilibs") ||
+            norm.contains("/data/data/") ||
+            norm.contains("/data/user/") ||
+            norm.contains("/data/app/") ||
+            norm.startsWith("/system/") ||
+            norm.startsWith("/vendor/") ||
+            norm.startsWith("/apex/") ||
+            norm.startsWith("/odm/")
+    }
+
+    internal fun sanitizeGuestLdLibraryPath(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val kept = raw.split(':')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !isBionicOrHostLibPath(it) }
+            .distinct()
+        return if (kept.isEmpty()) null else kept.joinToString(":")
+    }
+
     /**
      * Builds the real PRoot invocation command targeting `DISPLAY=127.0.0.1:0` (SNAPVM-X11)
      * and `PULSE_SERVER=tcp:127.0.0.1:4713` (PulseAudio), with `/dev`, writable `/dev/shm`,
@@ -1680,6 +1704,12 @@ object SnapLinuxContainerEngine {
             if (k.isNotBlank() && v.isNotBlank()) envPairs[k.trim()] = v
         }
         envPairs.putAll(extraEnv)
+        val sanitizedLdLibraryPath = sanitizeGuestLdLibraryPath(envPairs["LD_LIBRARY_PATH"])
+        if (sanitizedLdLibraryPath != null) {
+            envPairs["LD_LIBRARY_PATH"] = sanitizedLdLibraryPath
+        } else {
+            envPairs.remove("LD_LIBRARY_PATH")
+        }
 
         val usrBinEnvEntryExists = Files.exists(File(distroRoot, "usr/bin/env").toPath(), LinkOption.NOFOLLOW_LINKS)
         val binEnvEntryExists = Files.exists(File(distroRoot, "bin/env").toPath(), LinkOption.NOFOLLOW_LINKS)
@@ -1853,6 +1883,9 @@ object SnapLinuxContainerEngine {
                         } else {
                             append("unset ").append(k).append("; ")
                         }
+                    }
+                    if ("LD_LIBRARY_PATH" !in envPairs) {
+                        append("unset LD_LIBRARY_PATH; ")
                     }
                     append("exec \"\$@\"")
                 }
@@ -2867,9 +2900,14 @@ object SnapLinuxContainerEngine {
         enableMangoHud: Boolean = false,
         onBootScript: String = "",
         distroId: String = "",
-        dnsServers: List<String> = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9"),
+        dnsServers: List<String> = emptyList(),
         onWarn: (String) -> Unit = {}
     ) {
+        val effectiveDnsServers = if (dnsServers.isNotEmpty()) {
+            dnsServers
+        } else {
+            WineNetworkBridgeManager.resolveEffectiveDnsServers(filesDir = filesDir)
+        }
         val sharedHost = SnapShellEngine.sharedDir(filesDir).apply { mkdirs() }
         listOf(
             ROOTFS_DIR_NAME,
@@ -2890,7 +2928,7 @@ object SnapLinuxContainerEngine {
         SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
             distroRoot = distroRoot,
             distroId = distroId,
-            liveDnsServers = dnsServers
+            liveDnsServers = effectiveDnsServers
         )
 
         // Ensure Alpine community repo is enabled so xfce4 / firefox / thunar install cleanly

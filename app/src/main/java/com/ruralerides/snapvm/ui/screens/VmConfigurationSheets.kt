@@ -2457,13 +2457,16 @@ fun CreateVmBottomSheet(
                                                 disableAcpi = disableAcpi
                                             )
                                         }
-                                        val cliString = remember(previewVm, preFlight.capabilities) {
+                                        val context = androidx.compose.ui.platform.LocalContext.current
+                                        val cliString = remember(previewVm, preFlight.capabilities, preFlight.nativeLibraryDir) {
                                             QemuCommandBuilder.generateCliPreview(
                                                 vm = previewVm,
                                                 primaryPath = pickedPrimary?.displayName ?: "primary_disk.qcow2",
                                                 driverIsoPath = effectiveDriverIso?.displayName,
                                                 uefiBiosPath = effectiveBios?.displayName,
-                                                qemuCapabilities = preFlight.capabilities
+                                                qemuCapabilities = preFlight.capabilities,
+                                                nativeLibraryDir = preFlight.nativeLibraryDir.ifBlank { context.applicationInfo?.nativeLibraryDir },
+                                                filesDirPath = context.filesDir.absolutePath
                                             )
                                         }
 
@@ -2482,7 +2485,6 @@ fun CreateVmBottomSheet(
                                             )
                                         }
 
-                                        val context = androidx.compose.ui.platform.LocalContext.current
                                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                                         OutlinedButton(
                                             onClick = {

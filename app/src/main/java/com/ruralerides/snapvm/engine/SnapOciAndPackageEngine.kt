@@ -230,6 +230,7 @@ object SnapOciAndPackageEngine {
         imageRef: String,
         rootfsDir: File,
         cacheDir: File,
+        dnsServers: List<String> = emptyList(),
         onProgress: (OciPullProgress) -> Unit = {},
         onLog: (String) -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
@@ -296,8 +297,20 @@ object SnapOciAndPackageEngine {
             }
 
             // Guarantee guest runtime essentials inside pulled OCI rootfs
+            val effectiveDns = if (dnsServers.isNotEmpty()) {
+                dnsServers
+            } else {
+                WineNetworkBridgeManager.resolveEffectiveDnsServers(
+                    filesDir = listOfNotNull(rootfsDir.parentFile, rootfsDir.parentFile?.parentFile, cacheDir.parentFile)
+                        .firstOrNull { File(it, AndroidHostDnsSync.RESOLV_CONF_FILENAME).isFile }
+                )
+            }
             RootfsSafeIo.safeWriteRootfsText(rootfsDir, "etc/hosts", "127.0.0.1 localhost\n::1 localhost ip6-localhost\n")
-            RootfsSafeIo.safeWriteRootfsText(rootfsDir, "etc/resolv.conf", "nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+            RootfsSafeIo.safeWriteRootfsText(
+                rootfsDir,
+                "etc/resolv.conf",
+                effectiveDns.joinToString("\n") { "nameserver $it" } + "\n"
+            )
             RootfsSafeIo.safeWriteRootfsText(rootfsDir, "usr/sbin/policy-rc.d", "#!/bin/sh\nexit 101\n", executable = true)
             RootfsSafeIo.safeWriteRootfsText(
                 rootfsDir,

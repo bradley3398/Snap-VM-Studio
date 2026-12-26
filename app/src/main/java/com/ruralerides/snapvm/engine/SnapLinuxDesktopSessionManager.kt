@@ -774,8 +774,12 @@ object SnapLinuxDesktopSessionManager {
                 append("        fi\n")
                 append("    fi\n")
                 append("    _SNAP_VIRGL_DISC=0\n")
-                append("    if [ -s /tmp/snapvm-virgl-server.log ] && grep -qiE 'VTEST_CLIENT_DISCONNECTED|resource_create_front' /tmp/snapvm-virgl-server.log 2>/dev/null; then\n")
-                append("        _SNAP_VIRGL_DISC=1\n")
+                append("    if [ -s /tmp/snapvm-virgl-server.log ]; then\n")
+                append("        if grep -qiE 'failed to initialize vrend|failed to initialise renderer|VTEST_CLIENT_ERROR|resource_create_front|EGL_BAD_|dlopen failed' /tmp/snapvm-virgl-server.log 2>/dev/null; then\n")
+                append("            _SNAP_VIRGL_DISC=1\n")
+                append("        elif [ \"\$_SNAP_GLX_HW\" -eq 0 ] && grep -qiE 'VTEST_CLIENT_DISCONNECTED' /tmp/snapvm-virgl-server.log 2>/dev/null; then\n")
+                append("            _SNAP_VIRGL_DISC=1\n")
+                append("        fi\n")
                 append("    fi\n")
                 append("    if [ \"\$_SNAP_GLX_HW\" -eq 1 ] && [ \"\$_SNAP_VIRGL_DISC\" -eq 0 ]; then\n")
                 append("        _SNAP_REND=\"\$(echo \"\$_SNAP_GLX_OUT\" | sed -n 's/^OpenGL renderer string:[[:space:]]*//p' | head -n1)\"\n")
@@ -1164,6 +1168,23 @@ object SnapLinuxDesktopSessionManager {
             append("export XFT_DPI=\"$safeDpi\"\n")
             append("unset SESSION_MANAGER\n")
             append("unset XAUTHORITY\n")
+            append("if [ -n \"\${LD_LIBRARY_PATH:-}\" ]; then\n")
+            append("    _snap_clean_ld=\"\"\n")
+            append("    _snap_old_ifs=\"\$IFS\"\n")
+            append("    IFS=\":\"\n")
+            append("    for _ld in \$LD_LIBRARY_PATH; do\n")
+            append("        case \"\$_ld\" in\n")
+            append("            (\"\"|*bionic*|*/jniLibs*|/system/*|/vendor/*|/apex/*|/data/data/com.termux/*|/data/user/0/*) ;;\n")
+            append("            (*) _snap_clean_ld=\"\${_snap_clean_ld:+\${_snap_clean_ld}:}\${_ld}\" ;;\n")
+            append("        esac\n")
+            append("    done\n")
+            append("    IFS=\"\$_snap_old_ifs\"\n")
+            append("    if [ -n \"\$_snap_clean_ld\" ]; then\n")
+            append("        export LD_LIBRARY_PATH=\"\$_snap_clean_ld\"\n")
+            append("    else\n")
+            append("        unset LD_LIBRARY_PATH\n")
+            append("    fi\n")
+            append("fi\n")
             append(gpuExports)
             append("\n")
             append("rm -rf /tmp/.ICE-unix /tmp/dbus-* /root/.Xauthority /tmp/runtime-root/doc 2>/dev/null || true\n")
@@ -1681,6 +1702,7 @@ object SnapLinuxDesktopSessionManager {
                 }
 
             // 1b. Universal Distro/DE Adapter + Thumbnailer1 D-Bus service + 6-Check Preflight
+            var missingDebianGlibcPackages: List<String> = emptyList()
             runCatching {
                 SnapLinuxUniversalAdapters.ensureThumbnailerDbusService(effectiveInstance.rootDir)
                 val preflight = SnapLinuxUniversalAdapters.runSixCheckPreflight(
@@ -1689,11 +1711,22 @@ object SnapLinuxDesktopSessionManager {
                     username = effectiveConfig.linuxUserName,
                     passwordless = effectiveConfig.passwordlessAccount
                 )
+                missingDebianGlibcPackages = preflight.missingGlibcRuntimePackages
+                val glibcSummary = if (preflight.dpkgStatusPresent) {
+                    " glibcRuntime=${preflight.glibcRuntimePresentCount}/${preflight.glibcRuntimeTotalCount}" +
+                        if (preflight.missingGlibcRuntimePackages.isNotEmpty()) {
+                            " missing=[${preflight.missingGlibcRuntimePackages.joinToString(",")}]"
+                        } else {
+                            ""
+                        }
+                } else {
+                    ""
+                }
                 appendLog(
                     "[SNAP-UNIVERSAL-PREFLIGHT] distro=${preflight.distroProfile.prettyName} " +
                         "(${preflight.distroProfile.libc.id}/${preflight.distroProfile.packageManager.id}) " +
                         "DE=${preflight.desktopDescriptor.displayName} " +
-                        "score=${preflight.passedCount}/${preflight.totalCount} (${preflight.scorePercent}%)"
+                        "score=${preflight.passedCount}/${preflight.totalCount} (${preflight.scorePercent}%)$glibcSummary"
                 )
             }
 
@@ -1949,6 +1982,41 @@ object SnapLinuxDesktopSessionManager {
                         distroRoot = effectiveInstance.rootDir,
                         pm = warmPm
                     )
+                    if (warmPm == SnapLinuxContainerEngine.PackageManagerKind.APT &&
+                        missingDebianGlibcPackages.isNotEmpty()
+                    ) {
+                        val pkgArgs = missingDebianGlibcPackages.joinToString(" ")
+                        appendLog("[SnapLinux] Warm-boot APT runtime repair for missing Debian glibc packages: $pkgArgs")
+                        runCatching {
+                            val repairCmd = listOf(
+                                "/bin/sh",
+                                "-c",
+                                "apt-get update -qq >/dev/null 2>&1 || true; " +
+                                    "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $pkgArgs >/dev/null 2>&1 || true"
+                            )
+                            val (cmd, env) = SnapLinuxContainerEngine.buildProotCommand(
+                                prootBinary = prootBin,
+                                filesDir = context.filesDir,
+                                cacheDir = context.cacheDir,
+                                distroRoot = effectiveInstance.rootDir,
+                                guestCommand = repairCmd,
+                                config = effectiveConfig,
+                                isAdrenoGpu = isAdreno,
+                                isMaliGpu = isMali
+                            )
+                            val pb = ProcessBuilder(cmd).apply {
+                                environment().clear()
+                                environment().putAll(env)
+                                redirectErrorStream(true)
+                            }
+                            val p = pb.start()
+                            val completed = p.waitFor(45, java.util.concurrent.TimeUnit.SECONDS)
+                            if (!completed) {
+                                p.destroyForcibly()
+                                appendLog("[SnapLinux] Warm-boot APT runtime repair timed out (offline-safe continue).")
+                            }
+                        }
+                    }
                     if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY &&
                         !SnapLinuxHardeningAndProvisionEngine.hasVideoCodecStack(effectiveInstance.rootDir)
                     ) {
@@ -2257,7 +2325,10 @@ object SnapLinuxDesktopSessionManager {
                     filesDir = context.filesDir,
                     onLog = { appendLog(it) }
                 )
-                val virglLive = virglStarted && SnapVirgl3dSidecar.isSocketLive(virglSock)
+                val virglLive = virglStarted &&
+                    SnapVirgl3dSidecar.isRunning(virglTag) &&
+                    virglSock.exists() &&
+                    !SnapVirgl3dSidecar.hasFatalError(virglTag)
                 if (virglLive) {
                     val vMode = SnapVirgl3dSidecar.activeMode(virglTag)
                     appendLog("[SNAPVM-GPU] Tier-1 host VirGL bridge LIVE ($vMode) at ${virglSock.name} -> bind /tmp/.virgl_test (LIBGL_ALWAYS_SOFTWARE=0 GALLIUM_DRIVER=virpipe MESA_LOADER_DRIVER_OVERRIDE=virpipe VTEST_SOCKET_NAME=/tmp/.virgl_test, turnipReady=$turnipReadyForGuest, kgslReadable=$kgslReadableByApp, dri=${if (driNodes.isEmpty()) "none" else driNodes.joinToString(",")})")

@@ -414,6 +414,8 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
         envMap["WINE_SSL_CERT_FILE"] = caFile.absolutePath
         envMap["P11_KIT_NO_USER_CONFIG"] = "1"
         envMap["HOSTALIASES"] = hostsFile.absolutePath
+        envMap.putIfAbsent("RESOLV_WRAPPER_CONF", resolvFile.absolutePath)
+        envMap.putIfAbsent("RESOLV_WRAPPER_HOSTS", hostsFile.absolutePath)
         envMap["WININET_ONLINE"] = "1"
         envMap["WINHTTP_ONLINE"] = "1"
         envMap["RES_OPTIONS"] = "attempts:2 timeout:3"

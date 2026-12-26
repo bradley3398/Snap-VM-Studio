@@ -1,6 +1,7 @@
 package com.ruralerides.snapvm.engine
 
 import android.content.Context
+import com.ruralerides.snapvm.BuildConfig
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.ui.theme.OsVisualTheme
 import java.io.File
@@ -2515,9 +2516,17 @@ object QemuCommandBuilder {
      *   Sound Cards, Network NICs, HID Input Devices, 12 BIOS/UEFI modes, Storage I/O Controllers, and USB Controllers
      */
     fun buildCommand(context: Context, vm: VirtualMachineEntity): List<String> {
-        val nativeLibraryDir = context.applicationInfo?.nativeLibraryDir ?: "/data/app/lib/arm64"
+        val nativeLibraryDir = context.applicationInfo?.nativeLibraryDir
+            ?: "/data/app/${BuildConfig.APPLICATION_ID}/lib/arm64"
         val kvmAccessible = File("/dev/kvm").canRead() && File("/dev/kvm").canWrite()
-        val primaryPath = if (vm.primaryImageUri.isNotBlank()) vm.primaryImageUri else "/data/local/tmp/disk.qcow2"
+        val primaryPath = if (vm.primaryImageUri.isNotBlank()) {
+            vm.primaryImageUri
+        } else {
+            File(
+                EngineModeRouter.qemuDisksDir(context.filesDir),
+                vm.primaryImageName.ifBlank { "vm_${vm.id}.qcow2" }
+            ).absolutePath
+        }
         val base = buildCommand(
             vm = vm,
             nativeLibraryDir = nativeLibraryDir,
@@ -4630,21 +4639,28 @@ object QemuCommandBuilder {
         primaryPath: String = vm.primaryImageName.ifBlank { "disk.qcow2" },
         driverIsoPath: String? = vm.driverIsoName,
         uefiBiosPath: String? = vm.uefiBiosName,
-        qemuCapabilities: QemuCapabilities = QemuCapabilities()
+        qemuCapabilities: QemuCapabilities = QemuCapabilities(),
+        nativeLibraryDir: String? = null,
+        filesDirPath: String? = null
     ): String {
+        val effectiveFilesDir = filesDirPath?.takeIf { it.isNotBlank() }
+            ?: "/data/user/0/${BuildConfig.APPLICATION_ID}/files"
+        val effectiveNativeLibDir = nativeLibraryDir?.takeIf { it.isNotBlank() }
+            ?: "/data/app/${BuildConfig.APPLICATION_ID}/lib/arm64"
         val sharePath = if (!vm.sharedFolderUri.isNullOrBlank() && vm.sharedFolderMode.equals("virtio-9p", ignoreCase = true)) {
-            "/storage/emulated/0/Download/SnapVM_Share"
+            SnapShellEngine.sharedDir(File(effectiveFilesDir)).absolutePath
         } else null
+        val vmSessionDir = EngineModeRouter.qemuVmDir(File(effectiveFilesDir), vm.id)
         val cmd = buildCommand(
             vm = vm,
-            nativeLibraryDir = "/data/app/lib/arm64",
+            nativeLibraryDir = effectiveNativeLibDir,
             kvmAccessible = false,
             primaryImagePath = primaryPath,
             driverIsoPath = driverIsoPath,
             uefiBiosPath = uefiBiosPath,
-            qmpSocketPath = "/data/user/0/com.ruralerides.snapvm/files/vm_${vm.id}/qmp.sock",
+            qmpSocketPath = File(vmSessionDir, "qmp.sock").absolutePath,
             sharedFolderHostPath = sharePath,
-            qemuShareDirPath = "/data/user/0/com.ruralerides.snapvm/files/qemu-share",
+            qemuShareDirPath = File(effectiveFilesDir, "qemu-share").absolutePath,
             qemuCapabilities = qemuCapabilities
         )
         return cmd.joinToString(" ") { token ->

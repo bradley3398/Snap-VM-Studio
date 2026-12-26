@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SnapVM Studio — Automated ELF64 16 KB Alignment & DT_NEEDED Dependency Gate."""
+"""SnapVM Studio — Automated ELF64 16 KB Alignment, DT_NEEDED, DT_RUNPATH & Binary Hygiene Gate."""
 import glob
 import os
 import re
@@ -16,6 +16,8 @@ STANDALONE_USERSPACE_TRANSLATORS = {
     "libfex_emu.so",
 }
 
+STANDALONE_EXECUTABLES = STANDALONE_USERSPACE_TRANSLATORS | {"libbusybox.so"}
+
 ANDROID_SYSTEM_LIBS = {
     "libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so",
     "libEGL.so", "libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so",
@@ -24,6 +26,23 @@ ANDROID_SYSTEM_LIBS = {
     "libjnigraphics.so", "libcamera2ndk.so", "libicuuc.so", "libicui18n.so",
     "ld-android.so", "libsync.so", "libpthread.so", "librt.so",
 }
+
+# Known runtime traps inside ELF .rodata/.data that are NOT purely env-overridden defaults.
+CRITICAL_TERMUX_RUNTIME_TRAP_PATTERNS = [
+    b"/data/data/com.termux/files/usr/lib/libEGL.so",
+    b"/data/data/com.termux/files/usr/lib/libGLESv2.so",
+    b"/data/data/com.termux/files/usr/opt/angle-android",
+    b"/data/data/com.termux/files/usr/tmp/.virgl_test",
+    b"/data/data/com.termux/files/usr/tmp/.X11-unix/X",
+    b"/data/data/com.termux/files/usr/tmp/ashv_key_",
+    b"/data/data/com.termux/files/usr/tmp/sem.",
+    b"/data/data/com.termux/files/usr/etc/resolv.conf",
+]
+
+TERMUX_PREFIX_NEEDLES = (
+    b"/data/data/com.termux/",
+    b"/data/user/0/com.termux/",
+)
 
 
 def load_runtime_aliases():
@@ -34,11 +53,28 @@ def load_runtime_aliases():
     return dict(re.findall(r'"([^"]+\.so[^"]*)"\s+to\s+"([^"]+)"', src))
 
 
+def scan_termux_strings(data):
+    """Fast O(n) substring scanner for Termux paths (avoids backtracking regex on 200+ MB)."""
+    found = set()
+    for needle in TERMUX_PREFIX_NEEDLES:
+        start = 0
+        while True:
+            idx = data.find(needle, start)
+            if idx < 0:
+                break
+            end = idx + len(needle)
+            while end < len(data) and 0x20 <= data[end] <= 0x7E and end - idx < 160:
+                end += 1
+            found.add(bytes(data[idx:end]))
+            start = end
+    return found
+
+
 def parse_elf64(path):
     with open(path, "rb") as f:
         data = f.read()
     if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
-        return [], [], None
+        return [], [], None, [], [], []
     e_phoff = struct.unpack_from("<Q", data, 32)[0]
     e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
     aligns, loads = [], []
@@ -63,6 +99,7 @@ def parse_elf64(path):
     strtab_va = soname_off = verneed_va = None
     verneed_num = 0
     needed_offs = []
+    runpath_offs = []
     if dyn_off and dyn_sz:
         for pos in range(dyn_off, min(dyn_off + dyn_sz, len(data)), 16):
             d_tag, d_val = struct.unpack_from("<qQ", data, pos)
@@ -74,6 +111,8 @@ def parse_elf64(path):
                 strtab_va = d_val
             elif d_tag == 14:
                 soname_off = d_val
+            elif d_tag in (15, 29):  # DT_RPATH / DT_RUNPATH
+                runpath_offs.append(d_val)
             elif d_tag == 0x6ffffffe:  # DT_VERNEED
                 verneed_va = d_val
             elif d_tag == 0x6fffffff:  # DT_VERNEEDNUM
@@ -101,11 +140,22 @@ def parse_elf64(path):
                 break
             vn_off += vn_next
 
+    runpaths = [r for r in (read_str(o) for o in runpath_offs) if r]
+    traps = []
+    if os.path.basename(path) not in STANDALONE_EXECUTABLES:
+        for pat in CRITICAL_TERMUX_RUNTIME_TRAP_PATTERNS:
+            if pat in data:
+                traps.append(pat.decode("utf-8", "replace"))
+    benign_termux_refs = len(scan_termux_strings(data)) if os.path.basename(path) not in STANDALONE_EXECUTABLES else 0
+
     return (
         aligns,
         [read_str(o) for o in needed_offs if read_str(o)],
         read_str(soname_off),
         verneed_files,
+        runpaths,
+        traps,
+        benign_termux_refs,
     )
 
 
@@ -117,18 +167,28 @@ def main():
 
     bundled = {os.path.basename(f) for f in files}
     aliases = load_runtime_aliases()
-    sonames, parsed, align_failures, verneed_failures = {}, {}, [], []
+    sonames, parsed = {}, {}
+    align_failures, verneed_failures, runpath_leaks, trap_failures = [], [], [], []
+    benign_lib_count = 0
 
     for path in files:
         name = os.path.basename(path)
-        aligns, needed, soname, verneed_files = parse_elf64(path)
+        aligns, needed, soname, verneed_files, runpaths, traps, benign_refs = parse_elf64(path)
         parsed[name] = needed
+        if benign_refs > 0 and not traps:
+            benign_lib_count += 1
         if soname:
             sonames[soname] = name
         needed_set = set(needed)
         for vfile in verneed_files:
             if vfile not in needed_set:
                 verneed_failures.append((name, vfile, needed))
+        for rp in runpaths:
+            low = rp.lower()
+            if "com.termux" in low or "winlator" in low:
+                runpath_leaks.append((name, rp))
+        for trap in traps:
+            trap_failures.append((name, trap))
         if name in STANDALONE_USERSPACE_TRANSLATORS:
             continue
         if not aligns or any(a < 0x4000 for a in aligns):
@@ -146,13 +206,15 @@ def main():
             unresolved.setdefault(dep, []).append(name)
 
     total_mb = sum(os.path.getsize(f) for f in files) / 1048576.0
-    print("=== SnapVM Studio jniLibs ELF64 Alignment & DT_NEEDED Gate ===")
+    print("=== SnapVM Studio jniLibs ELF64 Alignment, DT_NEEDED & Binary Hygiene Gate ===")
     print(f"Directory            : {JNI_DIR}")
     print(f"Total .so files      : {len(files)} ({total_mb:.2f} MB uncompressed)")
     print(f"Runtime aliases      : {len(aliases)} mapped in SnapVirgl3dSidecar.kt")
     print(f"16 KB failures       : {len(align_failures)}")
     print(f"Unresolved DT_NEEDED : {len(unresolved)}")
     print(f"Verneed mismatches   : {len(verneed_failures)}")
+    print(f"Termux DT_RUNPATH    : {len(runpath_leaks)}")
+    print(f"Termux runtime traps : {len(trap_failures)} (benign env-overridden fallbacks in {benign_lib_count} libs)")
 
     for name, al in align_failures:
         print(f"  FAIL [16KB]: {name} -> {al}")
@@ -160,10 +222,14 @@ def main():
         print(f"  FAIL [DT_NEEDED]: {dep} required by {refs[:5]}")
     for name, vfile, needed in verneed_failures:
         print(f"  FAIL [VERNEED]: {name} requires verneed '{vfile}' missing from DT_NEEDED {needed}")
+    for name, rp in runpath_leaks:
+        print(f"  FAIL [RUNPATH]: {name} leaks hardcoded DT_RUNPATH '{rp}'")
+    for name, trap in trap_failures:
+        print(f"  FAIL [TRAP]: {name} hardcodes Termux runtime trap '{trap}'")
 
-    if align_failures or unresolved or verneed_failures:
+    if align_failures or unresolved or verneed_failures or runpath_leaks or trap_failures:
         sys.exit(1)
-    print("PASS: 100% 16 KB ELF alignment, 0 unresolved DT_NEEDED, and 0 DT_VERNEED mismatches.")
+    print("PASS: 100% 16 KB ELF alignment, 0 unresolved DT_NEEDED, 0 DT_VERNEED mismatches, 0 Termux DT_RUNPATH leaks, 0 runtime traps.")
 
 
 if __name__ == "__main__":

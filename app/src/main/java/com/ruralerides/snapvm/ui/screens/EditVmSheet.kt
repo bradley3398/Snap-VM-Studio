@@ -2075,14 +2075,17 @@ fun EditVmBottomSheet(
                                             color = tokens.textSecondary
                                         )
 
+                                        val context = androidx.compose.ui.platform.LocalContext.current
                                         val updatedVm = buildUpdatedVm()
-                                        val cliString = remember(updatedVm, preFlight.capabilities) {
+                                        val cliString = remember(updatedVm, preFlight.capabilities, preFlight.nativeLibraryDir) {
                                             QemuCommandBuilder.generateCliPreview(
                                                 vm = updatedVm,
                                                 primaryPath = updatedVm.primaryImageName,
                                                 driverIsoPath = updatedVm.driverIsoName,
                                                 uefiBiosPath = updatedVm.uefiBiosName,
-                                                qemuCapabilities = preFlight.capabilities
+                                                qemuCapabilities = preFlight.capabilities,
+                                                nativeLibraryDir = preFlight.nativeLibraryDir.ifBlank { context.applicationInfo?.nativeLibraryDir },
+                                                filesDirPath = context.filesDir.absolutePath
                                             )
                                         }
 
@@ -2101,7 +2104,6 @@ fun EditVmBottomSheet(
                                             )
                                         }
 
-                                        val context = androidx.compose.ui.platform.LocalContext.current
                                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                                         OutlinedButton(
                                             onClick = {

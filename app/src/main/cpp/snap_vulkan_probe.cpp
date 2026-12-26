@@ -235,4 +235,42 @@ Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeProbeVulkanJson(JNI
     return env->NewStringUTF(oss.str().c_str());
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeVerifyDlopenBatch(
+    JNIEnv* env,
+    jclass,
+    jobjectArray paths
+) {
+    if (!paths) {
+        return env->NewStringUTF("[]");
+    }
+    const jsize count = env->GetArrayLength(paths);
+    std::ostringstream oss;
+    oss << "[";
+    for (jsize i = 0; i < count; ++i) {
+        if (i > 0) oss << ",";
+        auto jPath = static_cast<jstring>(env->GetObjectArrayElement(paths, i));
+        const char* rawPath = jPath ? env->GetStringUTFChars(jPath, nullptr) : nullptr;
+        std::string pathStr = rawPath ? rawPath : "";
+        if (jPath && rawPath) {
+            env->ReleaseStringUTFChars(jPath, rawPath);
+        }
+        if (jPath) {
+            env->DeleteLocalRef(jPath);
+        }
+
+        dlerror();
+        void* handle = pathStr.empty()
+            ? nullptr
+            : dlopen(pathStr.c_str(), RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE);
+        const char* err = handle ? nullptr : dlerror();
+        oss << "{\"path\":\"" << escapeJson(pathStr.c_str()) << "\""
+            << ",\"ok\":" << (handle ? "true" : "false")
+            << ",\"error\":\"" << escapeJson(err ? err : "") << "\"}";
+    }
+    oss << "]";
+    return env->NewStringUTF(oss.str().c_str());
+}
+
 } // extern "C"
+

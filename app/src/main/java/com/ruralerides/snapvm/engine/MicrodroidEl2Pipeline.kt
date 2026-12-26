@@ -1097,7 +1097,8 @@ object MicrodroidEl2RootfsBridge {
         vm: VirtualMachineEntity,
         rootfsMountSource: String,
         box64WineEnabled: Boolean,
-        targetWindowsExePath: String? = null
+        targetWindowsExePath: String? = null,
+        dnsServers: List<String> = emptyList()
     ): String {
         val resParts = vm.displayResolution.lowercase().split('x')
         val width = resParts.getOrNull(0)?.toIntOrNull()?.coerceIn(640, 3840) ?: 1280
@@ -1136,7 +1137,9 @@ object MicrodroidEl2RootfsBridge {
             appendLine("  mount -t devpts devpts \"\$ROOTFS_DIR/dev/pts\" 2>/dev/null")
             appendLine("  mount -t proc proc \"\$ROOTFS_DIR/proc\" 2>/dev/null")
             appendLine("  mount -t sysfs sysfs \"\$ROOTFS_DIR/sys\" 2>/dev/null")
-            appendLine("  echo 'nameserver 8.8.8.8' > \"\$ROOTFS_DIR/etc/resolv.conf\" 2>/dev/null")
+            val effectiveDns = WineNetworkBridgeManager.resolveEffectiveDnsServers(dnsOverride = dnsServers)
+            val dnsBody = effectiveDns.joinToString("\\n") { "nameserver $it" }
+            appendLine("  printf '%b\\n' '$dnsBody' > \"\$ROOTFS_DIR/etc/resolv.conf\" 2>/dev/null")
             appendLine("  echo '[SNAPVM-EL2] Mounted ARM64 Linux RootFS at /data/local/rootfs (native EL2 CPU speed).'")
             appendLine("fi")
             appendLine("")
@@ -1271,11 +1274,13 @@ object MicrodroidEl2RootfsBridge {
             else -> "/data/local/tmp/snapvm_avf/${effectiveRootfsFile.name}"
         }
 
+        val liveDns = AndroidHostDnsSync.readActiveHostDnsServers(context)
         val bootstrapScript = generateMicrodroidEl2BootstrapScript(
             vm = vm,
             rootfsMountSource = mountSourcePath,
             box64WineEnabled = box64WineEnabled,
-            targetWindowsExePath = targetExe
+            targetWindowsExePath = targetExe,
+            dnsServers = liveDns
         )
         val scriptFile = File(pvmRootDir, "microdroid_el2_bootstrap_vm_${vm.id}.sh")
         runCatching {

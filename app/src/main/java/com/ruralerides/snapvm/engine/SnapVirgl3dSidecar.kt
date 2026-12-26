@@ -28,6 +28,7 @@ object SnapVirgl3dSidecar {
     private val runningProcesses = ConcurrentHashMap<String, Process>()
     private val activeSockets = ConcurrentHashMap<String, File>()
     private val activeModes = ConcurrentHashMap<String, String>()
+    private val fatalErrors = ConcurrentHashMap<String, Boolean>()
 
     /** Versioned soname aliases mapped to unversioned bundled `jniLibs/arm64-v8a` targets. */
     private val BUNDLED_SONAME_ALIASES: List<Pair<String, String>> = listOf(
@@ -49,20 +50,112 @@ object SnapVirgl3dSidecar {
         "libtasn1.so.6" to "libtasn1.so",
         "libidn2.so.0" to "libidn2.so",
         "libunistring.so.5" to "libunistring.so",
+        "libX11.so.6" to "libX11.so",
+        "libX11-xcb.so.1" to "libX11-xcb.so",
+        "libXext.so.6" to "libXext.so",
+        "libXrender.so.1" to "libXrender.so",
+        "libXrandr.so.2" to "libXrandr.so",
+        "libXfixes.so.3" to "libXfixes.so",
+        "libXcursor.so.1" to "libXcursor.so",
+        "libXi.so.6" to "libXi.so",
+        "libXinerama.so.1" to "libXinerama.so",
+        "libXcomposite.so.1" to "libXcomposite.so",
+        "libXdamage.so.1" to "libXdamage.so",
+        "libXtst.so.6" to "libXtst.so",
         "libXxf86vm.so.1" to "libXxf86vm.so",
+        "libxshmfence.so.1" to "libxshmfence.so",
+        "libxkbcommon.so.0" to "libxkbcommon.so",
+        "libxkbcommon-x11.so.0" to "libxkbcommon-x11.so",
+        "libxcb.so.1" to "libxcb.so",
+        "libxcb-shm.so.0" to "libxcb-shm.so",
+        "libxcb-render.so.0" to "libxcb-render.so",
+        "libxcb-dri3.so.0" to "libxcb-dri3.so",
+        "libxcb-present.so.0" to "libxcb-present.so",
+        "libxcb-sync.so.1" to "libxcb-sync.so",
+        "libxcb-randr.so.0" to "libxcb-randr.so",
+        "libxcb-xfixes.so.0" to "libxcb-xfixes.so",
+        "libxcb-glx.so.0" to "libxcb-glx.so",
+        "libxcb-icccm.so.4" to "libxcb-icccm.so",
+        "libxcb-ewmh.so.2" to "libxcb-ewmh.so",
+        "libxcb-image.so.0" to "libxcb-image.so",
+        "libxcb-keysyms.so.1" to "libxcb-keysyms.so",
+        "libxcb-render-util.so.0" to "libxcb-render-util.so",
+        "libxcb-util.so.1" to "libxcb-util.so",
+        "libxcb-cursor.so.0" to "libxcb-cursor.so",
+        "libxcb-xkb.so.1" to "libxcb-xkb.so",
+        "libxcb-shape.so.0" to "libxcb-shape.so",
+        "libxcb-xinerama.so.0" to "libxcb-xinerama.so",
+        "libxcb-xinput.so.0" to "libxcb-xinput.so",
+        "libxcb-damage.so.0" to "libxcb-damage.so",
+        "libxcb-composite.so.0" to "libxcb-composite.so",
+        "libxcb-dri2.so.0" to "libxcb-dri2.so",
+        "libxcb-xf86dri.so.0" to "libxcb-xf86dri.so",
+        "libxcb-dbe.so.0" to "libxcb-dbe.so",
+        "libxcb-dpms.so.0" to "libxcb-dpms.so",
+        "libxcb-res.so.0" to "libxcb-res.so",
+        "libxcb-record.so.0" to "libxcb-record.so",
+        "libxcb-screensaver.so.0" to "libxcb-screensaver.so",
+        "libxcb-xtest.so.0" to "libxcb-xtest.so",
+        "libxcb-xv.so.0" to "libxcb-xv.so",
+        "libxcb-xvmc.so.0" to "libxcb-xvmc.so",
+        "libdrm.so.2" to "libdrm.so",
+        "libdrm_freedreno.so.1" to "libdrm_freedreno.so",
         "libexpat.so.1" to "libexpat_1.so",
         "libpng16.so.16" to "libpng16.so",
         "libpng16.so" to "libpng16.so",
         "libz.so.1" to "libz_termux.so",
         "libzstd.so.1" to "libzstd_1.so",
+        "libbz2.so.1.0" to "libbz2_1_0.so",
+        "liblzma.so.5" to "liblzma_5.so",
+        "libbrotlidec.so.1" to "libbrotlidec.so",
+        "libbrotlicommon.so.1" to "libbrotlicommon.so",
+        "libfreetype.so.6" to "libfreetype.so",
+        "libfontconfig.so.1" to "libfontconfig.so",
+        "libharfbuzz.so.0" to "libharfbuzz.so",
+        "libfribidi.so.0" to "libfribidi.so",
+        "libgraphite2.so.3" to "libgraphite2.so",
+        "libjpeg.so.8" to "libjpeg.so",
+        "libwebp.so.7" to "libwebp.so",
+        "libtiff.so.6" to "libtiff.so",
         "libssl.so.3" to "libssl_3.so",
+        "libssl.so.4" to "libssl_4.so",
         "libcrypto.so.3" to "libcrypto_3.so",
         "libcrypto.so.4" to "libcrypto_4.so",
+        "libcurl.so.4" to "libcurl.so",
+        "libnghttp2.so.14" to "libnghttp2.so",
+        "libldap.so.2" to "libldap.so",
+        "liblber.so.2" to "liblber.so",
+        "libiconv.so.2" to "libiconv.so",
+        "libpulse.so.0" to "libpulse.so",
+        "libpulse-simple.so.0" to "libpulse-simple.so",
+        "libopenal.so.1" to "libopenal.so",
+        "libopenal.so" to "libopenal.so",
+        "libSDL2-2.0.so.0" to "libSDL2-2.0.so",
+        "libmpg123.so.0" to "libmpg123.so",
+        "libvorbis.so.0" to "libvorbis.so",
+        "libvorbisfile.so.3" to "libvorbisfile.so",
+        "libogg.so.0" to "libogg.so",
+        "libopus.so.0" to "libopus.so",
+        "libFLAC.so.14" to "libFLAC.so",
+        "libFLAC.so.12" to "libFLAC.so",
+        "libsndfile.so.1" to "libsndfile.so",
+        "libasound.so.2" to "libasound.so",
+        "libudev.so.1" to "libudev.so",
+        "libudev.so.0" to "libudev.so",
+        "libusb-1.0.so.0" to "libusb-1.0.so",
+        "libpcap.so.1" to "libpcap.so",
+        "libOpenCL.so.1" to "libOpenCL.so",
         "libEGL_angle.so" to "libEGL_angle.so",
         "libGLESv1_CM_angle.so" to "libGLESv1_CM_angle.so",
         "libGLESv2_angle.so" to "libGLESv2_angle.so",
         "libfeature_support_angle.so" to "libfeature_support_angle.so",
         "libvulkan.so.1" to "libvulkan_loader_generic.so",
+        "libvulkan_wrapper.so" to "libvulkan_wrapper.so",
+        "libadrenotools.so" to "libadrenotools.so",
+        "libhook_impl.so" to "libhook_impl.so",
+        "libfile_redirect_hook.so" to "libfile_redirect_hook.so",
+        "libgsl_alloc_hook.so" to "libgsl_alloc_hook.so",
+        "libmain_hook.so" to "libmain_hook.so",
         "libandroid-glob.so" to "libandroid-glob.so",
         "libandroid-posix-semaphore.so" to "libandroid-posix-semaphore.so",
         "libandroid-selinux.so" to "libandroid-selinux.so",
@@ -72,7 +165,6 @@ object SnapVirgl3dSidecar {
         "libtpms.so" to "libtpms.so",
         "libswtpm_libtpms.so" to "libswtpm_libtpms.so",
         "libcapstone.so" to "libcapstone.so",
-        "libopenal.so" to "libopenal.so",
         "libgio-2.0.so.0" to "libgio-2.0_0.so",
         "libglib-2.0.so.0" to "libglib-2.0_0.so",
         "libgobject-2.0.so.0" to "libgobject-2.0_0.so"
@@ -104,6 +196,9 @@ object SnapVirgl3dSidecar {
 
     fun isRunning(tag: String): Boolean =
         runningProcesses[tag]?.isAlive == true
+
+    fun hasFatalError(tag: String): Boolean =
+        fatalErrors[tag] == true
 
     fun activeSocket(tag: String): File? =
         if (isRunning(tag)) activeSockets[tag] else null
@@ -182,15 +277,73 @@ object SnapVirgl3dSidecar {
 
     /**
      * Returns the ordered list of VirGL launch modes to attempt before falling back to `llvmpipe`.
+     * Because `virgl_test_server_android` initializes `vrend_winsys` lazily on the first accepted
+     * client connection, [tryStartMode] probes each candidate mode via a live client connect before
+     * declaring `READY`.
      */
     internal fun buildModesForNativeDir(nativeLibraryDir: String): List<Pair<String, List<String>>> = buildList {
         add("egl-gles" to listOf("--use-egl-surfaceless", "--use-gles"))
         if (hasAngleGl(nativeLibraryDir)) {
             add("angle-gl" to listOf("--angle-gl", "--use-egl-surfaceless", "--use-gles"))
+            add("angle-vulkan" to listOf("--angle-vulkan", "--use-egl-surfaceless", "--use-gles"))
             add("angle-egl" to listOf("--angle-gl", "--use-egl-surfaceless"))
         }
         add("egl-surfaceless" to listOf("--use-egl-surfaceless"))
+        add("gles-default" to listOf("--use-gles"))
     }
+
+    /**
+     * Computes mode-specific environment overrides (`VTEST_*`, `ANGLE_DEFAULT_PLATFORM`) so fallback
+     * modes without `--use-egl-surfaceless` or `--use-gles` are never forced into surfaceless mode
+     * by stale env variables.
+     */
+    internal fun applyModeEnvironment(
+        env: MutableMap<String, String>,
+        modeLabel: String,
+        modeFlags: List<String>,
+        tmpDir: File,
+        renderServer: File
+    ) {
+        if (renderServer.isFile) env["VIRGL_RENDER_SERVER_PATH"] = renderServer.absolutePath
+        env["TMPDIR"] = tmpDir.absolutePath
+        env["VTEST_USE_EGL_SURFACE"] = "1"
+        if (modeFlags.contains("--use-egl-surfaceless")) {
+            env["VTEST_USE_EGL_SURFACELESS"] = "1"
+        } else {
+            env.remove("VTEST_USE_EGL_SURFACELESS")
+        }
+        if (modeFlags.contains("--use-gles")) {
+            env["VTEST_USE_GLES"] = "1"
+        } else {
+            env.remove("VTEST_USE_GLES")
+        }
+        when {
+            modeLabel == "angle-vulkan" -> {
+                env["VTEST_USE_ANGLE_GL"] = "1"
+                env["ANGLE_DEFAULT_PLATFORM"] = "vulkan"
+            }
+            modeLabel.startsWith("angle-") -> {
+                env["VTEST_USE_ANGLE_GL"] = "1"
+                env["ANGLE_DEFAULT_PLATFORM"] = "opengles"
+            }
+            else -> {
+                env.remove("VTEST_USE_ANGLE_GL")
+                env.remove("ANGLE_DEFAULT_PLATFORM")
+            }
+        }
+    }
+
+    internal fun defaultProbeSocketInit(socketFile: File): Boolean = runCatching {
+        android.net.LocalSocket().use { sock ->
+            sock.connect(
+                android.net.LocalSocketAddress(
+                    socketFile.absolutePath,
+                    android.net.LocalSocketAddress.Namespace.FILESYSTEM
+                )
+            )
+        }
+        true
+    }.getOrDefault(false)
 
     /**
      * Populates W^X-safe versioned soname symlinks inside `filesDir/bionic_arm64_sysroot/usr/lib/`
@@ -244,7 +397,8 @@ object SnapVirgl3dSidecar {
         socketFile: File,
         scope: CoroutineScope,
         filesDir: File? = null,
-        onLog: (String) -> Unit = {}
+        onLog: (String) -> Unit = {},
+        probeClient: (File) -> Boolean = ::defaultProbeSocketInit
     ): Boolean {
         stop(tag)
         val virglBin = virglBinary(nativeLibraryDir)
@@ -259,7 +413,20 @@ object SnapVirgl3dSidecar {
 
         val modes = buildModesForNativeDir(nativeLibraryDir)
         for ((modeLabel, modeFlags) in modes) {
-            val ok = tryStartMode(tag, virglBin, nativeLibraryDir, aliasDir, tmpDir, socketFile, logFile, modeLabel, modeFlags, scope, onLog)
+            val ok = tryStartMode(
+                tag = tag,
+                virglBin = virglBin,
+                nativeLibraryDir = nativeLibraryDir,
+                aliasDir = aliasDir,
+                tmpDir = tmpDir,
+                socketFile = socketFile,
+                logFile = logFile,
+                modeLabel = modeLabel,
+                modeFlags = modeFlags,
+                scope = scope,
+                onLog = onLog,
+                probeClient = probeClient
+            )
             if (ok) return true
             val tail = readServerLogTail(cacheDir, tag, 4).replace("\n", " | ")
             onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed — log tail: $tail")
@@ -278,7 +445,8 @@ object SnapVirgl3dSidecar {
         modeLabel: String,
         modeFlags: List<String>,
         scope: CoroutineScope,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        probeClient: (File) -> Boolean
     ): Boolean = runCatching {
         if (!virglBin.canExecute()) virglBin.setExecutable(true)
         socketFile.parentFile?.mkdirs()
@@ -300,21 +468,13 @@ object SnapVirgl3dSidecar {
             aliasDir?.let { add(it.absolutePath) }
             add("/system/lib64")
         }.joinToString(":")
-        val renderServer = virglRenderServerBinary(nativeLibraryDir)
-        if (renderServer.isFile) env["VIRGL_RENDER_SERVER_PATH"] = renderServer.absolutePath
-        env["TMPDIR"] = tmpDir.absolutePath
-        env["VTEST_USE_EGL_SURFACE"] = "1"
-        env["VTEST_USE_EGL_SURFACELESS"] = "1"
-        if (modeLabel == "egl-gles" || modeLabel == "angle-gl") {
-            env["VTEST_USE_GLES"] = "1"
-        } else {
-            env.remove("VTEST_USE_GLES")
-        }
-        if (modeLabel.startsWith("angle-")) {
-            env["VTEST_USE_ANGLE_GL"] = "1"
-        } else {
-            env.remove("VTEST_USE_ANGLE_GL")
-        }
+        applyModeEnvironment(
+            env = env,
+            modeLabel = modeLabel,
+            modeFlags = modeFlags,
+            tmpDir = tmpDir,
+            renderServer = virglRenderServerBinary(nativeLibraryDir)
+        )
 
         val logLock = Any()
         synchronized(logLock) {
@@ -329,8 +489,10 @@ object SnapVirgl3dSidecar {
         runningProcesses[tag] = proc
         activeSockets[tag] = socketFile
         activeModes[tag] = modeLabel
+        fatalErrors[tag] = false
 
         val hadFatalError = java.util.concurrent.atomic.AtomicBoolean(false)
+        val logProbeDisconnects = java.util.concurrent.atomic.AtomicBoolean(false)
         fun drainStream(stream: java.io.InputStream, isStderr: Boolean) {
             scope.launch(Dispatchers.IO) {
                 runCatching {
@@ -342,15 +504,20 @@ object SnapVirgl3dSidecar {
                             for (txt in pieces) {
                                 if (isVirglFatalErrorLine(txt)) {
                                     hadFatalError.set(true)
+                                    fatalErrors[tag] = true
                                 }
-                                synchronized(logLock) {
-                                    runCatching {
-                                        FileWriter(logFile, true).use { fw ->
-                                            fw.write(if (isStderr) "[stderr] $txt\n" else "$txt\n")
+                                val isStartupProbeDisconnect = !logProbeDisconnects.get() &&
+                                    txt.contains("VTEST_CLIENT_DISCONNECTED", ignoreCase = true)
+                                if (!isStartupProbeDisconnect) {
+                                    synchronized(logLock) {
+                                        runCatching {
+                                            FileWriter(logFile, true).use { fw ->
+                                                fw.write(if (isStderr) "[stderr] $txt\n" else "$txt\n")
+                                            }
                                         }
                                     }
+                                    onLog("[VIRGL-3D:$tag:$modeLabel] $txt")
                                 }
-                                onLog("[VIRGL-3D:$tag:$modeLabel] $txt")
                             }
                         }
                     }
@@ -373,27 +540,44 @@ object SnapVirgl3dSidecar {
                 return false
             }
             if (socketFile.exists()) {
-                // Settle window so late stderr dlopen/vrend winsys errors are caught before declaring READY.
-                Thread.sleep(180L)
-                if (hadFatalError.get() || !proc.isAlive) {
-                    onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed shortly after socket creation — retrying fallback.")
-                    stop(tag)
-                    return false
-                }
+                Thread.sleep(60L)
                 runCatching {
                     socketFile.setReadable(true, false)
                     socketFile.setWritable(true, false)
                 }
+                // `virgl_test_server_android` initializes `vrend_winsys` lazily on first client accept().
+                // Probe it here so broken EGL/vrend modes are rejected BEFORE reporting READY.
+                val probed = runCatching { probeClient(socketFile) }.getOrDefault(false)
+                val probeDeadline = System.currentTimeMillis() + if (probed) 360L else 180L
+                while (System.currentTimeMillis() < probeDeadline) {
+                    if (hadFatalError.get() || !proc.isAlive) break
+                    Thread.sleep(40L)
+                }
+                if (hadFatalError.get() || !proc.isAlive || (probed && !socketFile.exists())) {
+                    onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed vrend/EGL probe — retrying fallback.")
+                    stop(tag)
+                    return false
+                }
+                // Flush clean READY marker (clearing any benign EOF disconnect from the startup probe)
+                logProbeDisconnects.set(true)
+                synchronized(logLock) {
+                    runCatching {
+                        FileWriter(logFile, false).use { fw ->
+                            fw.write("=== VirGL READY mode=$modeLabel bin=${virglBin.name} sock=${socketFile.absolutePath} (vrendProbe=$probed) ===\n")
+                        }
+                    }
+                }
                 onLog("[VIRGL-3D:$tag] Host GPU 3D acceleration READY ($modeLabel) on ${socketFile.absolutePath}")
                 return true
             }
-            Thread.sleep(100L)
+            Thread.sleep(80L)
         }
         val ready = proc.isAlive && socketFile.exists() && !hadFatalError.get()
         if (!ready) {
             onLog("[VIRGL-3D:$tag] Timed out waiting for ${socketFile.name} in mode '$modeLabel'.")
             stop(tag)
         } else {
+            logProbeDisconnects.set(true)
             runCatching {
                 socketFile.setReadable(true, false)
                 socketFile.setWritable(true, false)
@@ -426,10 +610,14 @@ object SnapVirgl3dSidecar {
         val proc = runningProcesses.remove(tag)
         val sock = activeSockets.remove(tag)
         activeModes.remove(tag)
+        fatalErrors.remove(tag)
         if (proc != null) {
             runCatching {
                 proc.destroy()
-                if (proc.isAlive) proc.destroyForcibly()
+                if (!proc.waitFor(120L, java.util.concurrent.TimeUnit.MILLISECONDS) && proc.isAlive) {
+                    proc.destroyForcibly()
+                    proc.waitFor(120L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }
             }
         }
         if (sock != null) {

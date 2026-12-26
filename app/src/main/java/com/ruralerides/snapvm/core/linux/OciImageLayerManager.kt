@@ -224,10 +224,14 @@ class OciImageLayerManager(
         val resolvFile = File(mergedDir, "etc/resolv.conf")
         var hasResolv = resolvFile.isFile && runCatching { resolvFile.readText().contains("nameserver") }.getOrDefault(false)
         if (!hasResolv && autoRepair) {
-            val dnsContent = "# Managed by SnapVM Studio\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n"
+            val dnsList = com.ruralerides.snapvm.engine.WineNetworkBridgeManager.resolveEffectiveDnsServers(filesDir = filesDir)
+            val dnsContent = buildString {
+                appendLine("# Managed by SnapVM Studio")
+                dnsList.forEach { appendLine("nameserver $it") }
+            }
             storageManager.writeOverlayFile(record.containerId, "etc/resolv.conf", dnsContent.toByteArray(Charsets.UTF_8))
             hasResolv = true
-            repairs += "Provisioned /etc/resolv.conf (1.1.1.1 / 8.8.8.8)"
+            repairs += "Provisioned /etc/resolv.conf (${dnsList.joinToString(", ")})"
         }
 
         val gtk3Settings = File(mergedDir, "etc/gtk-3.0/settings.ini")
