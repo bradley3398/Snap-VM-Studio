@@ -226,10 +226,11 @@ object VulkanLoaderManager {
     }
 
     /**
-     * Checks for an existing Khronos Bionic `libvulkan.so.1` inside `<filesDir>/custom_so/arm64_bionic/`
-     * or `<bionicSysroot>/usr/lib/vulkan_khronos/`.
+     * Checks for an existing Khronos Bionic `libvulkan.so.1` inside `<filesDir>/custom_so/arm64_bionic/`,
+     * `<bionicSysroot>/usr/lib/vulkan_khronos/`, `<bionicSysroot>/usr/lib/`, or APK-bundled
+     * `<nativeLibraryDir>/libvulkan_loader_generic.so`.
      */
-    fun findKhronosLoader(filesDir: File): File? {
+    fun findKhronosLoader(filesDir: File, nativeLibraryDir: String? = null): File? {
         fun ensureSiblingBaseLink(loaderFile: File) {
             val parent = loaderFile.parentFile ?: return
             if (loaderFile.name == LOADER_SONAME) {
@@ -274,6 +275,21 @@ object VulkanLoaderManager {
                 createRelativeSymlinkOrCopy(stagedSoname, f.absolutePath, stagedDir)
                 createRelativeSymlinkOrCopy(stagedBase, LOADER_SONAME, stagedDir)
                 return if (stagedSoname.exists() || Files.isSymbolicLink(stagedSoname.toPath())) stagedSoname else f
+            }
+        }
+
+        // 4. Check APK-bundled 16KB-aligned Khronos loader (`libvulkan_loader_generic.so`)
+        //    in nativeLibraryDir so Tier 2c (libvulkan_wrapper.so) and Turnip work out of the box
+        //    with zero external downloads.
+        if (!nativeLibraryDir.isNullOrBlank()) {
+            val bundledLoader = File(nativeLibraryDir, "libvulkan_loader_generic.so")
+            if (isKhronosLoader(bundledLoader)) {
+                val stagedDir = khronosLoaderDir(filesDir)
+                val stagedSoname = File(stagedDir, LOADER_SONAME)
+                val stagedBase = File(stagedDir, LOADER_BASE)
+                createRelativeSymlinkOrCopy(stagedSoname, bundledLoader.absolutePath, stagedDir)
+                createRelativeSymlinkOrCopy(stagedBase, LOADER_SONAME, stagedDir)
+                return if (stagedSoname.exists() || Files.isSymbolicLink(stagedSoname.toPath())) stagedSoname else bundledLoader
             }
         }
 

@@ -116,10 +116,10 @@ struct NativeAudioEngineCtx {
     int32_t sampleRate = 48000;
     int32_t channels = 2;
     int32_t captureChannels = 1;
-    int32_t framesPerBurst = 192;
-    int32_t bufferSizeInFrames = 384;
+    std::atomic<int32_t> framesPerBurst{192};
+    std::atomic<int32_t> bufferSizeInFrames{384};
     bool exclusiveRequested = true;
-    bool exclusiveActual = false;
+    std::atomic<bool> exclusiveActual{false};
     std::atomic<bool> outputDisconnected{false};
     std::atomic<int32_t> lastErrorCode{SNAP_AAUDIO_OK};
     std::atomic<float> gain{1.0f};
@@ -198,21 +198,25 @@ struct NativeAudioEngineCtx {
         if (openRes != SNAP_AAUDIO_OK || !stream) {
             return false;
         }
+        int32_t burst = framesPerBurst.load(std::memory_order_relaxed);
         if (gAAudio.streamGetFramesPerBurst) {
-            framesPerBurst = std::max(64, gAAudio.streamGetFramesPerBurst(stream));
+            burst = std::max(64, gAAudio.streamGetFramesPerBurst(stream));
+            framesPerBurst.store(burst, std::memory_order_release);
         }
         // Dynamically lock buffer size to exactly 2 * framesPerBurst post-open to prevent crackling
         // under CPU spikes while preserving low-latency MMAP fast-path pacing.
-        const int32_t targetBufferFrames = framesPerBurst * 2;
+        const int32_t targetBufferFrames = burst * 2;
         if (gAAudio.streamSetBufferSizeInFrames) {
             gAAudio.streamSetBufferSizeInFrames(stream, targetBufferFrames);
         }
-        bufferSizeInFrames = gAAudio.streamGetBufferSizeInFrames
+        const int32_t actualBufFrames = gAAudio.streamGetBufferSizeInFrames
             ? gAAudio.streamGetBufferSizeInFrames(stream)
             : targetBufferFrames;
-        exclusiveActual = gAAudio.streamGetSharingMode
+        bufferSizeInFrames.store(actualBufFrames, std::memory_order_release);
+        const bool isExclusive = gAAudio.streamGetSharingMode
             ? (gAAudio.streamGetSharingMode(stream) == SNAP_AAUDIO_SHARING_MODE_EXCLUSIVE)
             : exclusive;
+        exclusiveActual.store(isExclusive, std::memory_order_release);
 
         if (gAAudio.streamRequestStart(stream) != SNAP_AAUDIO_OK) {
             gAAudio.streamClose(stream);
@@ -224,7 +228,7 @@ struct NativeAudioEngineCtx {
         outputDisconnected.store(false, std::memory_order_release);
         lastErrorCode.store(SNAP_AAUDIO_OK, std::memory_order_relaxed);
         LOGI("AAudio output started: %d Hz, %d ch, burst=%d, buf=%d, exclusive=%d",
-             sampleRate, channels, framesPerBurst, bufferSizeInFrames, exclusiveActual ? 1 : 0);
+             sampleRate, channels, burst, actualBufFrames, isExclusive ? 1 : 0);
         return true;
     }
 
@@ -490,19 +494,19 @@ Java_com_ruralerides_snapvm_core_audio_SnapAudioJniBridge_nativeGetXRunCount(JNI
 JNIEXPORT jint JNICALL
 Java_com_ruralerides_snapvm_core_audio_SnapAudioJniBridge_nativeGetFramesPerBurst(JNIEnv*, jclass, jlong handle) {
     auto* ctx = reinterpret_cast<NativeAudioEngineCtx*>(handle);
-    return ctx ? ctx->framesPerBurst : 192;
+    return ctx ? ctx->framesPerBurst.load(std::memory_order_acquire) : 192;
 }
 
 JNIEXPORT jint JNICALL
 Java_com_ruralerides_snapvm_core_audio_SnapAudioJniBridge_nativeGetBufferSizeInFrames(JNIEnv*, jclass, jlong handle) {
     auto* ctx = reinterpret_cast<NativeAudioEngineCtx*>(handle);
-    return ctx ? ctx->bufferSizeInFrames : 384;
+    return ctx ? ctx->bufferSizeInFrames.load(std::memory_order_acquire) : 384;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_ruralerides_snapvm_core_audio_SnapAudioJniBridge_nativeIsExclusiveMode(JNIEnv*, jclass, jlong handle) {
     auto* ctx = reinterpret_cast<NativeAudioEngineCtx*>(handle);
-    return (ctx && ctx->exclusiveActual) ? JNI_TRUE : JNI_FALSE;
+    return (ctx && ctx->exclusiveActual.load(std::memory_order_acquire)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL

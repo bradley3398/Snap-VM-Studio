@@ -104,6 +104,7 @@ object SnapVirgl3dSidecar {
         "libpng16.so.16" to "libpng16.so",
         "libpng16.so" to "libpng16.so",
         "libz.so.1" to "libz_termux.so",
+        "libz_1.so" to "libz_1.so",
         "libzstd.so.1" to "libzstd_1.so",
         "libbz2.so.1.0" to "libbz2_1_0.so",
         "liblzma.so.5" to "liblzma_5.so",
@@ -114,7 +115,7 @@ object SnapVirgl3dSidecar {
         "libharfbuzz.so.0" to "libharfbuzz.so",
         "libfribidi.so.0" to "libfribidi.so",
         "libgraphite2.so.3" to "libgraphite2.so",
-        "libjpeg.so.8" to "libjpeg.so",
+        "libjpeg.so.8" to "libjpeg_8.so",
         "libwebp.so.7" to "libwebp.so",
         "libtiff.so.6" to "libtiff.so",
         "libssl.so.3" to "libssl_3.so",
@@ -284,26 +285,28 @@ object SnapVirgl3dSidecar {
 
     /**
      * Returns the ordered list of VirGL launch modes to attempt before falling back to `llvmpipe`:
-     *   1. `--angle-vulkan` (preferred on Mali/Immortalis and modern Vulkan drivers)
-     *   2. `--angle-gl` (universal ANGLE OpenGL ES backend fallback)
-     *   3. `--use-egl-surfaceless --use-gles` (native EGL last resort)
-     * Because `virgl_test_server_android` initializes `vrend_winsys` lazily on the first accepted
-     * client handshake, [tryStartMode] probes each candidate via a live vtest handshake before READY.
+     *   1. `angle-vulkan`: `--no-fork --multi-clients --angle-vulkan --socket-path <sock>`
+     *   2. `angle-gl`: `--no-fork --multi-clients --angle-gl --socket-path <sock>`
+     *   3. `egl-gles` (native Android EGL): `--no-fork --multi-clients --socket-path <sock>`
+     *
+     * CRITICAL: NEVER pass `--use-egl-surfaceless` or `--use-gles` to `libvirgl_test_server_android.so`
+     * — those force `EGL_PLATFORM_SURFACELESS_MESA`, which Android EGL and `angle-android` do not
+     * support, causing all 3 modes to fail with `failed to initialize vrend winsys`.
      */
     internal fun buildModesForNativeDir(nativeLibraryDir: String): List<Pair<String, List<String>>> = buildList {
         if (hasAngleVulkan(nativeLibraryDir)) {
-            add("angle-vulkan" to listOf("--angle-vulkan", "--use-egl-surfaceless", "--use-gles"))
+            add("angle-vulkan" to listOf("--angle-vulkan"))
         }
         if (hasAngleGl(nativeLibraryDir)) {
-            add("angle-gl" to listOf("--angle-gl", "--use-egl-surfaceless", "--use-gles"))
+            add("angle-gl" to listOf("--angle-gl"))
         }
-        add("egl-gles" to listOf("--use-egl-surfaceless", "--use-gles"))
+        add("egl-gles" to emptyList())
     }
 
     /**
-     * Computes mode-specific environment overrides (`VTEST_*`, `ANGLE_DEFAULT_PLATFORM`) so fallback
-     * modes without `--use-egl-surfaceless` or `--use-gles` are never forced into surfaceless mode
-     * by stale env variables.
+     * Computes mode-specific environment overrides (`VTEST_*`, `ANGLE_DEFAULT_PLATFORM`).
+     * Always removes `VTEST_USE_EGL_SURFACELESS` and `VTEST_USE_GLES` so Android EGL and
+     * `angle-android` never enter unsupported `EGL_PLATFORM_SURFACELESS_MESA`.
      */
     internal fun applyModeEnvironment(
         env: MutableMap<String, String>,
@@ -315,16 +318,8 @@ object SnapVirgl3dSidecar {
         if (renderServer.isFile) env["VIRGL_RENDER_SERVER_PATH"] = renderServer.absolutePath
         env["TMPDIR"] = tmpDir.absolutePath
         env["VTEST_USE_EGL_SURFACE"] = "1"
-        if (modeFlags.contains("--use-egl-surfaceless")) {
-            env["VTEST_USE_EGL_SURFACELESS"] = "1"
-        } else {
-            env.remove("VTEST_USE_EGL_SURFACELESS")
-        }
-        if (modeFlags.contains("--use-gles")) {
-            env["VTEST_USE_GLES"] = "1"
-        } else {
-            env.remove("VTEST_USE_GLES")
-        }
+        env.remove("VTEST_USE_EGL_SURFACELESS")
+        env.remove("VTEST_USE_GLES")
         when {
             modeLabel == "angle-vulkan" -> {
                 env["VTEST_USE_ANGLE_GL"] = "1"
@@ -347,6 +342,7 @@ object SnapVirgl3dSidecar {
      *   and exit status remain directly observable (never hidden behind a forked child).
      * - `--multi-clients`: returns cleanly to `select()` after the startup vtest probe disconnects so
      *   Debian PRoot clients can connect immediately afterward.
+     * - Explicitly strips `--use-egl-surfaceless` and `--use-gles` even if passed by a caller.
      */
     internal fun buildCommandForMode(
         virglBin: File,
@@ -356,7 +352,7 @@ object SnapVirgl3dSidecar {
         add(virglBin.absolutePath)
         add("--no-fork")
         add("--multi-clients")
-        addAll(modeFlags)
+        addAll(modeFlags.filterNot { it == "--use-egl-surfaceless" || it == "--use-gles" })
         add("--socket-path")
         add(socketFile.absolutePath)
     }
@@ -576,6 +572,7 @@ object SnapVirgl3dSidecar {
         add(nativeLibraryDir)
         aliasDir?.let { add(it.absolutePath) }
         add("/system/lib64")
+        add("/vendor/lib64")
     }.joinToString(":")
 
     /**

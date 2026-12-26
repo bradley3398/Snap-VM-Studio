@@ -128,9 +128,13 @@ class SafStorageHelper(private val context: Context) {
         tryResolveExternalStoragePath(uri)?.let { directPath ->
             val file = File(directPath)
             if (file.exists() && file.canRead() && (readOnly || file.canWrite())) {
-                // Verify we can actually open a native FileInputStream (not blocked by scoped storage)
+                // Verify we can actually open with the required mode (not blocked by Android 11+ scoped storage)
                 val directOpenOk = try {
-                    java.io.FileInputStream(file).use { it.read() }
+                    if (readOnly) {
+                        java.io.FileInputStream(file).use { it.read() }
+                    } else {
+                        java.io.RandomAccessFile(file, "rw").use { it.length() }
+                    }
                     true
                 } catch (_: Exception) {
                     false

@@ -3946,7 +3946,7 @@ object QemuCommandBuilder {
                 netdevBuilder.append(",restrict=on")
             }
             if (vm.adBlockDnsEnabled && adBlockDnsPort != null && adBlockDnsPort > 0) {
-                netdevBuilder.append(",guestfwd=udp:10.0.2.53:53-tcp:127.0.0.1:$adBlockDnsPort")
+                netdevBuilder.append(",guestfwd=tcp:10.0.2.53:53-tcp:127.0.0.1:$adBlockDnsPort")
             }
             val parsedForwards = parseHostForwardRules(vm.portForwardRules).toMutableList()
             val isWindowsVm = vm.osFamily.equals("Windows", ignoreCase = true) ||

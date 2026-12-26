@@ -31,7 +31,9 @@ class LocalAdBlockDnsServer(
 ) {
     private val running = AtomicBoolean(false)
     private var serverSocket: DatagramSocket? = null
+    private var tcpServerSocket: java.net.ServerSocket? = null
     private var workerThread: Thread? = null
+    private var tcpWorkerThread: Thread? = null
     private val blockedCount = AtomicInteger(0)
     private val forwardedCount = AtomicInteger(0)
 
@@ -45,6 +47,10 @@ class LocalAdBlockDnsServer(
     var listenPort: Int = 0
         private set
 
+    @Volatile
+    var tcpListenPort: Int = 0
+        private set
+
     fun isRunning(): Boolean = running.get()
     fun getBlockedQueryCount(): Int = blockedCount.get()
     fun getForwardedQueryCount(): Int = forwardedCount.get()
@@ -55,10 +61,19 @@ class LocalAdBlockDnsServer(
         }
         if (running.get() && listenPort > 0) return listenPort
         stop()
-        val sock = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val sock = DatagramSocket(0, loopback)
         sock.soTimeout = 1200
+        val tcpSock = runCatching {
+            java.net.ServerSocket().apply {
+                reuseAddress = true
+                bind(java.net.InetSocketAddress(loopback, 0))
+            }
+        }.getOrNull()
         serverSocket = sock
+        tcpServerSocket = tcpSock
         listenPort = sock.localPort
+        tcpListenPort = tcpSock?.localPort ?: 0
         running.set(true)
         _isRunningFlow.value = true
         workerThread = Thread {
@@ -87,7 +102,65 @@ class LocalAdBlockDnsServer(
             isDaemon = true
             start()
         }
+        if (tcpSock != null) {
+            tcpWorkerThread = Thread {
+                val upstream = InetAddress.getByName(upstreamDnsIp)
+                while (running.get() && !tcpSock.isClosed) {
+                    val client = try {
+                        tcpSock.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    try {
+                        client.use { c ->
+                            c.soTimeout = 2500
+                            val input = java.io.DataInputStream(c.getInputStream())
+                            val output = java.io.DataOutputStream(c.getOutputStream())
+                            val msgLen = input.readUnsignedShort()
+                            if (msgLen in 12..4096) {
+                                val queryBytes = ByteArray(msgLen)
+                                input.readFully(queryBytes)
+                                val domain = parseDnsQuestionDomain(queryBytes)
+                                val reply = if (domain != null && isBlockedAdDomain(domain)) {
+                                    val nextCount = blockedCount.incrementAndGet()
+                                    _blockedCountFlow.value = nextCount
+                                    buildNxDomainReply(queryBytes)
+                                } else {
+                                    forwardedCount.incrementAndGet()
+                                    queryUpstreamUdp(queryBytes, upstream)
+                                }
+                                if (reply != null && reply.isNotEmpty()) {
+                                    output.writeShort(reply.size)
+                                    output.write(reply)
+                                    output.flush()
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }.apply {
+                name = "SnapVM-AdBlockDNS-TCP"
+                isDaemon = true
+                start()
+            }
+        }
         return listenPort
+    }
+
+    private fun queryUpstreamUdp(queryBytes: ByteArray, upstream: InetAddress): ByteArray? {
+        return try {
+            DatagramSocket().use { upSock ->
+                upSock.soTimeout = 2500
+                upSock.send(DatagramPacket(queryBytes, queryBytes.size, upstream, 53))
+                val respBuf = ByteArray(1500)
+                val upResp = DatagramPacket(respBuf, respBuf.size)
+                upSock.receive(upResp)
+                upResp.data.copyOf(upResp.length)
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun stop() {
@@ -97,9 +170,16 @@ class LocalAdBlockDnsServer(
             serverSocket?.close()
         } catch (_: Exception) {
         }
+        try {
+            tcpServerSocket?.close()
+        } catch (_: Exception) {
+        }
         serverSocket = null
+        tcpServerSocket = null
         workerThread = null
+        tcpWorkerThread = null
         listenPort = 0
+        tcpListenPort = 0
     }
 
     private fun forwardToUpstream(

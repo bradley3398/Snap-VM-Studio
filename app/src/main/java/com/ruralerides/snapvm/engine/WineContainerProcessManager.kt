@@ -1318,13 +1318,15 @@ class WineContainerProcessManager(
             filesystemUnixSocketPath = xServer?.filesystemUnixSocketPath()
         )
         if (tigerVncClient != null) {
-            if (abstractUnixListening) {
-                env["DISPLAY"] = ":${wineLease.displayNumber}"
+            val sockPath = xServer?.filesystemUnixSocketPath()?.trim()?.takeIf {
+                it.startsWith("/") && it.toByteArray(Charsets.UTF_8).size < 104
+            }
+            if (fsUnixListening && sockPath != null) {
+                env["DISPLAY"] = sockPath
                 env["QT_X11_NO_MITSHM"] = "0"
                 env["GDK_DISABLE_SHM"] = "0"
-            } else if (fsUnixListening) {
-                val sockPath = xServer?.filesystemUnixSocketPath()
-                env["DISPLAY"] = if (!sockPath.isNullOrBlank()) "$sockPath:0" else ":${wineLease.displayNumber}"
+            } else if (abstractUnixListening) {
+                env["DISPLAY"] = ":${wineLease.displayNumber}"
                 env["QT_X11_NO_MITSHM"] = "0"
                 env["GDK_DISABLE_SHM"] = "0"
             } else {
@@ -1780,7 +1782,7 @@ class WineContainerProcessManager(
         val fsSocketExists = runCatching { File(fsSocketPath).exists() }.getOrDefault(false)
         appendLog(
             "CMD",
-            "DISPLAY=${env["DISPLAY"]} (unix:${xServer?.isAbstractUnixListening() == true}, fsUnix:${xServer?.isFilesystemUnixListening() == true}, tcp:${if (tigerVncClient != null) true else xServer?.isTcpListening() == true}, $fsSocketPath exists=$fsSocketExists) | TMPDIR=${env["TMPDIR"]} | XDG_RUNTIME_DIR=${env["XDG_RUNTIME_DIR"]}"
+            "DISPLAY=${env["DISPLAY"]} (unix:${xServer?.isAbstractUnixListening() == true}, fsUnix:${xServer?.isFilesystemUnixListening() == true}, tcp:${if (tigerVncClient != null) true else xServer?.isTcpListening() == true}, $fsSocketPath exists=$fsSocketExists) | LD_PRELOAD=${env["LD_PRELOAD"] ?: "none"} | TMPDIR=${env["TMPDIR"]} | XDG_RUNTIME_DIR=${env["XDG_RUNTIME_DIR"]}"
         )
 
         // [WINE-ARM64EC-CXX-AUDIT] Audit libc++_shared.so & quarantine any app-private libc++.so shadow
@@ -2506,6 +2508,9 @@ class WineContainerProcessManager(
                 initEnv["WINEARCH"] = "win64"
                 initEnv["WINEPREFIX"] = prefixDir.absolutePath
                 initEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                baseEnv["WINE_CPU_TOPOLOGY"]?.takeIf { it.isNotBlank() }?.let { topo ->
+                    initEnv["WINE_CPU_TOPOLOGY"] = topo
+                }
                 if (isX86_64InitWine && translatorBin.isFile && translatorBin.name.contains("box64", ignoreCase = true)) {
                     initEnv["BOX64_BOX64"] = translatorBin.absolutePath
                 }
@@ -2582,7 +2587,8 @@ class WineContainerProcessManager(
                 var lastHealthyRegBytes = -1L
                 var healthyStableTicks = 0
                 var completedEarlyViaHealthyReg = false
-                while (waitedSec < 45L) {
+                val winebootTimeoutSec = 75L
+                while (waitedSec < winebootTimeoutSec) {
                     if (proc.waitFor(1L, TimeUnit.SECONDS)) break
                     waitedSec++
                     if (waitedSec >= 4L && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
@@ -2610,7 +2616,7 @@ class WineContainerProcessManager(
                         runCatching { proc.destroyForcibly() }
                     }
                     if (!completedEarlyViaHealthyReg) {
-                        addBoundedCapturedLine(capturedBootOutput, "[WINE-INIT] Timed out after 45s and killed wineboot --init", 120)
+                        addBoundedCapturedLine(capturedBootOutput, "[WINE-INIT] Timed out after ${winebootTimeoutSec}s and killed wineboot --init", 120)
                     } else {
                         bootExitCode = 0
                     }
@@ -3550,7 +3556,9 @@ class WineContainerProcessManager(
                         }
                     }
                 }
-                runCatching { SnapVmSessionService.stop(context) }
+                if (SnapDisplayPortPool.activeSessions.value.none { it.engine != SnapDisplayPortPool.EngineKind.WINE }) {
+                    runCatching { SnapVmSessionService.stop(context) }
+                }
                 forceKillContainerInternal()
                 _wineErrorBanner.value = null
                 _wineRuntimeState.value = QemuProcessState.STOPPED
@@ -3793,7 +3801,9 @@ class WineContainerProcessManager(
         if (_wineRuntimeState.value != QemuProcessState.ERROR) {
             _wineRuntimeState.value = QemuProcessState.STOPPED
         }
-        runCatching { SnapVmSessionService.stop(context) }
+        if (SnapDisplayPortPool.activeSessions.value.isEmpty()) {
+            runCatching { SnapVmSessionService.stop(context) }
+        }
     }
 
     private fun killWinePrefixProcesses(
@@ -4171,13 +4181,21 @@ class WineContainerProcessManager(
                 val path = f.toPath()
                 val isSym = runCatching { Files.isSymbolicLink(path) }.getOrDefault(false)
                 if (isSym) {
-                    // Follow symlink safely: preserve any symlink whose resolved target exists and is non-empty
-                    val targetExists = runCatching { Files.exists(path) }.getOrDefault(false)
-                    val targetValid = targetExists && runCatching {
-                        val resolved = path.toRealPath().toFile()
-                        resolved.isFile && resolved.length() > 0L
+                    // Validate symlink target via direct stat (f.isFile/length) & readSymbolicLink
+                    // instead of relying solely on Path.toRealPath(), which can throw
+                    // AccessDeniedException across Android's 0711 /data/app/~~<hash>/ directories
+                    // and falsely purge valid 16KB symlinks (libk5crypto.so.3, libtalloc.so.2, etc.).
+                    val directTargetValid = runCatching {
+                        f.isFile && f.length() > 0L &&
+                            (f.length() >= 52L || hasElfMagicHeader(f) || isValidGnuLdScript(f))
                     }.getOrDefault(false)
-                    if (!targetValid) {
+                    val resolvedTargetValid = directTargetValid || runCatching {
+                        val rawTarget = Files.readSymbolicLink(path).toString()
+                        val targetFile = if (rawTarget.startsWith("/")) File(rawTarget) else File(libDir, rawTarget)
+                        targetFile.isFile && targetFile.length() > 0L &&
+                            (targetFile.length() >= 52L || hasElfMagicHeader(targetFile) || isValidGnuLdScript(targetFile))
+                    }.getOrDefault(false)
+                    if (!resolvedTargetValid) {
                         if (runCatching { Files.deleteIfExists(path) }.getOrDefault(false)) {
                             removed.add(name)
                         }

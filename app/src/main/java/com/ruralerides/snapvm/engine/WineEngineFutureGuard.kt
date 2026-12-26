@@ -1269,7 +1269,7 @@ object WineEngineFutureGuard {
         // Tier 1: Turnip Vulkan (STRICT: Khronos loader ELF + valid ICD JSON + valid ICD .so ELF + Adreno gen match)
         // NEVER load Turnip on Mali, Immortalis, Xclipse, PowerVR, or Unknown GPUs (except explicit user CUSTOM_TURNIP
         // on generic/headless test environments).
-        val khronosLib = VulkanLoaderManager.findKhronosLoader(filesDir)
+        val khronosLib = VulkanLoaderManager.findKhronosLoader(filesDir, nativeLibraryDir)
         if (wantsTurnip) {
             val resolvedGpu = TurnipDriverManager.resolveVulkanIcdAndLdPaths(filesDir, nativeLibraryDir, config)
             val extraDriverDirs = buildList {
@@ -1379,6 +1379,58 @@ object WineEngineFutureGuard {
         stripTurnipPathsFromLdLibraryPath(env)
         env.remove("VK_ICD_FILENAMES")
         env.remove("VK_DRIVER_FILES")
+
+        fun tryResolveBionicWrapperTier2c(): VerifiedGpuResolution? {
+            val wrapperCandidates = listOfNotNull(
+                File(filesDir, "bionic_arm64_sysroot/usr/lib/libvulkan_wrapper.so"),
+                if (nativeLibraryDir.isNotBlank()) File(nativeLibraryDir, "libvulkan_wrapper.so") else null
+            )
+            val bionicWrapperLib = wrapperCandidates.firstOrNull { it.isFile && isValidElfMagic(it) } ?: return null
+            if (khronosLib == null || !isValidElfMagic(khronosLib)) return null
+            val wrapperDir = bionicWrapperLib.parentFile ?: File(filesDir, "bionic_arm64_sysroot/usr/lib")
+            val khronosDir = khronosLib.parentFile ?: VulkanLoaderManager.khronosLoaderDir(filesDir)
+            val wrapperIcdFile = File(filesDir, "bionic_arm64_sysroot/usr/share/vulkan/icd.d/snapvm_vulkan_wrapper_icd.json")
+            runCatching {
+                wrapperIcdFile.parentFile?.mkdirs()
+                wrapperIcdFile.writeText(
+                    """{"file_format_version":"1.0.0","ICD":{"library_path":"${bionicWrapperLib.absolutePath}","api_version":"1.3.0"}}"""
+                )
+            }
+            if (!wrapperIcdFile.isFile) return null
+            prependLdDir(wrapperDir, "vulkan_system")
+            if (khronosDir.absolutePath != wrapperDir.absolutePath) {
+                prependLdDir(khronosDir, "vulkan_system")
+            }
+            env["VK_ICD_FILENAMES"] = wrapperIcdFile.absolutePath
+            env["VK_DRIVER_FILES"] = wrapperIcdFile.absolutePath
+            env["BOX64_VULKAN"] = "1"
+            env.remove("PROTON_USE_WINED3D")
+            if (env["WINE_D3D_CONFIG"] == "renderer=gl") {
+                env.remove("WINE_D3D_CONFIG")
+            }
+            stripBox64EmulatedVulkan()
+            val logLine =
+                "[WINE-VULKAN] loader=khronos | tier=system_vulkan_wrapper | wrapper=${bionicWrapperLib.name} | icd=${wrapperIcdFile.absolutePath} | gpu=${gpuCaps.gpuFamily.name} | pageSize=$pageSize | bcn=${bcnPolicy.summary}"
+            onLog("SYSTEM", logLine)
+            return VerifiedGpuResolution(
+                tier = VerifiedGpuTier.SYSTEM_VULKAN_WRAPPER,
+                loaderType = VulkanLoaderType.KHRONOS,
+                loaderLib = khronosLib,
+                loaderDir = khronosDir,
+                icdJsonPath = wrapperIcdFile.absolutePath,
+                pageSizeBytes = pageSize,
+                isFallback = wantsTurnip,
+                logLine = logLine
+            )
+        }
+
+        // On Mali/Immortalis/Xclipse/PowerVR GPUs needing BCn decoding, prefer bundled Tier 2c
+        // `libvulkan_wrapper.so` + Khronos loader FIRST out of the box (no external downloads)
+        // before raw system/OEM Vulkan, while preserving Adreno Turnip + libadrenotools.so above.
+        if (gpuCaps.gpuFamily.needsSoftwareBcn) {
+            tryResolveBionicWrapperTier2c()?.let { return it }
+        }
+
         val sysLib = VulkanLoaderManager.ensureSystemLoader(filesDir, systemVulkanPath)
         if (sysLib != null) {
             val sysDir = sysLib.parentFile ?: VulkanLoaderManager.systemLoaderDir(filesDir)
@@ -1440,44 +1492,8 @@ object WineEngineFutureGuard {
             }
         }
 
-        // Tier 2c: Optional Bionic Vk-on-Vk wrapper (`libvulkan_wrapper.so` from leegao/bionic-vulkan-wrapper)
-        // for Mali/MediaTek/PowerVR/Xclipse GPUs needing BCn decoding or geometry-shader emulation.
-        val wrapperCandidates = listOfNotNull(
-            File(filesDir, "bionic_arm64_sysroot/usr/lib/libvulkan_wrapper.so"),
-            if (nativeLibraryDir.isNotBlank()) File(nativeLibraryDir, "libvulkan_wrapper.so") else null
-        )
-        val bionicWrapperLib = wrapperCandidates.firstOrNull { it.isFile && isValidElfMagic(it) }
-        if (bionicWrapperLib != null && khronosLib != null && isValidElfMagic(khronosLib)) {
-            val wrapperDir = bionicWrapperLib.parentFile ?: File(filesDir, "bionic_arm64_sysroot/usr/lib")
-            val wrapperIcdFile = File(filesDir, "bionic_arm64_sysroot/usr/share/vulkan/icd.d/snapvm_vulkan_wrapper_icd.json")
-            runCatching {
-                wrapperIcdFile.parentFile?.mkdirs()
-                wrapperIcdFile.writeText(
-                    """{"file_format_version":"1.0.0","ICD":{"library_path":"${bionicWrapperLib.absolutePath}","api_version":"1.3.0"}}"""
-                )
-            }
-            if (wrapperIcdFile.isFile) {
-                prependLdDir(wrapperDir, "vulkan_wrapper")
-                env["VK_ICD_FILENAMES"] = wrapperIcdFile.absolutePath
-                env["VK_DRIVER_FILES"] = wrapperIcdFile.absolutePath
-                env["BOX64_VULKAN"] = "1"
-                env.remove("PROTON_USE_WINED3D")
-                stripBox64EmulatedVulkan()
-                val logLine =
-                    "[WINE-VULKAN] loader=khronos | tier=system_vulkan_wrapper | wrapper=${bionicWrapperLib.name} | icd=${wrapperIcdFile.absolutePath} | gpu=${gpuCaps.gpuFamily.name} | pageSize=$pageSize | bcn=${bcnPolicy.summary}"
-                onLog("SYSTEM", logLine)
-                return VerifiedGpuResolution(
-                    tier = VerifiedGpuTier.SYSTEM_VULKAN_WRAPPER,
-                    loaderType = VulkanLoaderType.KHRONOS,
-                    loaderLib = khronosLib,
-                    loaderDir = wrapperDir,
-                    icdJsonPath = wrapperIcdFile.absolutePath,
-                    pageSizeBytes = pageSize,
-                    isFallback = wantsTurnip,
-                    logLine = logLine
-                )
-            }
-        }
+        // Tier 2c fallback for non-needsSoftwareBcn GPUs when system & vendor OEM ICDs are absent
+        tryResolveBionicWrapperTier2c()?.let { return it }
 
         // Tier 4 fallback: WineD3D OpenGL when no valid Vulkan loader/ICD can be staged
         env.remove("BOX64_VULKAN")

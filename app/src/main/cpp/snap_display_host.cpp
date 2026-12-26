@@ -776,16 +776,24 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePresentArg
     bool ok = false;
     {
         std::lock_guard<std::mutex> guard(ctx->lock);
-        ok = ctx->presentBgraRegionLocked(
-            reinterpret_cast<const uint8_t*>(raw),
-            fbWidth,
-            fbHeight,
-            fbWidth * 4,
-            dirtyX,
-            dirtyY,
-            dirtyW,
-            dirtyH
-        );
+        ARect clamped{};
+        if (NativeDisplayContext::clampDirtyRect(dirtyX, dirtyY, dirtyW, dirtyH, fbWidth, fbHeight, clamped)) {
+            const int copyW = clamped.right - clamped.left;
+            const int copyH = clamped.bottom - clamped.top;
+            const auto* regionStart = reinterpret_cast<const uint8_t*>(
+                raw + (static_cast<size_t>(clamped.top) * static_cast<size_t>(fbWidth)) + static_cast<size_t>(clamped.left)
+            );
+            ok = ctx->presentBgraRegionLocked(
+                regionStart,
+                fbWidth,
+                fbHeight,
+                fbWidth * 4,
+                clamped.left,
+                clamped.top,
+                copyW,
+                copyH
+            );
+        }
     }
     env->ReleaseIntArrayElements(argbPixels, raw, JNI_ABORT);
     return ok ? JNI_TRUE : JNI_FALSE;

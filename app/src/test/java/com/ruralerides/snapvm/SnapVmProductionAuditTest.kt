@@ -577,10 +577,11 @@ class SnapVmProductionAuditTest {
                     filesystemUnixBound = true
                 )
             )
-            // When abstract Unix socket is unavailable, filesystem Unix socket path (if provided) takes priority over TCP;
-            // without a socket path, it cleanly falls back to TCP 127.0.0.1:0.
+            // When a bound filesystem Unix socket path is provided, return the bare socket path
+            // (no ":0" suffix) so Termux/Bionic libxcb.so resolves it via stat(S_ISSOCK) -> AF_UNIX
+            // instead of falling back to TCP 127.0.0.1:600x; without a path, fall back to TCP.
             assertEquals(
-                "/data/user/0/app/cache/wine_x11/.X11-unix/X0:0",
+                "/data/user/0/app/cache/wine_x11/.X11-unix/X0",
                 WineLaunchSpecBuilder.resolveWineDisplay(
                     abstractUnixBound = false,
                     isArm64EcRuntime = true,
@@ -1451,7 +1452,7 @@ class SnapVmProductionAuditTest {
         val topo4 = WineSyncAndTopologyEngine.probeCpuTopology(mapOf(0 to 1_800_000L, 1 to 1_800_000L, 2 to 2_200_000L, 3 to 2_200_000L))
         assertEquals(listOf(2, 3), topo4.recommendedCores)
         val topo6 = WineSyncAndTopologyEngine.probeCpuTopology(mapOf(0 to 1_800_000L, 1 to 1_800_000L, 2 to 1_800_000L, 3 to 1_800_000L, 4 to 2_400_000L, 5 to 2_400_000L))
-        assertEquals(listOf(4, 5), topo6.recommendedCores)
+        assertEquals(listOf(1, 2, 3, 4, 5), topo6.recommendedCores)
         val topo10 = WineSyncAndTopologyEngine.probeCpuTopology((0..9).associateWith { if (it < 4) 1_900_000L else if (it < 8) 2_900_000L else 3_300_000L })
         assertEquals(listOf(4, 5, 6, 7, 8, 9), topo10.recommendedCores)
 

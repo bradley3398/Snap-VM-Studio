@@ -282,13 +282,45 @@ object WineLaunchSpecBuilder {
         filesystemUnixBound: Boolean = false,
         filesystemUnixSocketPath: String? = null
     ): String {
+        val cleanFsPath = filesystemUnixSocketPath?.trim()?.takeIf {
+            it.startsWith("/") && it.toByteArray(Charsets.UTF_8).size < 104
+        }
+        // Prefer bound filesystem Unix socket path (bare path, NO ":0" suffix) so Termux/Bionic
+        // libxcb.so hits _xcb_parse_display_path_to_socket() -> stat(S_ISSOCK) -> AF_UNIX directly
+        // instead of failing /tmp/.X11-unix/X<n> and falling back to TCP 127.0.0.1:600<n> (shm=0).
+        if (filesystemUnixBound && cleanFsPath != null) {
+            return cleanFsPath
+        }
         if (abstractUnixBound) {
             return ":$displayNumber"
         }
-        if (filesystemUnixBound && !filesystemUnixSocketPath.isNullOrBlank()) {
-            return "$filesystemUnixSocketPath:0"
-        }
         return "127.0.0.1:$displayNumber"
+    }
+
+    /**
+     * Resolves a verified ARM64 ELF64 `libandroid-sysvshm.so` or `libandroid-shmem.so` library for
+     * `LD_PRELOAD` on Unix-socket X11 sessions so Wine's `winex11.drv` gets real ashmem-backed
+     * SysV SHM (`shmget`/`shmat`/`shmdt`/`shmctl`) and active MIT-SHM (`shm > 0`).
+     */
+    internal fun resolveVerifiedAndroidSysvShmPath(
+        filesDir: File,
+        nativeLibraryDir: String
+    ): String? {
+        val sysLib = bionicArmLibDir(filesDir)
+        val candidates = buildList {
+            add(File(sysLib, "libandroid-sysvshm.so"))
+            add(File(sysLib, "libandroid-shmem.so"))
+            if (nativeLibraryDir.isNotBlank()) {
+                val nativeDir = File(nativeLibraryDir)
+                add(File(nativeDir, "libandroid-sysvshm.so"))
+                add(File(nativeDir, "libandroid-shmem.so"))
+            }
+        }
+        return candidates.firstOrNull { candidate ->
+            candidate.isFile &&
+                candidate.length() >= 4096L &&
+                WineEngineFutureGuard.getElfMachine(candidate) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+        }?.absolutePath
     }
 
     /**
@@ -682,6 +714,11 @@ object WineLaunchSpecBuilder {
         if (!resolvedDisplay.startsWith("127.0.0.1:")) {
             env["QT_X11_NO_MITSHM"] = "0"
             env["GDK_DISABLE_SHM"] = "0"
+            // Hostile Zygote LD_PRELOAD was stripped above; now selectively preload verified
+            // 16KB-aligned ARM64 libandroid-sysvshm.so/libandroid-shmem.so for Unix MIT-SHM.
+            resolveVerifiedAndroidSysvShmPath(filesDir, nativeLibraryDir)?.let { shmLibPath ->
+                env["LD_PRELOAD"] = shmLibPath
+            }
         }
         env["XMODIFIERS"] = "@im=none"
         env["STAGING_SHARED_MEMORY"] = "0"

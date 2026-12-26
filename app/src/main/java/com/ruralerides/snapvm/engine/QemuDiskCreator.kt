@@ -689,8 +689,12 @@ class QemuDiskCreator(
                 env["HOME"] = context.filesDir.absolutePath
                 pb.redirectErrorStream(true)
                 val proc = pb.start()
-                val output = proc.inputStream.bufferedReader().readText().trim()
-                val exit = proc.waitFor()
+                val output = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+                val finished = proc.waitFor(60L, java.util.concurrent.TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                }
+                val exit = if (finished) proc.exitValue() else -1
                 if (exit == 0 && outFile.exists()) {
                     createdViaBin = true
                     cmdSummary = output.ifBlank {

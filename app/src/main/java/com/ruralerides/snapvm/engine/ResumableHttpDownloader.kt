@@ -44,6 +44,8 @@ object ResumableHttpDownloader {
 
     val DEFAULT_BACKOFF_DELAYS_MS: List<Long> = listOf(2_000L, 4_000L, 8_000L, 15_000L, 25_000L)
 
+    private val activeForegroundDownloads = java.util.concurrent.atomic.AtomicInteger(0)
+
     val defaultClient: OkHttpClient by lazy {
         SnapNetworkDnsResolver.newClientBuilder()
             .connectTimeout(25, TimeUnit.SECONDS)
@@ -75,6 +77,7 @@ object ResumableHttpDownloader {
                 msg.contains("http 502") ||
                 msg.contains("http 503") ||
                 msg.contains("http 504") ||
+                msg.contains("http 416") ||
                 msg.contains("http 429") ||
                 msg.contains("incomplete download")
             ) {
@@ -111,6 +114,7 @@ object ResumableHttpDownloader {
         var lastFgsNotifyMs = 0L
 
         if (context != null) {
+            activeForegroundDownloads.incrementAndGet()
             AssetDownloadForegroundService.startOrUpdate(
                 context = context,
                 title = notificationTitle,
@@ -298,7 +302,10 @@ object ResumableHttpDownloader {
             return Result.failure(lastError ?: IOException("Download failed for ${targetFile.name}"))
         } finally {
             if (context != null) {
-                AssetDownloadForegroundService.stopService(context)
+                val remaining = activeForegroundDownloads.decrementAndGet().coerceAtLeast(0)
+                if (remaining == 0) {
+                    AssetDownloadForegroundService.stopService(context)
+                }
             }
         }
     }

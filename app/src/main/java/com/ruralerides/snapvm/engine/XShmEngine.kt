@@ -140,21 +140,32 @@ internal class XShmEngine(
                 reply.array() to null
             }
 
-            1 -> { // X_ShmAttach (SysV shmid)
+            1 -> { // X_ShmAttach (SysV shmid — file-backed or libandroid-shmem abstract socket SCM_RIGHTS)
                 if (body.size < 8) {
                     return buildX11Error(order, errorCode = 16 /* BadLength */, seq = seq, badResourceId = 0, minorOpcode = 1) to null
                 }
                 val segId = bb.int
                 val shmId = bb.int
                 val readOnly = if (bb.remaining() >= 1) bb.get().toInt() != 0 else false
-                // On Android/PRoot, SysV shmid isn't directly mappable from Java; attach if a file
-                // matching /dev/shm/snapvm_shm_<id> exists, otherwise return BadAccess so Cairo/GDK/Qt
-                // immediately detects SysV unavailability and falls back to X_ShmCreateSegment or PutImage.
                 val candidate = shmBaseDir?.let { File(it, "snapvm_shm_$shmId") }
-                val attached = if (candidate != null && candidate.isFile && candidate.length() > 0L) {
-                    attachFileSegment(segId, candidate, readOnly, deleteOnClose = false, ownerClientId = client.clientId) != null
-                } else {
-                    false
+                val attached = when {
+                    candidate != null && candidate.isFile && candidate.length() > 0L ->
+                        attachFileSegment(segId, candidate, readOnly, deleteOnClose = false, ownerClientId = client.clientId) != null
+                    client.supportsMitShm -> {
+                        val resolved = runCatching { androidShmemFdResolver(shmId) }.getOrNull()
+                        if (resolved != null && resolved.first.valid()) {
+                            attachFileDescriptorSegment(
+                                segId = segId,
+                                fd = resolved.first,
+                                readOnly = readOnly,
+                                ownerClientId = client.clientId,
+                                hintedSizeBytes = resolved.second
+                            )
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
                 }
                 if (!attached) {
                     buildX11Error(order, errorCode = 10 /* BadAccess */, seq = seq, badResourceId = segId, minorOpcode = 1) to null
@@ -252,11 +263,69 @@ internal class XShmEngine(
         }.getOrNull()
     }
 
-    private fun attachFileDescriptorSegment(segId: Int, fd: FileDescriptor, readOnly: Boolean, ownerClientId: Int = -1): Boolean {
+    internal var androidShmemFdResolver: (Int) -> Pair<FileDescriptor, Long?>? = ::resolveAndroidShmemFd
+
+    /**
+     * Resolves an Android `libandroid-shmem.so` ashmem file descriptor over its Linux abstract
+     * Unix socket (`/dev/shm/%08x-%d` or `/dev/shm/%08x`) using `SCM_RIGHTS` ancillary FDs so
+     * Wine's `winex11.drv` `X_ShmAttach` requests attach real shared-memory segments (`shm > 0`).
+     */
+    private fun resolveAndroidShmemFd(shmId: Int): Pair<FileDescriptor, Long?>? {
+        val pid = (shmId ushr 16) and 0xFFFF
+        val uid = runCatching { android.os.Process.myUid() }.getOrNull()
+        val candidates = buildList {
+            if (pid > 0 && uid != null) add(String.format(java.util.Locale.US, "/dev/shm/%08x-%d", uid, pid))
+            if (pid > 0) add(String.format(java.util.Locale.US, "/dev/shm/%08x", pid))
+            add(String.format(java.util.Locale.US, "/dev/shm/%08x", shmId))
+            if (uid != null) add(String.format(java.util.Locale.US, "/dev/shm/%08x-%d", uid, shmId))
+        }.distinct()
+        val reqBytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(shmId).array()
+        for (sockName in candidates) {
+            val result = runCatching {
+                android.net.LocalSocket().use { sock ->
+                    sock.connect(
+                        android.net.LocalSocketAddress(
+                            sockName,
+                            android.net.LocalSocketAddress.Namespace.ABSTRACT
+                        )
+                    )
+                    sock.soTimeout = 400
+                    sock.outputStream.write(reqBytes)
+                    sock.outputStream.flush()
+                    val respBuf = ByteArray(16)
+                    val readBytes = sock.inputStream.read(respBuf)
+                    val ancilFd = sock.ancillaryFileDescriptors?.firstOrNull { it.valid() } ?: return@use null
+                    val dupFd = runCatching { android.system.Os.dup(ancilFd) }.getOrNull() ?: ancilFd
+                    val hintedSize = when {
+                        readBytes >= 8 -> ByteBuffer.wrap(respBuf, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long.takeIf { it in 1L..(64L * 1024L * 1024L) }
+                        readBytes >= 4 -> (ByteBuffer.wrap(respBuf, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL).takeIf { it in 1L..(64L * 1024L * 1024L) }
+                        else -> null
+                    }
+                    dupFd to hintedSize
+                }
+            }.getOrNull()
+            if (result != null) return result
+        }
+        return null
+    }
+
+    private fun attachFileDescriptorSegment(
+        segId: Int,
+        fd: FileDescriptor,
+        readOnly: Boolean,
+        ownerClientId: Int = -1,
+        hintedSizeBytes: Long? = null
+    ): Boolean {
         return runCatching {
             val stream = java.io.FileInputStream(fd)
             val channel = stream.channel
-            val size = channel.size().coerceIn(1L, 64L * 1024L * 1024L)
+            val rawSize = runCatching { channel.size() }.getOrDefault(0L)
+            val resolvedSize = when {
+                rawSize > 0L -> rawSize
+                hintedSizeBytes != null && hintedSizeBytes > 0L -> hintedSizeBytes
+                else -> 4096L
+            }
+            val size = resolvedSize.coerceIn(1L, 64L * 1024L * 1024L)
             val mapped = channel.map(FileChannel.MapMode.READ_ONLY, 0L, size)
             segments.remove(segId)?.close()
             segments[segId] = ShmSegment(

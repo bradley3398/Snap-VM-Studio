@@ -428,49 +428,55 @@ class PolishHardeningPassUnitTest {
             File(fakeNativeAngle, "libEGL_angle.so").writeBytes(elfHeader(183))
             File(fakeNativeAngle, "libGLESv2_angle.so").writeBytes(elfHeader(183))
             File(fakeNativeAngle, "libGLESv2_angle_vulkan.so").writeBytes(elfHeader(183))
-            val modeNames = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar
+            val modes = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar
                 .buildModesForNativeDir(fakeNativeAngle.absolutePath)
-                .map { it.first }
             assertEquals(
                 listOf("angle-vulkan", "angle-gl", "egl-gles"),
-                modeNames
+                modes.map { it.first }
             )
+            modes.forEach { (modeName, flags) ->
+                assertFalse("Mode $modeName must NEVER pass --use-egl-surfaceless", flags.contains("--use-egl-surfaceless"))
+                assertFalse("Mode $modeName must NEVER pass --use-gles", flags.contains("--use-gles"))
+            }
 
-            // Verify per-mode VTEST_* and ANGLE_DEFAULT_PLATFORM env isolation
-            val angleGlEnv = mutableMapOf("VTEST_USE_EGL_SURFACELESS" to "1")
+            // Verify per-mode VTEST_* and ANGLE_DEFAULT_PLATFORM env isolation (never VTEST_USE_EGL_SURFACELESS/VTEST_USE_GLES)
+            val angleGlEnv = mutableMapOf("VTEST_USE_EGL_SURFACELESS" to "1", "VTEST_USE_GLES" to "1")
             com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.applyModeEnvironment(
                 env = angleGlEnv,
                 modeLabel = "angle-gl",
-                modeFlags = listOf("--angle-gl", "--use-egl-surfaceless", "--use-gles"),
+                modeFlags = listOf("--angle-gl"),
                 tmpDir = workDir,
                 renderServer = File(workDir, "missing_render_server")
             )
             assertEquals("opengles", angleGlEnv["ANGLE_DEFAULT_PLATFORM"])
             assertEquals("1", angleGlEnv["VTEST_USE_ANGLE_GL"])
-            assertEquals("1", angleGlEnv["VTEST_USE_GLES"])
+            assertFalse("VTEST_USE_EGL_SURFACELESS must be stripped", angleGlEnv.containsKey("VTEST_USE_EGL_SURFACELESS"))
+            assertFalse("VTEST_USE_GLES must be stripped", angleGlEnv.containsKey("VTEST_USE_GLES"))
 
-            val angleVkEnv = mutableMapOf<String, String>()
+            val angleVkEnv = mutableMapOf("VTEST_USE_EGL_SURFACELESS" to "1", "VTEST_USE_GLES" to "1")
             com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.applyModeEnvironment(
                 env = angleVkEnv,
                 modeLabel = "angle-vulkan",
-                modeFlags = listOf("--angle-vulkan", "--use-egl-surfaceless", "--use-gles"),
+                modeFlags = listOf("--angle-vulkan"),
                 tmpDir = workDir,
                 renderServer = File(workDir, "missing_render_server")
             )
             assertEquals("vulkan", angleVkEnv["ANGLE_DEFAULT_PLATFORM"])
+            assertFalse(angleVkEnv.containsKey("VTEST_USE_EGL_SURFACELESS"))
+            assertFalse(angleVkEnv.containsKey("VTEST_USE_GLES"))
 
-            val glesDefaultEnv = mutableMapOf("VTEST_USE_EGL_SURFACELESS" to "1", "VTEST_USE_ANGLE_GL" to "1", "ANGLE_DEFAULT_PLATFORM" to "opengles")
+            val glesDefaultEnv = mutableMapOf("VTEST_USE_EGL_SURFACELESS" to "1", "VTEST_USE_GLES" to "1", "VTEST_USE_ANGLE_GL" to "1", "ANGLE_DEFAULT_PLATFORM" to "opengles")
             com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.applyModeEnvironment(
                 env = glesDefaultEnv,
-                modeLabel = "gles-default",
-                modeFlags = listOf("--use-gles"),
+                modeLabel = "egl-gles",
+                modeFlags = emptyList(),
                 tmpDir = workDir,
                 renderServer = File(workDir, "missing_render_server")
             )
             assertFalse(glesDefaultEnv.containsKey("VTEST_USE_EGL_SURFACELESS"))
+            assertFalse(glesDefaultEnv.containsKey("VTEST_USE_GLES"))
             assertFalse(glesDefaultEnv.containsKey("VTEST_USE_ANGLE_GL"))
             assertFalse(glesDefaultEnv.containsKey("ANGLE_DEFAULT_PLATFORM"))
-            assertEquals("1", glesDefaultEnv["VTEST_USE_GLES"])
 
             // Verify libvirglrenderer.so and libvirgl_render_server.so contain ZERO hardcoded /data/data/com.termux paths
             val jniLibsDir = File("src/main/jniLibs/arm64-v8a").takeIf { it.isDirectory }
@@ -648,7 +654,7 @@ class PolishHardeningPassUnitTest {
                 displayNumber = 1,
                 filesystemUnixSocketPath = sockFile.absolutePath
             )
-            assertEquals(":1", unixEnv["DISPLAY"])
+            assertEquals(sockFile.absolutePath, unixEnv["DISPLAY"])
             assertEquals(sockTmp.absolutePath, unixEnv["TMPDIR"])
             assertEquals(sockTmp.absolutePath, unixEnv["XDG_RUNTIME_DIR"])
             assertEquals("0", unixEnv["QT_X11_NO_MITSHM"])
@@ -1522,6 +1528,217 @@ class PolishHardeningPassUnitTest {
         } finally {
             workDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun testAllInOneHardeningPassRegressions() {
+        val workDir = Files.createTempDirectory("snapvm_all_in_one_harden_").toFile()
+        try {
+            // 1. VirGL CLI never receives --use-egl-surfaceless / --use-gles and appends /vendor/lib64
+            val fakeBin = File(workDir, "libvirgl_test_server_android.so")
+            val fakeSock = File(workDir, "virgl.sock")
+            val nativeDir = File(workDir, "native_lib").apply { mkdirs() }
+            File(nativeDir, "libEGL_angle.so").writeBytes(elfHeader(183) + ByteArray(4096))
+            File(nativeDir, "libGLESv2_angle.so").writeBytes(elfHeader(183) + ByteArray(4096))
+            File(nativeDir, "libGLESv2_angle_vulkan.so").writeBytes(elfHeader(183) + ByteArray(4096))
+            val modes = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildModesForNativeDir(nativeDir.absolutePath)
+            assertEquals(
+                listOf(
+                    "angle-vulkan" to listOf("--angle-vulkan"),
+                    "angle-gl" to listOf("--angle-gl"),
+                    "egl-gles" to emptyList()
+                ),
+                modes
+            )
+            val sanitizedCmd = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildCommandForMode(
+                virglBin = fakeBin,
+                modeFlags = listOf("--angle-vulkan", "--use-egl-surfaceless", "--use-gles"),
+                socketFile = fakeSock
+            )
+            assertFalse("Must strip --use-egl-surfaceless", sanitizedCmd.contains("--use-egl-surfaceless"))
+            assertFalse("Must strip --use-gles", sanitizedCmd.contains("--use-gles"))
+            val (vkDir, glDir) = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.ensureAngleVariantSysrootDirs(workDir, nativeDir.absolutePath)
+            val ldPath = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildLdLibraryPathForMode(
+                modeLabel = "angle-vulkan",
+                nativeLibraryDir = nativeDir.absolutePath,
+                aliasDir = File(workDir, "bionic_arm64_sysroot/usr/lib"),
+                angleVulkanDir = vkDir,
+                angleGlDir = glDir
+            )
+            assertTrue("LD_LIBRARY_PATH must end with /system/lib64:/vendor/lib64 ($ldPath)", ldPath.endsWith("/system/lib64:/vendor/lib64"))
+
+            // 2. Debian 13 virpipe exports LIBGL_DRI3_DISABLE=1, auto-disables XFCE xfwm4 compositing,
+            //    captures glxinfo stderr & optional eglinfo/es2_info, and never sets panfrost_icd on Mali
+            val cfgMali = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = "debian_mali_hardened",
+                name = "Debian Mali Hardened",
+                distroId = "debian_13",
+                gpuBackend = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO
+            )
+            val sessionScript = com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                config = cfgMali,
+                useNativeXorgVnc = true,
+                isAdrenoGpu = false,
+                isMaliGpu = true
+            )
+            assertTrue("Session script must export LIBGL_DRI3_DISABLE=1 for virpipe", sessionScript.contains("export LIBGL_DRI3_DISABLE=\"1\""))
+            assertTrue("Session script must patch xfwm4.xml use_compositing=false", sessionScript.contains("xfwm4.xml") && sessionScript.contains("name=\"use_compositing\" type=\"bool\" value=\"false\""))
+            assertTrue("Session script must invoke xfconf-query for xfwm4 use_compositing=false", sessionScript.contains("xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false"))
+            assertTrue("Session script must capture glxinfo stderr into _SNAP_GLX_ERR", sessionScript.contains("_SNAP_GLX_ERR="))
+            assertTrue("Session script must probe eglinfo/es2_info when present", sessionScript.contains("eglinfo") && sessionScript.contains("es2_info"))
+            assertFalse("Android Mali session script must never set panfrost_icd", sessionScript.contains("panfrost_icd"))
+
+            // 3. Wine Unix-socket X11 + LD_PRELOAD libandroid-sysvshm.so + XShmEngine X_ShmAttach (shm > 0)
+            val sysLib = File(workDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+            val shmSo = File(sysLib, "libandroid-sysvshm.so").apply {
+                writeBytes(elfHeader(183) + ByteArray(8192))
+            }
+            val wineRoot = File(workDir, "wine_rootfs/bionic_proton_11_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/x86_64-unix").mkdirs()
+                File(this, "bin/wine").writeBytes(elfHeader(62) + ByteArray(1024))
+                File(this, "bin/wineserver").writeBytes(elfHeader(62) + ByteArray(1024))
+            }
+            val prefixDir = File(workDir, "wine_prefix_vm_9").apply { mkdirs() }
+            val sockFile = File(workDir, "x1/.X11-unix/X1").apply {
+                parentFile?.mkdirs()
+                writeText("")
+            }
+            val unixEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = mapOf("LD_PRELOAD" to "/system/lib64/libsigchain.so"),
+                filesDir = workDir,
+                wineRootfs = wineRoot,
+                nativeLibraryDir = nativeDir.absolutePath,
+                prefixDir = prefixDir,
+                preferAbstractUnixDisplay = true,
+                tcpDisplayBound = true,
+                filesystemUnixDisplayBound = true,
+                displayNumber = 1,
+                filesystemUnixSocketPath = sockFile.absolutePath
+            )
+            assertEquals("Unix X11 DISPLAY must be bare filesystem socket path (no :0)", sockFile.absolutePath, unixEnv["DISPLAY"])
+            assertEquals("Verified ARM64 libandroid-sysvshm.so must be preloaded for Unix MIT-SHM", shmSo.absolutePath, unixEnv["LD_PRELOAD"])
+
+            val backingShmFile = File(workDir, "ashmem_mock.bin").apply { writeBytes(ByteArray(4096) { 0x5A }) }
+            val raf = java.io.RandomAccessFile(backingShmFile, "r")
+            try {
+                val shmEngine = com.ruralerides.snapvm.engine.XShmEngine(
+                    shmBaseDir = workDir,
+                    shmEventBase = 65,
+                    shmMajorOpcode = 130,
+                    blitPixelsToDrawable = { _, _, _, _, _, _ -> },
+                    resolveDrawableBitmap = { null },
+                    registerPixmap = { _, _, _, _, _ -> },
+                    sendShmCompletionEvent = { _, _ -> }
+                )
+                shmEngine.androidShmemFdResolver = { raf.fd to 4096L }
+                val fakeClient = com.ruralerides.snapvm.engine.WinlatorXServer.X11ClientSession(
+                    clientId = 7,
+                    input = java.io.BufferedInputStream(java.io.ByteArrayInputStream(ByteArray(0))),
+                    output = java.io.BufferedOutputStream(java.io.ByteArrayOutputStream()),
+                    closeAction = {},
+                    transportLabel = "UnixFS",
+                    supportsMitShm = true
+                )
+                val attachBody = java.nio.ByteBuffer.allocate(12)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    .putInt(0x10001) // segId
+                    .putInt(0x12340001) // shmId
+                    .put(1) // readOnly
+                    .array()
+                val (errReply, _) = shmEngine.handleRequest(fakeClient, minorOpcode = 1, body = attachBody, seq = 1)
+                org.junit.Assert.assertNull("X_ShmAttach via androidShmemFdResolver must succeed with no X11 error", errReply)
+                assertTrue("XShmEngine activeSegmentCount must be > 0 after X_ShmAttach", shmEngine.activeSegmentCount() > 0)
+            } finally {
+                raf.close()
+            }
+
+            // 4. Mali/Immortalis Tier 2c libvulkan_wrapper.so + bundled libvulkan_loader_generic.so activates out of the box
+            val maliFiles = File(workDir, "mali_files").apply { mkdirs() }
+            val maliNative = File(workDir, "mali_native").apply { mkdirs() }
+            val valid16kArm64Elf = buildMinimal16KbArm64Elf()
+            File(maliNative, "libvulkan_loader_generic.so").writeBytes(valid16kArm64Elf)
+            File(maliNative, "libvulkan_wrapper.so").writeBytes(valid16kArm64Elf)
+            val maliEnv = mutableMapOf<String, String>()
+            val maliCaps = com.ruralerides.snapvm.engine.VulkanCapabilityProber.VulkanCapabilities(
+                gpuRendererName = "Mali-G715-Immortalis MC11",
+                gpuFamily = com.ruralerides.snapvm.engine.VulkanCapabilityProber.GpuFamily.MALI_IMMORTALIS,
+                vulkanApiMajor = 1,
+                vulkanApiMinor = 3,
+                hasGraphicsPipelineLibrary = true,
+                hasRobustness2 = true,
+                hasPushDescriptor = true,
+                hasMapMemoryPlaced = true,
+                hasMutableDescriptorType = true,
+                hasUpdateAfterBind = true,
+                pageSizeBytes = 4096L
+            )
+            val maliGpuRes = com.ruralerides.snapvm.engine.WineEngineFutureGuard.resolveVerifiedGpuStack(
+                filesDir = maliFiles,
+                nativeLibraryDir = maliNative.absolutePath,
+                config = com.ruralerides.snapvm.engine.WineContainerConfig(
+                    containerId = 9,
+                    graphicsDriver = com.ruralerides.snapvm.engine.WineGraphicsDriverOption.VORTEK_UNIVERSAL,
+                    gpuDriverSource = com.ruralerides.snapvm.engine.WineGpuDriverSource.SYSTEM_VULKAN,
+                    dxWrapper = com.ruralerides.snapvm.engine.WineDxWrapperOption.DXVK_GPLASYNC
+                ),
+                env = maliEnv,
+                systemVulkanPath = File(workDir, "no_sys_vk.so").absolutePath,
+                gpuCapabilitiesOverride = maliCaps
+            )
+            assertEquals(com.ruralerides.snapvm.engine.WineEngineFutureGuard.VerifiedGpuTier.SYSTEM_VULKAN_WRAPPER, maliGpuRes.tier)
+            assertEquals(com.ruralerides.snapvm.engine.VulkanLoaderType.KHRONOS, maliGpuRes.loaderType)
+            assertTrue("Mali Tier 2c must generate snapvm_vulkan_wrapper_icd.json", maliGpuRes.icdJsonPath?.endsWith("snapvm_vulkan_wrapper_icd.json") == true)
+            assertTrue("Generated ICD JSON must exist and reference libvulkan_wrapper.so", File(maliGpuRes.icdJsonPath!!).readText().contains("libvulkan_wrapper.so"))
+            assertEquals("1", maliEnv["BOX64_VULKAN"])
+
+            // 5. 6-core (2P+4E) and 8-core (2P+6E) Mali tablets allocate N-1 cores instead of throttling to 2 cores
+            val sixCoreTopo = com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine.probeCpuTopology(
+                freqOverridesKhz = mapOf(
+                    0 to 1800000L, 1 to 1800000L, 2 to 1800000L, 3 to 1800000L,
+                    4 to 2600000L, 5 to 2600000L
+                ),
+                capacityOverrides = mapOf(0 to 400, 1 to 400, 2 to 400, 3 to 400, 4 to 1024, 5 to 1024),
+                cpuPartOverrides = mapOf(
+                    0 to "0xd05", 1 to "0xd05", 2 to "0xd05", 3 to "0xd05",
+                    4 to "0xd47", 5 to "0xd47"
+                )
+            )
+            assertEquals("6-core 2P+4E Mali tablet must allocate 5 cores (1..5), not throttle to 2", listOf(1, 2, 3, 4, 5), sixCoreTopo.recommendedCores)
+            assertEquals("5:1,2,3,4,5", sixCoreTopo.wineCpuTopology)
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    private fun buildMinimal16KbArm64Elf(): ByteArray {
+        // Minimal valid ELF64 AArch64 shared library with 1 PT_LOAD segment aligned to 0x4000 (16 KB)
+        val buf = java.nio.ByteBuffer.allocate(128).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buf.put(0, 0x7F.toByte())
+        buf.put(1, 'E'.code.toByte())
+        buf.put(2, 'L'.code.toByte())
+        buf.put(3, 'F'.code.toByte())
+        buf.put(4, 2) // ELFCLASS64
+        buf.put(5, 1) // ELFDATA2LSB
+        buf.put(6, 1) // EV_CURRENT
+        buf.putShort(16, 3) // ET_DYN
+        buf.putShort(18, 183) // EM_AARCH64
+        buf.putInt(20, 1) // EV_CURRENT
+        buf.putLong(32, 64L) // e_phoff = 64
+        buf.putShort(52, 64) // e_ehsize
+        buf.putShort(54, 56) // e_phentsize
+        buf.putShort(56, 1) // e_phnum
+        // PT_LOAD at offset 64
+        buf.putInt(64, 1) // p_type = PT_LOAD
+        buf.putInt(68, 5) // p_flags = PF_R | PF_X
+        buf.putLong(72, 0L) // p_offset
+        buf.putLong(80, 0L) // p_vaddr
+        buf.putLong(88, 0L) // p_paddr
+        buf.putLong(96, 128L) // p_filesz
+        buf.putLong(104, 128L) // p_memsz
+        buf.putLong(112, 0x4000L) // p_align = 16 KB
+        return buf.array()
     }
 
     private fun elfHeader(eMachine: Int): ByteArray {

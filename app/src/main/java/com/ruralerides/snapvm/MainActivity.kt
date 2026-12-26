@@ -434,13 +434,15 @@ class MainActivity : FragmentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         runCatching {
-            val state = vmViewModel.processState.value
-            val active = state == QemuProcessState.RUNNING || state == QemuProcessState.STARTING
+            val qemuState = vmViewModel.processState.value
+            val qemuActive = qemuState == QemuProcessState.RUNNING || qemuState == QemuProcessState.STARTING
+            val wineState = vmViewModel.wineRuntimeState.value
+            val wineActive = wineState == QemuProcessState.RUNNING || wineState == QemuProcessState.STARTING
             val onVmDisplay = vmViewModel.workspaceMode.value == SnapVmWorkspaceMode.VIRTUAL_MACHINES &&
                 vmViewModel.selectedTab.value == AppTab.DISPLAY_CONSOLE
             val onWineViewer = vmViewModel.workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS &&
                 vmViewModel.wineTab.value == WineWorkspaceTab.VIEWER
-            if (active && (onVmDisplay || onWineViewer)) {
+            if ((qemuActive && onVmDisplay) || (wineActive && onWineViewer)) {
                 enterVmPictureInPictureMode()
             }
         }

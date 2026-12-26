@@ -191,7 +191,8 @@ class QemuProcessManager(
     private var activeAvfSession: AvfVirtualMachineSession? = null
     private val _activeH264DisplayBridge = MutableStateFlow<HardwareH264DisplayBridge?>(null)
     val activeH264DisplayBridge: StateFlow<HardwareH264DisplayBridge?> = _activeH264DisplayBridge.asStateFlow()
-    private var virglServerProcess: Process? = null
+    private var activeVirglTag: String? = null
+    private var activeVirglSocketFile: File? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var monitorJob: Job? = null
     private val hostDnsSync = AndroidHostDnsSync(context)
@@ -860,7 +861,15 @@ class QemuProcessManager(
                         val ovExit = runCatching {
                             val ovPb = ProcessBuilder(createArgs).redirectErrorStream(true)
                             ovPb.environment()["LD_LIBRARY_PATH"] = preFlight.nativeLibraryDir
-                            ovPb.start().waitFor()
+                            val ovProc = ovPb.start()
+                            ovProc.inputStream.bufferedReader().use { it.readText() }
+                            val finished = ovProc.waitFor(60L, java.util.concurrent.TimeUnit.SECONDS)
+                            if (!finished) {
+                                ovProc.destroyForcibly()
+                                -1
+                            } else {
+                                ovProc.exitValue()
+                            }
                         }.getOrDefault(-1)
                         appendLog("SYSTEM", "[COW-SANDBOX] Created overlay ${overlayFile.name} backed by ${baseDiskFile.name} (exit=$ovExit)")
                     }
@@ -1232,8 +1241,10 @@ class QemuProcessManager(
                                 rEnv["HOME"] = context.filesDir.absolutePath
                                 repairPb.redirectErrorStream(true)
                                 val rProc = repairPb.start()
-                                val repairOut = rProc.inputStream.bufferedReader().readText()
-                                val rExit = rProc.waitFor()
+                                val repairOut = rProc.inputStream.bufferedReader().use { it.readText() }
+                                val rFinished = rProc.waitFor(120L, java.util.concurrent.TimeUnit.SECONDS)
+                                if (!rFinished) rProc.destroyForcibly()
+                                val rExit = if (rFinished) rProc.exitValue() else -1
                                 val summary = repairOut.lines()
                                     .map { it.trim() }
                                     .filter { it.isNotEmpty() && !it.startsWith("ERROR cluster") && !it.startsWith("Repairing cluster") }
@@ -1264,7 +1275,10 @@ class QemuProcessManager(
                                 ckPb.environment()["LD_LIBRARY_PATH"] = preFlight.nativeLibraryDir
                                 ckPb.redirectErrorStream(true)
                                 val ckProc = ckPb.start()
-                                val ckExit = ckProc.waitFor()
+                                ckProc.inputStream.bufferedReader().use { it.readText() }
+                                val ckFinished = ckProc.waitFor(60L, java.util.concurrent.TimeUnit.SECONDS)
+                                if (!ckFinished) ckProc.destroyForcibly()
+                                val ckExit = if (ckFinished) ckProc.exitValue() else -1
                                 appendLog("SYSTEM", "[SNAPSHOT] Auto-Checkpoint '$ckptTag' before boot (exit=$ckExit)")
                             } catch (e: Exception) {
                                 appendLog("SYSTEM", "[SNAPSHOT] Auto-Checkpoint skipped: ${e.message}")
@@ -1290,11 +1304,18 @@ class QemuProcessManager(
                     "SYSTEM",
                     "[NET] Synced live Android DNS (${dnsSync.hostDetectedCount} host + fallback) -> ${dnsSync.resolvConfFile.name}: ${dnsSync.activeDnsServers.joinToString(", ")}"
                 )
+                var activeAdBlockTcpPort: Int? = null
                 if (effectiveVm.adBlockDnsEnabled) {
                     val upstream = dnsSync.activeDnsServers.firstOrNull() ?: "1.1.1.1"
                     val dnsPort = runCatching { adBlockDnsServer.start(upstreamDns = upstream) }.getOrNull()
+                    val tcpPort = adBlockDnsServer.tcpListenPort
                     if (dnsPort != null && dnsPort > 0) {
-                        appendLog("SYSTEM", "[NET] Ad-Block DNS Proxy active on 127.0.0.1:$dnsPort (upstream=$upstream)")
+                        if (tcpPort > 0) activeAdBlockTcpPort = tcpPort
+                        appendLog(
+                            "SYSTEM",
+                            "[NET] Ad-Block DNS Proxy active on 127.0.0.1:$dnsPort (UDP)" +
+                                if (tcpPort > 0) " / 127.0.0.1:$tcpPort (TCP guestfwd) (upstream=$upstream)" else " (upstream=$upstream)"
+                        )
                     }
                 } else {
                     adBlockDnsServer.stop()
@@ -1307,7 +1328,8 @@ class QemuProcessManager(
                     )
                 }
 
-                val pb = ProcessBuilder(plan.commandArgs)
+                val launchCommandArgs = injectAdBlockGuestFwdIfNeeded(plan.commandArgs, activeAdBlockTcpPort)
+                val pb = ProcessBuilder(launchCommandArgs)
                 pb.directory(vmSessionDir)
 
                 // Strictly isolated QEMU environment: zero WINE*, BOX64*, bionic_arm64_sysroot, DISPLAY, PULSE_*, VK_ICD_FILENAMES
@@ -2683,61 +2705,50 @@ class QemuProcessManager(
         }
     }
 
-    private fun startVirgl3dSidecar(nativeLibraryDir: String, vmId: Int, launchEnv: Map<String, String> = emptyMap()) {
+    private fun startVirgl3dSidecar(nativeLibraryDir: String, vmId: Int, launchEnv: MutableMap<String, String>) {
         stopVirgl3dSidecar()
-        val virglBin = File(nativeLibraryDir, "libvirgl_test_server.so")
-        if (!virglBin.exists()) return
-        if (!virglBin.canExecute()) virglBin.setExecutable(true)
-        try {
-            val virglDir = File(context.filesDir, "virgl").apply { mkdirs() }
-            val sockFile = File(virglDir, "virgl_vm_$vmId.sock")
-            if (sockFile.exists()) sockFile.delete()
-            val pb = ProcessBuilder(
-                virglBin.absolutePath,
-                "--use-egl-surfaceless",
-                "--use-gles",
-                "--socket-path",
-                sockFile.absolutePath
-            )
-            pb.directory(virglDir)
-            val env = pb.environment()
-            env.putAll(launchEnv)
-            env["LD_LIBRARY_PATH"] = launchEnv["LD_LIBRARY_PATH"] ?: nativeLibraryDir
-            env["VIRGL_RENDER_SERVER_PATH"] = File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath
-            env["TMPDIR"] = context.cacheDir.absolutePath
-            env["VTEST_USE_EGL_SURFACE"] = "1"
-            pb.redirectErrorStream(true)
-            val proc = pb.start()
-            virglServerProcess = proc
-            appendLog("VIRGL", "VirGL-EGL 3D render sidecar started on ${sockFile.name} (LD_LIBRARY_PATH=$nativeLibraryDir)")
-            scope.launch(Dispatchers.IO) {
-                try {
-                    BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
-                        var line: String?
-                        while (reader.readLine().also { line = it } != null) {
-                            line?.takeIf { it.isNotBlank() }?.let { msg ->
-                                val isErr = msg.contains("fail", ignoreCase = true) ||
-                                    msg.contains("error", ignoreCase = true) ||
-                                    msg.contains("unable", ignoreCase = true)
-                                appendLog(if (isErr) "EGL_ERR" else "VIRGL", "[virgl-server] $msg")
-                            }
-                        }
-                    }
-                } catch (_: Exception) {
-                }
+        if (!SnapVirgl3dSidecar.isBundled(nativeLibraryDir)) return
+        val tag = "qemu_vm_$vmId"
+        val virglDir = File(context.filesDir, "virgl").apply { mkdirs() }
+        val sockFile = File(virglDir, "virgl_vm_$vmId.sock")
+        activeVirglTag = tag
+        activeVirglSocketFile = sockFile
+        val started = SnapVirgl3dSidecar.start(
+            tag = tag,
+            nativeLibraryDir = nativeLibraryDir,
+            cacheDir = context.cacheDir,
+            socketFile = sockFile,
+            scope = scope,
+            filesDir = context.filesDir,
+            onLog = { msg ->
+                val isErr = msg.contains("fail", ignoreCase = true) ||
+                    msg.contains("error", ignoreCase = true) ||
+                    msg.contains("unable", ignoreCase = true)
+                appendLog(if (isErr) "EGL_ERR" else "VIRGL", msg)
             }
-        } catch (e: Exception) {
-            val errMsg = "[virgl-server] EGL/VirGL sidecar failed to start: ${e.message ?: e.javaClass.simpleName}"
-            appendLog("EGL_ERR", errMsg)
+        )
+        if (started && SnapVirgl3dSidecar.isRunning(tag) && sockFile.exists()) {
+            launchEnv["VTEST_SOCKET_NAME"] = sockFile.absolutePath
+            launchEnv["VIRGL_SOCKET_PATH"] = sockFile.absolutePath
+            appendLog(
+                "VIRGL",
+                "VirGL 3D render sidecar READY (${SnapVirgl3dSidecar.activeMode(tag)}) on ${sockFile.name}"
+            )
+        } else {
+            stopVirgl3dSidecar()
+            appendLog("EGL_ERR", "[virgl-server] VirGL 3D sidecar failed to initialize across ANGLE/EGL modes — continuing without host VirGL")
         }
     }
 
     private fun stopVirgl3dSidecar() {
-        try {
-            virglServerProcess?.destroy()
-        } catch (_: Exception) {
+        activeVirglTag?.let { tag ->
+            runCatching { SnapVirgl3dSidecar.stop(tag) }
         }
-        virglServerProcess = null
+        activeVirglSocketFile?.let { sock ->
+            runCatching { if (sock.exists()) sock.delete() }
+        }
+        activeVirglTag = null
+        activeVirglSocketFile = null
     }
 
     fun stopActiveVm(force: Boolean = false, onProgress: ((String) -> Unit)? = null) {
@@ -2763,7 +2774,9 @@ class QemuProcessManager(
             val isAlreadyShuttingDown = _isShuttingDownCleanly.value
 
             if (force || isAlreadyShuttingDown || sockPath.isNullOrBlank()) {
-                runCatching { com.ruralerides.snapvm.service.SnapVmSessionService.stop(context) }
+                if (SnapDisplayPortPool.activeSessions.value.none { it.engine != SnapDisplayPortPool.EngineKind.QEMU }) {
+                    runCatching { com.ruralerides.snapvm.service.SnapVmSessionService.stop(context) }
+                }
                 forceKillProcessInternal()
                 _lastError.value = null
                 _processState.value = QemuProcessState.STOPPED
@@ -2903,7 +2916,9 @@ class QemuProcessManager(
         SnapResourceFocusEngine.registerQmpBalloonReclaimCallback(null)
         SnapResourceFocusEngine.registerQemuPauseResumeCallbacks(null, null)
         releaseOpenStorageTargets()
-        QemuForegroundService.stopService(context)
+        if (SnapDisplayPortPool.activeSessions.value.none { it.engine == SnapDisplayPortPool.EngineKind.QEMU }) {
+            QemuForegroundService.stopService(context)
+        }
     }
 
     /**
@@ -2930,7 +2945,9 @@ class QemuProcessManager(
             pb.environment()["LD_LIBRARY_PATH"] = nativeDir
             val proc = pb.start()
             val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
-            val exit = proc.waitFor()
+            val finished = proc.waitFor(120L, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) proc.destroyForcibly()
+            val exit = if (finished) proc.exitValue() else -1
             if (exit == 0) {
                 QemuVmBundleManager.discardSandboxOverlay(context.filesDir, vm.id)
                 appendLog("SYSTEM", "[COW-SANDBOX] Committed overlay into base disk for '${vm.name}' (${out.ifBlank { "OK" }})")
@@ -3148,12 +3165,17 @@ class QemuProcessManager(
             val proc = ProcessBuilder("taskset", "-ap", maskHex, pid.toString())
                 .redirectErrorStream(true)
                 .start()
+            runCatching { proc.inputStream.close() }
             val finished = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
             } else {
                 proc.waitFor() == 0
             }
-            if (finished && proc.exitValue() == 0) return true
+            if (!finished) {
+                proc.destroyForcibly()
+            } else if (proc.exitValue() == 0) {
+                return true
+            }
         } catch (_: Exception) {
         }
         var anyPinned = false
@@ -3165,11 +3187,15 @@ class QemuProcessManager(
                     val p = ProcessBuilder("taskset", "-p", maskHex, tid.toString())
                         .redirectErrorStream(true)
                         .start()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        if (p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0) {
-                            anyPinned = true
-                        }
-                    } else if (p.waitFor() == 0) {
+                    runCatching { p.inputStream.close() }
+                    val done = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)
+                    } else {
+                        p.waitFor() == 0
+                    }
+                    if (!done) {
+                        p.destroyForcibly()
+                    } else if (p.exitValue() == 0) {
                         anyPinned = true
                     }
                 } catch (_: Exception) {
@@ -3442,6 +3468,20 @@ class QemuProcessManager(
 
     companion object {
         private val ANSI_CSI_OSC_REGEX = Regex("\\u001B\\[[0-9;?=<>]*[A-Za-z]|\\u001B\\][^\\u0007]*\\u0007|\\u001B[()AB012]")
+
+        internal fun injectAdBlockGuestFwdIfNeeded(args: List<String>, tcpPort: Int?): List<String> {
+            if (tcpPort == null || tcpPort <= 0) return args
+            val rule = "guestfwd=tcp:10.0.2.53:53-tcp:127.0.0.1:$tcpPort"
+            if (args.any { it.contains("guestfwd=tcp:10.0.2.53:53-") }) return args
+            val out = args.toMutableList()
+            for (i in 0 until out.size - 1) {
+                if (out[i] == "-netdev" && out[i + 1].startsWith("user,")) {
+                    out[i + 1] = "${out[i + 1]},$rule"
+                    break
+                }
+            }
+            return out
+        }
 
         fun stripAnsiControlSequences(raw: String): String =
             raw.replace(ANSI_CSI_OSC_REGEX, "")

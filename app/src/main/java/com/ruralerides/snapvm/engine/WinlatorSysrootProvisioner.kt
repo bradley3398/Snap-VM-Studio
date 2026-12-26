@@ -3153,14 +3153,15 @@ object WinlatorSysrootProvisioner {
                 val linkFile = File(sysLibDir, alias)
                 val linkPath = linkFile.toPath()
                 val isSym = runCatching { Files.isSymbolicLink(linkPath) }.getOrDefault(false)
-                val staleDataAppSym = isSym && runCatching {
-                    val target = Files.readSymbolicLink(linkPath).toString()
-                    target.startsWith("/data/app/") && target != nativeFile.absolutePath
-                }.getOrDefault(false)
+                val symTarget = if (isSym) runCatching { Files.readSymbolicLink(linkPath).toString() }.getOrNull() else null
+                val staleDataAppSym = isSym && symTarget != null &&
+                    symTarget.startsWith("/data/app/") && symTarget != nativeFile.absolutePath
                 val forceRefreshPngZlib = (nativeName == "libpng16.so" || nativeName == "libz_termux.so") &&
-                    (!isSym || runCatching { Files.readSymbolicLink(linkPath).toString() }.getOrNull() != nativeFile.absolutePath)
-                if (!linkFile.exists() || linkFile.length() == 0L || staleDataAppSym || forceRefreshPngZlib) {
-                    if (forceRefreshPngZlib) {
+                    (!isSym || symTarget != nativeFile.absolutePath)
+                val existingValidElf = !staleDataAppSym && !forceRefreshPngZlib &&
+                    linkFile.isFile && linkFile.length() >= 1024L && WineEngineFutureGuard.isValidElfMagic(linkFile)
+                if (!existingValidElf) {
+                    if (forceRefreshPngZlib || staleDataAppSym) {
                         runCatching { Files.deleteIfExists(linkPath) }
                     }
                     if (createAbsoluteSymlinkOrCopy(linkFile, nativeFile)) {

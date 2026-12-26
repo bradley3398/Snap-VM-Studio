@@ -671,6 +671,7 @@ object SnapLinuxDesktopSessionManager {
                         append("elif [ -S /tmp/.virgl_test ]; then\n")
                         append("    unset TU_DEBUG\n")
                         append("    export LIBGL_ALWAYS_SOFTWARE=\"0\"\n")
+                        append("    export LIBGL_DRI3_DISABLE=\"1\"\n")
                         append("    export GALLIUM_DRIVER=\"virpipe\"\n")
                         append("    export MESA_LOADER_DRIVER_OVERRIDE=\"virpipe\"\n")
                         append("    export VTEST_SOCKET_NAME=\"/tmp/.virgl_test\"\n")
@@ -689,6 +690,7 @@ object SnapLinuxDesktopSessionManager {
                         append("if [ -S /tmp/.virgl_test ]; then\n")
                         append("    unset TU_DEBUG\n")
                         append("    export LIBGL_ALWAYS_SOFTWARE=\"0\"\n")
+                        append("    export LIBGL_DRI3_DISABLE=\"1\"\n")
                         append("    export GALLIUM_DRIVER=\"virpipe\"\n")
                         append("    export MESA_LOADER_DRIVER_OVERRIDE=\"virpipe\"\n")
                         append("    export VTEST_SOCKET_NAME=\"/tmp/.virgl_test\"\n")
@@ -715,6 +717,7 @@ object SnapLinuxDesktopSessionManager {
                         append("elif [ -S /tmp/.virgl_test ]; then\n")
                         append("    unset TU_DEBUG\n")
                         append("    export LIBGL_ALWAYS_SOFTWARE=\"0\"\n")
+                        append("    export LIBGL_DRI3_DISABLE=\"1\"\n")
                         append("    export GALLIUM_DRIVER=\"virpipe\"\n")
                         append("    export MESA_LOADER_DRIVER_OVERRIDE=\"virpipe\"\n")
                         append("    export VTEST_SOCKET_NAME=\"/tmp/.virgl_test\"\n")
@@ -733,6 +736,7 @@ object SnapLinuxDesktopSessionManager {
                         append("if [ -S /tmp/.virgl_test ]; then\n")
                         append("    unset TU_DEBUG\n")
                         append("    export LIBGL_ALWAYS_SOFTWARE=\"0\"\n")
+                        append("    export LIBGL_DRI3_DISABLE=\"1\"\n")
                         append("    export GALLIUM_DRIVER=\"virpipe\"\n")
                         append("    export MESA_LOADER_DRIVER_OVERRIDE=\"virpipe\"\n")
                         append("    export VTEST_SOCKET_NAME=\"/tmp/.virgl_test\"\n")
@@ -753,6 +757,7 @@ object SnapLinuxDesktopSessionManager {
                     append("if [ -S /tmp/.virgl_test ]; then\n")
                     append("    unset TU_DEBUG\n")
                     append("    export LIBGL_ALWAYS_SOFTWARE=\"0\"\n")
+                    append("    export LIBGL_DRI3_DISABLE=\"1\"\n")
                     append("    export GALLIUM_DRIVER=\"virpipe\"\n")
                     append("    export MESA_LOADER_DRIVER_OVERRIDE=\"virpipe\"\n")
                     append("    export VTEST_SOCKET_NAME=\"/tmp/.virgl_test\"\n")
@@ -776,12 +781,22 @@ object SnapLinuxDesktopSessionManager {
         }
 
         val gpuPostX11Preflight = buildString {
-            append("# Tier-3 live GLX preflight (runs after X11/Xtigervnc is listening): revert cleanly to llvmpipe if HW GLX fails or VirGL disconnects; always resolve live OpenGL renderer string\n")
+            append("# Tier-3 live GLX/EGL preflight (runs after X11/Xtigervnc is listening): revert cleanly to llvmpipe if HW GLX fails or VirGL disconnects; log exact glxinfo stderr and optional eglinfo/es2_info\n")
             append("_SNAP_REND=\"\"\n")
+            append("_SNAP_GLX_ERR=\"\"\n")
+            append("_SNAP_EGL_REND=\"\"\n")
             if (effectiveGpuBackend != SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE) {
                 append("if [ \"\${GALLIUM_DRIVER:-llvmpipe}\" != \"llvmpipe\" ] && command -v glxinfo >/dev/null 2>&1; then\n")
-                append("    _SNAP_GLX_OUT=\"\$(glxinfo -B 2>&1 || true)\"\n")
+                append("    _SNAP_GLX_ERR_FILE=\"/tmp/snapvm-glxinfo-err.log\"\n")
+                append("    rm -f \"\$_SNAP_GLX_ERR_FILE\" 2>/dev/null || true\n")
+                append("    _SNAP_GLX_OUT=\"\$(glxinfo -B 2>\"\$_SNAP_GLX_ERR_FILE\" || true)\"\n")
+                append("    _SNAP_GLX_ERR=\"\$(tr '\\r\\n' ' ' < \"\$_SNAP_GLX_ERR_FILE\" 2>/dev/null | sed 's/[[:space:]]\\+/ /g' | cut -c1-240)\"\n")
                 append("    _SNAP_REND=\"\$(echo \"\$_SNAP_GLX_OUT\" | sed -n 's/^[[:space:]]*OpenGL renderer string:[[:space:]]*//p' | head -n1)\"\n")
+                append("    if command -v eglinfo >/dev/null 2>&1; then\n")
+                append("        _SNAP_EGL_REND=\"\$(eglinfo -B 2>/dev/null | sed -n 's/^[[:space:]]*OpenGL ES profile renderer string:[[:space:]]*//p; s/^[[:space:]]*OpenGL renderer string:[[:space:]]*//p' | head -n1)\"\n")
+                append("    elif command -v es2_info >/dev/null 2>&1; then\n")
+                append("        _SNAP_EGL_REND=\"\$(es2_info 2>/dev/null | sed -n 's/^[[:space:]]*GL_RENDERER:[[:space:]]*//p' | head -n1)\"\n")
+                append("    fi\n")
                 append("    _SNAP_GLX_HW=0\n")
                 append("    if echo \"\$_SNAP_GLX_OUT\" | grep -qiE 'Accelerated:[[:space:]]*yes'; then\n")
                 append("        if ! echo \"\$_SNAP_GLX_OUT\" | grep -qiE 'OpenGL renderer string:.*llvmpipe|couldn.t find RGB GLX visual|fbconfig|Error:'; then\n")
@@ -789,6 +804,9 @@ object SnapLinuxDesktopSessionManager {
                 append("        fi\n")
                 append("    fi\n")
                 append("    _SNAP_VIRGL_DISC=0\n")
+                append("    if echo \"\$_SNAP_GLX_ERR\" | grep -qiE 'resource_create_front|vtest|VTEST_CLIENT_ERROR|failed to initialize vrend|BadValue|X Error'; then\n")
+                append("        _SNAP_VIRGL_DISC=1\n")
+                append("    fi\n")
                 append("    if [ -s /tmp/snapvm-virgl-server.log ]; then\n")
                 append("        if grep -qiE 'failed to initialize vrend|failed to initialise renderer|VTEST_CLIENT_ERROR|resource_create_front|EGL_BAD_|dlopen failed' /tmp/snapvm-virgl-server.log 2>/dev/null; then\n")
                 append("            _SNAP_VIRGL_DISC=1\n")
@@ -804,11 +822,11 @@ object SnapLinuxDesktopSessionManager {
                 append("        fi\n")
                 append("    else\n")
                 append("        if [ \"\$_SNAP_VIRGL_DISC\" -eq 1 ]; then\n")
-                append("            echo \"[SNAPVM-GPU-GUEST] VirGL vtest client disconnected (Debian 13 virpipe/resource_create_front) — reverting cleanly to llvmpipe\"\n")
+                append("            echo \"[SNAPVM-GPU-GUEST] VirGL vtest client disconnected (Debian 13 virpipe/resource_create_front) — reverting cleanly to llvmpipe (glx_err='\${_SNAP_GLX_ERR:-none}' egl_rend='\${_SNAP_EGL_REND:-none}')\"\n")
                 append("            tail -n 6 /tmp/snapvm-virgl-server.log 2>/dev/null | sed 's/^/[SNAPVM-VIRGL-LOG] /' || true\n")
                 append("            echo \"LLVMpipe (VirGL disconnect fallback)\" > /tmp/snapvm-gpu-status\n")
                 append("        else\n")
-                append("            echo \"[SNAPVM-GPU-GUEST] glxinfo preflight failed for GALLIUM_DRIVER=\${GALLIUM_DRIVER} — reverting cleanly to llvmpipe\"\n")
+                append("            echo \"[SNAPVM-GPU-GUEST] glxinfo preflight failed for GALLIUM_DRIVER=\${GALLIUM_DRIVER} — reverting cleanly to llvmpipe (glx_err='\${_SNAP_GLX_ERR:-none}' egl_rend='\${_SNAP_EGL_REND:-none}')\"\n")
                 append("            if [ -s /tmp/snapvm-virgl-server.log ]; then tail -n 6 /tmp/snapvm-virgl-server.log 2>/dev/null | sed 's/^/[SNAPVM-VIRGL-LOG] /' || true; fi\n")
                 append("            echo \"LLVMpipe (GLX fallback)\" > /tmp/snapvm-gpu-status\n")
                 append("        fi\n")
@@ -825,7 +843,7 @@ object SnapLinuxDesktopSessionManager {
             append("    if [ -n \"\$_SNAP_REND\" ]; then echo \"\$_SNAP_REND\" > /tmp/snapvm-gpu-status; fi\n")
             append("fi\n")
             append("if [ -z \"\$_SNAP_REND\" ]; then _SNAP_REND=\"\${GALLIUM_DRIVER:-llvmpipe} (software)\"; fi\n")
-            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) dri=\${_SNAP_DRI_NODE:-none} virgl_s=\$([ -S /tmp/.virgl_test ] && echo yes || echo no) VTEST_SOCK=\${VTEST_SOCKET_NAME:-unset} GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} MESA_GL=\${MESA_GL_VERSION_OVERRIDE:-unset} REND='\${_SNAP_REND}' KOPPER=\${LIBGL_KOPPER_DRI2:-0} VK_ICD=\${VK_ICD_FILENAMES:-unset} VK_DRV=\${VK_DRIVER_FILES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
+            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) dri=\${_SNAP_DRI_NODE:-none} virgl_s=\$([ -S /tmp/.virgl_test ] && echo yes || echo no) VTEST_SOCK=\${VTEST_SOCKET_NAME:-unset} GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} MESA_GL=\${MESA_GL_VERSION_OVERRIDE:-unset} DRI3_DIS=\${LIBGL_DRI3_DISABLE:-0} REND='\${_SNAP_REND}' EGL_REND='\${_SNAP_EGL_REND:-none}' GLX_ERR='\${_SNAP_GLX_ERR:-none}' KOPPER=\${LIBGL_KOPPER_DRI2:-0} VK_ICD=\${VK_ICD_FILENAMES:-unset} VK_DRV=\${VK_DRIVER_FILES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
         }
 
         val deLaunchBlock = when (desktopProfile) {
@@ -835,6 +853,18 @@ object SnapLinuxDesktopSessionManager {
                 append("    for _xf in /usr/lib/aarch64-linux-gnu/xfce4/xfconf/xfconfd /usr/lib/xfce4/xfconf/xfconfd /usr/libexec/xfce4/xfconf/xfconfd /usr/lib/x86_64-linux-gnu/xfce4/xfconf/xfconfd; do\n")
                 append("        if [ -x \"\$_xf\" ]; then XFCONFD_BIN=\"\$_xf\"; break; fi\n")
                 append("    done\n")
+                append("fi\n")
+                append("# Auto-disable XFCE xfwm4 compositing in xfwm4.xml BEFORE xfconfd/xfwm4 starts to prevent virpipe/Xtigervnc black-screen trap\n")
+                append("_XFWM4_XML=\"/root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml\"\n")
+                append("mkdir -p \"\$(dirname \"\$_XFWM4_XML\")\" 2>/dev/null || true\n")
+                append("if [ -f \"\$_XFWM4_XML\" ]; then\n")
+                append("    if grep -q 'name=\"use_compositing\"' \"\$_XFWM4_XML\" 2>/dev/null; then\n")
+                append("        sed -i 's/name=\"use_compositing\" type=\"bool\" value=\"true\"/name=\"use_compositing\" type=\"bool\" value=\"false\"/g' \"\$_XFWM4_XML\" 2>/dev/null || true\n")
+                append("    else\n")
+                append("        sed -i 's|<property name=\"general\" type=\"empty\">|<property name=\"general\" type=\"empty\"><property name=\"use_compositing\" type=\"bool\" value=\"false\"/>|' \"\$_XFWM4_XML\" 2>/dev/null || true\n")
+                append("    fi\n")
+                append("else\n")
+                append("    printf '<?xml version=\"1.0\" encoding=\"UTF-8\"?>\\n<channel name=\"xfwm4\" version=\"1.0\">\\n  <property name=\"general\" type=\"empty\">\\n    <property name=\"use_compositing\" type=\"bool\" value=\"false\"/>\\n  </property>\\n</channel>\\n' > \"\$_XFWM4_XML\" 2>/dev/null || true\n")
                 append("fi\n")
                 append("_ensure_xfconfd() {\n")
                 append("    if [ -n \"\${XFCONFD_PID:-}\" ] && kill -0 \"\$XFCONFD_PID\" 2>/dev/null; then return 0; fi\n")
@@ -858,6 +888,7 @@ object SnapLinuxDesktopSessionManager {
                 append("}\n")
                 append("XFCONFD_PID=\"\"\n")
                 append("_ensure_xfconfd\n")
+                append("command -v xfconf-query >/dev/null 2>&1 && xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false >/dev/null 2>&1 || true\n")
                 append("# Disable desktop/file-manager thumbnail requests so PRoot never spawns tumblerd\n")
                 append("command -v xfconf-query >/dev/null 2>&1 && xfconf-query -c xfce4-desktop -p /desktop-icons/file-icons/show-thumbnails -n -t bool -s false >/dev/null 2>&1 || true\n")
                 append("command -v xfconf-query >/dev/null 2>&1 && xfconf-query -c xfce4-desktop -p /desktop-icons/show-thumbnails -n -t bool -s false >/dev/null 2>&1 || true\n")
@@ -3471,11 +3502,17 @@ object SnapLinuxDesktopSessionManager {
         if (SnapDisplayPortPool.activeSessions.value.isEmpty()) {
             runCatching { WineAudioBridgeServer.stop() }
             runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.stop() }
+            lastAppContext?.let { ctx ->
+                runCatching { com.ruralerides.snapvm.service.SnapVmSessionService.stop(ctx) }
+            }
         }
         if (!WineAudioBridgeServer.isRunning()) {
             WineAudioBridgeServer.unregisterAudioRouteCallback()
         }
     }
+
+    @Volatile
+    private var lastAppContext: Context? = null
 
     @Volatile
     private var liveLinuxDnsSync: AndroidHostDnsSync? = null
@@ -3485,6 +3522,7 @@ object SnapLinuxDesktopSessionManager {
      * `<distroRoot>/etc/resolv.conf` whenever Wi-Fi / 5G / VPN networks switch while a container runs.
      */
     fun startLiveLinuxDnsHotSync(context: Context, distroRoot: File) {
+        lastAppContext = context.applicationContext
         stopLiveLinuxDnsHotSync()
         val sync = AndroidHostDnsSync(context.applicationContext)
         liveLinuxDnsSync = sync

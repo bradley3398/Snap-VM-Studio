@@ -346,8 +346,10 @@ object WineAudioBridgeServer {
                     break
                 }
                 if (!watchdogActive.get()) break
-                if (!isRunning()) {
-                    runCatching { start(desiredPort) }
+                synchronized(lifecycleLock) {
+                    if (watchdogActive.get() && !isRunning()) {
+                        runCatching { start(desiredPort) }
+                    }
                 }
             }
         }

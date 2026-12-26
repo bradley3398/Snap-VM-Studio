@@ -444,7 +444,23 @@ object WineAutoDllManager {
             verifyManifestFilesPresent(sys32, syswow64, prevManifest)
         ) {
             val prevStagedKeys = (prevManifest.system32 + prevManifest.syswow64)
-                .filter { isValidStagedOverrideEntry(it, isArm64EcRuntime) }
+                .filter { entry ->
+                    if (!isValidStagedOverrideEntry(entry, isArm64EcRuntime)) return@filter false
+                    val key = WineDllCatalog.normalizeOverrideKey(entry.fileName)
+                    if (key in NVAPI_OVERRIDE_KEYS) {
+                        val onDiskDir = if (entry.targetFolder == "syswow64") syswow64 else sys32
+                        val onDiskFile = File(onDiskDir, entry.fileName)
+                        if (!onDiskFile.isFile || onDiskFile.length() < 512L) return@filter false
+                        val diskArch = inspectDllPeHeader(
+                            file = onDiskFile,
+                            isArm64EcRuntime = isArm64EcRuntime,
+                            enforceFolderBitnessMatch = false
+                        ).arch
+                        diskArch == PeTargetArch.X64 || (isArm64EcRuntime && diskArch == PeTargetArch.ARM64EC)
+                    } else {
+                        true
+                    }
+                }
                 .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
                 .filter { it.isNotEmpty() }
                 .toSet()

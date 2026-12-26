@@ -1591,7 +1591,9 @@ object SnapLinuxPowerOsSuiteEngine {
                     echo "LLVMpipe (CPU)"
                   fi
                 elif [ "${'$'}_GLX_SW" = "1" ]; then
-                  if [ -S /tmp/.virgl_test ]; then
+                  if [ -n "${'$'}_GLX_REND" ]; then
+                    echo "${'$'}_GLX_REND"
+                  elif [ -S /tmp/.virgl_test ]; then
                     echo "LLVMpipe (VirGL fallback)"
                   else
                     echo "LLVMpipe (CPU)"

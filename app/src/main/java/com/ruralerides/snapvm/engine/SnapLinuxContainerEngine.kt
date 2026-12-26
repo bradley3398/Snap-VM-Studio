@@ -1600,6 +1600,7 @@ object SnapLinuxContainerEngine {
                     // Tier-2 Host-GPU 3D acceleration via bundled VirGL sidecar when Turnip/KGSL is unavailable
                     envPairs["LIBGL_ALWAYS_SOFTWARE"] = "0"
                     envPairs["LIBGL_ALWAYS_INDIRECT"] = "0"
+                    envPairs["LIBGL_DRI3_DISABLE"] = "1"
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
                     envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"
@@ -1639,6 +1640,7 @@ object SnapLinuxContainerEngine {
                 } else if (hasVirglSocket) {
                     envPairs["LIBGL_ALWAYS_SOFTWARE"] = "0"
                     envPairs["LIBGL_ALWAYS_INDIRECT"] = "0"
+                    envPairs["LIBGL_DRI3_DISABLE"] = "1"
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
                     envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"
@@ -1664,6 +1666,7 @@ object SnapLinuxContainerEngine {
                 if (hasVirglSocket) {
                     envPairs["LIBGL_ALWAYS_SOFTWARE"] = "0"
                     envPairs["LIBGL_ALWAYS_INDIRECT"] = "0"
+                    envPairs["LIBGL_DRI3_DISABLE"] = "1"
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
                     envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"

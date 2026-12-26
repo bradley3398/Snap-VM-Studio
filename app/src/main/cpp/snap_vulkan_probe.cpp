@@ -87,7 +87,9 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_ruralerides_snapvm_core_gpu_GpuVulkanJniProbe_nativeProbeVulkanJson(JNIEnv* env, jclass) {
-    void* lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    static void* lib = []() -> void* {
+        return dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    }();
     if (!lib) {
         return env->NewStringUTF("{\"available\":false,\"reason\":\"libvulkan.so unavailable\"}");
     }

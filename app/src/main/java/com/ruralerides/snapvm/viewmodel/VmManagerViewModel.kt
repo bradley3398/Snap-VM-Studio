@@ -1784,7 +1784,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                 val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (nameIndex != -1 && cursor.moveToFirst()) {
-                    fileName = cursor.getString(nameIndex) ?: fileName
+                    val rawName = cursor.getString(nameIndex)
+                    if (!rawName.isNullOrBlank()) {
+                        fileName = File(rawName).name
+                            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                            .ifBlank { "imported.dll" }
+                            .take(64)
+                    }
                 }
             }
             val tempFile = File(context.cacheDir, "temp_custom_dll_${System.currentTimeMillis()}_$fileName")
