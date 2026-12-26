@@ -342,14 +342,35 @@ object SnapVirgl3dSidecar {
     }
 
     /**
-     * Sends a real vtest protocol handshake (`VCMD_CREATE_RENDERER` + `VCMD_GET_CAPS`) over an active
-     * VirGL socket stream so `virgl_test_server_android` runs lazy `vtest_lazy_init_context` /
-     * `vrend_winsys` initialization and returns caps (or drops the socket on failure).
+     * Builds the exact `libvirgl_test_server_android.so` invocation:
+     * - `--no-fork`: keeps `vrend_winsys` / `dlopen` / `EGL` initialization in-process so stdout/stderr
+     *   and exit status remain directly observable (never hidden behind a forked child).
+     * - `--multi-clients`: returns cleanly to `select()` after the startup vtest probe disconnects so
+     *   Debian PRoot clients can connect immediately afterward.
+     */
+    internal fun buildCommandForMode(
+        virglBin: File,
+        modeFlags: List<String>,
+        socketFile: File
+    ): List<String> = buildList {
+        add(virglBin.absolutePath)
+        add("--no-fork")
+        add("--multi-clients")
+        addAll(modeFlags)
+        add("--socket-path")
+        add(socketFile.absolutePath)
+    }
+
+    /**
+     * Sends a real vtest protocol handshake (`VCMD_CREATE_RENDERER = 8` + `VCMD_GET_CAPS = 1`) over
+     * an active VirGL socket stream so `virgl_test_server_android` runs lazy `vtest_lazy_init_context`
+     * / `vrend_winsys` initialization and returns caps (or drops the socket on failure).
      */
     internal fun performVtestHandshake(
         input: java.io.InputStream,
-        output: java.io.OutputStream
-    ): Boolean = runCatching {
+        output: java.io.OutputStream,
+        onDiag: (String) -> Unit = {}
+    ): Boolean {
         val clientName = "snapvm_probe".toByteArray(Charsets.US_ASCII)
         val req = java.nio.ByteBuffer.allocate(8 + clientName.size + 8)
             .order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -360,36 +381,125 @@ object SnapVirgl3dSidecar {
         // VCMD_GET_CAPS = 1 (payload length = 0)
         req.putInt(0)
         req.putInt(1)
-        output.write(req.array())
-        output.flush()
+        try {
+            output.write(req.array())
+            output.flush()
+        } catch (err: Throwable) {
+            onDiag("vtest write failed: ${describeIoError(err)}")
+            return false
+        }
 
         val respHdr = ByteArray(8)
         var readTotal = 0
         while (readTotal < respHdr.size) {
-            val n = input.read(respHdr, readTotal, respHdr.size - readTotal)
-            if (n <= 0) return@runCatching false
+            val n = try {
+                input.read(respHdr, readTotal, respHdr.size - readTotal)
+            } catch (err: Throwable) {
+                onDiag("vtest read header failed (bytes=$readTotal): ${describeIoError(err)}")
+                return false
+            }
+            if (n <= 0) {
+                onDiag("vtest read header EOF (bytes=$readTotal)")
+                return false
+            }
             readTotal += n
         }
         val hdr = java.nio.ByteBuffer.wrap(respHdr).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         val respPayloadLen = hdr.getInt(0)
         val respCmd = hdr.getInt(4)
-        (respCmd == 1 && respPayloadLen in 1..262_144) ||
+        val valid = (respCmd == 1 && respPayloadLen in 1..262_144) ||
             (respCmd == 9 && respPayloadLen in 1..262_144) ||
             (respCmd == 10 && respPayloadLen == 0)
-    }.getOrDefault(false)
-
-    internal fun defaultProbeSocketInit(socketFile: File): Boolean = runCatching {
-        android.net.LocalSocket().use { sock ->
-            sock.soTimeout = 1_500
-            sock.connect(
-                android.net.LocalSocketAddress(
-                    socketFile.absolutePath,
-                    android.net.LocalSocketAddress.Namespace.FILESYSTEM
-                )
-            )
-            performVtestHandshake(sock.inputStream, sock.outputStream)
+        if (!valid) {
+            onDiag("vtest unexpected reply cmd=$respCmd payloadLen=$respPayloadLen")
+            return false
         }
-    }.getOrDefault(false)
+        if (respPayloadLen > 0) {
+            // Drain caps payload so the server completes its write cleanly without EPIPE on close.
+            val scratch = ByteArray(4096)
+            var remaining = respPayloadLen
+            while (remaining > 0) {
+                val n = runCatching {
+                    input.read(scratch, 0, minOf(scratch.size, remaining))
+                }.getOrDefault(-1)
+                if (n <= 0) break
+                remaining -= n
+            }
+        }
+        onDiag("vtest handshake OK cmd=$respCmd capsBytes=$respPayloadLen")
+        return true
+    }
+
+    private fun describeIoError(err: Throwable): String {
+        val chain = generateSequence(err) { it.cause }.toList()
+        val errnoDesc = chain.firstNotNullOfOrNull { t ->
+            if (t.javaClass.name == "android.system.ErrnoException") {
+                val errnoVal = runCatching { t.javaClass.getField("errno").getInt(t) }.getOrNull()
+                val msg = t.message ?: ""
+                "ErrnoException(errno=$errnoVal, msg=$msg)"
+            } else null
+        }
+        val primary = "${err.javaClass.simpleName}: ${err.message ?: "no-message"}"
+        return if (errnoDesc != null && !primary.contains("ErrnoException")) "$primary [$errnoDesc]" else primary
+    }
+
+    internal fun probeSocketWithDiagnostics(
+        socketFile: File,
+        onDiag: (String) -> Unit = {}
+    ): Boolean {
+        if (!socketFile.exists()) {
+            onDiag("probe skipped: socket does not exist (${socketFile.absolutePath})")
+            return false
+        }
+        val addr = android.net.LocalSocketAddress(
+            socketFile.absolutePath,
+            android.net.LocalSocketAddress.Namespace.FILESYSTEM
+        )
+        var lastErr: Throwable? = null
+        for (attempt in 1..3) {
+            try {
+                android.net.LocalSocket().use { sock ->
+                    // Connect BEFORE setting soTimeout: AOSP LocalSocketImpl requires a live fd for SO_RCVTIMEO.
+                    sock.connect(addr)
+                    sock.soTimeout = 1_500
+                    return performVtestHandshake(sock.inputStream, sock.outputStream, onDiag)
+                }
+            } catch (err: Throwable) {
+                lastErr = err
+                val desc = describeIoError(err)
+                val retryable = attempt < 3 && (
+                    desc.contains("ECONNREFUSED", ignoreCase = true) ||
+                        desc.contains("Connection refused", ignoreCase = true) ||
+                        desc.contains("ENOENT", ignoreCase = true)
+                    )
+                if (retryable) {
+                    Thread.sleep(40L)
+                    continue
+                }
+                onDiag("probe connect/handshake failed (attempt=$attempt): $desc")
+                return false
+            }
+        }
+        onDiag("probe failed after retries: ${lastErr?.let(::describeIoError) ?: "unknown"}")
+        return false
+    }
+
+    internal fun defaultProbeSocketInit(socketFile: File): Boolean =
+        probeSocketWithDiagnostics(socketFile)
+
+    /**
+     * Removes both any stale guest `/tmp/.virgl_test` (including dangling symlinks where `File.exists()`
+     * returns `false`) and any stale host cache socket so post-failure fallback cleanly reports `virgl=false`.
+     */
+    fun clearGuestVirglSocketArtifacts(distroRoot: File, cacheSocket: File? = null) {
+        val guestSock = socketFileForLinux(distroRoot)
+        runCatching { Files.deleteIfExists(guestSock.toPath()) }
+        runCatching { if (guestSock.exists()) guestSock.delete() }
+        if (cacheSocket != null) {
+            runCatching { Files.deleteIfExists(cacheSocket.toPath()) }
+            runCatching { if (cacheSocket.exists()) cacheSocket.delete() }
+        }
+    }
 
     private fun createOrUpdateSymlink(link: File, targetPath: String) {
         val target = File(targetPath)
@@ -521,7 +631,7 @@ object SnapVirgl3dSidecar {
         scope: CoroutineScope,
         filesDir: File? = null,
         onLog: (String) -> Unit = {},
-        probeClient: (File) -> Boolean = ::defaultProbeSocketInit
+        probeClient: ((File) -> Boolean)? = null
     ): Boolean {
         stop(tag)
         val virglBin = virglBinary(nativeLibraryDir)
@@ -554,7 +664,7 @@ object SnapVirgl3dSidecar {
                 probeClient = probeClient
             )
             if (ok) return true
-            val tail = readServerLogTail(cacheDir, tag, 4).replace("\n", " | ")
+            val tail = readServerLogTail(cacheDir, tag, 6).replace("\n", " | ")
             onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed — log tail: $tail")
         }
         return false
@@ -574,30 +684,26 @@ object SnapVirgl3dSidecar {
         modeFlags: List<String>,
         scope: CoroutineScope,
         onLog: (String) -> Unit,
-        probeClient: (File) -> Boolean
+        probeClient: ((File) -> Boolean)?
     ): Boolean = runCatching {
         if (!virglBin.canExecute()) virglBin.setExecutable(true)
         socketFile.parentFile?.mkdirs()
         if (socketFile.exists()) socketFile.delete()
 
-        val cmd = buildList {
-            add(virglBin.absolutePath)
-            addAll(modeFlags)
-            add("--socket-path")
-            add(socketFile.absolutePath)
-        }
+        val cmd = buildCommandForMode(virglBin, modeFlags, socketFile)
         val pb = ProcessBuilder(cmd)
         pb.directory(tmpDir)
         // Keep stdout & stderr separated so stderr writes without trailing newlines never glue onto stdout/stderr lines.
         pb.redirectErrorStream(false)
         val env = pb.environment()
-        env["LD_LIBRARY_PATH"] = buildLdLibraryPathForMode(
+        val ldPath = buildLdLibraryPathForMode(
             modeLabel = modeLabel,
             nativeLibraryDir = nativeLibraryDir,
             aliasDir = aliasDir,
             angleVulkanDir = angleVulkanDir,
             angleGlDir = angleGlDir
         )
+        env["LD_LIBRARY_PATH"] = ldPath
         applyModeEnvironment(
             env = env,
             modeLabel = modeLabel,
@@ -607,10 +713,24 @@ object SnapVirgl3dSidecar {
         )
 
         val logLock = Any()
+        fun appendLogLine(line: String) {
+            synchronized(logLock) {
+                runCatching {
+                    FileWriter(logFile, true).use { fw ->
+                        fw.write("$line\n")
+                        fw.flush()
+                    }
+                }
+            }
+        }
+        // Truncate per-attempt log cleanly before spawning so stale output never mixes across mode retries.
         synchronized(logLock) {
             runCatching {
-                FileWriter(logFile, true).use { fw ->
+                FileWriter(logFile, false).use { fw ->
                     fw.write("=== VirGL start mode=$modeLabel bin=${virglBin.name} sock=${socketFile.absolutePath} ===\n")
+                    fw.write("argv=${cmd.joinToString(" ")}\n")
+                    fw.write("LD_LIBRARY_PATH=$ldPath\n")
+                    fw.flush()
                 }
             }
         }
@@ -623,9 +743,10 @@ object SnapVirgl3dSidecar {
 
         val hadFatalError = java.util.concurrent.atomic.AtomicBoolean(false)
         val logProbeDisconnects = java.util.concurrent.atomic.AtomicBoolean(false)
+        val drainLatch = java.util.concurrent.CountDownLatch(2)
         fun drainStream(stream: java.io.InputStream, isStderr: Boolean) {
             scope.launch(Dispatchers.IO) {
-                runCatching {
+                try {
                     BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
                         var rawLine: String?
                         while (reader.readLine().also { rawLine = it } != null) {
@@ -639,33 +760,39 @@ object SnapVirgl3dSidecar {
                                 val isStartupProbeDisconnect = !logProbeDisconnects.get() &&
                                     txt.contains("VTEST_CLIENT_DISCONNECTED", ignoreCase = true)
                                 if (!isStartupProbeDisconnect) {
-                                    synchronized(logLock) {
-                                        runCatching {
-                                            FileWriter(logFile, true).use { fw ->
-                                                fw.write(if (isStderr) "[stderr] $txt\n" else "$txt\n")
-                                            }
-                                        }
-                                    }
-                                    onLog("[VIRGL-3D:$tag:$modeLabel] $txt")
+                                    appendLogLine(if (isStderr) "[stderr] $txt" else "[stdout] $txt")
+                                    onLog("[VIRGL-3D:$tag:$modeLabel] ${if (isStderr) "stderr: " else "stdout: "}$txt")
                                 }
                             }
                         }
                     }
+                } catch (_: Throwable) {
+                    // Stream closed on process termination
+                } finally {
+                    drainLatch.countDown()
                 }
             }
         }
         drainStream(proc.inputStream, isStderr = false)
         drainStream(proc.errorStream, isStderr = true)
 
-        val deadline = System.currentTimeMillis() + 3_500L
+        val deadline = System.currentTimeMillis() + 1_500L
         while (System.currentTimeMillis() < deadline) {
             if (hadFatalError.get()) {
-                onLog("[VIRGL-3D:$tag] Mode '$modeLabel' reported dlopen/EGL/vrend failure — triggering fallback retry.")
+                drainLatch.await(150L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                val exitCodeStr = if (!proc.isAlive) runCatching { proc.exitValue() }.getOrNull()?.toString() else "alive"
+                val fatalDiag = "Mode '$modeLabel' reported dlopen/EGL/vrend failure (exitCode=$exitCodeStr, argv=${cmd.joinToString(" ")})"
+                appendLogLine(fatalDiag)
+                onLog("[VIRGL-3D:$tag] $fatalDiag — triggering fallback retry.")
                 stop(tag)
                 return false
             }
             if (!proc.isAlive) {
-                onLog("[VIRGL-3D:$tag] Mode '$modeLabel' exited early before socket creation.")
+                drainLatch.await(150L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                val exitCode = runCatching { proc.exitValue() }.getOrNull()
+                val diagLine = "Mode '$modeLabel' exited early before socket creation (exitCode=$exitCode, argv=${cmd.joinToString(" ")})"
+                appendLogLine(diagLine)
+                onLog("[VIRGL-3D:$tag] $diagLine")
                 stop(tag)
                 return false
             }
@@ -677,14 +804,31 @@ object SnapVirgl3dSidecar {
                 }
                 // `virgl_test_server_android` initializes `vrend_winsys` lazily on first vtest client handshake.
                 // Run the vtest handshake probe BEFORE declaring READY so failed modes immediately fall back.
-                val probed = runCatching { probeClient(socketFile) }.getOrDefault(false)
-                val probeDeadline = System.currentTimeMillis() + if (probed) 360L else 180L
+                val probed = if (probeClient != null) {
+                    runCatching { probeClient(socketFile) }.onFailure { err ->
+                        val msg = "probeClient threw ${describeIoError(err)}"
+                        appendLogLine("[probe] $msg")
+                        onLog("[VIRGL-3D:$tag:$modeLabel] $msg")
+                    }.getOrDefault(false)
+                } else {
+                    probeSocketWithDiagnostics(socketFile) { msg ->
+                        appendLogLine("[probe] $msg")
+                        onLog("[VIRGL-3D:$tag:$modeLabel] $msg")
+                    }
+                }
+                val probeDeadline = System.currentTimeMillis() + if (probed) 260L else 180L
                 while (System.currentTimeMillis() < probeDeadline) {
                     if (hadFatalError.get() || !proc.isAlive) break
-                    Thread.sleep(40L)
+                    Thread.sleep(30L)
                 }
                 if (!probed || hadFatalError.get() || !proc.isAlive || !socketFile.exists()) {
-                    onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed vrend/EGL vtest probe (probed=$probed, fatal=${hadFatalError.get()}) — retrying fallback.")
+                    if (!proc.isAlive) {
+                        drainLatch.await(150L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    }
+                    val exitCode = if (!proc.isAlive) runCatching { proc.exitValue() }.getOrNull()?.toString() else "alive"
+                    val failMsg = "Mode '$modeLabel' failed vrend/EGL vtest probe (probed=$probed, fatal=${hadFatalError.get()}, proc=$exitCode, sockExists=${socketFile.exists()})"
+                    appendLogLine(failMsg)
+                    onLog("[VIRGL-3D:$tag] $failMsg — retrying fallback.")
                     stop(tag)
                     return false
                 }
@@ -694,28 +838,24 @@ object SnapVirgl3dSidecar {
                     runCatching {
                         FileWriter(logFile, false).use { fw ->
                             fw.write("=== VirGL READY mode=$modeLabel bin=${virglBin.name} sock=${socketFile.absolutePath} (vrendProbe=$probed) ===\n")
+                            fw.flush()
                         }
                     }
                 }
                 onLog("[VIRGL-3D:$tag] Host GPU 3D acceleration READY ($modeLabel) on ${socketFile.absolutePath}")
                 return true
             }
-            Thread.sleep(80L)
+            Thread.sleep(30L)
         }
-        val ready = proc.isAlive && socketFile.exists() && !hadFatalError.get()
-        if (!ready) {
-            onLog("[VIRGL-3D:$tag] Timed out waiting for ${socketFile.name} in mode '$modeLabel'.")
-            stop(tag)
-        } else {
-            logProbeDisconnects.set(true)
-            runCatching {
-                socketFile.setReadable(true, false)
-                socketFile.setWritable(true, false)
-            }
-        }
-        ready
+        drainLatch.await(100L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        val exitStr = if (!proc.isAlive) runCatching { proc.exitValue() }.getOrNull()?.toString() else "alive"
+        val timeoutMsg = "Timed out after 1500ms waiting for ${socketFile.name} in mode '$modeLabel' (proc=$exitStr, fatal=${hadFatalError.get()}, argv=${cmd.joinToString(" ")})."
+        appendLogLine(timeoutMsg)
+        onLog("[VIRGL-3D:$tag] $timeoutMsg")
+        stop(tag)
+        false
     }.onFailure { err ->
-        onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed to start: ${err.message ?: err.javaClass.simpleName}")
+        onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed to start: ${describeIoError(err)}")
         stop(tag)
     }.getOrDefault(false)
 
@@ -751,6 +891,7 @@ object SnapVirgl3dSidecar {
             }
         }
         if (sock != null) {
+            runCatching { Files.deleteIfExists(sock.toPath()) }
             runCatching { if (sock.exists()) sock.delete() }
         }
     }

@@ -1386,6 +1386,144 @@ class PolishHardeningPassUnitTest {
         }
     }
 
+    @Test
+    fun testVirglProbeDiagnosticsAndPostFailureFallbackState() {
+        val workDir = Files.createTempDirectory("snapvm_virgl_diag_").toFile()
+        try {
+            // 1. CLI argv must pass --no-fork and --multi-clients so lazy vrend init runs in-process
+            //    with observable stderr/exit status and stays alive after startup probe disconnects.
+            val fakeBin = File(workDir, "libvirgl_test_server_android.so")
+            val fakeSock = File(workDir, "vtest.sock")
+            val cmd = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildCommandForMode(
+                virglBin = fakeBin,
+                modeFlags = listOf("--angle-vulkan", "--use-egl-surfaceless", "--use-gles"),
+                socketFile = fakeSock
+            )
+            assertTrue("argv must include --no-fork", cmd.contains("--no-fork"))
+            assertTrue("argv must include --multi-clients", cmd.contains("--multi-clients"))
+            assertTrue("argv must include --angle-vulkan", cmd.contains("--angle-vulkan"))
+            assertTrue("argv must end with --socket-path <sock>", cmd.takeLast(2) == listOf("--socket-path", fakeSock.absolutePath))
+
+            // 2. performVtestHandshake sends VCMD_CREATE_RENDERER(8) + VCMD_GET_CAPS(1) and drains full payload
+            val payloadBytes = ByteArray(256) { (it and 0xFF).toByte() }
+            val fullReply = java.nio.ByteBuffer.allocate(8 + payloadBytes.size)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(payloadBytes.size)
+                .putInt(1)
+                .put(payloadBytes)
+                .array()
+            val replyStream = java.io.ByteArrayInputStream(fullReply)
+            val sentStream = java.io.ByteArrayOutputStream()
+            val diagMsgs = mutableListOf<String>()
+            assertTrue(
+                "performVtestHandshake must return true and drain full caps payload",
+                com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.performVtestHandshake(
+                    replyStream,
+                    sentStream
+                ) { diagMsgs.add(it) }
+            )
+            assertEquals("Full caps payload must be drained from stream", 0, replyStream.available())
+            assertTrue("Diag must log capsBytes=256", diagMsgs.any { it.contains("capsBytes=256") })
+            val sentBuf = java.nio.ByteBuffer.wrap(sentStream.toByteArray()).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val nameLen = sentBuf.getInt(0)
+            val cmd0 = sentBuf.getInt(4)
+            assertEquals("First command must be VCMD_CREATE_RENDERER=8", 8, cmd0)
+            assertEquals("Second command must be VCMD_GET_CAPS=1", 1, sentBuf.getInt(8 + nameLen + 4))
+
+            // 3. Early exit before socket creation must flush stderr, log exitCode + argv, and preserve last log
+            val earlyDir = File(workDir, "early_stub").apply { mkdirs() }
+            val earlyBin = File(earlyDir, "libvirgl_test_server_android.so").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    echo "custom stdout marker"
+                    echo "dlopen failed: synthetic missing angle" >&2
+                    exit 42
+                    """.trimIndent() + "\n"
+                )
+                setExecutable(true)
+            }
+            val earlyLogs = mutableListOf<String>()
+            val earlyScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+            val earlyOk = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.start(
+                tag = "early_exit_test",
+                nativeLibraryDir = earlyDir.absolutePath,
+                cacheDir = workDir,
+                socketFile = File(workDir, "early.sock"),
+                scope = earlyScope,
+                filesDir = workDir,
+                onLog = { synchronized(earlyLogs) { earlyLogs.add(it) } }
+            )
+            assertFalse("Early-exiting binary must fail start()", earlyOk)
+            val earlyLogText = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.readServerLogTail(workDir, "early_exit_test", 30)
+            assertTrue("Log must contain argv", earlyLogText.contains("argv=${earlyBin.absolutePath}"))
+            assertTrue("Log must contain exitCode=42", earlyLogText.contains("exitCode=42"))
+            assertTrue("Log must capture stderr diagnostic", earlyLogText.contains("dlopen failed: synthetic missing angle"))
+
+            // 4. Post-failure cleanup must purge dangling /tmp/.virgl_test -> /tmp/snapvm_virgl_sockdir/... symlink
+            //    so buildProotCommand & summarizeGuestGpuEnv emit virgl=false and tier=SW-LLVMPIPE (never HW-VIRGL).
+            val rootfs = File(workDir, "debian_cleanup").apply {
+                File(this, "tmp").mkdirs()
+                File(this, "usr/share/vulkan/icd.d").mkdirs()
+            }
+            val cacheDir = File(workDir, "cache_cleanup").apply { mkdirs() }
+            val cacheSock = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.socketFileForLinuxCache(cacheDir, "adreno_fail")
+            cacheSock.writeText("stale")
+            val staleGuestSock = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.socketFileForLinux(rootfs)
+            Files.createSymbolicLink(
+                staleGuestSock.toPath(),
+                java.nio.file.Paths.get("/tmp/snapvm_virgl_sockdir/${cacheSock.name}")
+            )
+            com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.clearGuestVirglSocketArtifacts(rootfs, cacheSock)
+            assertFalse(
+                "Dangling guest .virgl_test symlink must be deleted even when Files.exists(nofollow) would have matched",
+                Files.exists(staleGuestSock.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            )
+            assertFalse("Stale cache socket must be deleted", cacheSock.exists())
+
+            val fakeProot = File(workDir, "proot").apply { writeBytes(elfHeader(183)); setExecutable(true) }
+            val cfgVirgl = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = "adreno_fail",
+                name = "Adreno Fail",
+                distroId = "debian_13",
+                gpuBackend = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL
+            )
+            val (postFailCmd, postFailEnv) = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = workDir,
+                cacheDir = cacheDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "true"),
+                config = cfgVirgl,
+                isAdrenoGpu = true,
+                isMaliGpu = false
+            )
+            val postFailSummary = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.summarizeGuestGpuEnv(
+                distroRoot = rootfs,
+                prootCmd = postFailCmd,
+                env = postFailEnv,
+                isAdrenoGpu = true,
+                isMaliGpu = false
+            )
+            assertTrue("Post-failure summary must report virgl=false ($postFailSummary)", postFailSummary.contains("virgl=false"))
+            assertTrue("Post-failure summary must report tier=SW-LLVMPIPE ($postFailSummary)", postFailSummary.contains("tier=SW-LLVMPIPE"))
+            assertFalse("Post-failure summary must not report tier=HW-VIRGL ($postFailSummary)", postFailSummary.contains("tier=HW-VIRGL"))
+
+            // 5. Session script must never emit hardcoded REND='unknown'; it resolves glxinfo -B even in llvmpipe mode
+            val sessionScript = com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                config = cfgVirgl,
+                useNativeXorgVnc = true,
+                isAdrenoGpu = true,
+                isMaliGpu = false
+            )
+            assertFalse("Session script must never fall back to REND='unknown'", sessionScript.contains("REND='\${_SNAP_REND:-unknown}'"))
+            assertTrue("Session script must query _SNAP_SW_GLX_OUT via glxinfo -B when _SNAP_REND is empty", sessionScript.contains("_SNAP_SW_GLX_OUT=\"\$(glxinfo -B 2>&1 || true)\""))
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
     private fun elfHeader(eMachine: Int): ByteArray {
         val hdr = ByteArray(24)
         hdr[0] = 0x7F

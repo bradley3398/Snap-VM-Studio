@@ -776,9 +776,9 @@ object SnapLinuxDesktopSessionManager {
         }
 
         val gpuPostX11Preflight = buildString {
+            append("# Tier-3 live GLX preflight (runs after X11/Xtigervnc is listening): revert cleanly to llvmpipe if HW GLX fails or VirGL disconnects; always resolve live OpenGL renderer string\n")
+            append("_SNAP_REND=\"\"\n")
             if (effectiveGpuBackend != SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE) {
-                append("# Tier-3 live GLX preflight (runs after X11/Xtigervnc is listening): revert cleanly to llvmpipe if HW GLX fails or VirGL disconnects\n")
-                append("_SNAP_REND=\"\"\n")
                 append("if [ \"\${GALLIUM_DRIVER:-llvmpipe}\" != \"llvmpipe\" ] && command -v glxinfo >/dev/null 2>&1; then\n")
                 append("    _SNAP_GLX_OUT=\"\$(glxinfo -B 2>&1 || true)\"\n")
                 append("    _SNAP_REND=\"\$(echo \"\$_SNAP_GLX_OUT\" | sed -n 's/^[[:space:]]*OpenGL renderer string:[[:space:]]*//p' | head -n1)\"\n")
@@ -812,14 +812,20 @@ object SnapLinuxDesktopSessionManager {
                 append("            if [ -s /tmp/snapvm-virgl-server.log ]; then tail -n 6 /tmp/snapvm-virgl-server.log 2>/dev/null | sed 's/^/[SNAPVM-VIRGL-LOG] /' || true; fi\n")
                 append("            echo \"LLVMpipe (GLX fallback)\" > /tmp/snapvm-gpu-status\n")
                 append("        fi\n")
-                append("        unset TU_DEBUG LIBGL_KOPPER_DRI2 VTEST_SOCKET_NAME\n")
+                append("        unset TU_DEBUG LIBGL_KOPPER_DRI2 VTEST_SOCKET_NAME LIBGL_ALWAYS_SOFTWARE\n")
                 append("        export GALLIUM_DRIVER=\"llvmpipe\"\n")
                 append("        export MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\"\n")
-                append("        _SNAP_REND=\"llvmpipe\"\n")
+                append("        _SNAP_REND=\"\"\n")
                 append("    fi\n")
                 append("fi\n")
             }
-            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) dri=\${_SNAP_DRI_NODE:-none} virgl_s=\$([ -S /tmp/.virgl_test ] && echo yes || echo no) VTEST_SOCK=\${VTEST_SOCKET_NAME:-unset} GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} MESA_GL=\${MESA_GL_VERSION_OVERRIDE:-unset} REND='\${_SNAP_REND:-unknown}' KOPPER=\${LIBGL_KOPPER_DRI2:-0} VK_ICD=\${VK_ICD_FILENAMES:-unset} VK_DRV=\${VK_DRIVER_FILES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
+            append("if [ -z \"\$_SNAP_REND\" ] && command -v glxinfo >/dev/null 2>&1; then\n")
+            append("    _SNAP_SW_GLX_OUT=\"\$(glxinfo -B 2>&1 || true)\"\n")
+            append("    _SNAP_REND=\"\$(echo \"\$_SNAP_SW_GLX_OUT\" | sed -n 's/^[[:space:]]*OpenGL renderer string:[[:space:]]*//p' | head -n1)\"\n")
+            append("    if [ -n \"\$_SNAP_REND\" ]; then echo \"\$_SNAP_REND\" > /tmp/snapvm-gpu-status; fi\n")
+            append("fi\n")
+            append("if [ -z \"\$_SNAP_REND\" ]; then _SNAP_REND=\"\${GALLIUM_DRIVER:-llvmpipe} (software)\"; fi\n")
+            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) dri=\${_SNAP_DRI_NODE:-none} virgl_s=\$([ -S /tmp/.virgl_test ] && echo yes || echo no) VTEST_SOCK=\${VTEST_SOCKET_NAME:-unset} GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} MESA_GL=\${MESA_GL_VERSION_OVERRIDE:-unset} REND='\${_SNAP_REND}' KOPPER=\${LIBGL_KOPPER_DRI2:-0} VK_ICD=\${VK_ICD_FILENAMES:-unset} VK_DRV=\${VK_DRIVER_FILES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
         }
 
         val deLaunchBlock = when (desktopProfile) {
@@ -2333,8 +2339,8 @@ object SnapLinuxDesktopSessionManager {
             val turnipReadyForGuest = isAdreno && preBootGuestIcd.turnipIcdGuestPath != null && kgslReadableByApp
             val shouldStartVirgl = !effectiveConfig.safeModeForced &&
                 effectiveConfig.gpuBackend != SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE
+            val virglSock = SnapVirgl3dSidecar.socketFileForLinuxCache(context.cacheDir, effectiveInstance.containerId)
             if (shouldStartVirgl) {
-                val virglSock = SnapVirgl3dSidecar.socketFileForLinuxCache(context.cacheDir, effectiveInstance.containerId)
                 val virglStarted = SnapVirgl3dSidecar.start(
                     tag = virglTag,
                     nativeLibraryDir = context.applicationInfo.nativeLibraryDir.orEmpty(),
@@ -2352,12 +2358,14 @@ object SnapLinuxDesktopSessionManager {
                     val vMode = SnapVirgl3dSidecar.activeMode(virglTag)
                     appendLog("[SNAPVM-GPU] Tier-1 host VirGL bridge LIVE ($vMode) at ${virglSock.name} -> bind /tmp/.virgl_test (LIBGL_ALWAYS_SOFTWARE=0 GALLIUM_DRIVER=virpipe MESA_LOADER_DRIVER_OVERRIDE=virpipe VTEST_SOCKET_NAME=/tmp/.virgl_test, turnipReady=$turnipReadyForGuest, kgslReadable=$kgslReadableByApp, dri=${if (driNodes.isEmpty()) "none" else driNodes.joinToString(",")})")
                 } else {
-                    if (virglStarted && !virglLive) SnapVirgl3dSidecar.stop(virglTag)
-                    val logTail = SnapVirgl3dSidecar.readServerLogTail(context.cacheDir, virglTag, 4).replace("\n", " ")
+                    SnapVirgl3dSidecar.stop(virglTag)
+                    SnapVirgl3dSidecar.clearGuestVirglSocketArtifacts(effectiveInstance.rootDir, virglSock)
+                    val logTail = SnapVirgl3dSidecar.readServerLogTail(context.cacheDir, virglTag, 6).replace("\n", " | ")
                     appendLog("[SNAPVM-GPU] WARN: All VirGL modes failed (angle-vulkan, angle-gl, egl-gles) — falling back to Turnip/LLVMpipe (backend=${effectiveConfig.gpuBackend.id}, kgslReadable=$kgslReadableByApp, dri=${if (driNodes.isEmpty()) "none" else driNodes.joinToString(",")}${if (logTail.isNotBlank()) ", tail=$logTail" else ""}).")
                 }
             } else {
                 SnapVirgl3dSidecar.stop(virglTag)
+                SnapVirgl3dSidecar.clearGuestVirglSocketArtifacts(effectiveInstance.rootDir, virglSock)
             }
 
             val pulseEndpoint = WineAudioBridgeServer.currentServerEndpoint()

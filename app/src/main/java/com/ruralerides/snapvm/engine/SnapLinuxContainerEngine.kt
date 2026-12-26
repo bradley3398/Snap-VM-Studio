@@ -1558,6 +1558,11 @@ object SnapLinuxContainerEngine {
         val virglLogFile = SnapVirgl3dSidecar.serverLogFile(cacheDir, "linux_$virglKey")
         val hasVirglCacheSocket = virglCacheSock.exists()
         val guestVirglPath = File(distroRoot, "tmp/.virgl_test").toPath()
+        val guestVirglTarget = runCatching { Files.readSymbolicLink(guestVirglPath).toString() }.getOrNull()
+        if (!hasVirglCacheSocket && guestVirglTarget?.startsWith("/tmp/snapvm_virgl_sockdir/") == true) {
+            // Purge stale/dangling VirGL sockdir symlink when sidecar socket is absent so PRoot never reports virgl=true after failure.
+            runCatching { Files.deleteIfExists(guestVirglPath) }
+        }
         val hasVirglSocket = Files.exists(guestVirglPath, LinkOption.NOFOLLOW_LINKS) || hasVirglCacheSocket
         val resolvedIcd = resolveGuestVulkanIcd(
             distroRoot = distroRoot,
@@ -4020,7 +4025,13 @@ object SnapLinuxContainerEngine {
         val kgsl = kgslFile.exists()
         val kgslReadable = kgsl && kgslFile.canRead()
         val driNodes = detectDriRenderNodes()
-        val hasVirgl = File(distroRoot, "tmp/.virgl_test").exists()
+        val guestVirglFile = File(distroRoot, "tmp/.virgl_test")
+        val guestVirglTarget = runCatching { Files.readSymbolicLink(guestVirglFile.toPath()).toString() }.getOrNull()
+        val hasVirgl = if (guestVirglTarget?.startsWith("/tmp/snapvm_virgl_sockdir/") == true) {
+            prootCmd.any { it.contains(":/tmp/snapvm_virgl_sockdir") } && guestVirglFile.exists()
+        } else {
+            guestVirglFile.exists()
+        }
         val resolved = resolveGuestVulkanIcd(
             distroRoot = distroRoot,
             preferTurnip = isAdrenoGpu,
