@@ -1562,10 +1562,15 @@ object SnapLinuxPowerOsSuiteEngine {
                   if [ -f "${'$'}_c" ]; then _ICD="${'$'}_c"; break; fi
                 done
                 _DRI=${'$'}(ls /dev/dri/renderD* 2>/dev/null | head -n1)
+                if [ -z "${'$'}{DISPLAY:-}" ] && [ -S /tmp/.X11-unix/X10 ]; then
+                  export DISPLAY=":10"
+                fi
                 _GLX_HW=""
                 _GLX_SW=""
+                _GLX_REND=""
                 if command -v glxinfo >/dev/null 2>&1 && [ -n "${'$'}{DISPLAY:-}" ]; then
                   _GLX_OUT=${'$'}(glxinfo -B 2>&1 || true)
+                  _GLX_REND=${'$'}(printf '%s\n' "${'$'}_GLX_OUT" | sed -n 's/^[[:space:]]*OpenGL renderer string:[[:space:]]*//p' | head -n1)
                   if printf '%s' "${'$'}_GLX_OUT" | grep -qi 'Accelerated:[[:space:]]*yes' && \
                      ! printf '%s' "${'$'}_GLX_OUT" | grep -qiE 'OpenGL renderer string:.*(llvmpipe|softpipe|swrast)'; then
                     _GLX_HW="1"
@@ -1591,14 +1596,22 @@ object SnapLinuxPowerOsSuiteEngine {
                   else
                     echo "LLVMpipe (CPU)"
                   fi
-                elif [ -n "${'$'}_ICD" ] && [ -r /dev/kgsl-3d0 ] && [ "${'$'}_GLX_HW" != "0" ]; then
+                elif [ "${'$'}_GLX_HW" = "1" ] && [ -n "${'$'}_GLX_REND" ]; then
+                  echo "${'$'}_GLX_REND"
+                elif [ "${'$'}_GLX_HW" = "1" ] && [ -S /tmp/.virgl_test ]; then
+                  echo "VirGL (HW)"
+                elif [ "${'$'}_GLX_HW" = "1" ] && [ "${'$'}{GALLIUM_DRIVER:-}" = "freedreno" ]; then
+                  echo "Freedreno (Adreno HW)"
+                elif [ "${'$'}_GLX_HW" = "1" ]; then
+                  echo "Turnip+Zink (HW)"
+                elif [ -s /tmp/snapvm-gpu-status ]; then
+                  head -n1 /tmp/snapvm-gpu-status
+                elif [ -n "${'$'}_ICD" ] && [ -r /dev/kgsl-3d0 ] && [ "${'$'}{GALLIUM_DRIVER:-}" != "virpipe" ]; then
                   if [ "${'$'}{GALLIUM_DRIVER:-}" = "freedreno" ]; then
                     echo "Freedreno (Adreno HW)"
                   else
                     echo "Turnip+Zink (HW)"
                   fi
-                elif [ -S /tmp/.virgl_test ] && [ "${'$'}_GLX_HW" = "1" ]; then
-                  echo "VirGL (HW)"
                 elif [ -S /tmp/.virgl_test ] && ! command -v glxinfo >/dev/null 2>&1; then
                   echo "VirGL (socket live)"
                 elif [ "${'$'}{SNAPVM_GPU_BACKEND:-}" = "system_vulkan_virgl" ]; then
@@ -1609,8 +1622,6 @@ object SnapLinuxPowerOsSuiteEngine {
                   echo "LLVMpipe (KGSL blocked)"
                 elif [ ! -e /dev/kgsl-3d0 ] && [ -z "${'$'}_DRI" ]; then
                   echo "LLVMpipe (no KGSL/DRI)"
-                elif [ -f /tmp/snapvm-gpu-status ]; then
-                  head -n1 /tmp/snapvm-gpu-status
                 else
                   echo "LLVMpipe (CPU)"
                 fi

@@ -148,6 +148,7 @@ object SnapVirgl3dSidecar {
         "libEGL_angle.so" to "libEGL_angle.so",
         "libGLESv1_CM_angle.so" to "libGLESv1_CM_angle.so",
         "libGLESv2_angle.so" to "libGLESv2_angle.so",
+        "libGLESv2_angle_vulkan.so" to "libGLESv2_angle_vulkan.so",
         "libfeature_support_angle.so" to "libfeature_support_angle.so",
         "libvulkan.so.1" to "libvulkan_loader_generic.so",
         "libvulkan_wrapper.so" to "libvulkan_wrapper.so",
@@ -188,6 +189,11 @@ object SnapVirgl3dSidecar {
         nativeLibraryDir.isNotBlank() &&
             File(nativeLibraryDir, "libEGL_angle.so").isFile &&
             File(nativeLibraryDir, "libGLESv2_angle.so").isFile
+
+    fun hasAngleVulkan(nativeLibraryDir: String): Boolean =
+        nativeLibraryDir.isNotBlank() &&
+            File(nativeLibraryDir, "libEGL_angle.so").isFile &&
+            File(nativeLibraryDir, "libGLESv2_angle_vulkan.so").isFile
 
     fun isBundled(nativeLibraryDir: String): Boolean {
         if (nativeLibraryDir.isBlank()) return false
@@ -248,6 +254,7 @@ object SnapVirgl3dSidecar {
         val normalized = rawLine
             .replace("\r", "\n")
             .replace(Regex("(winsys)(failed to\\b)", RegexOption.IGNORE_CASE), "$1\n$2")
+            .replace(Regex("(renderer\\.?)(failed to\\b)", RegexOption.IGNORE_CASE), "$1\n$2")
             .replace(Regex("(\\. )(failed to\\b)", RegexOption.IGNORE_CASE), "$1\n$2")
         return normalized.split('\n')
             .map { it.trim() }
@@ -276,20 +283,21 @@ object SnapVirgl3dSidecar {
     }
 
     /**
-     * Returns the ordered list of VirGL launch modes to attempt before falling back to `llvmpipe`.
+     * Returns the ordered list of VirGL launch modes to attempt before falling back to `llvmpipe`:
+     *   1. `--angle-vulkan` (preferred on Mali/Immortalis and modern Vulkan drivers)
+     *   2. `--angle-gl` (universal ANGLE OpenGL ES backend fallback)
+     *   3. `--use-egl-surfaceless --use-gles` (native EGL last resort)
      * Because `virgl_test_server_android` initializes `vrend_winsys` lazily on the first accepted
-     * client connection, [tryStartMode] probes each candidate mode via a live client connect before
-     * declaring `READY`.
+     * client handshake, [tryStartMode] probes each candidate via a live vtest handshake before READY.
      */
     internal fun buildModesForNativeDir(nativeLibraryDir: String): List<Pair<String, List<String>>> = buildList {
-        add("egl-gles" to listOf("--use-egl-surfaceless", "--use-gles"))
+        if (hasAngleVulkan(nativeLibraryDir)) {
+            add("angle-vulkan" to listOf("--angle-vulkan", "--use-egl-surfaceless", "--use-gles"))
+        }
         if (hasAngleGl(nativeLibraryDir)) {
             add("angle-gl" to listOf("--angle-gl", "--use-egl-surfaceless", "--use-gles"))
-            add("angle-vulkan" to listOf("--angle-vulkan", "--use-egl-surfaceless", "--use-gles"))
-            add("angle-egl" to listOf("--angle-gl", "--use-egl-surfaceless"))
         }
-        add("egl-surfaceless" to listOf("--use-egl-surfaceless"))
-        add("gles-default" to listOf("--use-gles"))
+        add("egl-gles" to listOf("--use-egl-surfaceless", "--use-gles"))
     }
 
     /**
@@ -333,17 +341,132 @@ object SnapVirgl3dSidecar {
         }
     }
 
+    /**
+     * Sends a real vtest protocol handshake (`VCMD_CREATE_RENDERER` + `VCMD_GET_CAPS`) over an active
+     * VirGL socket stream so `virgl_test_server_android` runs lazy `vtest_lazy_init_context` /
+     * `vrend_winsys` initialization and returns caps (or drops the socket on failure).
+     */
+    internal fun performVtestHandshake(
+        input: java.io.InputStream,
+        output: java.io.OutputStream
+    ): Boolean = runCatching {
+        val clientName = "snapvm_probe".toByteArray(Charsets.US_ASCII)
+        val req = java.nio.ByteBuffer.allocate(8 + clientName.size + 8)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        // VCMD_CREATE_RENDERER = 8 (payload length = clientName.size)
+        req.putInt(clientName.size)
+        req.putInt(8)
+        req.put(clientName)
+        // VCMD_GET_CAPS = 1 (payload length = 0)
+        req.putInt(0)
+        req.putInt(1)
+        output.write(req.array())
+        output.flush()
+
+        val respHdr = ByteArray(8)
+        var readTotal = 0
+        while (readTotal < respHdr.size) {
+            val n = input.read(respHdr, readTotal, respHdr.size - readTotal)
+            if (n <= 0) return@runCatching false
+            readTotal += n
+        }
+        val hdr = java.nio.ByteBuffer.wrap(respHdr).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val respPayloadLen = hdr.getInt(0)
+        val respCmd = hdr.getInt(4)
+        (respCmd == 1 && respPayloadLen in 1..262_144) ||
+            (respCmd == 9 && respPayloadLen in 1..262_144) ||
+            (respCmd == 10 && respPayloadLen == 0)
+    }.getOrDefault(false)
+
     internal fun defaultProbeSocketInit(socketFile: File): Boolean = runCatching {
         android.net.LocalSocket().use { sock ->
+            sock.soTimeout = 1_500
             sock.connect(
                 android.net.LocalSocketAddress(
                     socketFile.absolutePath,
                     android.net.LocalSocketAddress.Namespace.FILESYSTEM
                 )
             )
+            performVtestHandshake(sock.inputStream, sock.outputStream)
         }
-        true
     }.getOrDefault(false)
+
+    private fun createOrUpdateSymlink(link: File, targetPath: String) {
+        val target = File(targetPath)
+        if (!target.exists()) return
+        runCatching {
+            val existing = runCatching { Os.readlink(link.absolutePath) }.getOrNull()
+                ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { Files.readSymbolicLink(link.toPath()).toString() }.getOrNull()
+                } else null
+            if (existing == targetPath) return
+            if (existing == null && link.exists()) {
+                link.delete()
+            } else if (existing != null) {
+                link.delete()
+            }
+            try {
+                Os.symlink(targetPath, link.absolutePath)
+            } catch (_: Throwable) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O || System.getProperty("java.runtime.name") != null) {
+                    Files.createSymbolicLink(link.toPath(), target.toPath())
+                }
+            }
+        }
+    }
+
+    /**
+     * Stages per-backend W^X-safe ANGLE sysroot subdirectories (`angle/vulkan/` and `angle/gl/`)
+     * under `filesDir/bionic_arm64_sysroot/angle/` so `LD_LIBRARY_PATH` routes `libGLESv2_angle.so`
+     * cleanly to either ANGLE-Vulkan (`libGLESv2_angle_vulkan.so`) or ANGLE-GL (`libGLESv2_angle.so`)
+     * without hardcoded `/data/data/com.termux/files/usr/opt/angle-android/...` paths.
+     */
+    internal fun ensureAngleVariantSysrootDirs(
+        filesDir: File?,
+        nativeLibraryDir: String
+    ): Pair<File?, File?> {
+        if (filesDir == null || nativeLibraryDir.isBlank()) return null to null
+        val angleRoot = File(filesDir, "bionic_arm64_sysroot/angle")
+        val vulkanDir = File(angleRoot, "vulkan").apply { mkdirs() }
+        val glDir = File(angleRoot, "gl").apply { mkdirs() }
+
+        val commonAngleLibs = listOf(
+            "libEGL_angle.so",
+            "libGLESv1_CM_angle.so",
+            "libfeature_support_angle.so"
+        )
+        for (dir in listOf(vulkanDir, glDir)) {
+            commonAngleLibs.forEach { name ->
+                val target = File(nativeLibraryDir, name)
+                if (target.exists()) createOrUpdateSymlink(File(dir, name), target.absolutePath)
+            }
+        }
+        val glV2 = File(nativeLibraryDir, "libGLESv2_angle.so")
+        if (glV2.exists()) {
+            createOrUpdateSymlink(File(glDir, "libGLESv2_angle.so"), glV2.absolutePath)
+        }
+        val vkV2 = File(nativeLibraryDir, "libGLESv2_angle_vulkan.so").takeIf { it.exists() } ?: glV2
+        if (vkV2.exists()) {
+            createOrUpdateSymlink(File(vulkanDir, "libGLESv2_angle.so"), vkV2.absolutePath)
+        }
+        return vulkanDir to glDir
+    }
+
+    internal fun buildLdLibraryPathForMode(
+        modeLabel: String,
+        nativeLibraryDir: String,
+        aliasDir: File?,
+        angleVulkanDir: File?,
+        angleGlDir: File?
+    ): String = buildList {
+        when {
+            modeLabel == "angle-vulkan" && angleVulkanDir != null -> add(angleVulkanDir.absolutePath)
+            modeLabel.startsWith("angle-") && angleGlDir != null -> add(angleGlDir.absolutePath)
+        }
+        add(nativeLibraryDir)
+        aliasDir?.let { add(it.absolutePath) }
+        add("/system/lib64")
+    }.joinToString(":")
 
     /**
      * Populates W^X-safe versioned soname symlinks inside `filesDir/bionic_arm64_sysroot/usr/lib/`
@@ -407,6 +530,7 @@ object SnapVirgl3dSidecar {
             return false
         }
         val aliasDir = ensureRuntimeSonameAliases(filesDir, nativeLibraryDir)
+        val (angleVulkanDir, angleGlDir) = ensureAngleVariantSysrootDirs(filesDir, nativeLibraryDir)
         val tmpDir = socketDirectoryForLinuxCache(cacheDir)
         val logFile = serverLogFile(cacheDir, tag)
         runCatching { if (logFile.exists()) logFile.delete() }
@@ -418,6 +542,8 @@ object SnapVirgl3dSidecar {
                 virglBin = virglBin,
                 nativeLibraryDir = nativeLibraryDir,
                 aliasDir = aliasDir,
+                angleVulkanDir = angleVulkanDir,
+                angleGlDir = angleGlDir,
                 tmpDir = tmpDir,
                 socketFile = socketFile,
                 logFile = logFile,
@@ -439,6 +565,8 @@ object SnapVirgl3dSidecar {
         virglBin: File,
         nativeLibraryDir: String,
         aliasDir: File?,
+        angleVulkanDir: File?,
+        angleGlDir: File?,
         tmpDir: File,
         socketFile: File,
         logFile: File,
@@ -463,11 +591,13 @@ object SnapVirgl3dSidecar {
         // Keep stdout & stderr separated so stderr writes without trailing newlines never glue onto stdout/stderr lines.
         pb.redirectErrorStream(false)
         val env = pb.environment()
-        env["LD_LIBRARY_PATH"] = buildList {
-            add(nativeLibraryDir)
-            aliasDir?.let { add(it.absolutePath) }
-            add("/system/lib64")
-        }.joinToString(":")
+        env["LD_LIBRARY_PATH"] = buildLdLibraryPathForMode(
+            modeLabel = modeLabel,
+            nativeLibraryDir = nativeLibraryDir,
+            aliasDir = aliasDir,
+            angleVulkanDir = angleVulkanDir,
+            angleGlDir = angleGlDir
+        )
         applyModeEnvironment(
             env = env,
             modeLabel = modeLabel,
@@ -545,16 +675,16 @@ object SnapVirgl3dSidecar {
                     socketFile.setReadable(true, false)
                     socketFile.setWritable(true, false)
                 }
-                // `virgl_test_server_android` initializes `vrend_winsys` lazily on first client accept().
-                // Probe it here so broken EGL/vrend modes are rejected BEFORE reporting READY.
+                // `virgl_test_server_android` initializes `vrend_winsys` lazily on first vtest client handshake.
+                // Run the vtest handshake probe BEFORE declaring READY so failed modes immediately fall back.
                 val probed = runCatching { probeClient(socketFile) }.getOrDefault(false)
                 val probeDeadline = System.currentTimeMillis() + if (probed) 360L else 180L
                 while (System.currentTimeMillis() < probeDeadline) {
                     if (hadFatalError.get() || !proc.isAlive) break
                     Thread.sleep(40L)
                 }
-                if (hadFatalError.get() || !proc.isAlive || (probed && !socketFile.exists())) {
-                    onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed vrend/EGL probe — retrying fallback.")
+                if (!probed || hadFatalError.get() || !proc.isAlive || !socketFile.exists()) {
+                    onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed vrend/EGL vtest probe (probed=$probed, fatal=${hadFatalError.get()}) — retrying fallback.")
                     stop(tag)
                     return false
                 }

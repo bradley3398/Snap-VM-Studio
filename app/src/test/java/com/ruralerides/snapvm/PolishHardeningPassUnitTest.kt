@@ -357,9 +357,20 @@ class PolishHardeningPassUnitTest {
                 isAdrenoGpu = false,
                 isMaliGpu = false
             )
+            val virglSockDir = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.socketDirectoryForLinuxCache(workDir)
             assertTrue(
-                "PRoot must bind-mount host cache VirGL socket to /tmp/.virgl_test",
+                "PRoot must bind-mount VirGL socket parent directory to /tmp/snapvm_virgl_sockdir",
+                boundVirglCmd.contains("${virglSockDir.absolutePath}:/tmp/snapvm_virgl_sockdir")
+            )
+            assertFalse(
+                "PRoot must NOT directly bind-mount cache VirGL socket file (prevents stale inode across restarts)",
                 boundVirglCmd.contains("${cacheSock.absolutePath}:/tmp/.virgl_test")
+            )
+            val guestVirglLink = File(rootfs, "tmp/.virgl_test").toPath()
+            assertTrue(
+                "Guest /tmp/.virgl_test must be a symlink into /tmp/snapvm_virgl_sockdir",
+                Files.isSymbolicLink(guestVirglLink) &&
+                    Files.readSymbolicLink(guestVirglLink).toString() == "/tmp/snapvm_virgl_sockdir/${cacheSock.name}"
             )
             assertTrue(
                 "PRoot must bind-mount VirGL server log to /tmp/snapvm-virgl-server.log",
@@ -416,11 +427,12 @@ class PolishHardeningPassUnitTest {
             val fakeNativeAngle = File(workDir, "native_angle").apply { mkdirs() }
             File(fakeNativeAngle, "libEGL_angle.so").writeBytes(elfHeader(183))
             File(fakeNativeAngle, "libGLESv2_angle.so").writeBytes(elfHeader(183))
+            File(fakeNativeAngle, "libGLESv2_angle_vulkan.so").writeBytes(elfHeader(183))
             val modeNames = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar
                 .buildModesForNativeDir(fakeNativeAngle.absolutePath)
                 .map { it.first }
             assertEquals(
-                listOf("egl-gles", "angle-gl", "angle-vulkan", "angle-egl", "egl-surfaceless", "gles-default"),
+                listOf("angle-vulkan", "angle-gl", "egl-gles"),
                 modeNames
             )
 
@@ -471,20 +483,21 @@ class PolishHardeningPassUnitTest {
                 )
             }
 
-            // Verify lazy vrend probe: egl-gles fails ONLY after probe connects and transitions cleanly to angle-gl
+            // Verify lazy vrend probe: angle-vulkan fails ONLY after probe connects and transitions cleanly to angle-gl
             val probeStubDir = File(workDir, "probe_stub").apply { mkdirs() }
             File(probeStubDir, "libEGL_angle.so").writeBytes(elfHeader(183))
             File(probeStubDir, "libGLESv2_angle.so").writeBytes(elfHeader(183))
+            File(probeStubDir, "libGLESv2_angle_vulkan.so").writeBytes(elfHeader(183))
             val probeTriggerFile = File(workDir, "probe_connected.flag")
             val stubScript = File(probeStubDir, "libvirgl_test_server_android.so")
             stubScript.writeText(
                 """
                 #!/bin/sh
                 SOCK=""
-                HAS_ANGLE=0
+                IS_ANGLE_GL=0
                 while [ "${'$'}#" -gt 0 ]; do
                   case "${'$'}1" in
-                    --angle-gl|--angle-vulkan) HAS_ANGLE=1 ;;
+                    --angle-gl) IS_ANGLE_GL=1 ;;
                     --socket-path) shift; SOCK="${'$'}1" ;;
                   esac
                   shift
@@ -494,7 +507,7 @@ class PolishHardeningPassUnitTest {
                 i=0
                 while [ "${'$'}i" -lt 40 ]; do
                   if [ -f "${probeTriggerFile.absolutePath}" ]; then
-                    if [ "${'$'}HAS_ANGLE" -eq 0 ]; then
+                    if [ "${'$'}IS_ANGLE_GL" -eq 0 ]; then
                       printf 'failed to initialize vrend winsysfailed to initialise renderer.\n' >&2
                       exit 0
                     else
@@ -526,7 +539,7 @@ class PolishHardeningPassUnitTest {
                 }
             )
             try {
-                assertTrue("VirGL should succeed after falling back from failed egl-gles probe to angle-gl", started)
+                assertTrue("VirGL should succeed after falling back from failed angle-vulkan probe to angle-gl", started)
                 assertEquals("angle-gl", com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.activeMode("unit_probe_fallback"))
                 assertFalse(com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.hasFatalError("unit_probe_fallback"))
                 val logTail = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.readServerLogTail(workDir, "unit_probe_fallback", 20)
@@ -1149,6 +1162,230 @@ class PolishHardeningPassUnitTest {
         }
     }
 
+    @Test
+    fun virglAngleMultiModeFallbackAndLiveHud_verified() {
+        val workDir = Files.createTempDirectory("snapvm_virgl_angle_").toFile()
+        try {
+            val jniDir = File("src/main/jniLibs/arm64-v8a").takeIf { it.isDirectory }
+                ?: File("app/src/main/jniLibs/arm64-v8a")
+            assertTrue("jniLibs arm64-v8a dir must exist", jniDir.isDirectory)
+
+            // 1. Both ANGLE GL & ANGLE Vulkan libs are bundled cleanly without Termux path leaks
+            val requiredAngleLibs = listOf(
+                "libvirgl_test_server_android.so",
+                "libEGL_angle.so",
+                "libGLESv2_angle.so",
+                "libGLESv2_angle_vulkan.so",
+                "libGLESv1_CM_angle.so",
+                "libfeature_support_angle.so"
+            )
+            requiredAngleLibs.forEach { libName ->
+                val f = File(jniDir, libName)
+                assertTrue("Missing bundled VirGL/ANGLE lib: $libName", f.isFile)
+                val rawText = String(f.readBytes(), Charsets.ISO_8859_1)
+                assertFalse(
+                    "$libName must not leak hardcoded /data/data/com.termux paths",
+                    rawText.contains("/data/data/com.termux")
+                )
+            }
+
+            // 2. Stage per-backend ANGLE sysroot symlinks and verify LD_LIBRARY_PATH isolation
+            val filesDir = File(workDir, "files").apply { mkdirs() }
+            val (vkDir, glDir) = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar
+                .ensureAngleVariantSysrootDirs(filesDir, jniDir.absolutePath)
+            assertNotNull(vkDir)
+            assertNotNull(glDir)
+            assertEquals(
+                "libGLESv2_angle_vulkan.so",
+                Files.readSymbolicLink(File(vkDir!!, "libGLESv2_angle.so").toPath()).fileName.toString()
+            )
+            assertEquals(
+                "libGLESv2_angle.so",
+                Files.readSymbolicLink(File(glDir!!, "libGLESv2_angle.so").toPath()).fileName.toString()
+            )
+            val vkLd = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildLdLibraryPathForMode(
+                modeLabel = "angle-vulkan",
+                nativeLibraryDir = jniDir.absolutePath,
+                aliasDir = null,
+                angleVulkanDir = vkDir,
+                angleGlDir = glDir
+            )
+            val glLd = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildLdLibraryPathForMode(
+                modeLabel = "angle-gl",
+                nativeLibraryDir = jniDir.absolutePath,
+                aliasDir = null,
+                angleVulkanDir = vkDir,
+                angleGlDir = glDir
+            )
+            assertTrue("angle-vulkan must put angle/vulkan before nativeLibraryDir", vkLd.startsWith("${vkDir.absolutePath}:"))
+            assertTrue("angle-gl must put angle/gl before nativeLibraryDir", glLd.startsWith("${glDir.absolutePath}:"))
+
+            // 3. vtest handshake protocol check: 8-byte VCMD_GET_CAPS reply passes; EOF on vrend failure rejects
+            val okHdr = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putInt(128).putInt(1).array()
+            val outBuf = java.io.ByteArrayOutputStream()
+            assertTrue(
+                "vtest handshake should succeed on valid VCMD_GET_CAPS header",
+                com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.performVtestHandshake(
+                    java.io.ByteArrayInputStream(okHdr),
+                    outBuf
+                )
+            )
+            assertFalse(
+                "vtest handshake must fail on immediate EOF (vrend_winsys init failure)",
+                com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.performVtestHandshake(
+                    java.io.ByteArrayInputStream(ByteArray(0)),
+                    java.io.ByteArrayOutputStream()
+                )
+            )
+
+            // 4. Multi-mode fallback chain: angle-vulkan -> angle-gl -> egl-gles -> llvmpipe (all fail)
+            val stubDir = File(workDir, "chain_stub").apply { mkdirs() }
+            File(stubDir, "libEGL_angle.so").writeBytes(elfHeader(183))
+            File(stubDir, "libGLESv2_angle.so").writeBytes(elfHeader(183))
+            File(stubDir, "libGLESv2_angle_vulkan.so").writeBytes(elfHeader(183))
+            val probeFlag = File(workDir, "chain_probe.flag")
+            val stubBin = File(stubDir, "libvirgl_test_server_android.so")
+            stubBin.writeText(
+                """
+                #!/bin/sh
+                SOCK=""
+                MODE="egl-gles"
+                while [ "${'$'}#" -gt 0 ]; do
+                  case "${'$'}1" in
+                    --angle-vulkan) MODE="angle-vulkan" ;;
+                    --angle-gl) MODE="angle-gl" ;;
+                    --socket-path) shift; SOCK="${'$'}1" ;;
+                  esac
+                  shift
+                done
+                : > "${'$'}SOCK"
+                rm -f "${probeFlag.absolutePath}"
+                i=0
+                while [ "${'$'}i" -lt 40 ]; do
+                  if [ -f "${probeFlag.absolutePath}" ]; then
+                    if [ "${'$'}MODE" = "angle-vulkan" ]; then
+                      printf 'failed to initialize vrend winsysfailed to initialise renderer.\n' >&2
+                      exit 0
+                    elif [ "${'$'}MODE" = "egl-gles" ]; then
+                      sleep 2
+                      exit 0
+                    else
+                      # angle-gl fails probeClient below
+                      sleep 1
+                      exit 0
+                    fi
+                  fi
+                  sleep 0.05
+                  i=${'$'}((i + 1))
+                done
+                """.trimIndent() + "\n"
+            )
+            stubBin.setExecutable(true)
+            var probeCount = 0
+            val chainSock = File(workDir, "chain.sock")
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+            val reachedEglGles = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.start(
+                tag = "unit_chain",
+                nativeLibraryDir = stubDir.absolutePath,
+                cacheDir = workDir,
+                socketFile = chainSock,
+                scope = scope,
+                filesDir = filesDir,
+                probeClient = { _ ->
+                    probeFlag.writeText("1")
+                    probeCount += 1
+                    // 1st (angle-vulkan) & 2nd (angle-gl) fail; 3rd (egl-gles) passes
+                    probeCount >= 3
+                }
+            )
+            try {
+                assertTrue("Fallback chain must recover on egl-gles after angle-vulkan & angle-gl fail", reachedEglGles)
+                assertEquals("egl-gles", com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.activeMode("unit_chain"))
+            } finally {
+                com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.stop("unit_chain")
+            }
+
+            // When all 3 modes fail probe, start() returns false so session cleanly falls back to llvmpipe
+            val allFail = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.start(
+                tag = "unit_chain_all_fail",
+                nativeLibraryDir = stubDir.absolutePath,
+                cacheDir = workDir,
+                socketFile = chainSock,
+                scope = scope,
+                filesDir = filesDir,
+                probeClient = {
+                    probeFlag.writeText("1")
+                    false
+                }
+            )
+            assertFalse("When all VirGL modes fail vrend probe, start() must return false for llvmpipe fallback", allFail)
+            assertEquals("stopped", com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.activeMode("unit_chain_all_fail"))
+
+            // 5. Guest virpipe env (MESA_GL_VERSION_OVERRIDE=4.0, VTEST_SOCKET_NAME=/tmp/.virgl_test),
+            //    live snap-gpu-label HUD output, and non-Panfrost Mali guard
+            val rootfs = File(workDir, "debian_rootfs").apply {
+                File(this, "usr/share/vulkan/icd.d").mkdirs()
+                File(this, "usr/lib/aarch64-linux-gnu").mkdirs()
+                File(this, "tmp").mkdirs()
+                File(this, "usr/lib/aarch64-linux-gnu/libvulkan_panfrost.so").writeBytes(ByteArray(16))
+                File(this, "usr/lib/aarch64-linux-gnu/libvulkan_virtio.so").writeBytes(ByteArray(16))
+                File(this, "usr/share/vulkan/icd.d/panfrost_icd.json").writeText("""{"ICD":{"library_path":"libvulkan_panfrost.so"}}""")
+                File(this, "usr/share/vulkan/icd.d/virtio_icd.json").writeText("""{"ICD":{"library_path":"libvulkan_virtio.so"}}""")
+            }
+            val cacheDir = File(workDir, "cache").apply { mkdirs() }
+            val maliSock = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.socketFileForLinuxCache(cacheDir, "mali_hud")
+            maliSock.writeText("")
+            val fakeProot = File(workDir, "proot").apply { writeBytes(elfHeader(183)); setExecutable(true) }
+            val cfgMali = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = "mali_hud",
+                name = "Mali HUD",
+                distroId = "debian_13",
+                gpuBackend = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO
+            )
+            val (maliCmd, _) = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "true"),
+                config = cfgMali,
+                isAdrenoGpu = false,
+                isMaliGpu = true
+            )
+            assertTrue("PRoot virpipe env must set MESA_GL_VERSION_OVERRIDE=4.0", maliCmd.contains("MESA_GL_VERSION_OVERRIDE=4.0"))
+            assertTrue("PRoot virpipe env must set VTEST_SOCKET_NAME=/tmp/.virgl_test", maliCmd.contains("VTEST_SOCKET_NAME=/tmp/.virgl_test"))
+            assertFalse("Android Mali PRoot env must never set panfrost_icd", maliCmd.any { it.contains("panfrost_icd") })
+
+            val sessionScript = com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                config = cfgMali,
+                useNativeXorgVnc = true,
+                isAdrenoGpu = false,
+                isMaliGpu = true
+            )
+            assertTrue("Session script must set MESA_GL_VERSION_OVERRIDE=\"4.0\"", sessionScript.contains("MESA_GL_VERSION_OVERRIDE=\"4.0\""))
+            assertTrue(
+                "Session script must unconditionally refresh /tmp/.virgl_test symlink from sockdir",
+                sessionScript.contains("ln -sf \"\$_SNAP_LIVE_VIRGL\" /tmp/.virgl_test")
+            )
+            assertFalse("Android Mali session script must never set panfrost_icd", sessionScript.contains("panfrost_icd"))
+
+            SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(rootfs, apiPort = 17891, apiToken = "tok")
+            val gpuLabelText = File(rootfs, "usr/local/bin/snap-gpu-label").readText()
+            assertTrue(
+                "snap-gpu-label must print live _GLX_REND when Accelerated: yes",
+                gpuLabelText.contains("echo \"${'$'}_GLX_REND\"")
+            )
+            assertTrue(
+                "snap-gpu-label must auto-detect :10 socket if DISPLAY is unset",
+                gpuLabelText.contains("/tmp/.X11-unix/X10")
+            )
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
     private fun elfHeader(eMachine: Int): ByteArray {
         val hdr = ByteArray(24)
         hdr[0] = 0x7F
@@ -1160,4 +1397,5 @@ class PolishHardeningPassUnitTest {
         return hdr
     }
 }
+
 

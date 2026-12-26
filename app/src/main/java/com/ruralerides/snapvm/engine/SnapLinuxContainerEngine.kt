@@ -1557,7 +1557,8 @@ object SnapLinuxContainerEngine {
         val virglCacheSock = SnapVirgl3dSidecar.socketFileForLinuxCache(cacheDir, virglKey)
         val virglLogFile = SnapVirgl3dSidecar.serverLogFile(cacheDir, "linux_$virglKey")
         val hasVirglCacheSocket = virglCacheSock.exists()
-        val hasVirglSocket = File(distroRoot, "tmp/.virgl_test").exists() || hasVirglCacheSocket
+        val guestVirglPath = File(distroRoot, "tmp/.virgl_test").toPath()
+        val hasVirglSocket = Files.exists(guestVirglPath, LinkOption.NOFOLLOW_LINKS) || hasVirglCacheSocket
         val resolvedIcd = resolveGuestVulkanIcd(
             distroRoot = distroRoot,
             preferTurnip = isAdrenoGpu,
@@ -1593,10 +1594,11 @@ object SnapLinuxContainerEngine {
                 } else if (hasVirglSocket) {
                     // Tier-2 Host-GPU 3D acceleration via bundled VirGL sidecar when Turnip/KGSL is unavailable
                     envPairs["LIBGL_ALWAYS_SOFTWARE"] = "0"
+                    envPairs["LIBGL_ALWAYS_INDIRECT"] = "0"
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
                     envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"
-                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.3"
+                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.0"
                     val virglIcd = resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
                     if (virglIcd != null) {
                         envPairs["VK_ICD_FILENAMES"] = virglIcd
@@ -1631,10 +1633,11 @@ object SnapLinuxContainerEngine {
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "kgsl"
                 } else if (hasVirglSocket) {
                     envPairs["LIBGL_ALWAYS_SOFTWARE"] = "0"
+                    envPairs["LIBGL_ALWAYS_INDIRECT"] = "0"
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
                     envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"
-                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.3"
+                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.0"
                 } else {
                     envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["GALLIUM_DRIVER"] = "llvmpipe"
@@ -1655,10 +1658,11 @@ object SnapLinuxContainerEngine {
             else -> {
                 if (hasVirglSocket) {
                     envPairs["LIBGL_ALWAYS_SOFTWARE"] = "0"
+                    envPairs["LIBGL_ALWAYS_INDIRECT"] = "0"
                     envPairs["GALLIUM_DRIVER"] = "virpipe"
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
                     envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"
-                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.0"
                     val virglIcd = resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
                     if (virglIcd != null) {
                         envPairs["VK_ICD_FILENAMES"] = virglIcd
@@ -1807,13 +1811,25 @@ object SnapLinuxContainerEngine {
                     File(distroRoot, "tmp/snapvm_virgl_sockdir").mkdirs()
                     add("-b")
                     add("${virglSockDir.absolutePath}:/tmp/snapvm_virgl_sockdir")
+                    // Always expose /tmp/.virgl_test as a symlink into the directory bind-mount rather than
+                    // bind-mounting the Unix socket file directly, so recreated sidecar sockets stay live.
+                    val guestSockLink = File(distroRoot, "tmp/.virgl_test")
+                    val linkTarget = "/tmp/snapvm_virgl_sockdir/${virglCacheSock.name}"
+                    runCatching {
+                        guestSockLink.parentFile?.mkdirs()
+                        val existing = runCatching { Files.readSymbolicLink(guestSockLink.toPath()).toString() }.getOrNull()
+                        if (existing != linkTarget) {
+                            if (Files.exists(guestSockLink.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                                guestSockLink.delete()
+                            }
+                            try {
+                                Os.symlink(linkTarget, guestSockLink.absolutePath)
+                            } catch (_: Throwable) {
+                                Files.createSymbolicLink(guestSockLink.toPath(), Paths.get(linkTarget))
+                            }
+                        }
+                    }
                 }
-                runCatching {
-                    val guestSockMount = File(distroRoot, "tmp/.virgl_test")
-                    if (!guestSockMount.exists()) guestSockMount.createNewFile()
-                }
-                add("-b")
-                add("${virglCacheSock.absolutePath}:/tmp/.virgl_test")
             }
             if (virglLogFile.isFile) {
                 runCatching {
