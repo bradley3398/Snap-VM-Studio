@@ -51,7 +51,9 @@ object SnapVirgl3dSidecar {
         "libunistring.so.5" to "libunistring.so",
         "libXxf86vm.so.1" to "libXxf86vm.so",
         "libexpat.so.1" to "libexpat_1.so",
-        "libz.so.1" to "libz_1.so",
+        "libpng16.so.16" to "libpng16.so",
+        "libpng16.so" to "libpng16.so",
+        "libz.so.1" to "libz_termux.so",
         "libzstd.so.1" to "libzstd_1.so",
         "libssl.so.3" to "libssl_3.so",
         "libcrypto.so.3" to "libcrypto_3.so",
@@ -157,8 +159,15 @@ object SnapVirgl3dSidecar {
                         runCatching { Files.readSymbolicLink(link.toPath()).toString() }.getOrNull()
                     } else null
                 if (existing == targetPath) return
-                // Preserve any real regular file placed by VulkanLoaderManager or Wine runtime packs
-                if (existing == null && link.exists()) return
+                val forceRefreshAlias = aliasName == "libz.so.1" ||
+                    aliasName == "libpng16.so" ||
+                    aliasName == "libpng16.so.16"
+                // Preserve any real regular file placed by VulkanLoaderManager or Wine runtime packs,
+                // except stale libz.so.1 / libpng16.so* which must track the Termux verneed-matched libs.
+                if (existing == null && link.exists()) {
+                    if (!forceRefreshAlias) return
+                    link.delete()
+                }
                 if (existing != null) link.delete()
                 try {
                     Os.symlink(targetPath, link.absolutePath)
@@ -262,6 +271,7 @@ object SnapVirgl3dSidecar {
         activeSockets[tag] = socketFile
         activeModes[tag] = modeLabel
 
+        val hadDlopenError = java.util.concurrent.atomic.AtomicBoolean(false)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
@@ -270,6 +280,13 @@ object SnapVirgl3dSidecar {
                         while (reader.readLine().also { line = it } != null) {
                             val txt = line?.trim().orEmpty()
                             if (txt.isNotEmpty()) {
+                                if (txt.contains("Couldn't open", ignoreCase = true) ||
+                                    txt.contains("dlopen failed", ignoreCase = true) ||
+                                    txt.contains("eglInitialize failed", ignoreCase = true) ||
+                                    txt.contains("cannot locate symbol", ignoreCase = true)
+                                ) {
+                                    hadDlopenError.set(true)
+                                }
                                 fw.write("$txt\n")
                                 fw.flush()
                                 onLog("[VIRGL-3D:$tag:$modeLabel] $txt")
@@ -282,12 +299,24 @@ object SnapVirgl3dSidecar {
 
         val deadline = System.currentTimeMillis() + 3_500L
         while (System.currentTimeMillis() < deadline) {
+            if (hadDlopenError.get()) {
+                onLog("[VIRGL-3D:$tag] Mode '$modeLabel' reported dlopen/EGL failure — triggering fallback retry.")
+                stop(tag)
+                return false
+            }
             if (!proc.isAlive) {
                 onLog("[VIRGL-3D:$tag] Mode '$modeLabel' exited early before socket creation.")
                 stop(tag)
                 return false
             }
             if (socketFile.exists()) {
+                // Brief settle check so late stderr dlopen errors are caught before declaring READY
+                Thread.sleep(120L)
+                if (hadDlopenError.get() || !proc.isAlive) {
+                    onLog("[VIRGL-3D:$tag] Mode '$modeLabel' failed shortly after socket creation — retrying fallback.")
+                    stop(tag)
+                    return false
+                }
                 runCatching {
                     socketFile.setReadable(true, false)
                     socketFile.setWritable(true, false)
@@ -297,7 +326,7 @@ object SnapVirgl3dSidecar {
             }
             Thread.sleep(100L)
         }
-        val ready = proc.isAlive && socketFile.exists()
+        val ready = proc.isAlive && socketFile.exists() && !hadDlopenError.get()
         if (!ready) {
             onLog("[VIRGL-3D:$tag] Timed out waiting for ${socketFile.name} in mode '$modeLabel'.")
             stop(tag)

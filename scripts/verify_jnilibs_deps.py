@@ -60,7 +60,8 @@ def parse_elf64(path):
                 return fo + (va - va0)
         return None
 
-    strtab_va = soname_off = None
+    strtab_va = soname_off = verneed_va = None
+    verneed_num = 0
     needed_offs = []
     if dyn_off and dyn_sz:
         for pos in range(dyn_off, min(dyn_off + dyn_sz, len(data)), 16):
@@ -73,6 +74,10 @@ def parse_elf64(path):
                 strtab_va = d_val
             elif d_tag == 14:
                 soname_off = d_val
+            elif d_tag == 0x6ffffffe:  # DT_VERNEED
+                verneed_va = d_val
+            elif d_tag == 0x6fffffff:  # DT_VERNEEDNUM
+                verneed_num = int(d_val)
 
     strtab_off = v2o(strtab_va) if strtab_va is not None else None
 
@@ -82,7 +87,26 @@ def parse_elf64(path):
         end = data.find(b"\x00", strtab_off + off)
         return data[strtab_off + off : end].decode("utf-8", "replace") if end > 0 else None
 
-    return aligns, [read_str(o) for o in needed_offs if read_str(o)], read_str(soname_off)
+    verneed_files = []
+    if verneed_va is not None and verneed_num > 0:
+        vn_off = v2o(verneed_va)
+        for _ in range(verneed_num):
+            if vn_off is None or vn_off + 16 > len(data):
+                break
+            _, _, vn_file, _, vn_next = struct.unpack_from("<HHIII", data, vn_off)
+            fname = read_str(vn_file)
+            if fname:
+                verneed_files.append(fname)
+            if vn_next == 0:
+                break
+            vn_off += vn_next
+
+    return (
+        aligns,
+        [read_str(o) for o in needed_offs if read_str(o)],
+        read_str(soname_off),
+        verneed_files,
+    )
 
 
 def main():
@@ -93,14 +117,18 @@ def main():
 
     bundled = {os.path.basename(f) for f in files}
     aliases = load_runtime_aliases()
-    sonames, parsed, align_failures = {}, {}, []
+    sonames, parsed, align_failures, verneed_failures = {}, {}, [], []
 
     for path in files:
         name = os.path.basename(path)
-        aligns, needed, soname = parse_elf64(path)
+        aligns, needed, soname, verneed_files = parse_elf64(path)
         parsed[name] = needed
         if soname:
             sonames[soname] = name
+        needed_set = set(needed)
+        for vfile in verneed_files:
+            if vfile not in needed_set:
+                verneed_failures.append((name, vfile, needed))
         if name in STANDALONE_USERSPACE_TRANSLATORS:
             continue
         if not aligns or any(a < 0x4000 for a in aligns):
@@ -124,15 +152,18 @@ def main():
     print(f"Runtime aliases      : {len(aliases)} mapped in SnapVirgl3dSidecar.kt")
     print(f"16 KB failures       : {len(align_failures)}")
     print(f"Unresolved DT_NEEDED : {len(unresolved)}")
+    print(f"Verneed mismatches   : {len(verneed_failures)}")
 
     for name, al in align_failures:
         print(f"  FAIL [16KB]: {name} -> {al}")
     for dep, refs in sorted(unresolved.items()):
         print(f"  FAIL [DT_NEEDED]: {dep} required by {refs[:5]}")
+    for name, vfile, needed in verneed_failures:
+        print(f"  FAIL [VERNEED]: {name} requires verneed '{vfile}' missing from DT_NEEDED {needed}")
 
-    if align_failures or unresolved:
+    if align_failures or unresolved or verneed_failures:
         sys.exit(1)
-    print("PASS: 100% 16 KB ELF alignment and 0 unresolved DT_NEEDED dependencies.")
+    print("PASS: 100% 16 KB ELF alignment, 0 unresolved DT_NEEDED, and 0 DT_VERNEED mismatches.")
 
 
 if __name__ == "__main__":

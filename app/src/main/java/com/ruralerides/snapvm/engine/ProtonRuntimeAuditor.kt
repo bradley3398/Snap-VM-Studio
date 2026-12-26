@@ -322,7 +322,7 @@ object ProtonRuntimeAuditor {
             .filterNot { path ->
                 val low = path.lowercase(Locale.ROOT)
                 low.contains("x86_64-unix") || WineLaunchSpecBuilder.isForeignWinePath(path, wineRoot) ||
-                    (!isArm64Wine && path.startsWith(wineRoot.absolutePath))
+                    (!isArm64Wine && (low.contains("aarch64-unix") || low.contains("arm64ec-unix")))
             }
 
         val wineBinDir = File(wineRoot, "bin")
@@ -396,7 +396,14 @@ object ProtonRuntimeAuditor {
             env.remove("BOX64_LD_LIBRARY_PATH")
             env.remove("BOX64_PATH")
         } else {
-            val nonSystem = existingLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
+            val activeX64HostLibDirs = buildList {
+                val libDir = File(wineRoot, "lib")
+                if (libDir.isDirectory) add(libDir.absolutePath)
+                val lib64Dir = File(wineRoot, "lib64")
+                if (lib64Dir.isDirectory) add(lib64Dir.absolutePath)
+            }
+            val nonSystem = (activeX64HostLibDirs + existingLd)
+                .filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
             val presentSystem = existingLd.filter { it == "/system/lib64" || it == "/vendor/lib64" }
             env["LD_LIBRARY_PATH"] = (nonSystem + presentSystem).distinct().joinToString(":")
             val sanitizedBox64Ld = WineLaunchSpecBuilder.sanitizeBox64LdLibraryPath(

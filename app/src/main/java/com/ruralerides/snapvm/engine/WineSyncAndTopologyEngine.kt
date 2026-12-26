@@ -365,6 +365,12 @@ object WineSyncAndTopologyEngine {
                 val reservedCore = performance.minOrNull() ?: fastCores.first()
                 fastCores.filter { it != reservedCore }
             }
+            // 2P+6E (and similar 2-big + 6-little) 8-core tablets: pinning to only 2 big cores
+            // starves Wine/Box64/FEX worker threads; allocate 7 cores, reserving core 0 for UI/X11/audio.
+            sorted.size >= 8 && fastCores.size < 4 -> {
+                val reservedCore = sorted.first().cpuIndex
+                sorted.map { it.cpuIndex }.filter { it != reservedCore }
+            }
             fastCores.size >= 2 -> fastCores
             else -> sorted.map { it.cpuIndex }
         }

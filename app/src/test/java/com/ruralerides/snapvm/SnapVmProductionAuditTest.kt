@@ -559,7 +559,7 @@ class SnapVmProductionAuditTest {
             assertEquals(":0", WineLaunchSpecBuilder.resolveWineDisplay(abstractUnixBound = true))
             assertEquals("127.0.0.1:0", WineLaunchSpecBuilder.resolveWineDisplay(abstractUnixBound = false))
             assertEquals(
-                "127.0.0.1:0",
+                ":0",
                 WineLaunchSpecBuilder.resolveWineDisplay(
                     abstractUnixBound = true,
                     isArm64EcRuntime = true,
@@ -567,10 +567,9 @@ class SnapVmProductionAuditTest {
                     filesystemUnixBound = false
                 )
             )
-            // ARM64EC MUST still prefer TCP 127.0.0.1:0 even when filesystem Unix socket is bound,
-            // because Termux bionic_arm64_sysroot libX11.so ignores $TMPDIR for DISPLAY=":0".
+            // ARM64EC prefers abstract Unix socket DISPLAY=":0" whenever abstractUnixBound=true (enables MIT-SHM)
             assertEquals(
-                "127.0.0.1:0",
+                ":0",
                 WineLaunchSpecBuilder.resolveWineDisplay(
                     abstractUnixBound = true,
                     isArm64EcRuntime = true,
@@ -578,14 +577,24 @@ class SnapVmProductionAuditTest {
                     filesystemUnixBound = true
                 )
             )
-            // ARM64EC MUST unconditionally force TCP loopback 127.0.0.1:0 instead of DISPLAY=":0"
-            // so native ARM64 libX11.so.6 never fails probing /tmp/.X11-unix/X0 on Android.
+            // When abstract Unix socket is unavailable, filesystem Unix socket path (if provided) takes priority over TCP;
+            // without a socket path, it cleanly falls back to TCP 127.0.0.1:0.
+            assertEquals(
+                "/data/user/0/app/cache/wine_x11/.X11-unix/X0:0",
+                WineLaunchSpecBuilder.resolveWineDisplay(
+                    abstractUnixBound = false,
+                    isArm64EcRuntime = true,
+                    tcpBound = true,
+                    filesystemUnixBound = true,
+                    filesystemUnixSocketPath = "/data/user/0/app/cache/wine_x11/.X11-unix/X0"
+                )
+            )
             assertEquals(
                 "127.0.0.1:0",
                 WineLaunchSpecBuilder.resolveWineDisplay(
                     abstractUnixBound = false,
                     isArm64EcRuntime = true,
-                    tcpBound = false,
+                    tcpBound = true,
                     filesystemUnixBound = true
                 )
             )
@@ -608,8 +617,8 @@ class SnapVmProductionAuditTest {
             )
 
             val prefixDir = File(tempRoot, "wine_prefix_vm_13").apply { mkdirs() }
-            // ARM64EC Proton prefers TCP 127.0.0.1:0 whenever TCP is bound (even with fsUnix=true)
-            val envTcp = WineLaunchSpecBuilder.buildWineProcessEnv(
+            // Abstract Unix socket takes priority and unlocks MIT-SHM
+            val envAbstract = WineLaunchSpecBuilder.buildWineProcessEnv(
                 baseEnv = mutableMapOf("LD_LIBRARY_PATH" to sysrootLib.absolutePath),
                 filesDir = tempRoot,
                 wineRootfs = protonRoot,
@@ -620,9 +629,11 @@ class SnapVmProductionAuditTest {
                 tcpDisplayBound = true,
                 filesystemUnixDisplayBound = true
             )
-            assertEquals("127.0.0.1:0", envTcp["DISPLAY"])
+            assertEquals(":0", envAbstract["DISPLAY"])
+            assertEquals("0", envAbstract["QT_X11_NO_MITSHM"])
+            assertEquals("0", envAbstract["GDK_DISABLE_SHM"])
 
-            // ARM64EC Proton always forces TCP loopback 127.0.0.1:0 even when Unix socket flags are set
+            // Without abstract or filesystem socket path, falls back to TCP loopback 127.0.0.1:0
             val env = WineLaunchSpecBuilder.buildWineProcessEnv(
                 baseEnv = mutableMapOf("LD_LIBRARY_PATH" to sysrootLib.absolutePath),
                 filesDir = tempRoot,
@@ -630,9 +641,9 @@ class SnapVmProductionAuditTest {
                 nativeLibraryDir = tempRoot.absolutePath,
                 prefixDir = prefixDir,
                 isWinebootInit = false,
-                preferAbstractUnixDisplay = true,
-                tcpDisplayBound = false,
-                filesystemUnixDisplayBound = true
+                preferAbstractUnixDisplay = false,
+                tcpDisplayBound = true,
+                filesystemUnixDisplayBound = false
             )
             assertEquals("127.0.0.1:0", env["DISPLAY"])
 
@@ -1322,7 +1333,7 @@ class SnapVmProductionAuditTest {
                 tcpDisplayBound = true,
                 filesystemUnixDisplayBound = false
             )
-            assertEquals("127.0.0.1:0", env["DISPLAY"])
+            assertEquals(":0", env["DISPLAY"])
             val audit = WineContainerProcessManager.auditWinex11DtNeededAgainstLdPath(protonRoot, env)
             assertTrue("All runtime-local X11 DT_NEEDED must resolve cleanly, missing=${audit.missingLibs}", audit.missingLibs.isEmpty())
             assertEquals(File(protonRoot, "lib/libX11.so").absolutePath, audit.libX11ResolvedPath)
@@ -1530,7 +1541,7 @@ class SnapVmProductionAuditTest {
             assertFalse("WINEDEBUG must suppress noisy trace+system: $traceDebug", traceDebug.contains("trace+system"))
             assertFalse("WINEDEBUG must strip -x11drv: $traceDebug", traceDebug.contains("-x11drv"))
 
-            // 3. buildWineProcessEnv sets DISPLAY=127.0.0.1:0, ARM64EC WINEDEBUG channels, WINEDLLOVERRIDES winex11.drv=b, and arm64ec-windows WINEDLLPATH
+            // 3. buildWineProcessEnv sets DISPLAY=:0 (abstract Unix MIT-SHM), ARM64EC WINEDEBUG channels, WINEDLLOVERRIDES winex11.drv=b, and arm64ec-windows WINEDLLPATH
             val prefixDir = File(tempRoot, "wine_prefix_vm_13").apply {
                 File(this, "drive_c/windows/system32").mkdirs()
             }
@@ -1549,7 +1560,7 @@ class SnapVmProductionAuditTest {
                 filesystemUnixDisplayBound = true,
                 verboseX11DebugLog = true
             )
-            assertEquals("127.0.0.1:0", env["DISPLAY"])
+            assertEquals(":0", env["DISPLAY"])
             val wineDebug = env["WINEDEBUG"].orEmpty()
             assertTrue("ARM64EC env WINEDEBUG must enable +loaddll: $wineDebug", wineDebug.contains("+loaddll"))
             assertFalse("ARM64EC env WINEDEBUG must exclude +gdi: $wineDebug", wineDebug.contains("+gdi"))

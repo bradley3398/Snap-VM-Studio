@@ -418,6 +418,167 @@ class PolishHardeningPassUnitTest {
         }
     }
 
+    @Test
+    fun nineRuntimeBugFixes_snapLinuxGpuAndWineBox64_verified() {
+        val workDir = Files.createTempDirectory("snapvm_nine_fixes_").toFile()
+        try {
+            // Fix 1 (A1): Patched libvirgl_test_server_android.so has ZERO /data/data/com.termux paths;
+            // sidecar dlopen failure detector triggers --angle-gl retry logic.
+            val jniDir = File("src/main/jniLibs/arm64-v8a").takeIf { it.isDirectory }
+                ?: File("app/src/main/jniLibs/arm64-v8a")
+            assertTrue("jniLibs arm64-v8a dir must exist at ${jniDir.absolutePath}", jniDir.isDirectory)
+            val virglBytes = File(jniDir, "libvirgl_test_server_android.so").readBytes()
+            val virglText = String(virglBytes, Charsets.ISO_8859_1)
+            assertFalse(
+                "libvirgl_test_server_android.so must not retain hardcoded Termux .so library paths",
+                virglText.contains("/data/data/com.termux/files/usr/lib/")
+            )
+
+            // Fix 2 & 3 (A2 + A3): Adreno selects virpipe when VirGL socket is live (unless verified /usr/local/ Turnip ICD),
+            // and glxinfo -B preflight runs AFTER X.Org Server / SNAP_X11_PORT is online.
+            val rootfs = File(workDir, "debian_rootfs").apply {
+                File(this, "usr/share/vulkan/icd.d").mkdirs()
+                File(this, "usr/lib/aarch64-linux-gnu").mkdirs()
+                File(this, "tmp").mkdirs()
+                File(this, "usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so").writeBytes(ByteArray(16))
+                File(this, "usr/lib/aarch64-linux-gnu/libvulkan_virtio.so").writeBytes(ByteArray(16))
+                File(this, "usr/share/vulkan/icd.d/freedreno_icd.json").writeText("""{"ICD":{"library_path":"libvulkan_freedreno.so"}}""")
+                File(this, "usr/share/vulkan/icd.d/virtio_icd.json").writeText("""{"ICD":{"library_path":"libvulkan_virtio.so"}}""")
+                File(this, "tmp/.virgl_test").writeText("")
+            }
+            val fakeProot = File(workDir, "proot").apply { writeBytes(elfHeader(183)); setExecutable(true) }
+            val cfgAuto = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = "adreno_virgl_test",
+                name = "Adreno Test",
+                distroId = "debian_13",
+                gpuBackend = com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO
+            )
+            val (adrenoVirglCmd, _) = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = workDir,
+                cacheDir = workDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "true"),
+                config = cfgAuto,
+                isAdrenoGpu = true,
+                isMaliGpu = false
+            )
+            assertTrue("Adreno with live VirGL socket must select GALLIUM_DRIVER=virpipe", adrenoVirglCmd.contains("GALLIUM_DRIVER=virpipe"))
+            assertTrue("Adreno with live VirGL socket must select MESA_LOADER_DRIVER_OVERRIDE=virpipe", adrenoVirglCmd.contains("MESA_LOADER_DRIVER_OVERRIDE=virpipe"))
+
+            val adrenoScript = com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                config = cfgAuto,
+                useNativeXorgVnc = true,
+                isAdrenoGpu = true,
+                isMaliGpu = false
+            )
+            val xOnlineIdx = adrenoScript.indexOf("X.Org Server online (")
+            val glxIdx = adrenoScript.indexOf("glxinfo -B 2>&1")
+            assertTrue("Session script must contain X.Org Server online wait", xOnlineIdx > 0)
+            assertTrue("Session script must contain glxinfo -B 2>&1 preflight", glxIdx > 0)
+            assertTrue("glxinfo -B must execute AFTER X.Org Server is online", glxIdx > xOnlineIdx)
+
+            // Fix 4 (B4): x86_64 Wine runtime includes wine_rootfs/<slot>/lib in LD_LIBRARY_PATH + WINELOADERNOEXEC=0 + rpcss not disabled
+            val x64WineRoot = File(workDir, "wine_rootfs/bionic_proton_11_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/x86_64-unix").mkdirs()
+                File(this, "lib/wine/x86_64-windows").mkdirs()
+                File(this, "bin/wine").writeBytes(elfHeader(62))
+                File(this, "bin/wineserver").writeBytes(elfHeader(62))
+            }
+            val x64Prefix = File(workDir, "wine_prefix_vm_9").apply { mkdirs() }
+            val initEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = emptyMap(),
+                filesDir = workDir,
+                wineRootfs = x64WineRoot,
+                nativeLibraryDir = jniDir.absolutePath,
+                prefixDir = x64Prefix,
+                isWinebootInit = true
+            )
+            ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
+                wineRoot = x64WineRoot,
+                env = initEnv,
+                filesDir = workDir,
+                nativeLibraryDir = jniDir.absolutePath
+            )
+            assertEquals("0", initEnv["WINELOADERNOEXEC"])
+            val initLdParts = initEnv["LD_LIBRARY_PATH"].orEmpty().split(':')
+            assertTrue(
+                "x86_64 Wine LD_LIBRARY_PATH must include wineRootfs/lib",
+                initLdParts.contains(File(x64WineRoot, "lib").absolutePath)
+            )
+            assertFalse(
+                "x86_64 Wine LD_LIBRARY_PATH must never include x86_64-unix",
+                initLdParts.any { it.contains("x86_64-unix") }
+            )
+            val normalOverrides = WineLaunchSpecBuilder.buildWineDllOverrides(
+                existingOverrides = "rpcss.exe=d;services.exe=d;dxgi=n,b",
+                isWinebootInit = false,
+                hasLibGl = false
+            )
+            assertFalse("rpcss.exe=d must be stripped in normal launches", normalOverrides.contains("rpcss.exe=d"))
+            assertFalse("services.exe=d must be stripped in normal launches", normalOverrides.contains("services.exe=d"))
+
+            // Fix 5 (B5): Termux libpng16.so + libz_termux.so exist in jniLibs and alias cleanly to libz.so.1 / libpng16.so
+            assertTrue(File(jniDir, "libpng16.so").isFile)
+            assertTrue(File(jniDir, "libz_termux.so").isFile)
+            val sysrootLib = File(workDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+            File(sysrootLib, "libz.so.1").writeText("stale-regular-stub")
+            val aliasDir = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.ensureRuntimeSonameAliases(
+                workDir,
+                jniDir.absolutePath
+            )
+            assertNotNull(aliasDir)
+            assertTrue("bionic_arm64_sysroot/usr/lib/libz.so.1 must be symlinked to libz_termux.so", Files.isSymbolicLink(File(sysrootLib, "libz.so.1").toPath()))
+            assertEquals("libz_termux.so", Files.readSymbolicLink(File(sysrootLib, "libz.so.1").toPath()).fileName.toString())
+
+            // Fix 6 (B6): DisableGstByteStreamHandler has NO inner escaped quotes in user.reg (and auto-repairs pre-existing double quotes)
+            File(x64Prefix, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + "x".repeat(60_000))
+            File(x64Prefix, "user.reg").writeText(
+                "WINE REGISTRY Version 2\n#arch=win64\n\n[Software\\\\Wine\\\\MediaFoundation]\n\"\"DisableGstByteStreamHandler\"\"=dword:00000001\n"
+            )
+            WineContainerConfigStore.upsertWineUserReg(
+                prefixDir = x64Prefix,
+                config = com.ruralerides.snapvm.engine.WineContainerConfig(containerId = 9, name = "Proton 11 Test")
+            )
+            val userRegText = File(x64Prefix, "user.reg").readText()
+            assertTrue(userRegText.contains("\"DisableGstByteStreamHandler\"=dword:00000001"))
+            assertFalse(userRegText.contains("\"\"DisableGstByteStreamHandler\"\""))
+
+            // Fix 7 (B7): libxcb.so has /tmp/.X11-unix/X patched (no /data/data/com.termux/files/usr/tmp/.X11-unix/X)
+            val xcbText = String(File(jniDir, "libxcb.so").readBytes(), Charsets.ISO_8859_1)
+            assertFalse(xcbText.contains("/data/data/com.termux/files/usr/tmp/.X11-unix/X"))
+            assertTrue(xcbText.contains("/tmp/.X11-unix/X"))
+
+            // Fix 8 (B8): 2P+6E asymmetric 8-core tablet produces 7:1,2,3,4,5,6,7 affinity mask (excludes slowest core 0)
+            val tablet2P6E = (0..7).associateWith { idx -> if (idx >= 6) 2_800_000L else 1_800_000L }
+            val topoTablet = WineSyncAndTopologyEngine.probeCpuTopology(freqOverridesKhz = tablet2P6E)
+            assertEquals(listOf(1, 2, 3, 4, 5, 6, 7), topoTablet.recommendedCores)
+            assertEquals("7:1,2,3,4,5,6,7", topoTablet.wineCpuTopology)
+
+            // Fix 9 (B9): Unstaged nvapi/nvapi64/nvofapi64 overrides are dropped on both cache=MISS and cache=HIT
+            val mergedNoNvapi = com.ruralerides.snapvm.engine.WineAutoDllManager.buildMergedOverrides(
+                wrapper = com.ruralerides.snapvm.engine.WineDxWrapperOption.DXVK_STANDARD,
+                stagedKeys = setOf("dxgi", "d3d11", "d3d9", "d3d10core"),
+                dxvkActive = true,
+                existingEnvOverrides = "nvapi64=n,b;nvapi=n,b;nvofapi64=n,b;dxgi=n,b"
+            )
+            assertFalse(mergedNoNvapi.contains("nvapi64="))
+            assertFalse(mergedNoNvapi.contains("nvapi="))
+            assertFalse(mergedNoNvapi.contains("nvofapi64="))
+            assertEquals(
+                "dxgi=n,b;d3d11=n,b",
+                com.ruralerides.snapvm.engine.WineAutoDllManager.stripUnstagedNvapiOverrides(
+                    rawOverrides = "dxgi=n,b;nvapi64=n,b;nvapi=n,b;nvofapi64=n,b;d3d11=n,b",
+                    stagedKeys = setOf("dxgi", "d3d11")
+                )
+            )
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
     private fun elfHeader(eMachine: Int): ByteArray {
         val hdr = ByteArray(24)
         hdr[0] = 0x7F

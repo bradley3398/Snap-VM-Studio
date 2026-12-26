@@ -279,14 +279,16 @@ object WineLaunchSpecBuilder {
         displayNumber: Int = 0,
         isArm64EcRuntime: Boolean = false,
         tcpBound: Boolean = true,
-        filesystemUnixBound: Boolean = false
+        filesystemUnixBound: Boolean = false,
+        filesystemUnixSocketPath: String? = null
     ): String {
-        if (isArm64EcRuntime) {
-            // Force explicit TCP loopback 127.0.0.1:0 on ARM64EC Proton instead of DISPLAY=":0",
-            // so native ARM64 libX11.so.6 never fails probing /tmp/.X11-unix/X0 on Android.
-            return "127.0.0.1:$displayNumber"
+        if (abstractUnixBound) {
+            return ":$displayNumber"
         }
-        return if (abstractUnixBound) ":$displayNumber" else "127.0.0.1:$displayNumber"
+        if (filesystemUnixBound && !filesystemUnixSocketPath.isNullOrBlank()) {
+            return "$filesystemUnixSocketPath:0"
+        }
+        return "127.0.0.1:$displayNumber"
     }
 
     /**
@@ -533,12 +535,14 @@ object WineLaunchSpecBuilder {
             tokens.add("winegstreamer=d")
         }
 
-        // Never disable services.exe or explorer.exe during normal desktop launches
+        // Never disable services.exe, rpcss.exe, or explorer.exe during normal desktop launches
         tokens.removeAll { token ->
             val key = token.substringBefore('=').trim()
             val mode = token.substringAfter('=', "").trim()
             (key.equals("services.exe", ignoreCase = true) ||
                 key.equals("services", ignoreCase = true) ||
+                key.equals("rpcss.exe", ignoreCase = true) ||
+                key.equals("rpcss", ignoreCase = true) ||
                 key.equals("explorer.exe", ignoreCase = true) ||
                 key.equals("explorer", ignoreCase = true)) &&
                 mode.equals("d", ignoreCase = true)
@@ -657,7 +661,8 @@ object WineLaunchSpecBuilder {
         tcpDisplayBound: Boolean = true,
         filesystemUnixDisplayBound: Boolean = false,
         verboseX11DebugLog: Boolean = false,
-        displayNumber: Int = 0
+        displayNumber: Int = 0,
+        filesystemUnixSocketPath: String? = null
     ): MutableMap<String, String> {
         val effectiveVerboseDebug = verboseX11DebugLog || env["SNAPVM_VERBOSE_X11_DEBUG"] == "1"
         STRIPPED_ENV_KEYS.forEach { env.remove(it) }
@@ -665,13 +670,19 @@ object WineLaunchSpecBuilder {
         val wineLoaderAudit = wineRootfs?.let { WineEngineFutureGuard.auditWineLoader(it) }
         val isArm64Wine = wineLoaderAudit?.wineArch == "ARM64"
         val isArm64EcProton = isArm64EcRuntime(wineRootfs)
-        env["DISPLAY"] = resolveWineDisplay(
+        val resolvedDisplay = resolveWineDisplay(
             abstractUnixBound = preferAbstractUnixDisplay,
             displayNumber = displayNumber,
             isArm64EcRuntime = isArm64EcProton,
             tcpBound = tcpDisplayBound,
-            filesystemUnixBound = filesystemUnixDisplayBound
+            filesystemUnixBound = filesystemUnixDisplayBound,
+            filesystemUnixSocketPath = filesystemUnixSocketPath
         )
+        env["DISPLAY"] = resolvedDisplay
+        if (!resolvedDisplay.startsWith("127.0.0.1:")) {
+            env["QT_X11_NO_MITSHM"] = "0"
+            env["GDK_DISABLE_SHM"] = "0"
+        }
         env["XMODIFIERS"] = "@im=none"
         env["STAGING_SHARED_MEMORY"] = "0"
         env["WINEARCH"] = "win64"
@@ -754,22 +765,29 @@ object WineLaunchSpecBuilder {
         } else if (swLlvm) {
             env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         }
-        // Place the active runtime's own lib/ and aarch64-unix BEFORE bionic_arm64_sysroot/usr/lib
-        // so sysroot libraries never shadow Proton's bundled libX11.so.6 / libxcb / X11 extensions.
-        val activeRuntimeLdDirs = if (wineRootfs != null && isArm64Wine) {
+        // Place the active runtime's own lib/ (and aarch64-unix for ARM64) BEFORE bionic_arm64_sysroot/usr/lib
+        // so sysroot libraries never shadow Proton's bundled X11/runtime libs (without ever leaking x86_64-unix).
+        val activeRuntimeLdDirs = if (wineRootfs != null) {
             buildList {
-                val protonLib = File(wineRootfs, "lib/wine/bionic_proton_11_arm64ec/lib")
-                if (protonLib.isDirectory) add(protonLib.absolutePath)
-                add(File(wineRootfs, "lib").absolutePath)
-                add(File(wineRootfs, "lib/wine/aarch64-unix").absolutePath)
-                val arm64EcUnix = File(wineRootfs, "lib/wine/arm64ec-unix")
-                if (arm64EcUnix.isDirectory) add(arm64EcUnix.absolutePath)
-                val lib64 = File(wineRootfs, "lib64")
-                val lib64Unix = File(wineRootfs, "lib64/wine/aarch64-unix")
-                val lib64Arm64EcUnix = File(wineRootfs, "lib64/wine/arm64ec-unix")
-                if (lib64.isDirectory) add(lib64.absolutePath)
-                if (lib64Unix.isDirectory) add(lib64Unix.absolutePath)
-                if (lib64Arm64EcUnix.isDirectory) add(lib64Arm64EcUnix.absolutePath)
+                if (isArm64Wine) {
+                    val protonLib = File(wineRootfs, "lib/wine/bionic_proton_11_arm64ec/lib")
+                    if (protonLib.isDirectory) add(protonLib.absolutePath)
+                    add(File(wineRootfs, "lib").absolutePath)
+                    add(File(wineRootfs, "lib/wine/aarch64-unix").absolutePath)
+                    val arm64EcUnix = File(wineRootfs, "lib/wine/arm64ec-unix")
+                    if (arm64EcUnix.isDirectory) add(arm64EcUnix.absolutePath)
+                    val lib64 = File(wineRootfs, "lib64")
+                    val lib64Unix = File(wineRootfs, "lib64/wine/aarch64-unix")
+                    val lib64Arm64EcUnix = File(wineRootfs, "lib64/wine/arm64ec-unix")
+                    if (lib64.isDirectory) add(lib64.absolutePath)
+                    if (lib64Unix.isDirectory) add(lib64Unix.absolutePath)
+                    if (lib64Arm64EcUnix.isDirectory) add(lib64Arm64EcUnix.absolutePath)
+                } else {
+                    val libDir = File(wineRootfs, "lib")
+                    if (libDir.isDirectory) add(libDir.absolutePath)
+                    val lib64 = File(wineRootfs, "lib64")
+                    if (lib64.isDirectory) add(lib64.absolutePath)
+                }
             }
         } else {
             emptyList()
@@ -957,7 +975,7 @@ object WineLaunchSpecBuilder {
         if (wineRootfs != null) {
             WineEngineFutureGuard.ensureWine64Alias(wineRootfs)
             val audit = WineEngineFutureGuard.auditWineLoader(wineRootfs)
-            android.util.Log.i("SnapVM", audit.logLine)
+            runCatching { android.util.Log.i("SnapVM", audit.logLine) }
             env["WINEVERPATH"] = wineRootfs.absolutePath
 
             val wineBinDir = File(wineRootfs, "bin")
@@ -1051,7 +1069,8 @@ object WineLaunchSpecBuilder {
         tcpDisplayBound: Boolean = true,
         filesystemUnixDisplayBound: Boolean = false,
         verboseX11DebugLog: Boolean = false,
-        displayNumber: Int = 0
+        displayNumber: Int = 0,
+        filesystemUnixSocketPath: String? = null
     ): MutableMap<String, String> {
         val env = LinkedHashMap<String, String>(baseEnv)
         return applySharedWineBionicEnv(
@@ -1067,7 +1086,8 @@ object WineLaunchSpecBuilder {
             tcpDisplayBound = tcpDisplayBound,
             filesystemUnixDisplayBound = filesystemUnixDisplayBound,
             verboseX11DebugLog = verboseX11DebugLog,
-            displayNumber = displayNumber
+            displayNumber = displayNumber,
+            filesystemUnixSocketPath = filesystemUnixSocketPath
         )
     }
 
@@ -1382,7 +1402,10 @@ object WineRuntimeDoctor {
             "127.0.0.1:$displayNum",
             ":$displayNum"
         )
-        if (displayVal !in validDisplays) {
+        val isFilesystemUnixDisplay = displayVal != null &&
+            displayVal.startsWith("/") &&
+            displayVal.contains("/.X11-unix/X")
+        if (displayVal !in validDisplays && !isFilesystemUnixDisplay) {
             failures += "DISPLAY=${displayVal ?: "unset"} (expected :$displayNum or 127.0.0.1:$displayNum)"
         }
         if (env.containsKey("XAUTHORITY") || env.containsKey("WAYLAND_DISPLAY")) {

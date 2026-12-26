@@ -628,8 +628,14 @@ object SnapLinuxDesktopSessionManager {
                 SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO -> {
                     if (isAdrenoGpu) {
                         append("_SNAP_TURNIP_ICD=\"\"\n")
-                        append("for _icd in /usr/share/vulkan/icd.d/freedreno_icd.aarch64.json /usr/share/vulkan/icd.d/freedreno_icd.json /usr/share/vulkan/icd.d/turnip_icd.aarch64.json /usr/share/vulkan/icd.d/turnip_icd.json /etc/vulkan/icd.d/freedreno_icd.aarch64.json /etc/vulkan/icd.d/freedreno_icd.json /etc/vulkan/icd.d/turnip_icd.aarch64.json /etc/vulkan/icd.d/turnip_icd.json /usr/local/share/vulkan/icd.d/freedreno_icd.aarch64.json /usr/local/share/vulkan/icd.d/freedreno_icd.json /usr/local/share/vulkan/icd.d/turnip_icd.aarch64.json /usr/local/share/vulkan/icd.d/turnip_icd.json; do\n")
-                        append("    if _snap_icd_ok \"\$_icd\"; then _SNAP_TURNIP_ICD=\"\$_icd\"; break; fi\n")
+                        append("for _icd in /usr/local/share/vulkan/icd.d/turnip_icd.aarch64.json /usr/local/share/vulkan/icd.d/turnip_icd.json /usr/local/share/vulkan/icd.d/freedreno_icd.aarch64.json /usr/local/share/vulkan/icd.d/freedreno_icd.json; do\n")
+                        append("    if _snap_icd_ok \"\$_icd\"; then\n")
+                        append("        if [ ! -S /tmp/.virgl_test ]; then\n")
+                        append("            _SNAP_TURNIP_ICD=\"\$_icd\"; break\n")
+                        append("        elif command -v vulkaninfo >/dev/null 2>&1 && timeout 3 env VK_ICD_FILENAMES=\"\$_icd\" VK_DRIVER_FILES=\"\$_icd\" vulkaninfo --summary >/dev/null 2>&1; then\n")
+                        append("            _SNAP_TURNIP_ICD=\"\$_icd\"; break\n")
+                        append("        fi\n")
+                        append("    fi\n")
                         append("done\n")
                         append("if [ -n \"\$_SNAP_TURNIP_ICD\" ] && [ -r /dev/kgsl-3d0 ]; then\n")
                         append("    unset LIBGL_ALWAYS_SOFTWARE\n")
@@ -746,8 +752,15 @@ object SnapLinuxDesktopSessionManager {
                     append("fi\n")
                 }
             }
+            if (config?.enableMangoHud == true) {
+                append("export MANGOHUD=\"1\"\n")
+                append("export MANGOHUD_CONFIGFILE=\"/root/.config/MangoHud/MangoHud.conf\"\n")
+            }
+        }
+
+        val gpuPostX11Preflight = buildString {
             if (effectiveGpuBackend != SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE) {
-                append("# Tier-3 live GLX preflight: revert cleanly to llvmpipe if HW GLX fails or VirGL disconnects\n")
+                append("# Tier-3 live GLX preflight (runs after X11/Xtigervnc is listening): revert cleanly to llvmpipe if HW GLX fails or VirGL disconnects\n")
                 append("if [ \"\${GALLIUM_DRIVER:-llvmpipe}\" != \"llvmpipe\" ] && command -v glxinfo >/dev/null 2>&1; then\n")
                 append("    _SNAP_GLX_OUT=\"\$(glxinfo -B 2>&1 || true)\"\n")
                 append("    _SNAP_GLX_HW=0\n")
@@ -778,10 +791,6 @@ object SnapLinuxDesktopSessionManager {
                 append("        export MESA_LOADER_DRIVER_OVERRIDE=\"llvmpipe\"\n")
                 append("    fi\n")
                 append("fi\n")
-            }
-            if (config?.enableMangoHud == true) {
-                append("export MANGOHUD=\"1\"\n")
-                append("export MANGOHUD_CONFIGFILE=\"/root/.config/MangoHud/MangoHud.conf\"\n")
             }
             append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) dri=\${_SNAP_DRI_NODE:-none} virgl_s=\$([ -S /tmp/.virgl_test ] && echo yes || echo no) VTEST_SOCK=\${VTEST_SOCKET_NAME:-unset} GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} KOPPER=\${LIBGL_KOPPER_DRI2:-0} VK_ICD=\${VK_ICD_FILENAMES:-unset} VK_DRV=\${VK_DRIVER_FILES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
         }
@@ -1372,6 +1381,7 @@ object SnapLinuxDesktopSessionManager {
                 append("    sleep 0.2\n")
                 append("done\n\n")
             }
+            append(gpuPostX11Preflight)
             append(deLaunchBlock)
         }
         return script.replace("\r\n", "\n").replace("\r", "\n")

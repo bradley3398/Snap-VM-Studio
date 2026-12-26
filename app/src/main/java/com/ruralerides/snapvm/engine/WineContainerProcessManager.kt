@@ -1311,12 +1311,17 @@ class WineContainerProcessManager(
             preferAbstractUnixDisplay = abstractUnixListening,
             tcpDisplayBound = tcpListening,
             filesystemUnixDisplayBound = fsUnixListening,
-            displayNumber = wineLease.displayNumber
+            displayNumber = wineLease.displayNumber,
+            filesystemUnixSocketPath = xServer?.filesystemUnixSocketPath()
         )
         if (tigerVncClient != null) {
-            val isArm64Ec = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
-            if (!isArm64Ec && (fsUnixListening || abstractUnixListening)) {
+            if (abstractUnixListening) {
                 env["DISPLAY"] = ":${wineLease.displayNumber}"
+                env["QT_X11_NO_MITSHM"] = "0"
+                env["GDK_DISABLE_SHM"] = "0"
+            } else if (fsUnixListening) {
+                val sockPath = xServer?.filesystemUnixSocketPath()
+                env["DISPLAY"] = if (!sockPath.isNullOrBlank()) "$sockPath:0" else ":${wineLease.displayNumber}"
                 env["QT_X11_NO_MITSHM"] = "0"
                 env["GDK_DISABLE_SHM"] = "0"
             } else {
@@ -1648,6 +1653,7 @@ class WineContainerProcessManager(
             userProvidedNativeMf = userProvidedNativeMf
         )
         val gstreamerMissing = !userProvidedNativeMf && !WineEngineFutureGuard.hasNativeGstreamerLibs(context.filesDir, nativeLibDir)
+        var stagedDllKeys: Set<String> = emptySet()
         runCatching {
             val isArm64EcLaunch = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
             val gpuForcedWineD3d = gpuResolution.tier == WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL ||
@@ -1665,6 +1671,10 @@ class WineContainerProcessManager(
                 existingEnvOverrides = env["WINEDLLOVERRIDES"],
                 gstreamerMissing = gstreamerMissing
             )
+            stagedDllKeys = (autoDllResult.stagedSystem32 + autoDllResult.stagedSyswow64)
+                .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
+                .filter { it.isNotEmpty() }
+                .toSet()
             env["WINEDLLOVERRIDES"] = autoDllResult.mergedOverrides
             appendLog("SYSTEM", autoDllResult.logLine)
             val shaderIso = WineAutoDllManager.ensureShaderCacheIsolation(
@@ -1717,6 +1727,13 @@ class WineContainerProcessManager(
         }
 
         val fexInstallerGuardSummary = applyArm64EcInstallerGuard(env, plan.commandArgs)
+        env["WINEDLLOVERRIDES"]?.takeIf { it.isNotBlank() }?.let { rawOverrides ->
+            env["WINEDLLOVERRIDES"] = WineAutoDllManager.stripUnstagedNvapiOverrides(
+                rawOverrides = rawOverrides,
+                stagedKeys = stagedDllKeys,
+                userCustomOverrides = wineCfg.customDllOverrides
+            )
+        }
         val cmdString = plan.commandArgs.joinToString(" ")
         _activeWineCommandLine.value = cmdString
         if (recoveryAttemptCount == 0) {
@@ -2247,7 +2264,8 @@ class WineContainerProcessManager(
                     preferAbstractUnixDisplay = isWineAbstractUnixDisplayBound(),
                     tcpDisplayBound = isWineTcpDisplayBound(),
                     filesystemUnixDisplayBound = isWineFsUnixDisplayBound(),
-                    displayNumber = activeWineDisplayNumber()
+                    displayNumber = activeWineDisplayNumber(),
+                    filesystemUnixSocketPath = activeXServer?.filesystemUnixSocketPath()
                 )
                 ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                     wineRoot = wineRootfs,
@@ -2338,7 +2356,8 @@ class WineContainerProcessManager(
                             preferAbstractUnixDisplay = isWineAbstractUnixDisplayBound(),
                             tcpDisplayBound = isWineTcpDisplayBound(),
                             filesystemUnixDisplayBound = isWineFsUnixDisplayBound(),
-                            displayNumber = activeWineDisplayNumber()
+                            displayNumber = activeWineDisplayNumber(),
+                            filesystemUnixSocketPath = activeXServer?.filesystemUnixSocketPath()
                         )
                         ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                             wineRoot = wineRootfs,
@@ -2467,7 +2486,8 @@ class WineContainerProcessManager(
                     preferAbstractUnixDisplay = isWineAbstractUnixDisplayBound(),
                     tcpDisplayBound = isWineTcpDisplayBound(),
                     filesystemUnixDisplayBound = isWineFsUnixDisplayBound(),
-                    displayNumber = activeWineDisplayNumber()
+                    displayNumber = activeWineDisplayNumber(),
+                    filesystemUnixSocketPath = activeXServer?.filesystemUnixSocketPath()
                 )
                 ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                     wineRoot = wineRootfs,
@@ -2499,13 +2519,7 @@ class WineContainerProcessManager(
                 val preloaderElf = WineEngineFutureGuard.isValidElfMagic(preloader)
                 val wine64PreloaderElf = WineEngineFutureGuard.isValidElfMagic(wine64Preloader)
                 val preloaderAliasesWine = isPreloaderAliasToWineBinary(preloader, wineElfInit)
-                if (isX86_64InitWine && (preloaderAliasesWine || !preloaderElf || isProton11Runtime(wineRootfs))) {
-                    // When wine-preloader aliases bin/wine or under Bionic Proton 11 Unified WoW64,
-                    // preloader execv indirection breaks under Box64 and triggers run_wineboot failed to start wineboot 1.
-                    initEnv["WINELOADERNOEXEC"] = "1"
-                } else {
-                    initEnv.putIfAbsent("WINELOADERNOEXEC", "0")
-                }
+                initEnv["WINELOADERNOEXEC"] = "0"
                 val winebootPeMachine = if (winebootExe.exists() && winebootExe.length() > 0L) {
                     WineEngineFutureGuard.inspectPeMachine(winebootExe)
                 } else {
@@ -2655,7 +2669,8 @@ class WineContainerProcessManager(
                         preferAbstractUnixDisplay = isWineAbstractUnixDisplayBound(),
                         tcpDisplayBound = isWineTcpDisplayBound(),
                         filesystemUnixDisplayBound = isWineFsUnixDisplayBound(),
-                        displayNumber = activeWineDisplayNumber()
+                        displayNumber = activeWineDisplayNumber(),
+                        filesystemUnixSocketPath = activeXServer?.filesystemUnixSocketPath()
                     )
                     ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                         wineRoot = wineRootfs,
@@ -2667,13 +2682,10 @@ class WineContainerProcessManager(
                     diagEnv["WINEPREFIX"] = prefixDir.absolutePath
                     diagEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
                     val isX86_64DiagWine = WineEngineFutureGuard.getElfMachine(wineElfDiag) == WineEngineFutureGuard.ELF_MACHINE_X86_64
-                    if (isX86_64DiagWine) {
-                        if (translatorBin.isFile && translatorBin.name.contains("box64", ignoreCase = true)) {
-                            diagEnv["BOX64_BOX64"] = translatorBin.absolutePath
-                        }
-                        // Retry without wine-preloader execv indirection so Box64 spawns wineboot.exe directly
-                        diagEnv["WINELOADERNOEXEC"] = "1"
+                    if (isX86_64DiagWine && translatorBin.isFile && translatorBin.name.contains("box64", ignoreCase = true)) {
+                        diagEnv["BOX64_BOX64"] = translatorBin.absolutePath
                     }
+                    diagEnv["WINELOADERNOEXEC"] = "0"
                     diagEnv["WINEDEBUG"] = diagDebugChannels
                     diagEnv["WINEDLLOVERRIDES"] = WineLaunchSpecBuilder.buildWineDllOverrides(
                         existingOverrides = null,
@@ -3024,7 +3036,8 @@ class WineContainerProcessManager(
                 preferAbstractUnixDisplay = isWineAbstractUnixDisplayBound(),
                 tcpDisplayBound = isWineTcpDisplayBound(),
                 filesystemUnixDisplayBound = isWineFsUnixDisplayBound(),
-                displayNumber = activeWineDisplayNumber()
+                displayNumber = activeWineDisplayNumber(),
+                filesystemUnixSocketPath = activeXServer?.filesystemUnixSocketPath()
             )
             builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.resolveEffectiveWineDebug(
                 rawDebug = wineCfg.resolveWineDebugChannels(),
@@ -3109,6 +3122,7 @@ class WineContainerProcessManager(
                 userProvidedNativeMf = userProvidedNativeMf
             )
             val execGstreamerMissing = !userProvidedNativeMf && !WineEngineFutureGuard.hasNativeGstreamerLibs(context.filesDir, nativeLibDir)
+            var execStagedKeys: Set<String> = emptySet()
             runCatching {
                 val effectiveExecDllCfg = if (execUseWineD3d) {
                     wineCfg.copy(dxWrapper = WineDxWrapperOption.WINED3D_OPENGL)
@@ -3123,6 +3137,10 @@ class WineContainerProcessManager(
                     existingEnvOverrides = builtEnv["WINEDLLOVERRIDES"],
                     gstreamerMissing = execGstreamerMissing
                 )
+                execStagedKeys = (execAutoDll.stagedSystem32 + execAutoDll.stagedSyswow64)
+                    .map { WineDllCatalog.normalizeOverrideKey(it.fileName) }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
                 builtEnv["WINEDLLOVERRIDES"] = execAutoDll.mergedOverrides
             }
             val execX11SoAudit = ProtonRuntimeAuditor.auditAndEnsureX11ClientLibsInLdPath(
@@ -3235,6 +3253,13 @@ class WineContainerProcessManager(
                 env = builtEnv,
                 forceSafeMode = forceSafeMode
             )
+            builtEnv["WINEDLLOVERRIDES"]?.takeIf { it.isNotBlank() }?.let { rawOverrides ->
+                builtEnv["WINEDLLOVERRIDES"] = WineAutoDllManager.stripUnstagedNvapiOverrides(
+                    rawOverrides = rawOverrides,
+                    stagedKeys = execStagedKeys,
+                    userCustomOverrides = wineCfg.customDllOverrides
+                )
+            }
             val execX11Audit = WinlatorSysrootProvisioner.auditAndRepairWineX11Driver(
                 filesDir = context.filesDir,
                 wineRootfs = readyWineRootfs,

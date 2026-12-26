@@ -2882,7 +2882,7 @@ object WinlatorSysrootProvisioner {
             "libjpeg_8.so" to listOf("libjpeg.so.8", "libjpeg.so.62", "libjpeg.so"),
             "libtiff.so" to listOf("libtiff.so.6", "libtiff.so.5", "libtiff.so"),
             "libwebp.so" to listOf("libwebp.so.7", "libwebp.so"),
-            "libz_1.so" to listOf("libz.so.1", "libz.so"),
+            "libz_termux.so" to listOf("libz.so.1", "libz.so"),
             "libzstd_1.so" to listOf("libzstd.so.1", "libzstd.so"),
             "libbz2_1_0.so" to listOf("libbz2.so.1.0", "libbz2.so.1", "libbz2.so"),
             "liblzma_5.so" to listOf("liblzma.so.5"),
@@ -3008,7 +3008,12 @@ object WinlatorSysrootProvisioner {
                     val target = Files.readSymbolicLink(linkPath).toString()
                     target.startsWith("/data/app/") && target != nativeFile.absolutePath
                 }.getOrDefault(false)
-                if (!linkFile.exists() || linkFile.length() == 0L || staleDataAppSym) {
+                val forceRefreshPngZlib = (nativeName == "libpng16.so" || nativeName == "libz_termux.so") &&
+                    (!isSym || runCatching { Files.readSymbolicLink(linkPath).toString() }.getOrNull() != nativeFile.absolutePath)
+                if (!linkFile.exists() || linkFile.length() == 0L || staleDataAppSym || forceRefreshPngZlib) {
+                    if (forceRefreshPngZlib) {
+                        runCatching { Files.deleteIfExists(linkPath) }
+                    }
                     if (createAbsoluteSymlinkOrCopy(linkFile, nativeFile)) {
                         repaired = true
                     }

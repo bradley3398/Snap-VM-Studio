@@ -752,15 +752,18 @@ object WineAutoDllManager {
             if (ordered["vulkan-1"] == "d") ordered["vulkan-1"] = "b"
         }
 
-        // 4c. Drop overrides for DLLs rejected during PE compatibility checks (e.g., ARM64 nvapi64.dll on x86_64)
+        // 4c. Drop overrides for unstaged or rejected NVAPI/NVOFAPI keys + any other rejected PE DLLs
+        // on both cache=MISS and cache=HIT so Box64/Wine never tries to load missing/ARM64 nvapi*.dll.
+        NVAPI_OVERRIDE_KEYS.forEach { nvKey ->
+            if (nvKey !in stagedKeys) {
+                ordered.remove(nvKey)
+            }
+        }
         rejectedKeys.forEach { badKey ->
             if (badKey !in stagedKeys) {
                 ordered.remove(badKey)
-                // Keep related nvapi/nvofapi aliases clean when rejected on non-NVIDIA/ARM64 mismatch
-                if (badKey == "nvapi64") {
-                    ordered.remove("nvapi")
-                    ordered.remove("nvofapi64")
-                    ordered.remove("nvofapi")
+                if (badKey == "nvapi64" || badKey == "nvapi") {
+                    NVAPI_OVERRIDE_KEYS.forEach { if (it !in stagedKeys) ordered.remove(it) }
                 }
                 if (badKey == "nvofapi64") {
                     ordered.remove("nvofapi")
@@ -778,6 +781,34 @@ object WineAutoDllManager {
         }
 
         return ordered.entries.joinToString(";") { (k, v) -> "$k=$v" }
+    }
+
+    internal val NVAPI_OVERRIDE_KEYS: Set<String> = setOf("nvapi", "nvapi64", "nvofapi64", "nvofapi")
+
+    fun stripUnstagedNvapiOverrides(
+        rawOverrides: String?,
+        stagedKeys: Set<String>,
+        userCustomOverrides: Map<String, String> = emptyMap()
+    ): String {
+        if (rawOverrides.isNullOrBlank()) return ""
+        val customLower = userCustomOverrides.keys
+            .map { WineDllCatalog.normalizeOverrideKey(it) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        return rawOverrides.split(';')
+            .map { it.trim() }
+            .filter { segment ->
+                if (segment.isEmpty()) return@filter false
+                val eq = segment.indexOf('=')
+                if (eq <= 0) return@filter true
+                val key = WineDllCatalog.normalizeOverrideKey(segment.substring(0, eq))
+                if (key in NVAPI_OVERRIDE_KEYS && key !in stagedKeys && key !in customLower) {
+                    false
+                } else {
+                    true
+                }
+            }
+            .joinToString(";")
     }
 
     private fun normalizeOverrideMode(raw: String): String {

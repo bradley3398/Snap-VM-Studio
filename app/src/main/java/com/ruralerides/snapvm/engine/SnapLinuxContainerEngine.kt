@@ -1554,16 +1554,18 @@ object SnapLinuxContainerEngine {
                 (gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO && isAdrenoGpu) -> {
                 val explicitTurnip = gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK
                 val canUseTurnipKgsl = isAdrenoGpu && resolvedIcd.kgslDevicePresent &&
-                    (explicitTurnip || resolvedIcd.turnipIcdGuestPath != null)
-                if (canUseTurnipKgsl && resolvedIcd.turnipIcdGuestPath != null) {
+                    (resolvedIcd.verifiedLocalTurnipIcdGuestPath != null ||
+                        (!hasVirglSocket && (explicitTurnip || resolvedIcd.turnipIcdGuestPath != null)))
+                val chosenTurnipIcd = resolvedIcd.verifiedLocalTurnipIcdGuestPath ?: resolvedIcd.turnipIcdGuestPath
+                if (canUseTurnipKgsl && chosenTurnipIcd != null) {
                     envPairs.remove("LIBGL_ALWAYS_SOFTWARE")
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
                     envPairs["GALLIUM_DRIVER"] = "zink"
                     envPairs["TU_DEBUG"] = "noconform"
                     envPairs["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
                     envPairs["ZINK_DESCRIPTORS"] = "lazy"
-                    envPairs["VK_ICD_FILENAMES"] = resolvedIcd.turnipIcdGuestPath
-                    envPairs["VK_DRIVER_FILES"] = resolvedIcd.turnipIcdGuestPath
+                    envPairs["VK_ICD_FILENAMES"] = chosenTurnipIcd
+                    envPairs["VK_DRIVER_FILES"] = chosenTurnipIcd
                 } else if (hasVirglSocket) {
                     // Tier-2 Host-GPU 3D acceleration via bundled VirGL sidecar when Turnip/KGSL is unavailable
                     envPairs["LIBGL_ALWAYS_SOFTWARE"] = "0"
@@ -3912,7 +3914,8 @@ object SnapLinuxContainerEngine {
         val kgslDevicePresent: Boolean = false,
         val panfrostIcdGuestPath: String? = null,
         val virtioIcdGuestPath: String? = null,
-        val driRenderNodes: List<String> = emptyList()
+        val driRenderNodes: List<String> = emptyList(),
+        val verifiedLocalTurnipIcdGuestPath: String? = null
     )
 
     fun detectDriRenderNodes(driDir: File = File("/dev/dri")): List<String> =
@@ -4073,6 +4076,10 @@ object SnapLinuxContainerEngine {
         }
 
         val turnipPath = turnipCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
+        val localTurnipPath = turnipCandidates
+            .filter { it.startsWith("usr/local/") }
+            .firstOrNull { isValidGuestIcd(it) }
+            ?.let { "/$it" }
         val panfrostPath = panfrostCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
         val virtioPath = virtioCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
         val lavapipePath = lavapipeCandidates.firstOrNull { isValidGuestIcd(it) }?.let { "/$it" }
@@ -4089,7 +4096,8 @@ object SnapLinuxContainerEngine {
             kgslDevicePresent = File("/dev/kgsl-3d0").exists(),
             panfrostIcdGuestPath = panfrostPath,
             virtioIcdGuestPath = virtioPath,
-            driRenderNodes = detectDriRenderNodes()
+            driRenderNodes = detectDriRenderNodes(),
+            verifiedLocalTurnipIcdGuestPath = localTurnipPath
         )
     }
 }

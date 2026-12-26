@@ -3229,7 +3229,7 @@ object WineContainerConfigStore {
         }
         // Prefer winedmo/FFmpeg Media Foundation decoders over missing GStreamer plugins for game cutscenes
         val mfSection = sections.getOrPut("Software\\\\Wine\\\\MediaFoundation") { linkedMapOf() }
-        mfSection.putIfAbsent("\"DisableGstByteStreamHandler\"", "dword:00000001")
+        mfSection.putIfAbsent("DisableGstByteStreamHandler", "dword:00000001")
 
         // Preserve any unrelated existing sections in user.reg while replacing our managed sections cleanly
         val managedLowerKeys = (
@@ -3257,7 +3257,8 @@ object WineContainerConfigStore {
                     skipping = sectionName in managedLowerKeys
                 }
                 if (!skipping) {
-                    preservedLines.add(line)
+                    val cleanDoubleQuote = line.replace(Regex("^(\\s*)\"\"([^\"]+)\"\"="), "$1\"$2\"=")
+                    preservedLines.add(cleanDoubleQuote)
                 }
             }
         }
@@ -3618,6 +3619,13 @@ object WineContainerConfigStore {
                 continue
             }
 
+            if (trimmed.startsWith("\"\"") && trimmed.contains("\"\"=")) {
+                val fixed = lines[i].replace(Regex("^(\\s*)\"\"([^\"]+)\"\"="), "$1\"$2\"=")
+                if (fixed != lines[i]) {
+                    lines[i] = fixed
+                    modified = true
+                }
+            }
             if (inDriversSection) {
                 if (trimmed.startsWith("\"graphics\"=", ignoreCase = true)) {
                     if (lines[i] != "\"Graphics\"=\"x11\"") {
