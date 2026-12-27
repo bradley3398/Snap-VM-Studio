@@ -17,6 +17,8 @@ import com.ruralerides.snapvm.engine.WineContainerProcessManager
 import com.ruralerides.snapvm.engine.WineLaunchSpecBuilder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -592,5 +594,212 @@ class VirglLinuxSettingsAndMultiDistro3dTest {
                 requestedVersionLabel = "Proton 11.0-3 ARM64EC"
             )
         )
+    }
+
+    @Test
+    fun testVirglStaleGlError1282RateLimitedAndDemotedToWarn() {
+        val raw = "vrend_renderer_fill_caps: Entering with stale GL error: 1282"
+        assertTrue(SnapVirgl3dSidecar.isBenignStaleGlErrorLine(raw))
+        assertFalse(SnapVirgl3dSidecar.isVirglFatalErrorLine(raw))
+
+        val first = SnapVirgl3dSidecar.formatVirglStreamLogLine("linux_deb13", "egl-gles", true, raw, staleGlCount = 1)
+        assertNotNull(first)
+        assertTrue(first!!.contains("WARN"))
+        assertTrue(first.contains(raw))
+        for (i in 2..24) {
+            assertNull(
+                "Repeated stale GL error #$i must be suppressed to avoid flooding logs",
+                SnapVirgl3dSidecar.formatVirglStreamLogLine("linux_deb13", "egl-gles", true, raw, staleGlCount = i)
+            )
+        }
+        val summary = SnapVirgl3dSidecar.formatVirglStreamLogLine("linux_deb13", "egl-gles", true, raw, staleGlCount = 25)
+        assertNotNull(summary)
+        assertTrue(summary!!.contains("suppressed 24"))
+
+        // Non-stale line stays intact
+        val normal = SnapVirgl3dSidecar.formatVirglStreamLogLine("linux_deb13", "egl-gles", true, "GLSL feature level 430", staleGlCount = 0)
+        assertEquals("[VIRGL-3D:linux_deb13:egl-gles] stderr: GLSL feature level 430", normal)
+
+        // LogStore classifies stale GL error 1282 as WARN, never ERROR
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.WARN,
+            SnapLinuxContainerLogStore.detectSeverity(raw)
+        )
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.WARN,
+            SnapLinuxContainerLogStore.detectSeverity(first)
+        )
+    }
+
+    @Test
+    fun testGuardedBadMatchDemotedToWarnAndDriTelemetryReconciled() {
+        val guardedNotice = "[SNAPVM-GPU-GUEST] WARN: Ignoring transient X_GetImage BadMatch from glxinfo while VirGL socket is live — keeping GALLIUM_DRIVER=virpipe (REND='virgl (Adreno (TM) 830)' EGL_REND='virgl (Adreno (TM) 830)')"
+        val guardedSummary = "[SNAPVM-GPU-GUEST] kgsl_r=no dri=none(host=/dev/dri/renderD128) host_dri=/dev/dri/renderD128 virgl_s=yes VTEST_SOCK=/tmp/.virgl_test GALLIUM_DRIVER=virpipe MESA_OVERRIDE=virpipe GLX_ERR='transient_X_GetImage_BadMatch(guarded)' badmatch_guarded=1"
+        val legacyRawSummary = "[SNAPVM-GPU-GUEST] kgsl_r=no dri=none virgl_s=yes VTEST_SOCK=/tmp/.virgl_test GALLIUM_DRIVER=virpipe GLX_ERR='X Error of failed request: BadMatch Major opcode of failed request: 73 (X_GetImage)'"
+        val realDisconnect = "[SNAPVM-GPU-GUEST] VirGL vtest client disconnected (virpipe/resource_create_front) — reverting cleanly to llvmpipe (glx_err='VTEST_CLIENT_ERROR')"
+
+        assertEquals(SnapLinuxContainerLogStore.LogSeverity.WARN, SnapLinuxContainerLogStore.detectSeverity(guardedNotice))
+        assertEquals(SnapLinuxContainerLogStore.LogSeverity.WARN, SnapLinuxContainerLogStore.detectSeverity(guardedSummary))
+        assertEquals(SnapLinuxContainerLogStore.LogSeverity.WARN, SnapLinuxContainerLogStore.detectSeverity(legacyRawSummary))
+        assertEquals(SnapLinuxContainerLogStore.LogSeverity.ERROR, SnapLinuxContainerLogStore.detectSeverity(realDisconnect))
+
+        val cfg = SnapLinuxContainerConfigStore.createSmartDefaults("debian_13", "Debian 13", "debian_13")
+        val script = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            config = cfg,
+            useNativeXorgVnc = true,
+            isAdrenoGpu = true,
+            isMaliGpu = false
+        )
+        assertTrue(script.contains("/dev/dri/renderD128"))
+        assertTrue(script.contains("SNAPVM_HOST_DRI_NODES"))
+        assertTrue(script.contains("host_dri="))
+        assertTrue(script.contains("badmatch_guarded="))
+        assertTrue(script.contains("transient_X_GetImage_BadMatch(guarded)"))
+        assertTrue(script.contains("WARN: Ignoring transient X_GetImage BadMatch"))
+    }
+
+    @Test
+    fun testAdreno8xxPrefersFreedrenoTurnipOverVirtioIcdWhenVirglActive() {
+        val workDir = Files.createTempDirectory("snapvm_adreno8xx_icd_").toFile()
+        try {
+            val rootfs = File(workDir, "debian_13").apply { mkdirs() }
+            val icdDir = File(rootfs, "usr/share/vulkan/icd.d").apply { mkdirs() }
+            val libDir = File(rootfs, "usr/lib/aarch64-linux-gnu").apply { mkdirs() }
+            val fakeElf = ByteArray(64).apply {
+                this[0] = 0x7F; this[1] = 'E'.code.toByte(); this[2] = 'L'.code.toByte(); this[3] = 'F'.code.toByte()
+                this[4] = 2; this[5] = 1; this[6] = 1; this[16] = 3; this[18] = (183 and 0xFF).toByte()
+            }
+            val fakeProot = File(workDir, "proot").apply { writeBytes(fakeElf); setExecutable(true) }
+            File(rootfs, "tmp").mkdirs()
+            File(rootfs, "tmp/.virgl_test").writeText("")
+
+            File(libDir, "libvulkan_freedreno.so").writeBytes(fakeElf)
+            File(libDir, "libvulkan_virtio.so").writeBytes(fakeElf)
+            File(libDir, "libvulkan_lvp.so").writeBytes(fakeElf)
+            val freedrenoJson = File(icdDir, "freedreno_icd.json").apply {
+                writeText("""{"ICD":{"library_path":"libvulkan_freedreno.so"}}""")
+            }
+            File(icdDir, "virtio_icd.json").writeText("""{"ICD":{"library_path":"libvulkan_virtio.so"}}""")
+            File(icdDir, "lvp_icd.json").writeText("""{"ICD":{"library_path":"libvulkan_lvp.so"}}""")
+
+            val cfgVirgl = SnapLinuxContainerConfigStore.createSmartDefaults("debian_13", "Debian 13", "debian_13")
+                .copy(gpuBackend = SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL)
+            val (adrenoVirglCmd, _) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = workDir,
+                cacheDir = workDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "true"),
+                config = cfgVirgl,
+                isAdrenoGpu = true,
+                isMaliGpu = false
+            )
+            assertTrue("Adreno 8xx must prefer freedreno_icd.json over virtio_icd.json, got=$adrenoVirglCmd",
+                adrenoVirglCmd.any { it == "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json" })
+            assertTrue(adrenoVirglCmd.any { it == "VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.json" })
+            assertFalse(adrenoVirglCmd.any { it == "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.json" })
+            assertTrue(adrenoVirglCmd.any { it.startsWith("SNAPVM_HOST_DRI_NODES=") })
+
+            // AUTO mode on Adreno with live VirGL socket also prefers freedreno_icd.json over virtio_icd.json
+            val cfgAuto = cfgVirgl.copy(gpuBackend = SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO)
+            val (adrenoAutoCmd, _) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = workDir,
+                cacheDir = workDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "true"),
+                config = cfgAuto,
+                isAdrenoGpu = true,
+                isMaliGpu = false
+            )
+            assertTrue(adrenoAutoCmd.any { it == "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/freedreno_icd.json" })
+
+            // When freedreno_icd.json is absent, virtio_icd.json remains a valid fallback on Adreno VirGL
+            freedrenoJson.delete()
+            val (fallbackCmd, _) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = workDir,
+                cacheDir = workDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "true"),
+                config = cfgVirgl,
+                isAdrenoGpu = true,
+                isMaliGpu = false
+            )
+            assertTrue("virtio_icd.json must stay available as fallback when freedreno_icd.json is absent",
+                fallbackCmd.any { it == "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.json" })
+
+            // Session script routes Adreno VirGL through adreno_virgl ICD order
+            val script = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                config = cfgVirgl,
+                useNativeXorgVnc = true,
+                isAdrenoGpu = true,
+                isMaliGpu = false
+            )
+            assertTrue(script.contains("_snap_pick_fallback_vk_icd adreno_virgl"))
+            val adrenoOrderIdx = script.indexOf("if [ \"\$_mode\" = \"adreno_virgl\" ]")
+            assertTrue(adrenoOrderIdx >= 0)
+            val orderBlock = script.substring(adrenoOrderIdx, script.indexOf("elif [ \"\$_mode\" = \"virgl\" ]", adrenoOrderIdx))
+            assertTrue(orderBlock.indexOf("freedreno_icd.json") < orderBlock.indexOf("virtio_icd.json"))
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testSnapOsGpuDiagnosticsAndLauncherAlignment() {
+        val workDir = Files.createTempDirectory("snapvm_snapos_gpu_diag_").toFile()
+        try {
+            val rootfs = File(workDir, "debian_13").apply { mkdirs() }
+            com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(rootfs)
+            com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine.refreshSnapOsLaunchersAndScripts(
+                rootfs,
+                apiPort = 17891,
+                apiToken = "tok123"
+            )
+
+            val snapGpu = File(rootfs, "usr/local/bin/snap-gpu").readText()
+            val snapGpuRun = File(rootfs, "usr/local/bin/snap-gpu-run").readText()
+            val snapGpuCheck = File(rootfs, "usr/local/bin/snap-gpu-check").readText()
+
+            // Syntax check all three POSIX shell helpers
+            listOf(
+                "snap-gpu" to snapGpu,
+                "snap-gpu-run" to snapGpuRun,
+                "snap-gpu-check" to snapGpuCheck
+            ).forEach { (name, body) ->
+                val proc = ProcessBuilder("sh", "-n")
+                    .redirectErrorStream(true)
+                    .start()
+                proc.outputStream.bufferedWriter().use { it.write(body) }
+                val err = proc.inputStream.bufferedReader().readText()
+                assertEquals("$name failed sh -n: $err", 0, proc.waitFor())
+            }
+
+            // Guest DRI consistency + BadMatch / 1282 demotion + Turnip note
+            assertTrue(snapGpu.contains("ABSENT (dri=none in guest)"))
+            assertTrue(snapGpu.contains("Host DRM note:"))
+            assertTrue(snapGpu.contains("prefer freedreno_icd.json over virtio_icd.json"))
+            assertTrue(snapGpu.contains("transient X_GetImage BadMatch ignored while VirGL socket is live"))
+            assertTrue(snapGpu.contains("vrend_renderer_fill_caps.*stale GL error"))
+
+            assertTrue(snapGpuCheck.contains("ABSENT (dri=none in guest)"))
+            assertTrue(snapGpuCheck.contains("Host DRM Note :"))
+            assertTrue(snapGpuCheck.contains("prefer freedreno_icd.json over virtio_icd.json"))
+            assertTrue(snapGpuCheck.contains("transient X_GetImage BadMatch ignored while VirGL socket is live"))
+            assertTrue(snapGpuCheck.contains("vrend_renderer_fill_caps.*stale GL error"))
+
+            // snap-gpu-run prefers Turnip freedreno_icd when KGSL is readable even when VirGL socket is live
+            val virglIdx = snapGpuRun.indexOf("elif [ -S /tmp/.virgl_test ]; then")
+            val llvmpipeIdx = snapGpuRun.indexOf("export GALLIUM_DRIVER=llvmpipe", virglIdx)
+            assertTrue(virglIdx >= 0 && llvmpipeIdx > virglIdx)
+            val virglBranch = snapGpuRun.substring(virglIdx, llvmpipeIdx)
+            assertTrue(virglBranch.contains("if [ -n \"\$_ICD\" ] && [ -r /dev/kgsl-3d0 ]; then"))
+            assertTrue(virglBranch.indexOf("\$_ICD") in 0 until virglBranch.indexOf("virtio_icd"))
+        } finally {
+            workDir.deleteRecursively()
+        }
     }
 }

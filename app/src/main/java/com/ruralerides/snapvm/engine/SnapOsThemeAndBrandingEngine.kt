@@ -1475,7 +1475,14 @@ object SnapOsThemeAndBrandingEngine {
                 echo "LIBGL_ALWAYS_SOFTWARE=${'$'}{LIBGL_ALWAYS_SOFTWARE:-0}"
                 [ -r /dev/kgsl-3d0 ] && echo "Adreno KGSL device: READABLE (/dev/kgsl-3d0)" || { [ -e /dev/kgsl-3d0 ] && echo "Adreno KGSL device: PRESENT BUT SELINUX-BLOCKED" || echo "Adreno KGSL device: ABSENT (/dev/kgsl-3d0 not exposed)"; }
                 _DRI_NODES=${'$'}(ls /dev/dri/renderD* 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
-                [ -n "${'$'}_DRI_NODES" ] && echo "DRM render nodes: ${'$'}_DRI_NODES" || echo "DRM render nodes: ABSENT (no /dev/dri/renderD* exposed)"
+                if [ -n "${'$'}_DRI_NODES" ]; then
+                  echo "DRM render nodes: ${'$'}_DRI_NODES (guest visible)"
+                else
+                  echo "DRM render nodes: ABSENT (dri=none in guest)"
+                  if [ -n "${'$'}{SNAPVM_HOST_DRI_NODES:-}" ] && [ "${'$'}{SNAPVM_HOST_DRI_NODES}" != "none" ]; then
+                    echo "Host DRM note: host reports ${'$'}{SNAPVM_HOST_DRI_NODES} (not exposed inside guest PRoot)"
+                  fi
+                fi
                 [ -S /tmp/.virgl_test ] && echo "VirGL socket (/tmp/.virgl_test): LIVE (socket active)" || echo "VirGL socket (/tmp/.virgl_test): ABSENT (not wired to a live VirGL server)"
                 if [ "${'$'}{SNAPVM_GPU_BACKEND:-}" = "system_vulkan_virgl" ] && [ ! -S /tmp/.virgl_test ]; then
                   echo "DIAGNOSTIC: GPU_BACKEND=system_vulkan_virgl requested, but /tmp/.virgl_test is NOT live — hardware acceleration is NOT active."
@@ -1484,14 +1491,34 @@ object SnapOsThemeAndBrandingEngine {
                   echo "DIAGNOSTIC: Both Adreno KGSL and /dev/dri render nodes are absent and no VirGL socket is live; software rasterization will be used."
                 fi
                 ls -la /usr/share/vulkan/icd.d/ 2>/dev/null || echo "No guest Vulkan ICD manifests found in /usr/share/vulkan/icd.d/"
-                if [ -r /dev/kgsl-3d0 ] && ! ls /usr/share/vulkan/icd.d/freedreno_icd*.json >/dev/null 2>&1; then
-                  echo "TIP: Install Turnip Vulkan ICD -> apt: mesa-vulkan-drivers | apk: mesa-vulkan-freedreno | pacman: vulkan-freedreno | dnf: mesa-vulkan-drivers"
+                if [ -r /dev/kgsl-3d0 ]; then
+                  if ls /usr/share/vulkan/icd.d/freedreno_icd*.json >/dev/null 2>&1; then
+                    case "${'$'}{VK_ICD_FILENAMES:-}" in
+                      *virtio_icd*) echo "NOTE: /dev/kgsl-3d0 is readable and freedreno_icd.json is installed; prefer freedreno_icd.json over virtio_icd.json for Vulkan." ;;
+                    esac
+                  else
+                    echo "TIP: Install Turnip Vulkan ICD -> apt: mesa-vulkan-drivers | apk: mesa-vulkan-freedreno | pacman: vulkan-freedreno | dnf: mesa-vulkan-drivers"
+                  fi
                 fi
                 if command -v vulkaninfo >/dev/null 2>&1; then vulkaninfo --summary 2>&1 | head -n 28; fi
-                if command -v glxinfo >/dev/null 2>&1; then glxinfo -B 2>&1 | head -n 20; else echo "Install mesa-demos/mesa-utils for glxinfo"; fi
+                if command -v glxinfo >/dev/null 2>&1; then
+                  _SNAP_GLX_DIAG=${'$'}(glxinfo -B 2>&1 || true)
+                  if [ -S /tmp/.virgl_test ] && printf '%s' "${'$'}_SNAP_GLX_DIAG" | grep -qiE 'BadMatch|X_GetImage|Major opcode[^0-9]*73'; then
+                    echo "WARN: transient X_GetImage BadMatch ignored while VirGL socket is live"
+                    printf '%s\n' "${'$'}_SNAP_GLX_DIAG" | grep -viE 'X Error of failed request|Major opcode of failed request|Minor opcode|Value in failed request|Serial number' | head -n 20
+                  else
+                    printf '%s\n' "${'$'}_SNAP_GLX_DIAG" | head -n 20
+                  fi
+                else
+                  echo "Install mesa-demos/mesa-utils for glxinfo"
+                fi
                 if [ -s /tmp/snapvm-virgl-server.log ]; then
                   echo "--- VirGL Server Log Tail ---"
-                  tail -n 12 /tmp/snapvm-virgl-server.log 2>/dev/null || true
+                  _STALE_1282=${'$'}(grep -ciE 'vrend_renderer_fill_caps.*stale GL error' /tmp/snapvm-virgl-server.log 2>/dev/null || echo 0)
+                  grep -viE 'vrend_renderer_fill_caps.*stale GL error' /tmp/snapvm-virgl-server.log 2>/dev/null | tail -n 12 || true
+                  if [ "${'$'}{_STALE_1282:-0}" -gt 0 ]; then
+                    echo "WARN (non-fatal): suppressed ${'$'}_STALE_1282 repeated vrend_renderer_fill_caps stale GL error: 1282 line(s)"
+                  fi
                   if grep -qiE 'VTEST_CLIENT_DISCONNECTED|resource_create_front|EGL_BAD_ACCESS' /tmp/snapvm-virgl-server.log 2>/dev/null; then
                     echo "DIAGNOSTIC: VirGL server reported client disconnect or EGL error — fell back to llvmpipe"
                   fi

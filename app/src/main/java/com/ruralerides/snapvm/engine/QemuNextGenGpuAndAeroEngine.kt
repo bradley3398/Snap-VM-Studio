@@ -27,6 +27,41 @@ object QemuNextGenGpuAndAeroEngine {
 
     const val DXVK_NATIVE_SUBDIR = "vm_dxvk_native"
 
+    const val UPSTREAM_VMVGA_REPO = "https://github.com/qemus/qemu-vmvga"
+    const val UPSTREAM_VMM_REPO = "https://github.com/808x/VMM"
+    const val UPSTREAM_GTK_KIT_REPO = "https://github.com/808x/QEMU-GTKKit"
+    const val UPSTREAM_DXVK_REPO = "https://github.com/doitsujin/dxvk"
+    const val UPSTREAM_DXVK_NATIVE_REPO = "https://github.com/misyltoad/dxvk-native"
+    const val KVM_VMWARE_BACKDOOR_PARAM = "options kvm enable_vmware_backdoor=Y"
+
+    /** Reference-only deterministic patch order from `808x/QEMU-GTKKit` (desktop GTK; not applied on headless Android). */
+    val GTK_KIT_PATCH_ORDER: List<String> = listOf(
+        "gtk-egl",
+        "gtk-scanout",
+        "virgl-gtk",
+        "vmvga-gtk",
+        "reims-gtk"
+    )
+
+    /** Modern per-backend DXVK Native WSI Meson feature flags (post-Apr 2025 `doitsujin/dxvk`). */
+    val DXVK_NATIVE_WSI_FEATURE_OPTIONS: List<String> = listOf(
+        "native_sdl2",
+        "native_sdl3",
+        "native_glfw",
+        "native_xcb",
+        "native_wayland"
+    )
+
+    /** Legacy `misyltoad/dxvk-native` / pre-Apr-2025 `doitsujin/dxvk` Meson WSI option. */
+    const val DXVK_NATIVE_LEGACY_WSI_OPTION = "dxvk_native_wsi"
+
+    data class DxvkNativeBundleStatus(
+        val hasD3d9So: Boolean,
+        val hasD3d11So: Boolean,
+        val hasDxgiSo: Boolean,
+        val dirPath: String?
+    )
+
     data class QemuNextGenCapabilityReport(
         val qemuBinaryPath: String,
         val supportsVmvga: Boolean,
@@ -37,7 +72,8 @@ object QemuNextGenGpuAndAeroEngine {
         val hasDxvkD3d11So: Boolean,
         val dxvkNativeDirPath: String?,
         val vmvgaBadge: String,
-        val probedFromLiveBinary: Boolean
+        val probedFromLiveBinary: Boolean,
+        val hasDxvkDxgiSo: Boolean = false
     ) {
         val isDxvkNativeReady: Boolean get() = hasDxvkD3d9So || hasDxvkD3d11So
         val isFullVmvgaAeroReady: Boolean get() = supportsVmvga && isDxvkNativeReady
@@ -104,22 +140,22 @@ object QemuNextGenGpuAndAeroEngine {
     val AERO_DRIVER_MATRIX: List<AeroDriverGuidanceRow> = listOf(
         AeroDriverGuidanceRow(
             guestOs = "Windows 7 / Windows 8 / 8.1 (x86 / x64)",
-            driverVersion = "VMware SVGA 3D WDDM 8.17.03 (standalone display driver)",
+            driverVersion = "VMware SVGA 3D WDDM 8.17.03 (standalone display driver; Tools ref 11.3.5)",
             notes = "Install standalone display INF via Device Manager ONLY — DO NOT install full VMware Tools."
         ),
         AeroDriverGuidanceRow(
             guestOs = "Windows Vista (x86 / x64)",
-            driverVersion = "VMware SVGA 3D WDDM 8.16.01 (standalone display driver)",
+            driverVersion = "VMware SVGA 3D WDDM 8.16.01 (standalone display driver; Tools ref 10.3.10)",
             notes = "Best stability for Vista Aero Glass; run SETUP_AERO.CMD after driver install."
         ),
         AeroDriverGuidanceRow(
             guestOs = "Windows 10 / 11 (Experimental VGPU10/11)",
-            driverVersion = "VMware SVGA 3D WDDM 9.17.11 (standalone display driver)",
+            driverVersion = "VMware SVGA 3D WDDM 9.17.11 (standalone display driver; Tools ref 13.1.5)",
             notes = "Experimental DX11/VGPU10 mode; VirGL/Venus remains primary for Win10/11."
         ),
         AeroDriverGuidanceRow(
             guestOs = "Windows XP (Legacy XPDM 2D/3D)",
-            driverVersion = "VMware SVGA II 12.01.08 (standalone display driver)",
+            driverVersion = "VMware SVGA II 12.01.08 (standalone display driver; Tools ref 10.0.12)",
             notes = "Standalone XPDM display driver only; avoid full VMware Tools background daemons."
         )
     )
@@ -153,27 +189,43 @@ object QemuNextGenGpuAndAeroEngine {
 
     /**
      * Inspects `nativeLibraryDir` and `filesDir/vm_dxvk_native/` for Android ARM64 `dxvk-native`
-     * shared libraries (`libdxvk_d3d9.so`, `libdxvk_d3d11.so`).
+     * shared libraries (`libdxvk_d3d9.so`, `libdxvk_d3d11.so`, `libdxvk_dxgi.so`).
      */
-    fun locateDxvkNativeLibs(nativeLibraryDir: String, filesDir: File?): Triple<Boolean, Boolean, String?> {
+    fun locateDxvkNativeBundle(nativeLibraryDir: String, filesDir: File?): DxvkNativeBundleStatus {
         val candidates = buildList {
             if (filesDir != null) add(File(filesDir, DXVK_NATIVE_SUBDIR))
             if (nativeLibraryDir.isNotBlank()) add(File(nativeLibraryDir))
         }
         var hasD3d9 = false
         var hasD3d11 = false
+        var hasDxgi = false
         var foundDir: String? = null
         for (dir in candidates) {
             if (!dir.exists() || !dir.isDirectory) continue
             val d9 = File(dir, "libdxvk_d3d9.so").let { it.exists() && it.length() > 16_384L }
             val d11 = File(dir, "libdxvk_d3d11.so").let { it.exists() && it.length() > 16_384L }
+            val dxgi = File(dir, "libdxvk_dxgi.so").let { it.exists() && it.length() > 16_384L }
             if (d9) hasD3d9 = true
             if (d11) hasD3d11 = true
-            if ((d9 || d11) && foundDir == null) {
+            if (dxgi) hasDxgi = true
+            if ((d9 || d11 || dxgi) && foundDir == null) {
                 foundDir = dir.absolutePath
             }
         }
-        return Triple(hasD3d9, hasD3d11, foundDir)
+        return DxvkNativeBundleStatus(
+            hasD3d9So = hasD3d9,
+            hasD3d11So = hasD3d11,
+            hasDxgiSo = hasDxgi,
+            dirPath = foundDir
+        )
+    }
+
+    /**
+     * Backwards-compatible wrapper returning `(hasD3d9, hasD3d11, dirPath)`.
+     */
+    fun locateDxvkNativeLibs(nativeLibraryDir: String, filesDir: File?): Triple<Boolean, Boolean, String?> {
+        val status = locateDxvkNativeBundle(nativeLibraryDir, filesDir)
+        return Triple(status.hasD3d9So, status.hasD3d11So, status.dirPath)
     }
 
     /**
@@ -186,30 +238,33 @@ object QemuNextGenGpuAndAeroEngine {
         nativeLibraryDir: String,
         filesDir: File?
     ): QemuNextGenCapabilityReport {
-        val (hasD9, hasD11, dxvkDir) = locateDxvkNativeLibs(nativeLibraryDir, filesDir)
+        val dxvkBundle = locateDxvkNativeBundle(nativeLibraryDir, filesDir)
         val devs = capabilities.supportedDevices
         val supportsVmvga = "vmvga" in devs
         val supportsVgaGl = "virtio-vga-gl" in devs || "virtio-gpu-gl-pci" in devs
         val supportsRutabaga = "virtio-gpu-rutabaga" in devs
         val supports3dfx = "3dfx" in devs || "voodoo" in devs
-        val badge = resolveVmvgaBadge(supportsVmvga, hasD9 || hasD11)
+        val hasDxvk = dxvkBundle.hasD3d9So || dxvkBundle.hasD3d11So
+        val badge = resolveVmvgaBadge(supportsVmvga, hasDxvk)
         return QemuNextGenCapabilityReport(
             qemuBinaryPath = qemuBinaryPath,
             supportsVmvga = supportsVmvga,
             supportsVirtioVgaGl = supportsVgaGl,
             supportsVirtioGpuRutabaga = supportsRutabaga,
             supports3dfx = supports3dfx,
-            hasDxvkD3d9So = hasD9,
-            hasDxvkD3d11So = hasD11,
-            dxvkNativeDirPath = dxvkDir,
+            hasDxvkD3d9So = dxvkBundle.hasD3d9So,
+            hasDxvkD3d11So = dxvkBundle.hasD3d11So,
+            dxvkNativeDirPath = dxvkBundle.dirPath,
             vmvgaBadge = badge,
-            probedFromLiveBinary = capabilities.probeSucceeded
+            probedFromLiveBinary = capabilities.probeSucceeded,
+            hasDxvkDxgiSo = dxvkBundle.hasDxgiSo
         )
     }
 
     /**
      * Cached runtime probe of `-device <name>,help` against the installed QEMU binary plus
-     * `libdxvk_d3d9.so`/`libdxvk_d3d11.so` availability. Never throws on missing binaries.
+     * `libdxvk_d3d9.so` / `libdxvk_d3d11.so` / `libdxvk_dxgi.so` availability. Never throws on
+     * missing binaries and never fakes `vmvga` support on stock QEMU.
      */
     fun probeQemuNextGenCapabilities(
         context: Context,
@@ -221,7 +276,8 @@ object QemuNextGenGpuAndAeroEngine {
         val cacheKey = "${binFile.absolutePath}:${binFile.lastModified()}:${dxvkDir.lastModified()}"
         capabilityCache[cacheKey]?.let { return it }
 
-        val (hasD9, hasD11, foundDxvkDir) = locateDxvkNativeLibs(nativeDir, context.filesDir)
+        val dxvkBundle = locateDxvkNativeBundle(nativeDir, context.filesDir)
+        val hasDxvk = dxvkBundle.hasD3d9So || dxvkBundle.hasD3d11So
         if (!binFile.exists()) {
             val report = QemuNextGenCapabilityReport(
                 qemuBinaryPath = binFile.absolutePath,
@@ -229,11 +285,12 @@ object QemuNextGenGpuAndAeroEngine {
                 supportsVirtioVgaGl = false,
                 supportsVirtioGpuRutabaga = false,
                 supports3dfx = false,
-                hasDxvkD3d9So = hasD9,
-                hasDxvkD3d11So = hasD11,
-                dxvkNativeDirPath = foundDxvkDir,
-                vmvgaBadge = resolveVmvgaBadge(false, hasD9 || hasD11),
-                probedFromLiveBinary = false
+                hasDxvkD3d9So = dxvkBundle.hasD3d9So,
+                hasDxvkD3d11So = dxvkBundle.hasD3d11So,
+                dxvkNativeDirPath = dxvkBundle.dirPath,
+                vmvgaBadge = resolveVmvgaBadge(false, hasDxvk),
+                probedFromLiveBinary = false,
+                hasDxvkDxgiSo = dxvkBundle.hasDxgiSo
             )
             capabilityCache[cacheKey] = report
             return report
@@ -251,11 +308,12 @@ object QemuNextGenGpuAndAeroEngine {
             supportsVirtioVgaGl = supportsVgaGl,
             supportsVirtioGpuRutabaga = supportsRutabaga,
             supports3dfx = supports3dfx,
-            hasDxvkD3d9So = hasD9,
-            hasDxvkD3d11So = hasD11,
-            dxvkNativeDirPath = foundDxvkDir,
-            vmvgaBadge = resolveVmvgaBadge(supportsVmvga, hasD9 || hasD11),
-            probedFromLiveBinary = true
+            hasDxvkD3d9So = dxvkBundle.hasD3d9So,
+            hasDxvkD3d11So = dxvkBundle.hasD3d11So,
+            dxvkNativeDirPath = dxvkBundle.dirPath,
+            vmvgaBadge = resolveVmvgaBadge(supportsVmvga, hasDxvk),
+            probedFromLiveBinary = true,
+            hasDxvkDxgiSo = dxvkBundle.hasDxgiSo
         )
         capabilityCache[cacheKey] = report
         return report
@@ -292,7 +350,8 @@ object QemuNextGenGpuAndAeroEngine {
     /**
      * Resolves the exact `-machine` suffix, `-device` flag, resolution, TB size, and Vulkan ICD/wrapper
      * environment variables for the **VMware SVGA3D (VMVGA + DXVK — Windows 7/Vista Aero)** preset.
-     * Cleanly degrades to `vmware-svga,vgamem_mb=128` (or `std` on legacy XP/9x) on stock QEMU builds.
+     * Always emits `vmvga` and `,vmport=on` for non-legacy guests (only degrades to `std` on legacy XP/9x),
+     * while reporting Phase 2 readiness via [VmvgaAeroResolution.useRealVmvgaDevice] and [VmvgaAeroResolution.badge].
      */
     fun resolveVmvgaAeroPreset(
         vm: VirtualMachineEntity,
@@ -366,10 +425,12 @@ object QemuNextGenGpuAndAeroEngine {
         echo.
         echo [IMPORTANT DRIVER POLICY]
         echo   Install ONLY the standalone VMware SVGA 3D display INF via Device Manager:
-        echo     - Windows 7 / 8 / 8.1 : SVGA 3D WDDM 8.17.03 (standalone display driver)
-        echo     - Windows Vista       : SVGA 3D WDDM 8.16.01 (standalone display driver)
-        echo     - Windows 10 / 11     : SVGA 3D WDDM 9.17.11 (experimental VGPU10/11)
-        echo     - Windows XP          : SVGA II XPDM 12.01.08 (standalone display driver)
+        echo     - Windows 7 / 8 / 8.1 : SVGA 3D WDDM 8.17.03 (Tools ref 11.3.5)
+        echo     - Windows Vista       : SVGA 3D WDDM 8.16.01 (Tools ref 10.3.10)
+        echo     - Windows 10 / 11     : SVGA 3D WDDM 9.17.11 (experimental; Tools ref 13.1.5)
+        echo     - Windows XP          : SVGA II XPDM 12.01.08 (Tools ref 10.0.12)
+        echo   Runtime requires QEMU -device vmvga with -machine ...,vmport=on.
+        echo   Linux KVM hosts also need: options kvm enable_vmware_backdoor=Y
         echo   DO NOT install full VMware Tools (causes unnecessary services / BSODs).
         echo.
         echo [1/4] Checking installed Video Controller & WDDM driver...
@@ -410,6 +471,17 @@ object QemuNextGenGpuAndAeroEngine {
             appendLine("- ${row.guestOs}: ${row.driverVersion}")
             appendLine("  Note: ${row.notes}")
         }
+        appendLine()
+        appendLine("Upstream references:")
+        appendLine("- qemu-vmvga : $UPSTREAM_VMVGA_REPO")
+        appendLine("- 808x/VMM   : $UPSTREAM_VMM_REPO")
+        appendLine("- GTKKit     : $UPSTREAM_GTK_KIT_REPO (desktop presenter reference only)")
+        appendLine("- DXVK       : $UPSTREAM_DXVK_REPO")
+        appendLine("- dxvk-native: $UPSTREAM_DXVK_NATIVE_REPO")
+        appendLine()
+        appendLine("Host requirements:")
+        appendLine("- QEMU built with qemus/qemu-vmvga (-device vmvga) and -machine ...,vmport=on")
+        appendLine("- Linux KVM hosts only: $KVM_VMWARE_BACKDOOR_PARAM (Android TCG unaffected)")
         appendLine()
         appendLine("Steps inside Windows 7 / Vista:")
         appendLine("1. Open Device Manager -> Display Adapters -> Update Driver -> Browse to standalone SVGA 3D INF.")

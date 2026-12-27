@@ -1486,13 +1486,18 @@ object SnapLinuxPowerOsSuiteEngine {
                   export MESA_LOADER_DRIVER_OVERRIDE=virgl
                   export MESA_GL_VERSION_OVERRIDE=4.3
                   unset VK_ICD_FILENAMES VK_DRIVER_FILES
-                  for _v in /usr/share/vulkan/icd.d/virtio_icd.aarch64.json /usr/share/vulkan/icd.d/virtio_icd.json /etc/vulkan/icd.d/virtio_icd.aarch64.json /etc/vulkan/icd.d/virtio_icd.json; do
-                    if [ -f "${'$'}_v" ]; then
-                      export VK_ICD_FILENAMES="${'$'}_v"
-                      export VK_DRIVER_FILES="${'$'}_v"
-                      break
-                    fi
-                  done
+                  if [ -n "${'$'}_ICD" ] && [ -r /dev/kgsl-3d0 ]; then
+                    export VK_ICD_FILENAMES="${'$'}_ICD"
+                    export VK_DRIVER_FILES="${'$'}_ICD"
+                  else
+                    for _v in /usr/share/vulkan/icd.d/virtio_icd.aarch64.json /usr/share/vulkan/icd.d/virtio_icd.json /etc/vulkan/icd.d/virtio_icd.aarch64.json /etc/vulkan/icd.d/virtio_icd.json; do
+                      if [ -f "${'$'}_v" ]; then
+                        export VK_ICD_FILENAMES="${'$'}_v"
+                        export VK_DRIVER_FILES="${'$'}_v"
+                        break
+                      fi
+                    done
+                  fi
                 else
                   unset TU_DEBUG LIBGL_ALWAYS_SOFTWARE
                   export GALLIUM_DRIVER=llvmpipe
@@ -1661,7 +1666,14 @@ object SnapLinuxPowerOsSuiteEngine {
                   echo "KGSL Node     : ABSENT (no /dev/kgsl-3d0 exposed)"
                 fi
                 _DRI_NODES=${'$'}(ls /dev/dri/renderD* 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
-                [ -n "${'$'}_DRI_NODES" ] && echo "DRM Render    : ${'$'}_DRI_NODES" || echo "DRM Render    : ABSENT (no /dev/dri/renderD* exposed)"
+                if [ -n "${'$'}_DRI_NODES" ]; then
+                  echo "DRM Render    : ${'$'}_DRI_NODES (guest visible)"
+                else
+                  echo "DRM Render    : ABSENT (dri=none in guest)"
+                  if [ -n "${'$'}{SNAPVM_HOST_DRI_NODES:-}" ] && [ "${'$'}{SNAPVM_HOST_DRI_NODES}" != "none" ]; then
+                    echo "Host DRM Note : host reports ${'$'}{SNAPVM_HOST_DRI_NODES} (not exposed inside guest PRoot)"
+                  fi
+                fi
                 [ -S /tmp/.virgl_test ] && echo "VirGL Socket  : /tmp/.virgl_test (LIVE)" || echo "VirGL Socket  : ABSENT (not wired to a live VirGL server)"
                 if [ "${'$'}{SNAPVM_GPU_BACKEND:-}" = "system_vulkan_virgl" ] && [ ! -S /tmp/.virgl_test ]; then
                   echo "DIAGNOSTIC    : GPU_BACKEND=system_vulkan_virgl requested, but /tmp/.virgl_test is NOT live — HW accel inactive"
@@ -1673,18 +1685,34 @@ object SnapLinuxPowerOsSuiteEngine {
                 echo "LIBGL_SW      : ${'$'}{LIBGL_ALWAYS_SOFTWARE:-0}"
                 echo "Installed ICDs:"
                 ls -1 /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json 2>/dev/null || echo "  (none found)"
-                if [ -r /dev/kgsl-3d0 ] && ! ls /usr/share/vulkan/icd.d/freedreno_icd*.json >/dev/null 2>&1; then
-                  echo "TIP: Install Turnip ICD -> apt: mesa-vulkan-drivers | apk: mesa-vulkan-freedreno | pacman: vulkan-freedreno | dnf: mesa-vulkan-drivers"
+                if [ -r /dev/kgsl-3d0 ]; then
+                  if ls /usr/share/vulkan/icd.d/freedreno_icd*.json >/dev/null 2>&1; then
+                    case "${'$'}{VK_ICD_FILENAMES:-}" in
+                      *virtio_icd*) echo "NOTE          : KGSL readable + freedreno_icd.json installed — prefer freedreno_icd.json over virtio_icd.json" ;;
+                    esac
+                  else
+                    echo "TIP: Install Turnip ICD -> apt: mesa-vulkan-drivers | apk: mesa-vulkan-freedreno | pacman: vulkan-freedreno | dnf: mesa-vulkan-drivers"
+                  fi
                 fi
                 if command -v vulkaninfo >/dev/null 2>&1; then
                   vulkaninfo --summary 2>&1 | head -n 24 || true
                 fi
                 if command -v glxinfo >/dev/null 2>&1; then
-                  glxinfo -B 2>&1 | grep -E "Accelerated:|OpenGL vendor|OpenGL renderer|OpenGL version|Error:|couldn't find" || true
+                  _SNAP_GLX_DIAG=${'$'}(glxinfo -B 2>&1 || true)
+                  if [ -S /tmp/.virgl_test ] && printf '%s' "${'$'}_SNAP_GLX_DIAG" | grep -qiE 'BadMatch|X_GetImage|Major opcode[^0-9]*73'; then
+                    echo "WARN          : transient X_GetImage BadMatch ignored while VirGL socket is live"
+                    printf '%s\n' "${'$'}_SNAP_GLX_DIAG" | grep -E "Accelerated:|OpenGL vendor|OpenGL renderer|OpenGL version" || true
+                  else
+                    printf '%s\n' "${'$'}_SNAP_GLX_DIAG" | grep -E "Accelerated:|OpenGL vendor|OpenGL renderer|OpenGL version|Error:|couldn't find" || true
+                  fi
                 fi
                 if [ -s /tmp/snapvm-virgl-server.log ]; then
                   echo "--- VirGL Server Log Tail ---"
-                  tail -n 12 /tmp/snapvm-virgl-server.log 2>/dev/null || true
+                  _STALE_1282=${'$'}(grep -ciE 'vrend_renderer_fill_caps.*stale GL error' /tmp/snapvm-virgl-server.log 2>/dev/null || echo 0)
+                  grep -viE 'vrend_renderer_fill_caps.*stale GL error' /tmp/snapvm-virgl-server.log 2>/dev/null | tail -n 12 || true
+                  if [ "${'$'}{_STALE_1282:-0}" -gt 0 ]; then
+                    echo "WARN (non-fatal): suppressed ${'$'}_STALE_1282 repeated vrend_renderer_fill_caps stale GL error: 1282 line(s)"
+                  fi
                   if grep -qiE 'VTEST_CLIENT_DISCONNECTED|resource_create_front|EGL_BAD_ACCESS' /tmp/snapvm-virgl-server.log 2>/dev/null; then
                     echo "DIAGNOSTIC    : VirGL server reported client disconnect or EGL error — fell back to llvmpipe"
                   fi

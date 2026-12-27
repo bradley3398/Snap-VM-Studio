@@ -333,6 +333,40 @@ object SnapVirgl3dSidecar {
             low.contains("no matching config")
     }
 
+    /**
+     * Detects benign `virglrenderer` capability-probe warnings (`vrend_renderer_fill_caps: Entering
+     * with stale GL error: 1282`) emitted on Android GLES/`egl-gles` during RFB portrait/landscape
+     * resizes when `glGetError()` was not drained beforehand. Non-fatal — never abort VirGL for it.
+     */
+    internal fun isBenignStaleGlErrorLine(line: String): Boolean {
+        val low = line.lowercase()
+        return low.contains("vrend_renderer_fill_caps") && low.contains("stale gl error")
+    }
+
+    /**
+     * Formats a VirGL stdout/stderr line for host logging, demoting and rate-limiting repeated
+     * `vrend_renderer_fill_caps: Entering with stale GL error: 1282` messages to `WARN`.
+     * Returns `null` when a repeated benign stale-GL line should be suppressed to prevent log flooding.
+     */
+    internal fun formatVirglStreamLogLine(
+        tag: String,
+        modeLabel: String,
+        isStderr: Boolean,
+        txt: String,
+        staleGlCount: Int
+    ): String? {
+        if (isBenignStaleGlErrorLine(txt)) {
+            return when {
+                staleGlCount <= 1 ->
+                    "[VIRGL-3D:$tag:$modeLabel] WARN (non-fatal, drained on resize/probe): $txt"
+                staleGlCount % 25 == 0 ->
+                    "[VIRGL-3D:$tag:$modeLabel] WARN (non-fatal, suppressed ${staleGlCount - 1} repeated stale GL error lines): $txt"
+                else -> null
+            }
+        }
+        return "[VIRGL-3D:$tag:$modeLabel] ${if (isStderr) "stderr: " else "stdout: "}$txt"
+    }
+
     internal fun buildModesForNativeDir(
         nativeLibraryDir: String,
         preferredMode: String? = null
@@ -852,6 +886,7 @@ object SnapVirgl3dSidecar {
 
         val hadFatalError = java.util.concurrent.atomic.AtomicBoolean(false)
         val logProbeDisconnects = java.util.concurrent.atomic.AtomicBoolean(false)
+        val staleGlErrorCounter = java.util.concurrent.atomic.AtomicInteger(0)
         val drainLatch = java.util.concurrent.CountDownLatch(2)
         fun drainStream(stream: java.io.InputStream, isStderr: Boolean) {
             scope.launch(Dispatchers.IO) {
@@ -869,8 +904,20 @@ object SnapVirgl3dSidecar {
                                 val isStartupProbeDisconnect = !logProbeDisconnects.get() &&
                                     txt.contains("VTEST_CLIENT_DISCONNECTED", ignoreCase = true)
                                 if (!isStartupProbeDisconnect) {
-                                    appendLogLine(if (isStderr) "[stderr] $txt" else "[stdout] $txt")
-                                    onLog("[VIRGL-3D:$tag:$modeLabel] ${if (isStderr) "stderr: " else "stdout: "}$txt")
+                                    val staleCount = if (isBenignStaleGlErrorLine(txt)) {
+                                        staleGlErrorCounter.incrementAndGet()
+                                    } else {
+                                        0
+                                    }
+                                    val formatted = formatVirglStreamLogLine(tag, modeLabel, isStderr, txt, staleCount)
+                                    if (formatted != null) {
+                                        if (staleCount > 0) {
+                                            appendLogLine("[warn] $txt (count=$staleCount)")
+                                        } else {
+                                            appendLogLine(if (isStderr) "[stderr] $txt" else "[stdout] $txt")
+                                        }
+                                        onLog(formatted)
+                                    }
                                 }
                             }
                         }

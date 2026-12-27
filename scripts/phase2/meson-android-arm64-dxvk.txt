@@ -1,6 +1,8 @@
 # Meson cross-compilation file for Android ARM64 (aarch64-linux-android, API 29+, 16 KB page-aligned)
 # Used by scripts/phase2/build_dxvk_native_android.sh in GitHub Actions to build
-# libdxvk_d3d9.so and libdxvk_d3d11.so for SnapVM Studio's QEMU VMVGA + dxvk-native bridge.
+# libdxvk_d3d9.so, libdxvk_d3d11.so, and libdxvk_dxgi.so for SnapVM Studio's QEMU VMVGA + dxvk-native bridge.
+# Note: WSI options (-Dnative_sdl2/native_sdl3/native_glfw/native_xcb/native_wayland or legacy
+# -Ddxvk_native_wsi=headless) are auto-detected from meson_options.txt by build_dxvk_native_android.sh.
 
 [constants]
 ndk_toolchain = '@ANDROID_NDK_HOME@/toolchains/llvm/prebuilt/linux-x86_64/bin'

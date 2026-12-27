@@ -89,6 +89,7 @@ import com.ruralerides.snapvm.engine.DiskImageParser
 import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.IsoOsDetectionResult
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
+import com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
@@ -1852,6 +1853,28 @@ fun CreateVmBottomSheet(
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text("Win7 Safe QXL 128MB + SoftGPU", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
                                             }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    vGpuEnabled = true
+                                                    enable3dAcceleration = true
+                                                    virglOpenGlEs = false
+                                                    turnipZinkEnabled = false
+                                                    vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK
+                                                    gpuAccelMode = "AERO_WDDM_3D"
+                                                    displayResolution = "1280x800"
+                                                    tcgTbSizeMb = maxOf(tcgTbSizeMb, 1024)
+                                                },
+                                                colors = snapVmTonalButtonColors(tokens),
+                                                shape = tokens.buttonShape(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("create_vm_enable_vmvga_aero_dxvk_button")
+                                            ) {
+                                                Icon(Icons.Default.DisplaySettings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Win7/Vista Aero (VMVGA+DXVK)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                            }
                                             OutlinedButton(
                                                 onClick = {
                                                     vGpuEnabled = true
@@ -1870,6 +1893,43 @@ fun CreateVmBottomSheet(
                                                 Icon(Icons.Default.DisplaySettings, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text("Win98/XP 2D (SVGA-II XPDM)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                            }
+                                        }
+                                        if (vgaCard == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK) {
+                                            val vmvgaCap = remember(architecture) {
+                                                QemuNextGenGpuAndAeroEngine.probeQemuNextGenCapabilities(sheetContext, architecture)
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (vmvgaCap.isFullVmvgaAeroReady) {
+                                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                                                },
+                                                border = androidx.compose.foundation.BorderStroke(
+                                                    1.dp,
+                                                    if (vmvgaCap.isFullVmvgaAeroReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("create_vm_vmvga_status_card")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "VMVGA Aero Status: ${vmvgaCap.vmvgaBadge}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                    )
+                                                    Text(
+                                                        text = "Standalone display INF only (DO NOT install full VMware Tools). Emits -device vmvga and vmport=on in 10. CLI (requires Phase 2 qemu-vmvga + dxvk-native binaries at boot).",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                    )
+                                                }
                                             }
                                         }
                                         if (vgaCard in setOf("vmware-svga", "vmware-svga-3d", "win7-aero-svga3d")) {
@@ -1934,7 +1994,18 @@ fun CreateVmBottomSheet(
                                                 val selected = vgaCard == cardId
                                                 FilterChip(
                                                     selected = selected,
-                                                    onClick = { vgaCard = cardId },
+                                                    onClick = {
+                                                        vgaCard = cardId
+                                                        if (cardId == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK) {
+                                                            vGpuEnabled = true
+                                                            enable3dAcceleration = true
+                                                            virglOpenGlEs = false
+                                                            turnipZinkEnabled = false
+                                                            gpuAccelMode = "AERO_WDDM_3D"
+                                                            displayResolution = "1280x800"
+                                                            tcgTbSizeMb = maxOf(tcgTbSizeMb, 1024)
+                                                        }
+                                                    },
                                                     label = { Text(cardLabel, style = MaterialTheme.typography.labelSmall) },
                                                     colors = snapVmFilterChipColors(tokens),
                                                     border = snapVmFilterChipBorder(tokens, selected),
@@ -2417,6 +2488,10 @@ fun CreateVmBottomSheet(
                                                 driverIsoName = effectiveDriverIso?.displayName,
                                                 uefiBiosUri = effectiveBios?.uriString,
                                                 uefiBiosName = effectiveBios?.displayName,
+                                                vGpuEnabled = vGpuEnabled,
+                                                gpuAccelMode = gpuAccelMode,
+                                                turnipZinkEnabled = turnipZinkEnabled,
+                                                displayResolution = displayResolution,
                                                 vgaCard = vgaCard,
                                                 virglOpenGlEs = virglOpenGlEs,
                                                 enable3dAcceleration = enable3dAcceleration,

@@ -11,6 +11,17 @@ on:
         description: "Build QEMU v11.1.1 + qemus/qemu-vmvga + Venus Vulkan Android ARM64"
         type: boolean
         default: true
+      dxvk_tag:
+        description: "doitsujin/dxvk tag for dxvk-native ARM64 build"
+        required: false
+        default: "v2.6.1"
+      dxvk_wsi_mode:
+        description: "DXVK Native WSI mode (headless recommended on Android NDK)"
+        type: choice
+        options:
+          - headless
+          - sdl2
+        default: "headless"
       build_snapdrivers_iso:
         description: "Assemble open-source SnapDrivers.iso (vgpu3d/VirtIO/SoftGPU/SETUP_AERO.CMD)"
         type: boolean
@@ -133,10 +144,13 @@ jobs:
           ndk-version: r27c
           add-to-path: true
 
-      - name: Build Android ARM64 dxvk-native (libdxvk_d3d9.so & libdxvk_d3d11.so)
+      - name: Build Android ARM64 dxvk-native (libdxvk_d3d9.so, libdxvk_d3d11.so & libdxvk_dxgi.so)
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_API: ${{ env.ANDROID_API_LEVEL }}
+          DXVK_TAG: ${{ inputs.dxvk_tag || 'v2.6.1' }}
+          DXVK_WSI_MODE: ${{ inputs.dxvk_wsi_mode || 'headless' }}
+          ENABLE_DXGI: "true"
           OUTPUT_DIR: ${{ github.workspace }}/build-phase2/dxvk-native/arm64-v8a
         run: |
           chmod +x scripts/phase2/build_dxvk_native_android.sh
@@ -153,16 +167,24 @@ jobs:
   # ---------------------------------------------------------------------------
   qemu-vmvga-venus-android:
     name: QEMU v11.1.1 + VMVGA + Venus Vulkan (Android ARM64)
+    needs: [dxvk-native-android-arm64]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_qemu_vmvga }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Download built dxvk-native ARM64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: snapvm-phase2-dxvk-native-arm64
+          path: ${{ github.workspace }}/build-phase2/dxvk-native/arm64-v8a
+
       - name: Install cross-build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build pkg-config python3 python3-venv git bison flex curl xz-utils
+          sudo apt-get install -y meson ninja-build pkg-config python3 python3-venv python3-mako \
+            autoconf automake libtool-bin gettext texinfo acpica-tools git bison flex curl xz-utils
 
       - name: Set up Android NDK r27c+
         uses: nttld/setup-ndk@v1
@@ -171,11 +193,12 @@ jobs:
           ndk-version: r27c
           add-to-path: true
 
-      - name: Build QEMU v11.1.1 + qemu-vmvga + 10ms VirGL fence poll patch
+      - name: Build QEMU v11.1.1 + full qemus/qemu-vmvga overlay + 10ms VirGL fence poll patch
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_API: ${{ env.ANDROID_API_LEVEL }}
           QEMU_TAG: ${{ inputs.qemu_version || 'v11.1.1' }}
+          DXVK_NATIVE_DIR: ${{ github.workspace }}/build-phase2/dxvk-native/arm64-v8a
           OUTPUT_DIR: ${{ github.workspace }}/build-phase2/qemu-vmvga/arm64-v8a
         run: |
           chmod +x scripts/phase2/build_qemu_vmvga_android.sh
@@ -230,10 +253,11 @@ jobs:
           echo  SnapVM Studio VMVGA + DXVK-Native Aero Helper
           echo ========================================================================
           echo  IMPORTANT: Install ONLY the standalone display INF (never full VMware Tools).
-          echo   - Windows 7 / 8 : Standalone display INF 8.17.03
-          echo   - Windows Vista : Standalone display INF 8.16.01
-          echo   - Windows 10/11 : Standalone display INF 9.17.11
-          echo   - Windows XP    : Standalone display INF 12.01.08
+          echo   - Windows 7 / 8 : Standalone display INF 8.17.03 (Tools ref: 11.3.5)
+          echo   - Windows Vista : Standalone display INF 8.16.01 (Tools ref: 10.3.10)
+          echo   - Windows 10/11 : Standalone display INF 9.17.11 (Tools ref: 13.1.5)
+          echo   - Windows XP    : Standalone display INF 12.01.08 (Tools ref: 10.0.12)
+          echo   - Runtime note  : QEMU must emit -machine ...,vmport=on (KVM hosts: enable_vmware_backdoor=Y)
           echo.
           sc config UxSms start= auto
           sc start UxSms
@@ -250,11 +274,12 @@ jobs:
           Third-Party Open-Source License Notices for SnapDrivers.iso
           -----------------------------------------------------------
           1. QEMU & qemus/qemu-vmvga: GNU General Public License v2.0 (GPL-2.0)
-          2. dxvk-native: zlib License
-          3. virglrenderer & Mesa3D: MIT / LGPL-2.1
-          4. Fedora virtio-win / kvm-guest-drivers-windows: BSD-3-Clause / Apache-2.0
-          5. JHRobotics SoftGPU (VMDisp9x): MIT / GPL-2.0
-          6. fastchain/vgpu3d: Open-source WDDM guest driver reference
+          2. 808x/VMM & 808x/QEMU-GTKKit (patch/presenter reference conventions): GPL-2.0
+          3. doitsujin/dxvk & misyltoad/dxvk-native: zlib License
+          4. virglrenderer & Mesa3D: MIT / LGPL-2.1
+          5. Fedora virtio-win / kvm-guest-drivers-windows: BSD-3-Clause / Apache-2.0
+          6. JHRobotics SoftGPU (VMDisp9x): MIT / GPL-2.0
+          7. fastchain/vgpu3d: Open-source WDDM guest driver reference
           Zero proprietary VMware or Microsoft redistributable binaries are included.
           EOF
 

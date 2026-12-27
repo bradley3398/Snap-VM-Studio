@@ -3777,7 +3777,7 @@ object QemuCommandBuilder {
             args.add("-display")
             args.add("egl-headless,gl=on")
             emittedEglHeadlessDisplay = true
-        } else if (vm.vGpuEnabled) {
+        } else if (vm.vGpuEnabled || isVmvgaAeroRequested) {
             val safeCard = when {
                 isWindowsArm64 && requestedVga != "bochs-display" -> "ramfb"
                 isArm64 && requestedVga in setOf(

@@ -106,7 +106,7 @@ object SnapLinuxContainerLogStore {
     private val healthFlows = ConcurrentHashMap<String, MutableStateFlow<LogHealthSummary>>()
     private val exitCodeRegex = Regex("""exit(?:\s*code)?\s*[=:]\s*(-?\d+)""", RegexOption.IGNORE_CASE)
     private val errorLineRegex = Regex(
-        """(\bERROR\b|\bFATAL\b|\bException\b|\bSIGSYS\b|\bENOENT\b|\bENOSPC\b|\bEACCES\b|Address already in use|^E:\s|\berr:[a-z0-9_]+:|libc\+\+\S*\s+(?:not found|error|failed|missing)|cannot locate symbol|dlopen failed|nodrv_CreateWindow|failed to bind|has no installation candidate|anon mmap error|exit(?:\s*code)?\s*[=:]\s*[1-9]\d*)""",
+        """(\bERROR\b|\bFATAL\b|\bException\b|\bSIGSYS\b|\bENOENT\b|\bENOSPC\b|\bEACCES\b|Address already in use|^E:\s|\berr:[a-z0-9_]+:|libc\+\+\S*\s+(?:not found|error|failed|missing)|cannot locate symbol|dlopen failed|nodrv_CreateWindow|failed to bind|has no installation candidate|anon mmap error|vtest_client_error|resource_create_front|exit(?:\s*code)?\s*[=:]\s*[1-9]\d*)""",
         RegexOption.IGNORE_CASE
     )
     private val warnLineRegex = Regex("""(\bWARN\b|\bWARNING\b|^W:\s|retrying|timeout|fallback)""", RegexOption.IGNORE_CASE)
@@ -236,6 +236,21 @@ object SnapLinuxContainerLogStore {
             !low.contains("unable to") &&
             !low.contains("exit=")
         if (isBenignPkgProgress) return LogSeverity.INFO
+        if ((low.contains("vrend_renderer_fill_caps") && low.contains("stale gl error")) ||
+            (low.contains("[snapvm-gpu-guest]") &&
+                !low.contains("reverting cleanly") &&
+                !low.contains("vtest_client_error") &&
+                !low.contains("resource_create_front") &&
+                (low.contains("ignoring transient x_getimage badmatch") ||
+                    low.contains("badmatch_guarded=1") ||
+                    low.contains("transient_x_getimage_badmatch(guarded)") ||
+                    (low.contains("virgl_s=yes") &&
+                        low.contains("gallium_driver=virpipe") &&
+                        low.contains("badmatch") &&
+                        low.contains("x_getimage"))))
+        ) {
+            return LogSeverity.WARN
+        }
         if (low.contains("gtk-warning") ||
             low.contains("gdk-warning") ||
             low.contains("glib-warning") ||

@@ -1589,6 +1589,11 @@ object SnapLinuxContainerEngine {
             isMaliGpu = isMaliGpu,
             hasVirglSocket = hasVirglSocket
         )
+        envPairs["SNAPVM_HOST_DRI_NODES"] = if (resolvedIcd.driRenderNodes.isNotEmpty()) {
+            resolvedIcd.driRenderNodes.joinToString(",")
+        } else {
+            "none"
+        }
         when {
             safeMode || gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE -> {
                 envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
@@ -1624,7 +1629,14 @@ object SnapLinuxContainerEngine {
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
                     envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"
                     envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.0"
-                    val virglIcd = resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                    val virglIcd = if (isAdrenoGpu) {
+                        resolvedIcd.verifiedLocalTurnipIcdGuestPath
+                            ?: resolvedIcd.turnipIcdGuestPath
+                            ?: resolvedIcd.virtioIcdGuestPath
+                            ?: resolvedIcd.bestAvailableIcdGuestPath
+                    } else {
+                        resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                    }
                     if (virglIcd != null) {
                         envPairs["VK_ICD_FILENAMES"] = virglIcd
                         envPairs["VK_DRIVER_FILES"] = virglIcd
@@ -1672,7 +1684,10 @@ object SnapLinuxContainerEngine {
                 val icd = if (resolvedIcd.kgslDevicePresent) {
                     resolvedIcd.turnipIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
                 } else if (hasVirglSocket) {
-                    resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                    resolvedIcd.verifiedLocalTurnipIcdGuestPath
+                        ?: resolvedIcd.turnipIcdGuestPath
+                        ?: resolvedIcd.virtioIcdGuestPath
+                        ?: resolvedIcd.bestAvailableIcdGuestPath
                 } else {
                     resolvedIcd.bestAvailableIcdGuestPath
                 }
@@ -1690,7 +1705,14 @@ object SnapLinuxContainerEngine {
                     envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "virpipe"
                     envPairs["VTEST_SOCKET_NAME"] = "/tmp/.virgl_test"
                     envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.0"
-                    val virglIcd = resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                    val virglIcd = if (isAdrenoGpu) {
+                        resolvedIcd.verifiedLocalTurnipIcdGuestPath
+                            ?: resolvedIcd.turnipIcdGuestPath
+                            ?: resolvedIcd.virtioIcdGuestPath
+                            ?: resolvedIcd.bestAvailableIcdGuestPath
+                    } else {
+                        resolvedIcd.virtioIcdGuestPath ?: resolvedIcd.bestAvailableIcdGuestPath
+                    }
                     if (virglIcd != null) {
                         envPairs["VK_ICD_FILENAMES"] = virglIcd
                         envPairs["VK_DRIVER_FILES"] = virglIcd

@@ -246,6 +246,25 @@ class AllInOneHardeningAndWiringAuditTest {
             assertTrue("VMVGA preset must emit -device vmvga: $cmdWithVmvga", cmdWithVmvga.contains("-device vmvga"))
             assertTrue("Hyper-V hv-reset enlightenment must be emitted: $cmdWithVmvga", cmdWithVmvga.contains("hv-reset"))
 
+            // Round-trip: option list, live draft switch from vmware-svga -> vmvga-aero-dxvk, vGpuEnabled=false guard, and reopen
+            assertTrue(QemuCommandBuilder.vgaCardOptionsForArch("x86_64").any { it.first == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK })
+            assertTrue(QemuCommandBuilder.vgaCardOptionsForArch("i386").any { it.first == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK })
+            val vm2d = vm.copy(vgaCard = "vmware-svga", vGpuEnabled = false, enable3dAcceleration = false, gpuAccelMode = "VIRTIO_2D")
+            val cli2d = QemuCommandBuilder.generateCliPreview(vm = vm2d, primaryPath = "win7.qcow2", nativeLibraryDir = tempRoot.absolutePath)
+            assertTrue("Expected -vga std baseline when vGpuEnabled=false: $cli2d", cli2d.contains("-vga std"))
+            val draftSwitched = vm2d.copy(vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK)
+            val cliSwitchedEvenWithoutVGpu = QemuCommandBuilder.generateCliPreview(
+                vm = draftSwitched,
+                primaryPath = "win7.qcow2",
+                qemuCapabilities = QemuCapabilities(supportedDevices = emptySet(), probeSucceeded = true),
+                nativeLibraryDir = tempRoot.absolutePath
+            )
+            assertTrue("Draft switch with vGpuEnabled=false must still emit -device vmvga: $cliSwitchedEvenWithoutVGpu", cliSwitchedEvenWithoutVGpu.contains("-device vmvga"))
+            assertTrue("Draft switch with vGpuEnabled=false must still emit vmport=on: $cliSwitchedEvenWithoutVGpu", cliSwitchedEvenWithoutVGpu.contains("vmport=on"))
+            assertFalse("Draft switch must NOT silently revert to vmware-svga: $cliSwitchedEvenWithoutVGpu", cliSwitchedEvenWithoutVGpu.contains("vmware-svga"))
+            val restoredFromWatchdog = com.ruralerides.snapvm.engine.VmBootWatchdog.buildSafeModeRecoveredVm(draftSwitched)
+            assertEquals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, restoredFromWatchdog.vgaCard)
+
             val setupAero = QemuNextGenGpuAndAeroEngine.generateSetupAeroCmd()
             assertTrue(setupAero.contains("8.17.03"))
             assertTrue(setupAero.contains("8.16.01"))
@@ -516,11 +535,13 @@ class AllInOneHardeningAndWiringAuditTest {
             if (File(cwd, ".github/workflows/snapvm-native-phase2.yml").isFile) cwd else cwd.parentFile
         }
         val workflow = File(repoRoot, ".github/workflows/snapvm-native-phase2.yml")
+        val phase2Readme = File(repoRoot, "scripts/phase2/README.md")
         val mesonFile = File(repoRoot, "scripts/phase2/meson-android-arm64-dxvk.txt")
         val dxvkScript = File(repoRoot, "scripts/phase2/build_dxvk_native_android.sh")
         val qemuScript = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh")
 
         assertTrue("Missing workflow file: ${workflow.absolutePath}", workflow.isFile)
+        assertTrue("Missing Phase 2 README", phase2Readme.isFile)
         assertTrue("Missing meson cross-file", mesonFile.isFile)
         assertTrue("Missing dxvk-native script", dxvkScript.isFile)
         assertTrue("Missing qemu-vmvga script", qemuScript.isFile)
@@ -532,21 +553,88 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(wfText.contains("snapdrivers-iso"))
         assertTrue(wfText.contains("max-page-size=16384"))
         assertTrue(wfText.contains("v11.1.1"))
+        assertTrue(wfText.contains("DXVK_WSI_MODE"))
+        assertTrue(wfText.contains("libdxvk_dxgi.so"))
         assertTrue(wfText.contains("SETUP_AERO.CMD"))
+        assertTrue(wfText.contains("11.3.5"))
+        assertTrue(wfText.contains("10.3.10"))
+        assertTrue(wfText.contains("13.1.5"))
+        assertTrue(wfText.contains("10.0.12"))
+        assertTrue(wfText.contains("808x/VMM"))
+        assertTrue(wfText.contains("808x/QEMU-GTKKit"))
         assertTrue(wfText.contains("GPL-2.0"))
+
+        val readmeText = phase2Readme.readText()
+        assertTrue(readmeText.contains("qemus/qemu-vmvga"))
+        assertTrue(readmeText.contains("808x/VMM"))
+        assertTrue(readmeText.contains("808x/QEMU-GTKKit"))
+        assertTrue(readmeText.contains("doitsujin/dxvk"))
+        assertTrue(readmeText.contains("misyltoad/dxvk-native"))
+        assertTrue(readmeText.contains("vmport=on"))
+        assertTrue(readmeText.contains("enable_vmware_backdoor=Y"))
+        assertTrue(readmeText.contains("native_sdl2"))
+        assertTrue(readmeText.contains(QemuNextGenGpuAndAeroEngine.VMVGA_BADGE_REQUIRES_PHASE2))
 
         val mesonText = mesonFile.readText()
         assertTrue(mesonText.contains("max-page-size=16384"))
         assertTrue(mesonText.contains("aarch64"))
+        assertTrue(mesonText.contains("libdxvk_dxgi.so"))
 
         val dxvkText = dxvkScript.readText()
         assertTrue(dxvkText.contains("libdxvk_d3d9.so"))
         assertTrue(dxvkText.contains("libdxvk_d3d11.so"))
+        assertTrue(dxvkText.contains("libdxvk_dxgi.so"))
+        assertTrue(dxvkText.contains("meson_options.txt"))
+        assertTrue(dxvkText.contains("native_sdl2"))
+        assertTrue(dxvkText.contains("native_wayland"))
+        assertTrue(dxvkText.contains("native_xcb"))
+        assertTrue(dxvkText.contains("headless"))
 
         val qemuText = qemuScript.readText()
         assertTrue(qemuText.contains("qemus/qemu-vmvga"))
+        assertTrue(qemuText.contains("hw/display/meson.build"))
+        assertTrue(qemuText.contains("vmvga-gtk"))
+        assertTrue(qemuText.contains("gtk-scanout"))
+        assertTrue(qemuText.contains("vmport=on"))
+        assertTrue(qemuText.contains("enable_vmware_backdoor=Y"))
         assertTrue(qemuText.contains("virtio-gpu-virgl.c"))
         assertTrue(qemuText.contains("--enable-virglrenderer"))
         assertTrue(qemuText.contains("--enable-vulkan"))
+        assertTrue(qemuText.contains("libdxvk_d3d9.so"))
+        assertTrue(qemuText.contains("libdxvk_d3d11.so"))
+        assertTrue(qemuText.contains("libvulkan.so"))
+        assertTrue(qemuText.contains("glib-2.0.pc"))
+        assertTrue(qemuText.contains("pixman-1.pc"))
+        assertTrue(qemuText.contains("slirp.pc"))
+
+        // Verify engine upstream constants & truthful DXVK/stock-QEMU probe snapshot
+        assertEquals(
+            listOf("gtk-egl", "gtk-scanout", "virgl-gtk", "vmvga-gtk", "reims-gtk"),
+            QemuNextGenGpuAndAeroEngine.GTK_KIT_PATCH_ORDER
+        )
+        assertTrue(QemuNextGenGpuAndAeroEngine.DXVK_NATIVE_WSI_FEATURE_OPTIONS.contains("native_sdl2"))
+        assertTrue(QemuNextGenGpuAndAeroEngine.generateSetupAeroCmd().contains("11.3.5"))
+        assertTrue(QemuNextGenGpuAndAeroEngine.generateAeroDriverReadme().contains("enable_vmware_backdoor=Y"))
+
+        val tempRoot = Files.createTempDirectory("snapvm_p5_dxvk_bundle").toFile()
+        try {
+            val dxvkDir = File(tempRoot, QemuNextGenGpuAndAeroEngine.DXVK_NATIVE_SUBDIR).apply { mkdirs() }
+            File(dxvkDir, "libdxvk_d3d9.so").writeBytes(ByteArray(32_768) { 1 })
+            File(dxvkDir, "libdxvk_dxgi.so").writeBytes(ByteArray(32_768) { 1 })
+            val stockReport = QemuNextGenGpuAndAeroEngine.buildCapabilityReportFromSnapshot(
+                qemuBinaryPath = "/tmp/libqemu-system-x86_64.so",
+                capabilities = QemuCapabilities(supportedDevices = setOf("vmware-svga"), probeSucceeded = true),
+                nativeLibraryDir = tempRoot.absolutePath,
+                filesDir = tempRoot
+            )
+            assertFalse("Stock QEMU with only vmware-svga must NEVER report supportsVmvga=true", stockReport.supportsVmvga)
+            assertFalse(stockReport.isFullVmvgaAeroReady)
+            assertTrue(stockReport.hasDxvkD3d9So)
+            assertFalse(stockReport.hasDxvkD3d11So)
+            assertTrue(stockReport.hasDxvkDxgiSo)
+            assertEquals(QemuNextGenGpuAndAeroEngine.VMVGA_BADGE_REQUIRES_PHASE2, stockReport.vmvgaBadge)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 }
