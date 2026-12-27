@@ -33,6 +33,11 @@ jobs:
       - name: Setup Gradle caching
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Ensure latest Phase 2 VMVGA binary is synced from Vmvga GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/ensure_phase2_vmvga.sh
+
       - name: Verify permanent signing key, 16KB ELF alignment, unit tests & assemble APKs
         run: |
           chmod +x gradlew
