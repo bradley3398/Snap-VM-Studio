@@ -14,7 +14,12 @@ object GpuVulkanJniProbe {
         System.loadLibrary("snapvm_core")
         true
     } catch (_: Throwable) {
-        false
+        try {
+            System.loadLibrary("snap_vulkan_probe")
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     @JvmStatic

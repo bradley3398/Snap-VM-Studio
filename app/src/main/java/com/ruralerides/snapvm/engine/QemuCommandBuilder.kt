@@ -253,7 +253,8 @@ object QemuCommandBuilder {
         val stripScsi = capabilities.supportedDevices.isNotEmpty() && !capabilities.supportsVirtioScsi
         val stripIoThread = capabilities.supportedDevices.isNotEmpty() && !capabilities.supportsIoThread
         val stripSpice = capabilities.supportedDisplayBackends.isNotEmpty() && !capabilities.supportsSpiceDisplay
-        if (!stripBalloon && !stripScsi && !stripIoThread && !stripSpice) return args
+        val stripPulse = capabilities.supportedAudioBackends.isNotEmpty() && !capabilities.supportsPulseAudio
+        if (!stripBalloon && !stripScsi && !stripIoThread && !stripSpice && !stripPulse) return args
 
         val out = mutableListOf<String>()
         var i = 0
@@ -271,6 +272,16 @@ object QemuCommandBuilder {
                     i += 2
                 }
                 stripSpice && tok == "-spice" && next != null -> {
+                    i += 2
+                }
+                stripSpice && tok == "-audiodev" && next != null && next.lowercase().startsWith("spice,") -> {
+                    out.add(tok)
+                    out.add("none," + next.substringAfter(","))
+                    i += 2
+                }
+                stripPulse && tok == "-audiodev" && next != null && next.lowercase().startsWith("pa,") -> {
+                    out.add(tok)
+                    out.add("none," + next.substringAfter(","))
                     i += 2
                 }
                 stripIoThread && tok == "-device" && next != null && next.contains("iothread=", ignoreCase = true) -> {
@@ -2500,6 +2511,32 @@ object QemuCommandBuilder {
         }
     }
 
+    /**
+     * Routes ONLY `vmvga-aero-dxvk` on non-legacy `x86_64` guests to the side-by-side Phase 2
+     * VMVGA QEMU binary (`libqemu-system-x86_64-vmvga.so`) when bundled (or during synthetic
+     * non-existent-dir CLI previews), keeping ALL other `x86_64` presets (`virtio-vga-gl`, `qxl`,
+     * `vmware-svga`, `std`, etc.) on stock Termux `libqemu-system-x86_64.so` with SPICE/Pulse/VirGL.
+     */
+    fun binaryFileNameForVm(
+        vm: VirtualMachineEntity,
+        nativeLibraryDir: String = "",
+        isLegacyXpOr9x: Boolean = isLegacyXpOrPreVistaWindows(vm)
+    ): String {
+        if (vm.architecture == ARCH_X86_64 &&
+            vm.vgaCard == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK &&
+            !isLegacyXpOr9x
+        ) {
+            val nativeDirFile = if (nativeLibraryDir.isNotBlank()) File(nativeLibraryDir) else null
+            val vmvgaExistsOrSynthetic = nativeDirFile == null ||
+                !nativeDirFile.isDirectory ||
+                File(nativeDirFile, QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY).exists()
+            if (vmvgaExistsOrSynthetic) {
+                return QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY
+            }
+        }
+        return binaryFileNameForArch(vm.architecture)
+    }
+
     val STANDARD_DISPLAY_RESOLUTIONS = listOf(
         "640x360",
         "800x600",
@@ -2593,7 +2630,13 @@ object QemuCommandBuilder {
         pcapOutputPath: String? = null,
         adBlockDnsPort: Int? = null
     ): List<String> {
-        val binaryPath = File(nativeLibraryDir, binaryFileNameForArch(vm.architecture)).absolutePath
+        val selectedBinaryName = binaryFileNameForVm(
+            vm = vm,
+            nativeLibraryDir = nativeLibraryDir,
+            isLegacyXpOr9x = isLegacyXpOrPreVistaWindows(vm, primaryImagePath, driverIsoPath)
+        )
+        val usesVmvgaSideBySideBinary = selectedBinaryName == QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY
+        val binaryPath = File(nativeLibraryDir, selectedBinaryName).absolutePath
         val args = mutableListOf<String>()
         args.add(binaryPath)
 
@@ -3937,7 +3980,9 @@ object QemuCommandBuilder {
             emittedEglHeadlessDisplay = true
         }
 
-        if (backendUpper == DISPLAY_SPICE) {
+        val spiceSupportedForBinary = !usesVmvgaSideBySideBinary &&
+            (!qemuCapabilities.probeSucceeded || qemuCapabilities.supportsSpiceDisplay)
+        if (backendUpper == DISPLAY_SPICE && spiceSupportedForBinary) {
             val spicePort = spicePortForDisplayPort(port)
             args.add("-spice")
             args.add("port=$spicePort,addr=127.0.0.1,disable-ticketing=on,image-compression=off,streaming-video=all,playback-compression=off,max-refresh-rate=60")
@@ -4096,12 +4141,21 @@ object QemuCommandBuilder {
                 requestedSound == "usb-audio" && usbBusName == null -> "virtio-sound-pci"
                 else -> requestedSound
             }
+            val pulseSupportedForBinary = !usesVmvgaSideBySideBinary &&
+                (!qemuCapabilities.probeSucceeded || qemuCapabilities.supportsPulseAudio)
+            val spiceAudioSupportedForBinary = spiceSupportedForBinary && backendUpper == DISPLAY_SPICE
             val resolvedAudioBackend = when {
-                rawBackend == "spice" && backendUpper == DISPLAY_SPICE -> "spice"
-                rawBackend == "pa" && (!qemuCapabilities.probeSucceeded || qemuCapabilities.supportsPulseAudio) -> "pa"
+                rawBackend == "spice" && spiceAudioSupportedForBinary -> "spice"
+                rawBackend == "pa" && pulseSupportedForBinary -> "pa"
                 (rawBackend == "android_live" || rawBackend == "wav") && !audioStreamWavPath.isNullOrBlank() -> "wav"
-                rawBackend in SUPPORTED_QEMU_AUDIO_BACKENDS && rawBackend != "android_live" && rawBackend != "wav" && rawBackend != "spice" -> rawBackend
-                rawBackend == "spice" && !audioStreamWavPath.isNullOrBlank() -> "wav"
+                usesVmvgaSideBySideBinary && !audioStreamWavPath.isNullOrBlank() -> "wav"
+                usesVmvgaSideBySideBinary -> "none"
+                rawBackend in SUPPORTED_QEMU_AUDIO_BACKENDS &&
+                    rawBackend != "android_live" &&
+                    rawBackend != "wav" &&
+                    rawBackend != "spice" &&
+                    rawBackend != "pa" -> rawBackend
+                (rawBackend == "spice" || rawBackend == "pa") && !audioStreamWavPath.isNullOrBlank() -> "wav"
                 else -> "none"
             }
             args.add("-audiodev")

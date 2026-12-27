@@ -938,6 +938,15 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             extraQemuEnv["VTEST_USE_EGL_SURFACE"] = "1"
             extraQemuEnv["GALLIUM_DRIVER"] = "virpipe"
         }
+        if (effectiveVm.vgaCard == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK) {
+            val vmvgaRes = QemuNextGenGpuAndAeroEngine.resolveVmvgaAeroPreset(
+                vm = effectiveVm,
+                capabilities = qemuCapabilities,
+                nativeLibraryDir = nativeLibraryDir,
+                filesDir = context.filesDir
+            )
+            extraQemuEnv.putAll(vmvgaRes.vulkanEnvOverrides)
+        }
         val env = EngineModeRouter.buildCleanQemuEnvironment(
             nativeLibraryDir = nativeLibraryDir,
             cacheDir = context.cacheDir,

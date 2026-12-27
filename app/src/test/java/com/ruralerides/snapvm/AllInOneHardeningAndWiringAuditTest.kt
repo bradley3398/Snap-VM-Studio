@@ -3,6 +3,7 @@ package com.ruralerides.snapvm
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.AdrenoToolsDriverManager
 import com.ruralerides.snapvm.engine.AvfVirtualMachineRunner
+import com.ruralerides.snapvm.engine.EngineModeRouter
 import com.ruralerides.snapvm.engine.QemuCapabilities
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.QemuDiskCreator
@@ -650,6 +651,227 @@ class AllInOneHardeningAndWiringAuditTest {
             assertEquals(QemuNextGenGpuAndAeroEngine.VMVGA_BADGE_REQUIRES_PHASE2, stockReport.vmvgaBadge)
         } finally {
             tempRoot.deleteRecursively()
+        }
+    }
+
+    // =========================================================================
+    // PART 6: Staged Phase 2 VMVGA + dxvk-native + NDK JNI + SnapDrivers.iso
+    // =========================================================================
+
+    @Test
+    fun `Part6 Side-by-side Phase 2 VMVGA and stock x86_64 QEMU binaries, dxvk-native libs, NDK JNI libs, and SnapDrivers iso pass routing and isolation checks`() {
+        val repoRoot = File(".").canonicalFile.let { cwd ->
+            if (File(cwd, "app/src/main/jniLibs/arm64-v8a").isDirectory) cwd else cwd.parentFile
+        }
+        val jniDir = File(repoRoot, "app/src/main/jniLibs/arm64-v8a")
+        val assetsQemuDir = File(repoRoot, "app/src/main/assets/qemu")
+
+        // 1. Both side-by-side x86_64 binaries + preserved VirGL aarch64 + Phase 2 libs exist
+        val qemuX86Stock = File(jniDir, "libqemu-system-x86_64.so")
+        val qemuX86Vmvga = File(jniDir, QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY)
+        val qemuArm64 = File(jniDir, "libqemu-system-aarch64.so")
+        val dxvk9 = File(jniDir, "libdxvk_d3d9.so")
+        val dxvk11 = File(jniDir, "libdxvk_d3d11.so")
+        val dxvkDxgi = File(jniDir, "libdxvk_dxgi.so")
+        val snapAudio = File(jniDir, "libsnap_audio_aaudio.so")
+        val snapDisplay = File(jniDir, "libsnap_display_host.so")
+        val snapVulkan = File(jniDir, "libsnap_vulkan_probe.so")
+        val busybox = File(jniDir, "libbusybox.so")
+        val zTermux = File(jniDir, "libz_termux.so")
+        val virglLib = File(jniDir, "libvirglrenderer.so")
+        val snapDriversIso = File(assetsQemuDir, "SnapDrivers.iso")
+
+        listOf(
+            qemuX86Stock, qemuX86Vmvga, qemuArm64, dxvk9, dxvk11, dxvkDxgi,
+            snapAudio, snapDisplay, snapVulkan, busybox, zTermux, virglLib, snapDriversIso
+        ).forEach { f ->
+            assertTrue("Missing staged Phase 2 / core artifact: ${f.absolutePath}", f.isFile && f.length() > 16_384L)
+        }
+
+        fun containsAscii(haystack: ByteArray, needle: String): Boolean {
+            val nb = needle.toByteArray(Charsets.US_ASCII)
+            outer@ for (i in 0..(haystack.size - nb.size)) {
+                for (j in nb.indices) {
+                    if (haystack[i + j] != nb[j]) continue@outer
+                }
+                return true
+            }
+            return false
+        }
+
+        // 2. Verify side-by-side libqemu-system-x86_64-vmvga.so carries real VMVGA + unversioned Android DXVK/Vulkan SONAMEs
+        val vmvgaBytes = qemuX86Vmvga.readBytes()
+        assertTrue("libqemu-system-x86_64-vmvga.so must include vmvga device", containsAscii(vmvgaBytes, "vmvga\u0000"))
+        assertTrue("libqemu-system-x86_64-vmvga.so must include VMSVGA3D", containsAscii(vmvgaBytes, "VMSVGA3D"))
+        assertTrue("libqemu-system-x86_64-vmvga.so must dlopen unversioned libdxvk_d3d9.so", containsAscii(vmvgaBytes, "libdxvk_d3d9.so"))
+        assertTrue("libqemu-system-x86_64-vmvga.so must dlopen unversioned libdxvk_d3d11.so", containsAscii(vmvgaBytes, "libdxvk_d3d11.so"))
+        assertTrue("libqemu-system-x86_64-vmvga.so must dlopen unversioned libvulkan.so", containsAscii(vmvgaBytes, "libvulkan.so"))
+        assertFalse("libqemu-system-x86_64-vmvga.so must NOT hardcode libdxvk_d3d11.so.0", containsAscii(vmvgaBytes, "libdxvk_d3d11.so.0"))
+        assertFalse("libqemu-system-x86_64-vmvga.so must NOT hardcode libvulkan.so.1", containsAscii(vmvgaBytes, "libvulkan.so.1"))
+
+        // 3. Verify stock Termux libqemu-system-x86_64.so retains SPICE + PulseAudio (zero regression for other x86_64 presets)
+        val stockX86Bytes = qemuX86Stock.readBytes()
+        assertTrue("Stock libqemu-system-x86_64.so must preserve libspice-server.so", containsAscii(stockX86Bytes, "libspice-server.so"))
+        assertTrue("Stock libqemu-system-x86_64.so must preserve libpulse.so", containsAscii(stockX86Bytes, "libpulse.so"))
+
+        // 4. Verify VirGL-enabled libqemu-system-aarch64.so was NOT downgraded
+        val arm64Bytes = qemuArm64.readBytes()
+        assertTrue("libqemu-system-aarch64.so must preserve libvirglrenderer.so", containsAscii(arm64Bytes, "libvirglrenderer.so"))
+        assertTrue("libqemu-system-aarch64.so must preserve libspice-server.so", containsAscii(arm64Bytes, "libspice-server.so"))
+        assertTrue("libqemu-system-aarch64.so must preserve libpulse.so", containsAscii(arm64Bytes, "libpulse.so"))
+
+        // 5. Verify SnapDrivers.iso is a valid ISO-9660 image with SETUP_AERO.CMD
+        val isoBytes = snapDriversIso.readBytes()
+        assertEquals("CD001", String(isoBytes, 0x8001, 5, Charsets.US_ASCII))
+        assertTrue("SnapDrivers.iso must contain SETUP_AERO.CMD", containsAscii(isoBytes, "SETUP_AERO.CMD"))
+
+        // 6. Verify per-binary probing picks libqemu-system-x86_64-vmvga.so for x86_64 VMVGA and detects staged dxvk-native
+        assertEquals(
+            QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY,
+            QemuNextGenGpuAndAeroEngine.resolveVmvgaProbeBinary(jniDir.absolutePath, QemuCommandBuilder.ARCH_X86_64).name
+        )
+        assertEquals(
+            "libqemu-system-aarch64.so",
+            QemuNextGenGpuAndAeroEngine.resolveVmvgaProbeBinary(jniDir.absolutePath, QemuCommandBuilder.ARCH_AARCH64).name
+        )
+        val dxvkStatus = QemuNextGenGpuAndAeroEngine.locateDxvkNativeBundle(jniDir.absolutePath, null)
+        assertTrue("Expected staged libdxvk_d3d9.so", dxvkStatus.hasD3d9So)
+        assertTrue("Expected staged libdxvk_d3d11.so", dxvkStatus.hasD3d11So)
+        assertTrue("Expected staged libdxvk_dxgi.so", dxvkStatus.hasDxgiSo)
+        assertEquals(jniDir.absolutePath, dxvkStatus.dirPath)
+
+        // 7. Verify live-probed VMVGA capability clears Phase 2 warning and activates real vmvga + vmport=on
+        val vmvgaCaps = QemuCapabilities(
+            supportedDisplayBackends = setOf("none", "vnc"),
+            supportedAudioBackends = setOf("none", "wav"),
+            supportedAccelerators = setOf("tcg"),
+            supportedDevices = setOf("vmvga", "vmware-svga", "qxl-vga", "virtio-vga"),
+            probedBinaryName = QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY,
+            probeSucceeded = true
+        )
+        val stockX86Caps = QemuCapabilities(
+            supportedDisplayBackends = setOf("none", "vnc", "spice-app", "egl-headless"),
+            supportedAudioBackends = setOf("none", "wav", "pa", "spice", "alsa"),
+            supportedAccelerators = setOf("tcg"),
+            supportedDevices = setOf("vmware-svga", "qxl-vga", "virtio-vga", "virtio-vga-gl"),
+            probedBinaryName = "libqemu-system-x86_64.so",
+            probeSucceeded = true
+        )
+        val report = QemuNextGenGpuAndAeroEngine.buildCapabilityReportFromSnapshot(
+            qemuBinaryPath = qemuX86Vmvga.absolutePath,
+            capabilities = vmvgaCaps,
+            nativeLibraryDir = jniDir.absolutePath,
+            filesDir = null
+        )
+        assertTrue(report.supportsVmvga)
+        assertTrue(report.isDxvkNativeReady)
+        assertTrue(report.isFullVmvgaAeroReady)
+        assertEquals(QemuNextGenGpuAndAeroEngine.VMVGA_BADGE_READY, report.vmvgaBadge)
+
+        // 8. Verify side-by-side binary routing: ONLY vmvga-aero-dxvk -> libqemu-system-x86_64-vmvga.so (and zero pa/spice flags)
+        val win7VmvgaVm = VirtualMachineEntity(
+            name = "Windows 7 Aero",
+            osFamily = "WINDOWS",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+            displayBackend = QemuCommandBuilder.DISPLAY_SPICE, // intentionally request SPICE + pa to verify safe strip
+            audioDevice = "ich9-intel-hda",
+            audioBackend = "pa",
+            primaryImageUri = "file:///tmp/win7_sp1_x64.qcow2",
+            primaryImageName = "win7_sp1_x64.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32L * 1024L * 1024L * 1024L
+        )
+        val resolved = QemuNextGenGpuAndAeroEngine.resolveVmvgaAeroPreset(
+            vm = win7VmvgaVm,
+            capabilities = vmvgaCaps,
+            nativeLibraryDir = jniDir.absolutePath
+        )
+        assertTrue(resolved.useRealVmvgaDevice)
+        assertFalse(resolved.fallbackUsed)
+        assertEquals("vmvga", resolved.emittedDeviceArg)
+        assertEquals(",vmport=on", resolved.emittedMachineSuffix)
+        assertEquals(QemuNextGenGpuAndAeroEngine.VMVGA_BADGE_READY, resolved.badge)
+
+        val vmvgaCmd = QemuCommandBuilder.buildCommand(
+            vm = win7VmvgaVm,
+            nativeLibraryDir = jniDir.absolutePath,
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            audioStreamWavPath = "/tmp/win7_live.wav",
+            qemuCapabilities = vmvgaCaps
+        )
+        assertTrue(
+            "vmvga-aero-dxvk must launch libqemu-system-x86_64-vmvga.so, got: ${vmvgaCmd.first()}",
+            vmvgaCmd.first().endsWith("/${QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY}")
+        )
+        assertTrue("vmvga-aero-dxvk must pass -device vmvga", vmvgaCmd.contains("vmvga"))
+        assertTrue("vmvga-aero-dxvk must pass vmport=on", vmvgaCmd.any { it.contains("vmport=on") })
+        assertFalse("libqemu-system-x86_64-vmvga.so must NEVER receive -spice", vmvgaCmd.contains("-spice"))
+        assertFalse(
+            "libqemu-system-x86_64-vmvga.so must NEVER receive -audiodev pa",
+            vmvgaCmd.any { it.startsWith("pa,") }
+        )
+        assertFalse(
+            "libqemu-system-x86_64-vmvga.so must NEVER receive -audiodev spice",
+            vmvgaCmd.any { it.startsWith("spice,") }
+        )
+        assertTrue(
+            "libqemu-system-x86_64-vmvga.so should stream live wav audio",
+            vmvgaCmd.any { it.startsWith("wav,id=snd0") }
+        )
+
+        // All other x86_64 presets MUST continue using stock libqemu-system-x86_64.so with SPICE/pa preserved
+        listOf("virtio-vga-gl", "qxl-vga", "vmware-svga", "std").forEach { preset ->
+            val stockVm = win7VmvgaVm.copy(
+                name = "Linux $preset",
+                osFamily = "LINUX",
+                vgaCard = preset,
+                displayBackend = QemuCommandBuilder.DISPLAY_SPICE,
+                audioBackend = "pa",
+                primaryImageName = "linux_${preset}.qcow2"
+            )
+            val stockCmd = QemuCommandBuilder.buildCommand(
+                vm = stockVm,
+                nativeLibraryDir = jniDir.absolutePath,
+                kvmAccessible = false,
+                primaryImagePath = "/tmp/linux_${preset}.qcow2",
+                qemuCapabilities = stockX86Caps
+            )
+            assertTrue(
+                "Preset '$preset' must launch stock libqemu-system-x86_64.so, got: ${stockCmd.first()}",
+                stockCmd.first().endsWith("/libqemu-system-x86_64.so")
+            )
+            assertTrue("Stock x86_64 preset '$preset' must keep -spice", stockCmd.contains("-spice"))
+            assertTrue("Stock x86_64 preset '$preset' must keep -audiodev pa", stockCmd.any { it.startsWith("pa,id=snd0") })
+        }
+
+        // Capability filter must also strip unsupported -spice and downgrade -audiodev pa on VMVGA binary
+        val filtered = QemuCommandBuilder.filterCommandArgsForCapabilities(
+            args = listOf("qemu", "-spice", "port=5930", "-audiodev", "pa,id=snd0", "-device", "vmvga"),
+            capabilities = vmvgaCaps
+        )
+        assertFalse(filtered.contains("-spice"))
+        assertFalse(filtered.any { it.startsWith("pa,") })
+        assertTrue(filtered.contains("none,id=snd0"))
+        assertTrue(filtered.contains("vmvga"))
+
+        // 9. Verify EngineModeRouter QEMU env isolation remains strict and exposes jniDir in LD_LIBRARY_PATH for dlopen()
+        val tempDir = Files.createTempDirectory("snapvm_p6_env").toFile()
+        try {
+            val cleanEnv = EngineModeRouter.buildCleanQemuEnvironment(
+                nativeLibraryDir = jniDir.absolutePath,
+                cacheDir = tempDir,
+                filesDir = tempDir,
+                extraEnv = mapOf("WINEPREFIX" to "/bad/wine", "VK_ICD_FILENAMES" to "/bad/turnip.json")
+            )
+            assertEquals(jniDir.absolutePath, cleanEnv["LD_LIBRARY_PATH"])
+            assertFalse(cleanEnv.containsKey("WINEPREFIX"))
+            assertFalse(cleanEnv.containsKey("VK_ICD_FILENAMES"))
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 }

@@ -16,7 +16,12 @@ object NativeDisplayJniBridge {
         System.loadLibrary("snapvm_core")
         true
     } catch (_: Throwable) {
-        false
+        try {
+            System.loadLibrary("snap_display_host")
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     @JvmStatic

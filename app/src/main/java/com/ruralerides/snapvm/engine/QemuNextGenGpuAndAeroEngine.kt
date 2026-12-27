@@ -20,6 +20,7 @@ object QemuNextGenGpuAndAeroEngine {
 
     const val CARD_VMVGA_AERO_DXVK = "vmvga-aero-dxvk"
     const val CARD_RETRO_3DFX_SOFTGPU = "retro-3dfx-softgpu"
+    const val VMVGA_QEMU_X86_64_BINARY = "libqemu-system-x86_64-vmvga.so"
 
     const val VMVGA_BADGE_REQUIRES_PHASE2 = "Requires Phase 2 VMVGA QEMU build"
     const val VMVGA_BADGE_READY = "VMVGA + DXVK-Native Ready"
@@ -262,25 +263,46 @@ object QemuNextGenGpuAndAeroEngine {
     }
 
     /**
-     * Cached runtime probe of `-device <name>,help` against the installed QEMU binary plus
+     * Resolves the side-by-side VMVGA-enabled x86_64 binary (`libqemu-system-x86_64-vmvga.so`) when
+     * present for `x86_64`, falling back to the standard architecture QEMU binary otherwise.
+     */
+    fun resolveVmvgaProbeBinary(
+        nativeLibraryDir: String,
+        architecture: String = QemuCommandBuilder.ARCH_X86_64
+    ): File {
+        val stockBin = File(nativeLibraryDir, QemuCommandBuilder.binaryFileNameForArch(architecture))
+        if (architecture == QemuCommandBuilder.ARCH_X86_64) {
+            val vmvgaBin = File(nativeLibraryDir, VMVGA_QEMU_X86_64_BINARY)
+            if (vmvgaBin.exists()) return vmvgaBin
+        }
+        return stockBin
+    }
+
+    /**
+     * Cached runtime probe of `-device <name>,help` against the installed QEMU binaries plus
      * `libdxvk_d3d9.so` / `libdxvk_d3d11.so` / `libdxvk_dxgi.so` availability. Never throws on
      * missing binaries and never fakes `vmvga` support on stock QEMU.
+     *
+     * For `x86_64`, probes side-by-side `libqemu-system-x86_64-vmvga.so` for `vmvga` while keeping
+     * stock `libqemu-system-x86_64.so` probed for VirGL / Rutabaga / 3dfx devices so no existing
+     * x86_64 preset regresses.
      */
     fun probeQemuNextGenCapabilities(
         context: Context,
         architecture: String = QemuCommandBuilder.ARCH_X86_64
     ): QemuNextGenCapabilityReport {
         val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
-        val binFile = File(nativeDir, QemuCommandBuilder.binaryFileNameForArch(architecture))
+        val stockBin = File(nativeDir, QemuCommandBuilder.binaryFileNameForArch(architecture))
+        val vmvgaBin = resolveVmvgaProbeBinary(nativeDir, architecture)
         val dxvkDir = File(context.filesDir, DXVK_NATIVE_SUBDIR)
-        val cacheKey = "${binFile.absolutePath}:${binFile.lastModified()}:${dxvkDir.lastModified()}"
+        val cacheKey = "${stockBin.absolutePath}:${stockBin.lastModified()}:${vmvgaBin.absolutePath}:${vmvgaBin.lastModified()}:${dxvkDir.lastModified()}"
         capabilityCache[cacheKey]?.let { return it }
 
         val dxvkBundle = locateDxvkNativeBundle(nativeDir, context.filesDir)
         val hasDxvk = dxvkBundle.hasD3d9So || dxvkBundle.hasD3d11So
-        if (!binFile.exists()) {
+        if (!stockBin.exists() && !vmvgaBin.exists()) {
             val report = QemuNextGenCapabilityReport(
-                qemuBinaryPath = binFile.absolutePath,
+                qemuBinaryPath = vmvgaBin.absolutePath,
                 supportsVmvga = false,
                 supportsVirtioVgaGl = false,
                 supportsVirtioGpuRutabaga = false,
@@ -296,14 +318,20 @@ object QemuNextGenGpuAndAeroEngine {
             return report
         }
 
-        val supportsVmvga = probeSingleDeviceHelp(binFile, nativeDir, context.cacheDir, "vmvga")
-        val supportsVgaGl = probeSingleDeviceHelp(binFile, nativeDir, context.cacheDir, "virtio-vga-gl") ||
-            probeSingleDeviceHelp(binFile, nativeDir, context.cacheDir, "virtio-gpu-gl-pci")
-        val supportsRutabaga = probeSingleDeviceHelp(binFile, nativeDir, context.cacheDir, "virtio-gpu-rutabaga")
-        val supports3dfx = probeSingleDeviceHelp(binFile, nativeDir, context.cacheDir, "3dfx")
+        val supportsVmvga = if (vmvgaBin.exists()) {
+            probeSingleDeviceHelp(vmvgaBin, nativeDir, context.cacheDir, "vmvga")
+        } else {
+            false
+        }
+        val glProbeBin = if (stockBin.exists()) stockBin else vmvgaBin
+        val supportsVgaGl = probeSingleDeviceHelp(glProbeBin, nativeDir, context.cacheDir, "virtio-vga-gl") ||
+            probeSingleDeviceHelp(glProbeBin, nativeDir, context.cacheDir, "virtio-gpu-gl-pci")
+        val supportsRutabaga = probeSingleDeviceHelp(glProbeBin, nativeDir, context.cacheDir, "virtio-gpu-rutabaga")
+        val supports3dfx = probeSingleDeviceHelp(glProbeBin, nativeDir, context.cacheDir, "3dfx")
 
+        val reportedBin = if (supportsVmvga && vmvgaBin.exists()) vmvgaBin else glProbeBin
         val report = QemuNextGenCapabilityReport(
-            qemuBinaryPath = binFile.absolutePath,
+            qemuBinaryPath = reportedBin.absolutePath,
             supportsVmvga = supportsVmvga,
             supportsVirtioVgaGl = supportsVgaGl,
             supportsVirtioGpuRutabaga = supportsRutabaga,

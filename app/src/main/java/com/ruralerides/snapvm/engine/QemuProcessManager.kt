@@ -226,6 +226,7 @@ class QemuProcessManager(
         val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
         val aarch64File = File(nativeDir, "libqemu-system-aarch64.so")
         val x8664File = File(nativeDir, "libqemu-system-x86_64.so")
+        val x8664VmvgaFile = File(nativeDir, QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY)
         val i386File = File(nativeDir, "libqemu-system-i386.so")
         val qemuImgFile = File(nativeDir, "libqemu-img.so")
 
@@ -264,13 +265,15 @@ class QemuProcessManager(
 
         val aarch64Valid = QemuVirtualizationEngine.isValidElfBinary(aarch64File)
         val x8664Valid = QemuVirtualizationEngine.isValidElfBinary(x8664File)
+        val x8664VmvgaValid = QemuVirtualizationEngine.isValidElfBinary(x8664VmvgaFile)
         val i386Valid = QemuVirtualizationEngine.isValidElfBinary(i386File)
         val qemuImgValid = QemuVirtualizationEngine.isValidElfBinary(qemuImgFile)
 
         val capabilities = probeAndCacheQemuCapabilities(
             nativeDir = nativeDir,
             aarch64File = aarch64File.takeIf { aarch64Valid },
-            x8664File = x8664File.takeIf { x8664Valid }
+            x8664File = x8664File.takeIf { x8664Valid },
+            x8664VmvgaFile = x8664VmvgaFile.takeIf { x8664VmvgaValid }
         )
 
         val safeAccelLabel = when {
@@ -336,11 +339,13 @@ class QemuProcessManager(
     private fun probeAndCacheQemuCapabilities(
         nativeDir: String,
         aarch64File: File?,
-        x8664File: File?
+        x8664File: File?,
+        x8664VmvgaFile: File? = null
     ): QemuCapabilities {
-        val targetBin = aarch64File ?: x8664File ?: return QemuCapabilities()
+        val targetBin = aarch64File ?: x8664File ?: x8664VmvgaFile ?: return QemuCapabilities()
         val mtime = runCatching { targetBin.lastModified() }.getOrDefault(0L)
-        val cacheKey = "${targetBin.absolutePath}:$mtime"
+        val vmvgaMtime = runCatching { x8664VmvgaFile?.lastModified() ?: 0L }.getOrDefault(0L)
+        val cacheKey = "${targetBin.absolutePath}:$mtime:${x8664VmvgaFile?.name.orEmpty()}:$vmvgaMtime"
         cachedCapabilitiesByBinary[cacheKey]?.let { return it }
         if (!targetBin.canExecute()) {
             try {
@@ -353,9 +358,27 @@ class QemuProcessManager(
         val displays = runQemuHelpProbe(targetBin, nativeDir, "-display")
         val audios = runQemuHelpProbe(targetBin, nativeDir, "-audiodev")
         val accels = runQemuHelpProbe(targetBin, nativeDir, "-accel")
-        val devices = QemuCommandBuilder.parseQemuDeviceHelpOutput(
+        var devices = QemuCommandBuilder.parseQemuDeviceHelpOutput(
             runQemuRawProbe(targetBin, nativeDir, listOf("-device", "help"))
         )
+        // Side-by-side Phase 2 VMVGA lives in libqemu-system-x86_64-vmvga.so while stock
+        // libqemu-system-x86_64.so and libqemu-system-aarch64.so retain SPICE, PulseAudio, and VirGL.
+        // During preflight, probe libqemu-system-x86_64-vmvga.so (falling back to stock x86_64) for
+        // `vmvga` so UI readiness reflects VMVGA without losing stock VirGL/SPICE/PulseAudio flags.
+        val vmvgaProbeBin = x8664VmvgaFile ?: x8664File
+        if (vmvgaProbeBin != null && vmvgaProbeBin.absolutePath != targetBin.absolutePath && "vmvga" !in devices) {
+            if (!vmvgaProbeBin.canExecute()) {
+                runCatching { vmvgaProbeBin.setExecutable(true) }
+            }
+            val x86VmvgaOut = runQemuRawProbe(vmvgaProbeBin, nativeDir, listOf("-device", "vmvga,help")).lowercase()
+            if (x86VmvgaOut.isNotBlank() &&
+                !x86VmvgaOut.contains("not found") &&
+                !x86VmvgaOut.contains("is not a valid device") &&
+                (x86VmvgaOut.contains("vmvga") || x86VmvgaOut.contains("vgamem") || x86VmvgaOut.contains("options"))
+            ) {
+                devices = devices + "vmvga"
+            }
+        }
         val drmRenderNodeAvailable = QemuCommandBuilder.hasAccessibleDrmRenderNode()
         val caps = QemuCapabilities(
             supportedDisplayBackends = displays,
@@ -889,12 +912,38 @@ class QemuProcessManager(
             AndroidAudioStreamBridge.cleanupStaleWavFiles(vmRuntimeDir)
             cleanupStaleRuntimeTempFiles(vmRuntimeDir, activeVmId = vm.id)
             if (audioWavFile.exists()) audioWavFile.delete()
+            // Probe the exact launch binary BEFORE resolving SPICE/PulseAudio flags:
+            // - `vmvga-aero-dxvk` on x86_64 -> side-by-side `libqemu-system-x86_64-vmvga.so` (no pa/spice)
+            // - all other x86_64 presets -> stock Termux `libqemu-system-x86_64.so` (spice + pa)
+            // - ARM64 presets -> VirGL-enabled `libqemu-system-aarch64.so` (virglrenderer + spice + pa)
+            val targetBinaryName = QemuCommandBuilder.binaryFileNameForVm(
+                vm = vm,
+                nativeLibraryDir = preFlight.nativeLibraryDir,
+                isLegacyXpOr9x = QemuCommandBuilder.isLegacyXpOrPreVistaWindows(vm, primaryPathForEngine, driverTarget?.pathForQemu)
+            )
+            val usesVmvgaSideBySideBinary = targetBinaryName == QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY
+            val targetBinFile = File(preFlight.nativeLibraryDir, targetBinaryName)
+            val archMatchedCaps = if (targetBinFile.exists() && targetBinFile.name != preFlight.capabilities.probedBinaryName) {
+                probeAndCacheQemuCapabilities(
+                    nativeDir = preFlight.nativeLibraryDir,
+                    aarch64File = targetBinFile,
+                    x8664File = null,
+                    x8664VmvgaFile = null
+                ).takeIf { it.probeSucceeded } ?: preFlight.capabilities
+            } else {
+                preFlight.capabilities
+            }
+
             val hasSoundCard = !disableAudioFallback && vm.audioDevice.isNotBlank() && !vm.audioDevice.equals("none", ignoreCase = true)
             val rawAudioBackend = if (disableAudioFallback) "none" else vm.audioBackend.trim().lowercase()
-            val isSpiceDisplay = vm.displayBackend.equals(QemuCommandBuilder.DISPLAY_SPICE, ignoreCase = true)
+            val spiceSupportedForTarget = !usesVmvgaSideBySideBinary &&
+                (!archMatchedCaps.probeSucceeded || archMatchedCaps.supportsSpiceDisplay)
+            val pulseSupportedForTarget = !usesVmvgaSideBySideBinary &&
+                (!archMatchedCaps.probeSucceeded || archMatchedCaps.supportsPulseAudio)
+            val isSpiceDisplay = spiceSupportedForTarget && vm.displayBackend.equals(QemuCommandBuilder.DISPLAY_SPICE, ignoreCase = true)
             val usesSpiceAudio = hasSoundCard && rawAudioBackend == "spice" && isSpiceDisplay
             val usesPulseAudio = hasSoundCard && rawAudioBackend == "pa" &&
-                (!preFlight.capabilities.probeSucceeded || preFlight.capabilities.supportsPulseAudio) &&
+                pulseSupportedForTarget &&
                 runCatching { WineAudioBridgeServer.start(WineAudioBridgeServer.DEFAULT_PULSE_PORT) }.getOrDefault(false)
             if (usesPulseAudio) {
                 runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.ensureStarted(context) }
@@ -908,15 +957,20 @@ class QemuProcessManager(
                 else -> vm.copy(audioBackend = "android_live")
             }.let { v ->
                 val targetRam = autoClampedRamMb
-                if (targetRam != null && targetRam < v.ramLimitMb) {
+                val ramAdjusted = if (targetRam != null && targetRam < v.ramLimitMb) {
                     v.copy(ramLimitMb = targetRam)
                 } else {
                     v
                 }
+                if (usesVmvgaSideBySideBinary && ramAdjusted.displayBackend.equals(QemuCommandBuilder.DISPLAY_SPICE, ignoreCase = true)) {
+                    ramAdjusted.copy(displayBackend = QemuCommandBuilder.DISPLAY_VNC)
+                } else {
+                    ramAdjusted
+                }
             }
             // Headless VNC on Android NEVER launches `-display sdl,gl=on` (no desktop X11/SDL window server for QEMU).
-            val headlessAndroidCaps = preFlight.capabilities.copy(
-                supportedDisplayBackends = preFlight.capabilities.supportedDisplayBackends - setOf("sdl")
+            val headlessAndroidCaps = archMatchedCaps.copy(
+                supportedDisplayBackends = archMatchedCaps.supportedDisplayBackends - setOf("sdl")
             )
             val effectiveCapabilities = if (disableGlAndSdlFallback) {
                 headlessAndroidCaps.copy(

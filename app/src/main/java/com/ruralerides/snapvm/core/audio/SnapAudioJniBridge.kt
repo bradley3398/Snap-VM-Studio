@@ -12,7 +12,12 @@ object SnapAudioJniBridge {
         System.loadLibrary("snapvm_core")
         true
     } catch (_: Throwable) {
-        false
+        try {
+            System.loadLibrary("snap_audio_aaudio")
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     @JvmStatic
