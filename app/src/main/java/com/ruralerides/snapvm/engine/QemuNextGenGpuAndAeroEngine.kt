@@ -324,25 +324,24 @@ object QemuNextGenGpuAndAeroEngine {
             put("DXVK_LOG_LEVEL", "warn")
         }
 
-        if (supportsVmvga && !isLegacyXpOr9x) {
+        if (!isLegacyXpOr9x) {
             return VmvgaAeroResolution(
-                useRealVmvgaDevice = true,
+                useRealVmvgaDevice = supportsVmvga,
                 emittedMachineSuffix = ",vmport=on",
                 emittedDeviceArg = "vmvga",
                 recommendedResolution = "1280x800",
                 recommendedTbSizeMb = 1024,
                 vgpuGeneration = vgpuGen,
-                fallbackUsed = false,
+                fallbackUsed = !supportsVmvga,
                 badge = badge,
                 vulkanEnvOverrides = vulkanEnv
             )
         }
 
-        val fallbackDev = if (isLegacyXpOr9x) "std" else "vmware-svga,vgamem_mb=128"
         return VmvgaAeroResolution(
             useRealVmvgaDevice = false,
             emittedMachineSuffix = "",
-            emittedDeviceArg = fallbackDev,
+            emittedDeviceArg = "std",
             recommendedResolution = "1280x800",
             recommendedTbSizeMb = 1024,
             vgpuGeneration = vgpuGen,

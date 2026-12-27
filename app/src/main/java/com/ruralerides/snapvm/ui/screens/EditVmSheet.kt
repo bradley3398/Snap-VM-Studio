@@ -1622,7 +1622,7 @@ fun EditVmBottomSheet(
                                                         color = MaterialTheme.colorScheme.onSecondaryContainer
                                                     )
                                                     Text(
-                                                        text = "Standalone display INF only (DO NOT install full VMware Tools): Win7/8 = 8.17.03 · Vista = 8.16.01 · Win10/11 = 9.17.11 · XP = 12.01.08. Stock QEMU builds cleanly fall back to vmware-svga.",
+                                                        text = "Standalone display INF only (DO NOT install full VMware Tools): Win7/8 = 8.17.03 · Vista = 8.16.01 · Win10/11 = 9.17.11 · XP = 12.01.08. Emits -device vmvga and vmport=on in 10. CLI (requires Phase 2 qemu-vmvga + dxvk-native binaries at boot).",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSecondaryContainer
                                                     )
@@ -1703,7 +1703,18 @@ fun EditVmBottomSheet(
                                                 val selected = vgaCard == cardId
                                                 FilterChip(
                                                     selected = selected,
-                                                    onClick = { vgaCard = cardId },
+                                                    onClick = {
+                                                        vgaCard = cardId
+                                                        if (cardId == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK) {
+                                                            vGpu = true
+                                                            enable3dAcceleration = true
+                                                            virgl = false
+                                                            turnipZink = false
+                                                            gpuAccelMode = "AERO_WDDM_3D"
+                                                            displayResolution = "1280x800"
+                                                            tcgTbSizeMb = maxOf(tcgTbSizeMb, 1024)
+                                                        }
+                                                    },
                                                     label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
                                                     colors = snapVmFilterChipColors(tokens),
                                                     border = snapVmFilterChipBorder(tokens, selected),
@@ -2183,17 +2194,15 @@ fun EditVmBottomSheet(
 
                                         val context = androidx.compose.ui.platform.LocalContext.current
                                         val updatedVm = buildUpdatedVm()
-                                        val cliString = remember(updatedVm, preFlight.capabilities, preFlight.nativeLibraryDir) {
-                                            QemuCommandBuilder.generateCliPreview(
-                                                vm = updatedVm,
-                                                primaryPath = updatedVm.primaryImageName,
-                                                driverIsoPath = updatedVm.driverIsoName,
-                                                uefiBiosPath = updatedVm.uefiBiosName,
-                                                qemuCapabilities = preFlight.capabilities,
-                                                nativeLibraryDir = preFlight.nativeLibraryDir.ifBlank { context.applicationInfo?.nativeLibraryDir },
-                                                filesDirPath = context.filesDir.absolutePath
-                                            )
-                                        }
+                                        val cliString = QemuCommandBuilder.generateCliPreview(
+                                            vm = updatedVm,
+                                            primaryPath = updatedVm.primaryImageName,
+                                            driverIsoPath = updatedVm.driverIsoName,
+                                            uefiBiosPath = updatedVm.uefiBiosName,
+                                            qemuCapabilities = preFlight.capabilities,
+                                            nativeLibraryDir = preFlight.nativeLibraryDir.ifBlank { context.applicationInfo?.nativeLibraryDir },
+                                            filesDirPath = context.filesDir.absolutePath
+                                        )
 
                                         Box(
                                             modifier = Modifier

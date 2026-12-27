@@ -217,7 +217,20 @@ class AllInOneHardeningAndWiringAuditTest {
                 filesDir = null
             )
             assertFalse(fallback.useRealVmvgaDevice)
+            assertTrue(fallback.fallbackUsed)
+            assertEquals("vmvga", fallback.emittedDeviceArg)
+            assertEquals(",vmport=on", fallback.emittedMachineSuffix)
             assertEquals(QemuNextGenGpuAndAeroEngine.VMVGA_BADGE_REQUIRES_PHASE2, fallback.badge)
+
+            val cliPreviewNoPhase2 = QemuCommandBuilder.generateCliPreview(
+                vm = vm,
+                primaryPath = "win7.qcow2",
+                qemuCapabilities = QemuCapabilities(supportedDevices = emptySet(), probeSucceeded = true),
+                nativeLibraryDir = tempRoot.absolutePath
+            )
+            assertTrue("10. CLI preview must emit vmport=on even without Phase 2 binary: $cliPreviewNoPhase2", cliPreviewNoPhase2.contains("vmport=on"))
+            assertTrue("10. CLI preview must emit -device vmvga even without Phase 2 binary: $cliPreviewNoPhase2", cliPreviewNoPhase2.contains("-device vmvga"))
+            assertFalse("10. CLI preview must NOT silently downgrade to vmware-svga: $cliPreviewNoPhase2", cliPreviewNoPhase2.contains("-device vmware-svga"))
 
             val cmdWithVmvga = QemuCommandBuilder.buildCommand(
                 vm = vm,

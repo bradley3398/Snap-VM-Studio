@@ -1420,6 +1420,26 @@ class VmAssetDownloadManager(
             VmAssetId.PROTON_11_ARM64EC_ROOTFS -> BionicWineRuntimeOption.PROTON_11_ARM64EC
             else -> null
         }
+        val remoteFileNamePreview = explicitUrlOverride?.substringAfterLast('/')?.substringBefore('?')
+            ?.takeIf { it.isNotBlank() && (it.endsWith(".wcp") || it.endsWith(".xz") || it.endsWith(".zst") || it.endsWith(".gz") || it.endsWith(".zip")) }
+        val existingStatePreview = _assetsState.value[assetId]
+        val existingFileNamePreview = existingStatePreview?.downloadUrl?.substringAfterLast('/')?.substringBefore('?')
+            ?.takeIf { it.isNotBlank() }
+            ?: assetId.fileName
+        val reqUrlPreview = explicitUrlOverride ?: existingStatePreview?.downloadUrl ?: assetId.defaultUrl
+        val isSameRuntimeInFlight = targetSlot != null &&
+            activeJobs[assetId]?.isActive == true &&
+            (existingStatePreview?.phase == AssetDownloadPhase.DOWNLOADING ||
+                existingStatePreview?.phase == AssetDownloadPhase.VERIFYING_SHA256) &&
+            (existingStatePreview.downloadUrl.equals(reqUrlPreview, ignoreCase = true) ||
+                (remoteFileNamePreview != null && existingFileNamePreview.equals(remoteFileNamePreview, ignoreCase = true)))
+        if (isSameRuntimeInFlight) {
+            runtimeLogCallback?.invoke(
+                "SYSTEM",
+                "[RUNTIME-CATALOG] SKIP_DUPLICATE_INFLIGHT (asset=${assetId.name}, file=${remoteFileNamePreview ?: existingFileNamePreview})"
+            )
+            return
+        }
         activeJobs.remove(assetId)?.cancel()
         if (targetSlot != null && !activeExtractionSlots.add(targetSlot)) {
             val err = "Runtime slot ${targetSlot.label} extraction is already active. Concurrent extractions blocked."
@@ -2574,14 +2594,63 @@ class VmAssetDownloadManager(
 
     fun downloadRuntimeReleaseVersion(
         release: WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption,
+        forceRedownload: Boolean = false,
         onComplete: ((ManagedVmAssetState) -> Unit)? = null
     ) {
         val currentState = _assetsState.value[release.assetId]
-        val isSameActive = activeJobs[release.assetId]?.isActive == true &&
-            currentState?.phase == AssetDownloadPhase.DOWNLOADING &&
-            currentState.downloadUrl == release.downloadUrl
-        if (isSameActive) {
-            return
+        val archiveFile = File(assetsDir, release.fileName.ifBlank { release.assetId.fileName })
+        val fallbackArchiveFile = File(assetsDir, release.assetId.fileName)
+        val archiveExistsOnDisk = (archiveFile.isFile && archiveFile.length() > 1024L) ||
+            (fallbackArchiveFile.isFile && fallbackArchiveFile.length() > 1024L)
+        val rootfsReady = Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, release.targetSlot)
+        val installedLabel = Box64WineRootfsHelper.getInstalledVersionLabel(context, release.targetSlot)
+        when (
+            evaluateRuntimeDownloadGuard(
+                currentPhase = currentState?.phase,
+                currentDownloadUrl = currentState?.downloadUrl,
+                requestedDownloadUrl = release.downloadUrl,
+                isJobActive = activeJobs[release.assetId]?.isActive == true,
+                isSlotExtracting = activeExtractionSlots.contains(release.targetSlot),
+                requestedFileName = release.fileName,
+                archiveExistsOnDisk = archiveExistsOnDisk,
+                rootfsAlreadyReady = rootfsReady,
+                installedVersionLabel = installedLabel,
+                requestedVersionLabel = release.versionLabel,
+                forceRedownload = forceRedownload
+            )
+        ) {
+            RuntimeDownloadGuardDecision.SKIP_IN_FLIGHT -> {
+                runtimeLogCallback?.invoke(
+                    "SYSTEM",
+                    "[RUNTIME-CATALOG] SKIP_DUPLICATE_INFLIGHT (slot=${release.targetSlot.label}, asset=${release.assetId.name}, file=${release.fileName})"
+                )
+                return
+            }
+            RuntimeDownloadGuardDecision.SKIP_ALREADY_ACTIVATED -> {
+                runtimeLogCallback?.invoke(
+                    "SYSTEM",
+                    "[RUNTIME-CATALOG] SKIP_ALREADY_ACTIVE (slot=${release.targetSlot.label}, version=${release.versionLabel}, file=${release.fileName})"
+                )
+                Box64WineRootfsHelper.setSelectedBionicRuntime(
+                    context = context,
+                    option = release.targetSlot,
+                    explicitUserChoice = true
+                )
+                Box64WineRootfsHelper.setInstalledVersionLabel(
+                    context = context,
+                    option = release.targetSlot,
+                    versionLabel = release.versionLabel
+                )
+                val readyState = (currentState ?: ManagedVmAssetState(
+                    assetId = release.assetId,
+                    localFilePath = archiveFile.absolutePath,
+                    downloadUrl = release.downloadUrl,
+                    expectedSha256 = release.assetId.expectedSha256
+                )).copy(phase = AssetDownloadPhase.VERIFIED_READY, errorMessage = null)
+                onComplete?.invoke(readyState)
+                return
+            }
+            RuntimeDownloadGuardDecision.PROCEED -> Unit
         }
         val mismatch = detectSlotVersionMismatch(release.targetSlot, "${release.versionLabel} ${release.fileName}")
         if (mismatch != null) {
@@ -3920,6 +3989,55 @@ class VmAssetDownloadManager(
         private var sharedInstance: VmAssetDownloadManager? = null
 
         val activeExtractionSlots = java.util.Collections.synchronizedSet(mutableSetOf<BionicWineRuntimeOption>())
+
+        enum class RuntimeDownloadGuardDecision {
+            PROCEED,
+            SKIP_IN_FLIGHT,
+            SKIP_ALREADY_ACTIVATED
+        }
+
+        fun evaluateRuntimeDownloadGuard(
+            currentPhase: AssetDownloadPhase?,
+            currentDownloadUrl: String?,
+            requestedDownloadUrl: String,
+            isJobActive: Boolean,
+            isSlotExtracting: Boolean,
+            requestedFileName: String,
+            archiveExistsOnDisk: Boolean,
+            rootfsAlreadyReady: Boolean,
+            installedVersionLabel: String?,
+            requestedVersionLabel: String,
+            forceRedownload: Boolean = false
+        ): RuntimeDownloadGuardDecision {
+            val reqFileNorm = requestedFileName.trim().lowercase()
+            val curFileNorm = currentDownloadUrl.orEmpty()
+                .substringAfterLast('/')
+                .substringBefore('?')
+                .trim()
+                .lowercase()
+            val sameUrlOrFile = (currentDownloadUrl != null &&
+                currentDownloadUrl.equals(requestedDownloadUrl, ignoreCase = true)) ||
+                (reqFileNorm.isNotEmpty() && curFileNorm.isNotEmpty() && reqFileNorm == curFileNorm)
+
+            // 1. Deduplicate any in-flight download, SHA verification, or extraction for the same slot/archive.
+            val activePhase = currentPhase == AssetDownloadPhase.DOWNLOADING ||
+                currentPhase == AssetDownloadPhase.VERIFYING_SHA256
+            if ((isJobActive && activePhase && sameUrlOrFile) || (isSlotExtracting && sameUrlOrFile)) {
+                return RuntimeDownloadGuardDecision.SKIP_IN_FLIGHT
+            }
+
+            // 2. Skip redundant re-download when archive + rootfs + matching version are already activated.
+            if (!forceRedownload &&
+                rootfsAlreadyReady &&
+                archiveExistsOnDisk &&
+                currentPhase == AssetDownloadPhase.VERIFIED_READY &&
+                (sameUrlOrFile || (!installedVersionLabel.isNullOrBlank() &&
+                    installedVersionLabel.equals(requestedVersionLabel, ignoreCase = true)))
+            ) {
+                return RuntimeDownloadGuardDecision.SKIP_ALREADY_ACTIVATED
+            }
+            return RuntimeDownloadGuardDecision.PROCEED
+        }
 
         /**
          * Extracts the Proton major version (e.g., `9`, `10`, `11`, `12`) from an archive filename,

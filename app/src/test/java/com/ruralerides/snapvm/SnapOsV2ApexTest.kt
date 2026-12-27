@@ -125,13 +125,10 @@ class SnapOsV2ApexTest {
             assertTrue(audit.systemLibsOrderedAfterAppPaths)
 
             val ldParts = env["LD_LIBRARY_PATH"].orEmpty().split(':')
-            val idxSys = ldParts.indexOf("/system/lib64")
-            val idxVendor = ldParts.indexOf("/vendor/lib64")
-            val idxSysroot = ldParts.indexOf(sysrootUsrLib.absolutePath)
-            val idxNative = ldParts.indexOf(nativeDir.absolutePath)
-            assertTrue(idxSysroot in 0 until idxSys)
-            assertTrue(idxNative in 0 until idxSys)
-            assertTrue(idxVendor > idxNative)
+            assertFalse("/system/lib64 must be excluded from Wine LD_LIBRARY_PATH", ldParts.contains("/system/lib64"))
+            assertFalse("/vendor/lib64 must be excluded from Wine LD_LIBRARY_PATH", ldParts.contains("/vendor/lib64"))
+            assertTrue("sysroot must remain in LD_LIBRARY_PATH", ldParts.contains(sysrootUsrLib.absolutePath))
+            assertTrue("nativeDir must remain in LD_LIBRARY_PATH", ldParts.contains(nativeDir.absolutePath))
         } finally {
             tmp.deleteRecursively()
         }

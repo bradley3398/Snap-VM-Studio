@@ -387,7 +387,7 @@ class SnapVmV79SuiteTest {
             assertTrue("Expected live router DNS 192.168.0.1 to be preserved", diag.dnsServers.contains("192.168.0.1"))
             assertFalse("Loopback DNS must be filtered out", diag.dnsServers.contains("127.0.0.1"))
             assertTrue(diag.logLine.contains("cert_pem=OK"))
-            assertTrue(diag.logLine.contains("netprofm=UNREG"))
+            assertTrue(diag.logLine.contains("netprofm=PENDING(builtin)"))
 
             WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir, filesDir = filesDir)
             val updatedUser = userReg.readText(Charsets.UTF_8)

@@ -278,6 +278,7 @@ class WinlatorXServer(
 
     fun totalXRenderOps(): Long = xRenderEngine.totalRenderOps()
     fun totalShmBlits(): Long = xShmEngine.totalShmBlits()
+    fun totalPutImages(): Long = putImageCounter.get()
 
     @Volatile
     var activeEraTheme: SnapVmWindowDecorator.WindowsEraTheme = SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK

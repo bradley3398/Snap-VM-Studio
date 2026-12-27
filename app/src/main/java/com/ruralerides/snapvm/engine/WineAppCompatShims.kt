@@ -169,10 +169,13 @@ object WineAppCompatShims {
                 lowName == "notion.exe" || lowName == "element.exe" ||
                 lowName == "freetube.exe" ||
                 detectElectronDirectory(exeName, prefixDir) -> {
-                profileName = "Electron / Chromium App"
+                profileName = "Electron / Chromium App (VA Guard)"
                 extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
                 extraEnv["BOX64_DYNAREC_BIGBLOCK"] = "0"
+                extraEnv["BOX64_DYNACACHE"] = "0"
+                extraEnv["BOX64_MMAP32"] = "1"
                 extraEnv["ELECTRON_DISABLE_SANDBOX"] = "1"
+                extraEnv["SNAPVM_ELECTRON_VA_GUARD"] = "1"
                 if (!caBundlePath.isNullOrBlank()) {
                     extraEnv["NODE_EXTRA_CA_CERTS"] = caBundlePath
                     extraEnv["SSL_CERT_FILE"] = caBundlePath

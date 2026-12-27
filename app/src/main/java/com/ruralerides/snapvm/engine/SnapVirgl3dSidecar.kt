@@ -159,6 +159,7 @@ object SnapVirgl3dSidecar {
         "libgsl_alloc_hook.so" to "libgsl_alloc_hook.so",
         "libmain_hook.so" to "libmain_hook.so",
         "libandroid-glob.so" to "libandroid-glob.so",
+        "libandroid-support.so" to "libandroid-support.so",
         "libandroid-posix-semaphore.so" to "libandroid-posix-semaphore.so",
         "libandroid-selinux.so" to "libandroid-selinux.so",
         "libresolv_wrapper.so" to "libresolv_wrapper.so",
@@ -177,6 +178,35 @@ object SnapVirgl3dSidecar {
         "libGLESv2.so.2" to "/system/lib64/libGLESv2.so",
         "libGLESv1_CM.so.1" to "/system/lib64/libGLESv1_CM.so"
     )
+
+    /**
+     * Exact direct + transitive bundled `DT_NEEDED` closure of the VirGL & ANGLE runtime binaries.
+     * Deliberately excludes `libjxl*`, `libvulkan_loader_generic.so`, and unrelated app `.so` libs
+     * so Android's system linker resolves `/system/lib64/libjxl.so` (`JxlResizableParallelRunner`)
+     * cleanly when `libGLESv2_angle.so` / `libGLESv2_angle_vulkan.so` loads vendor GPU drivers.
+     */
+    internal val VIRGL_HERMETIC_RUNTIME_LIBS: List<String> = listOf(
+        "libvirgl_test_server_android.so",
+        "libvirgl_test_server.so",
+        "libvirglrenderer.so",
+        "libvirgl_render_server.so",
+        "libepoxy.so",
+        "libEGL_angle.so",
+        "libGLESv1_CM_angle.so",
+        "libGLESv2_angle.so",
+        "libGLESv2_angle_vulkan.so",
+        "libfeature_support_angle.so"
+    )
+
+    internal val VIRGL_HERMETIC_RUNTIME_ALIASES: List<Pair<String, String>> = listOf(
+        "libvirglrenderer.so.1" to "libvirglrenderer.so",
+        "libepoxy.so.0" to "libepoxy.so"
+    )
+
+    private fun isExcludedFromVirglRuntimeLib(fileName: String): Boolean {
+        val low = fileName.lowercase()
+        return low.startsWith("libjxl") || low == "libvulkan_loader_generic.so"
+    }
 
     fun virglBinary(nativeLibraryDir: String): File {
         val androidPreferred = File(nativeLibraryDir, "libvirgl_test_server_android.so")
@@ -586,18 +616,63 @@ object SnapVirgl3dSidecar {
         return vulkanDir to glDir
     }
 
+    /**
+     * Stages a hermetic `virgl_runtime_lib/` symlink directory containing ONLY the direct and
+     * transitive `DT_NEEDED` dependencies of `libvirgl_test_server_android.so`,
+     * `libvirglrenderer.so`, `libepoxy.so`, and ANGLE (`libEGL_angle.so`/`libGLESv2_angle*.so`).
+     * Explicitly excludes and purges any `libjxl*`, `libvulkan_loader_generic.so`, or stray libs
+     * so system `/system/lib64/libdng_sdk.so` never collides with SnapVM's bundled `libjxl`.
+     */
+    internal fun ensureVirglRuntimeLibDir(
+        baseDir: File?,
+        nativeLibraryDir: String
+    ): File? {
+        if (baseDir == null || nativeLibraryDir.isBlank()) return null
+        val runtimeDir = File(baseDir, "virgl_runtime_lib").apply { mkdirs() }
+        val allowedNames = buildSet {
+            addAll(VIRGL_HERMETIC_RUNTIME_LIBS.filterNot(::isExcludedFromVirglRuntimeLib))
+            VIRGL_HERMETIC_RUNTIME_ALIASES.forEach { (alias, target) ->
+                if (!isExcludedFromVirglRuntimeLib(alias) && !isExcludedFromVirglRuntimeLib(target)) {
+                    add(alias)
+                }
+            }
+        }
+        // Purge any stale or disallowed entries (including libjxl* or libvulkan_loader_generic.so)
+        runtimeDir.listFiles()?.forEach { entry ->
+            if (entry.name !in allowedNames || isExcludedFromVirglRuntimeLib(entry.name)) {
+                runCatching { Files.deleteIfExists(entry.toPath()) }
+                runCatching { if (entry.exists()) entry.delete() }
+            }
+        }
+        VIRGL_HERMETIC_RUNTIME_LIBS.filterNot(::isExcludedFromVirglRuntimeLib).forEach { name ->
+            val target = File(nativeLibraryDir, name)
+            if (target.exists()) createOrUpdateSymlink(File(runtimeDir, name), target.absolutePath)
+        }
+        VIRGL_HERMETIC_RUNTIME_ALIASES.forEach { (alias, targetName) ->
+            if (isExcludedFromVirglRuntimeLib(alias) || isExcludedFromVirglRuntimeLib(targetName)) return@forEach
+            val target = File(nativeLibraryDir, targetName)
+            if (target.exists()) createOrUpdateSymlink(File(runtimeDir, alias), target.absolutePath)
+        }
+        return runtimeDir
+    }
+
     internal fun buildLdLibraryPathForMode(
         modeLabel: String,
         nativeLibraryDir: String,
         aliasDir: File?,
         angleVulkanDir: File?,
-        angleGlDir: File?
+        angleGlDir: File?,
+        virglRuntimeLibDir: File? = null
     ): String = buildList {
         when {
             modeLabel == "angle-vulkan" && angleVulkanDir != null -> add(angleVulkanDir.absolutePath)
             modeLabel.startsWith("angle-") && angleGlDir != null -> add(angleGlDir.absolutePath)
         }
-        add(nativeLibraryDir)
+        // Never expose raw nativeLibraryDir in LD_LIBRARY_PATH (prevents bundled libjxl* / libvulkan_loader_generic.so
+        // from shadowing Android's system libs when ANGLE dlopens vendor GLES/Vulkan drivers).
+        if (virglRuntimeLibDir != null) {
+            add(virglRuntimeLibDir.absolutePath)
+        }
     }.joinToString(":")
 
     /**
@@ -618,8 +693,11 @@ object SnapVirgl3dSidecar {
                     } else null
                 if (existing == targetPath) return
                 val forceRefreshAlias = aliasName == "libz.so.1" ||
+                    aliasName == "libz_1.so" ||
                     aliasName == "libpng16.so" ||
-                    aliasName == "libpng16.so.16"
+                    aliasName == "libpng16.so.16" ||
+                    aliasName == "libandroid-glob.so" ||
+                    aliasName == "libandroid-support.so"
                 // Preserve any real regular file placed by VulkanLoaderManager or Wine runtime packs,
                 // except stale libz.so.1 / libpng16.so* which must track the Termux verneed-matched libs.
                 if (existing == null && link.exists()) {
@@ -666,6 +744,7 @@ object SnapVirgl3dSidecar {
         val virglBin = ensureAndroidArgv0Symlink(cacheDir, rawVirglBin)
         val aliasDir = ensureRuntimeSonameAliases(filesDir, nativeLibraryDir)
         val (angleVulkanDir, angleGlDir) = ensureAngleVariantSysrootDirs(filesDir, nativeLibraryDir)
+        val virglRuntimeLibDir = ensureVirglRuntimeLibDir(cacheDir, nativeLibraryDir)
         val tmpDir = socketDirectoryForLinuxCache(cacheDir)
         val logFile = serverLogFile(cacheDir, tag)
         runCatching { if (logFile.exists()) logFile.delete() }
@@ -679,6 +758,7 @@ object SnapVirgl3dSidecar {
                 aliasDir = aliasDir,
                 angleVulkanDir = angleVulkanDir,
                 angleGlDir = angleGlDir,
+                virglRuntimeLibDir = virglRuntimeLibDir,
                 tmpDir = tmpDir,
                 socketFile = socketFile,
                 logFile = logFile,
@@ -703,6 +783,7 @@ object SnapVirgl3dSidecar {
         aliasDir: File?,
         angleVulkanDir: File?,
         angleGlDir: File?,
+        virglRuntimeLibDir: File?,
         tmpDir: File,
         socketFile: File,
         logFile: File,
@@ -727,7 +808,8 @@ object SnapVirgl3dSidecar {
             nativeLibraryDir = nativeLibraryDir,
             aliasDir = aliasDir,
             angleVulkanDir = angleVulkanDir,
-            angleGlDir = angleGlDir
+            angleGlDir = angleGlDir,
+            virglRuntimeLibDir = virglRuntimeLibDir
         )
         env["LD_LIBRARY_PATH"] = ldPath
         applyModeEnvironment(

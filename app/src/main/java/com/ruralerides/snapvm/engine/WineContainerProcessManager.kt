@@ -930,6 +930,8 @@ class WineContainerProcessManager(
         // host real upstream X.Org over loopback TCP + RFB (5921..5929) and seamlessly fall back to
         // Embedded SNAPVM-X11 if unavailable.
         val recentExplorerX11Lines = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val arm64EcUnmappedFallbackTriggered = java.util.concurrent.atomic.AtomicBoolean(false)
+        val lastWineLdPreloadRef = java.util.concurrent.atomic.AtomicReference("")
         activeXServer?.stop()
         activeVncObserverJob?.cancel()
         activeVncObserverJob = null
@@ -1158,6 +1160,31 @@ class WineContainerProcessManager(
                                 "STDERR",
                                 "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] No explorer/x11drv trace lines captured before stall."
                             )
+                        }
+                        val activeSrv = activeXServer
+                        val diagMsg = buildUnmappedWindowDiagnostic(
+                            elapsedSec = elapsedSec,
+                            clientId = clientId,
+                            isArm64Ec = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs),
+                            runtimeName = readyWineRootfs.name,
+                            shmBlits = activeSrv?.totalShmBlits() ?: 0L,
+                            putImageCount = activeSrv?.totalPutImages() ?: 0L,
+                            ldPreload = lastWineLdPreloadRef.get(),
+                            hasSysvShmOnDisk = WineLaunchSpecBuilder.resolveVerifiedAndroidSysvShmPath(context.filesDir, nativeLibDir) != null
+                        )
+                        appendLog("SYSTEM", diagMsg)
+                        if (elapsedSec >= 10 &&
+                            WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs) &&
+                            arm64EcUnmappedFallbackTriggered.compareAndSet(false, true) &&
+                            currentProcess != null &&
+                            activeSrv != null &&
+                            !activeSrv.hasMappedWindow()
+                        ) {
+                            appendLog(
+                                "SYSTEM",
+                                "[WINE-ARM64EC-FALLBACK] 0 mapped windows @${elapsedSec}s on ${readyWineRootfs.name}; launching winefile.exe fallback shell (no-SHM safe hint)."
+                            )
+                            launchWineExecutableInActiveSession("winefile.exe")
                         }
                     },
                     clipboardTextProvider = {
@@ -1780,6 +1807,7 @@ class WineContainerProcessManager(
         }
         val fsSocketPath = xServer?.filesystemUnixSocketPath() ?: "/tmp/.X11-unix/X${wineLease.displayNumber}"
         val fsSocketExists = runCatching { File(fsSocketPath).exists() }.getOrDefault(false)
+        lastWineLdPreloadRef.set(env["LD_PRELOAD"].orEmpty())
         appendLog(
             "CMD",
             "DISPLAY=${env["DISPLAY"]} (unix:${xServer?.isAbstractUnixListening() == true}, fsUnix:${xServer?.isFilesystemUnixListening() == true}, tcp:${if (tigerVncClient != null) true else xServer?.isTcpListening() == true}, $fsSocketPath exists=$fsSocketExists) | LD_PRELOAD=${env["LD_PRELOAD"] ?: "none"} | TMPDIR=${env["TMPDIR"]} | XDG_RUNTIME_DIR=${env["XDG_RUNTIME_DIR"]}"
@@ -3099,7 +3127,7 @@ class WineContainerProcessManager(
                 val (tcpOk, tcpDetail) = WineNetworkBridgeManager.probeSteamEndpointTcp()
                 appendLog(
                     if (tcpOk) "SYSTEM" else "STDERR",
-                    "[WINE-STEAM-NET] host_cdn=$tcpOk ($tcpDetail) cert_pem=${execNetDiag.certPemOk} gnutls=${execNetDiag.gnutlsOk} netprofm=${execNetDiag.netprofmRegistered}"
+                    "[WINE-STEAM-NET] host_cdn=$tcpOk ($tcpDetail) cert_pem=${execNetDiag.certPemOk} gnutls=${execNetDiag.gnutlsOk} netprofm=${if (execNetDiag.netprofmRegistered) "OK" else "PENDING(builtin)"}"
                 )
             }
             WineAudioBridgeServer.start { line -> appendLog("SYSTEM", line) }
@@ -4641,6 +4669,35 @@ class WineContainerProcessManager(
             } ?: "Wine/Box64 exited with code $exitCode"
         }
 
+        fun buildUnmappedWindowDiagnostic(
+            elapsedSec: Int,
+            clientId: Int,
+            isArm64Ec: Boolean,
+            runtimeName: String,
+            shmBlits: Long,
+            putImageCount: Long,
+            ldPreload: String,
+            hasSysvShmOnDisk: Boolean
+        ): String {
+            val shmStatus = when {
+                shmBlits > 0L -> "active($shmBlits)"
+                ldPreload.contains("libandroid-sysvshm", ignoreCase = true) ||
+                    ldPreload.contains("libandroid-shmem", ignoreCase = true) ->
+                    "preloaded_but_0_blits"
+                hasSysvShmOnDisk -> "not_preloaded(alias_ready)"
+                else -> "missing_on_disk"
+            }
+            val hint = when {
+                isArm64Ec && shmBlits == 0L && putImageCount == 0L ->
+                    "ARM64EC Proton/FEXCore created X11 window(s) with 0 SHM/PutImage blits — verify aarch64-unix/winex11.so uses libandroid-shmem.so (shmget/shmat/shmdt/shmctl) and retry with winefile.exe fallback or QT_X11_NO_MITSHM=1."
+                shmBlits == 0L && putImageCount == 0L ->
+                    "X11 client connected with 0 SHM/PutImage blits; explorer.exe may be stalling before mapping its top-level window."
+                else ->
+                    "X11 drawing ops detected (putImg=$putImageCount shm=$shmBlits) but 0 windows mapped yet."
+            }
+            return "[WINE-X11-UNMAPPED-DIAG @${elapsedSec}s client=#$clientId runtime=$runtimeName arm64ec=$isArm64Ec] shm=$shmStatus putImg=$putImageCount | $hint"
+        }
+
         data class WineStdoutClassification(
             val diagAlert: Pair<String, String>?,
             val isErrorLine: Boolean,
@@ -4662,7 +4719,9 @@ class WineContainerProcessManager(
 
         fun isBenignWineDiagnosticLine(text: String): Boolean {
             val low = text.lowercase()
-            if (low.contains("try_map_free_area") || low.contains("map_fixed_area")) return true
+            if ((low.contains("try_map_free_area") || low.contains("map_fixed_area")) &&
+                !((low.contains("anon mmap") || low.contains("map_view")) && low.contains("out of memory"))
+            ) return true
             if (low.contains("read access denied for device") &&
                 (low.contains("\\??\\z:") || low.contains("\\\\??\\\\z:"))
             ) {
@@ -4736,6 +4795,9 @@ class WineContainerProcessManager(
                 (low.contains("map_view") || low.contains("anon mmap")) &&
                     (low.contains("out of memory") || low.contains("0x15800") || low.contains("0x80000") || low.contains("0x40000")) ->
                     "electron_mmap" to "[WINE-DIAG-INFO] Electron/Chromium virtual-memory reservation exceeded Box64 WoW64/Android mmap limits (use --js-flags=--max-old-space-size=512 --disable-gpu-sandbox or a native Android app): $clean"
+                (low.contains("winedbg") && (low.contains("731") || low.contains("--auto") || low.contains("couldn't start debugger"))) ||
+                    (low.contains("start_debugger") && (low.contains("731") || low.contains("failed"))) ->
+                    "winedbg_731" to "[WINE-DIAG-ERROR] winedbg --auto failed (code 731): Wine's crash debugger could not attach — usually follows an unhandled fault or Electron/Chromium multi-TB V8 anon mmap OOM on Android's 39-bit VA limit. Retry with Electron VA Guard flags (--js-flags=--max-old-space-size=512 --disable-gpu-sandbox) or use a native Linux/Android client: $clean"
                 low.contains("err:winediag:") ||
                     low.contains("err:ntdll:") ||
                     low.contains("err:win32u:") ||

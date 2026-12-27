@@ -526,6 +526,16 @@ object SnapLinuxContainerLogStore {
                         sampleLine = line.take(180)
                     )
                 }
+                !found.containsKey("WINEDBG_731") && (low.contains("winedbg") && (low.contains("731") || low.contains("--auto"))) -> {
+                    found["WINEDBG_731"] = LogDiagnosis(
+                        code = "WINEDBG_731",
+                        title = "Wine Crash Debugger Failed (winedbg --auto, 731)",
+                        explanation = "Wine could not attach its crash debugger after a fault (frequently caused by Electron/Chromium V8 anon mmap OOM on Android's 39-bit VA ceiling). Retry with --js-flags=--max-old-space-size=512 --disable-gpu-sandbox or use a native Linux/Android client.",
+                        severity = LogSeverity.ERROR,
+                        actions = emptyList(),
+                        sampleLine = line.take(180)
+                    )
+                }
                 !found.containsKey("GPU_CRASH") && (low.contains("turnip") || low.contains("zink") || low.contains("vk_error") || low.contains("segmentation fault")) -> {
                     found["GPU_CRASH"] = LogDiagnosis(
                         code = "GPU_CRASH",

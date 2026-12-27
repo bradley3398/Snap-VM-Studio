@@ -526,9 +526,100 @@ object WineLaunchSpecBuilder {
         return buildList {
             if (bionicLib.isDirectory) add(bionicLib.absolutePath)
             if (nativeLibraryDir.isNotBlank()) add(nativeLibraryDir)
-            add("/system/lib64")
-            if (!isSwLlvmPipe) add("/vendor/lib64")
         }.distinct().joinToString(":")
+    }
+
+    /**
+     * Resolves which NVAPI/NVOFAPI override keys (`nvapi`, `nvapi64`, `nvofapi`, `nvofapi64`) are
+     * actually backed by an architecture-valid PE binary inside [prefixDir] or [wineRootfs].
+     * Pure ARM64 (`0xAA64`), corrupt, truncated, or missing DLLs are excluded.
+     */
+    internal fun resolveValidNvapiKeysForRuntime(
+        prefixDir: File?,
+        wineRootfs: File?,
+        isArm64EcRuntime: Boolean
+    ): Set<String> {
+        val valid = linkedSetOf<String>()
+        fun matchesTarget(file: File, is64Bit: Boolean): Boolean {
+            if (!file.isFile) return false
+            val res = WineAutoDllManager.inspectDllPeHeader(
+                file = file,
+                isArm64EcRuntime = isArm64EcRuntime,
+                enforceFolderBitnessMatch = false
+            )
+            if (res.errorReason != null) return false
+            return if (is64Bit) {
+                res.arch == WineAutoDllManager.PeTargetArch.X64 ||
+                    (isArm64EcRuntime && res.arch == WineAutoDllManager.PeTargetArch.ARM64EC)
+            } else {
+                res.arch == WineAutoDllManager.PeTargetArch.X86
+            }
+        }
+        val keySpecs = listOf(
+            "nvapi64" to ("nvapi64.dll" to true),
+            "nvofapi64" to ("nvofapi64.dll" to true),
+            "nvapi" to ("nvapi.dll" to false),
+            "nvofapi" to ("nvofapi.dll" to false)
+        )
+        for ((key, spec) in keySpecs) {
+            val (dllName, is64Bit) = spec
+            val candidates = buildList {
+                if (prefixDir != null) {
+                    val winSub = if (is64Bit) "drive_c/windows/system32" else "drive_c/windows/syswow64"
+                    add(File(prefixDir, "$winSub/$dllName"))
+                }
+                if (wineRootfs != null) {
+                    val archSubs = if (is64Bit) {
+                        if (isArm64EcRuntime) {
+                            listOf("lib/wine/arm64ec-windows", "lib/wine/x86_64-windows", "lib64/wine/arm64ec-windows", "lib64/wine/x86_64-windows")
+                        } else {
+                            listOf("lib/wine/x86_64-windows", "lib64/wine/x86_64-windows")
+                        }
+                    } else {
+                        listOf("lib/wine/i386-windows", "lib64/wine/i386-windows")
+                    }
+                    archSubs.forEach { add(File(wineRootfs, "$it/$dllName")) }
+                }
+            }
+            if (candidates.any { matchesTarget(it, is64Bit) }) {
+                valid += key
+            }
+        }
+        return valid
+    }
+
+    /**
+     * Omits active (`n`, `b`, `n,b`, `b,n`, or empty mode) NVAPI/NVOFAPI entries from
+     * `WINEDLLOVERRIDES` when the corresponding DLL is rejected or absent for the target arch.
+     * Explicit disabled entries (`=d` / `=disabled`) are preserved.
+     */
+    fun pruneRejectedNvapiOverrides(
+        rawOverrides: String?,
+        validNvapiKeys: Set<String>
+    ): String {
+        if (rawOverrides.isNullOrBlank()) return ""
+        val validNorm = validNvapiKeys.map { WineDllCatalog.normalizeOverrideKey(it) }.toSet()
+        return rawOverrides.split(';')
+            .map { it.trim() }
+            .mapNotNull { segment ->
+                if (segment.isEmpty()) return@mapNotNull null
+                val eq = segment.indexOf('=')
+                if (eq <= 0) return@mapNotNull segment
+                val modePart = segment.substring(eq + 1).trim()
+                val lowMode = modePart.lowercase()
+                val isExplicitDisabled = lowMode == "d" || lowMode == "disabled"
+                if (isExplicitDisabled) return@mapNotNull segment
+                val keptKeys = segment.substring(0, eq)
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { rawKey ->
+                        if (rawKey.isEmpty()) return@filter false
+                        val normKey = WineDllCatalog.normalizeOverrideKey(rawKey)
+                        !(normKey in WineAutoDllManager.NVAPI_OVERRIDE_KEYS && normKey !in validNorm)
+                    }
+                if (keptKeys.isEmpty()) null else "${keptKeys.joinToString(",")}=$modePart"
+            }
+            .joinToString(";")
     }
 
     fun buildWineDllOverrides(
@@ -536,7 +627,11 @@ object WineLaunchSpecBuilder {
         isWinebootInit: Boolean,
         hasLibGl: Boolean,
         disableWineVulkan: Boolean = false,
-        filesDir: File? = null
+        filesDir: File? = null,
+        prefixDir: File? = null,
+        wineRootfs: File? = null,
+        isArm64EcRuntime: Boolean? = null,
+        rejectedNvapiKeys: Set<String> = emptySet()
     ): String {
         if (isWinebootInit) {
             val vkOverride = if (disableWineVulkan) ";winevulkan=d" else ""
@@ -637,7 +732,21 @@ object WineLaunchSpecBuilder {
                     (mode.isEmpty() || mode == "d" || mode == "disabled")
             }
         }
-        return tokens.distinct().joinToString(";")
+        val merged = tokens.distinct().joinToString(";")
+        return if (prefixDir != null || wineRootfs != null) {
+            val validNvapi = resolveValidNvapiKeysForRuntime(
+                prefixDir = prefixDir,
+                wineRootfs = wineRootfs,
+                isArm64EcRuntime = isArm64EcRuntime ?: isArm64EcRuntime(wineRootfs)
+            ) - rejectedNvapiKeys.map { WineDllCatalog.normalizeOverrideKey(it) }.toSet()
+            pruneRejectedNvapiOverrides(merged, validNvapi)
+        } else if (rejectedNvapiKeys.isNotEmpty()) {
+            val rejectedNorm = rejectedNvapiKeys.map { WineDllCatalog.normalizeOverrideKey(it) }.toSet()
+            val allowed = WineAutoDllManager.NVAPI_OVERRIDE_KEYS - rejectedNorm
+            pruneRejectedNvapiOverrides(merged, allowed)
+        } else {
+            merged
+        }
     }
 
     /**
@@ -840,6 +949,7 @@ object WineLaunchSpecBuilder {
         } else {
             env.remove("BOX64_LD_LIBRARY_PATH")
         }
+        ensureSysrootNativeDeps(filesDir, nativeLibraryDir)
         applyMissingGlobKrb5Guard(env, filesDir)
 
         val hasLibGl = hasBionicLibGl(filesDir)
@@ -923,19 +1033,26 @@ object WineLaunchSpecBuilder {
                         (!isTurnipDir || (turnipIcdActive && !disableWineVulkan && !swLlvm))
                 }
                 .distinct()
-            val nonSystemLd = mergedLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
-            val systemTailLd = mergedLd.filter { it == "/system/lib64" || it == "/vendor/lib64" }
-            env["LD_LIBRARY_PATH"] = (nonSystemLd + systemTailLd)
+            val cleanLd = mergedLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
+            env["LD_LIBRARY_PATH"] = cleanLd
                 .distinct()
                 .joinToString(":")
         }
 
+        val validNvapiKeys = resolveValidNvapiKeysForRuntime(
+            prefixDir = prefixDir,
+            wineRootfs = wineRootfs,
+            isArm64EcRuntime = isArm64EcProton
+        )
         env["WINEDLLOVERRIDES"] = buildWineDllOverrides(
             existingOverrides = env["WINEDLLOVERRIDES"],
             isWinebootInit = isWinebootInit,
             hasLibGl = hasLibGl,
             disableWineVulkan = disableWineVulkan || swLlvm,
-            filesDir = filesDir
+            filesDir = filesDir,
+            prefixDir = prefixDir,
+            wineRootfs = wineRootfs,
+            isArm64EcRuntime = isArm64EcProton
         )
 
         if (isWinebootInit) {
@@ -1064,7 +1181,12 @@ object WineLaunchSpecBuilder {
             }
             env["WINEDLLOVERRIDES"]?.let { cur ->
                 val merged = WineBinaryWiringAndStabilityEngine.mergeWineDllOverrides(cur)
-                if (merged.isNotBlank()) env["WINEDLLOVERRIDES"] = merged
+                val pruned = pruneRejectedNvapiOverrides(merged, validNvapiKeys)
+                if (pruned.isNotBlank()) {
+                    env["WINEDLLOVERRIDES"] = pruned
+                } else {
+                    env.remove("WINEDLLOVERRIDES")
+                }
             }
         }
         val resolvedLocale = locale.trim().ifBlank { "C.UTF-8" }
@@ -1316,6 +1438,60 @@ object WineLaunchSpecBuilder {
             tokens.add(cleanToken)
         }
         return tokens.joinToString(" ")
+    }
+
+    /**
+     * Ensures core 16 KB-aligned Termux runtime dependencies (`libandroid-glob.so`,
+     * `libandroid-support.so`, `libz.so.1`, `libz_1.so`, `libpng16.so*`) are symlinked from
+     * [nativeLibraryDir] into `bionic_arm64_sysroot/usr/lib/` so `libkrb5.so.3`, `libpng16.so`,
+     * and `libfreetype.so` resolve cleanly in host `LD_LIBRARY_PATH`.
+     */
+    fun ensureSysrootNativeDeps(filesDir: File, nativeLibraryDir: String): List<String> {
+        if (nativeLibraryDir.isBlank()) return emptyList()
+        val nativeDir = File(nativeLibraryDir)
+        if (!nativeDir.isDirectory) return emptyList()
+        val sysLibDir = bionicArmLibDir(filesDir).apply { mkdirs() }
+        val linked = mutableListOf<String>()
+        val mappings = listOf(
+            "libandroid-glob.so" to listOf("libandroid-glob.so"),
+            "libandroid-support.so" to listOf("libandroid-support.so"),
+            "libandroid-shmem.so" to listOf("libandroid-shmem.so"),
+            "libandroid-sysvshm.so" to listOf("libandroid-sysvshm.so", "libandroid-shmem.so"),
+            "libz.so.1" to listOf("libz_termux.so", "libz_1.so"),
+            "libz_1.so" to listOf("libz_1.so", "libz_termux.so"),
+            "libpng16.so" to listOf("libpng16.so"),
+            "libpng16.so.16" to listOf("libpng16.so")
+        )
+        for ((linkName, srcCandidates) in mappings) {
+            val target = srcCandidates.map { File(nativeDir, it) }.firstOrNull { it.isFile && it.length() > 0L }
+                ?: continue
+            val link = File(sysLibDir, linkName)
+            val alreadyValid = runCatching {
+                val targetCanon = target.canonicalPath
+                if (Files.isSymbolicLink(link.toPath())) {
+                    link.canonicalPath == targetCanon && link.exists()
+                } else {
+                    link.isFile && link.length() == target.length()
+                }
+            }.getOrDefault(false)
+            if (alreadyValid) {
+                linked += linkName
+                continue
+            }
+            runCatching {
+                Files.deleteIfExists(link.toPath())
+                if (link.exists()) link.delete()
+                Files.createSymbolicLink(link.toPath(), target.toPath())
+                linked += linkName
+            }.onFailure {
+                // Fallback only when symlinks are disallowed by the filesystem
+                runCatching {
+                    target.copyTo(link, overwrite = true)
+                    linked += linkName
+                }
+            }
+        }
+        return linked
     }
 
     /**

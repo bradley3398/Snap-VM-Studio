@@ -426,7 +426,7 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
         val certPemOk = certPemFile.isFile && certPemFile.length() > 128L
         val gnutlsOk = hasGnutlsLibrary(filesDir, nativeLibraryDir)
         val netprofmRegistered = hasNetworkListManagerClsid(prefixDir)
-        val logLine = "[WINE-NET] tls_ca=${if (tlsCaOk) "OK" else "MISSING"} (certs=$caCount) cert_pem=${if (certPemOk) "OK" else "MISSING"} gnutls=${if (gnutlsOk) "OK" else "MISSING"} bionic_dns=${if (bionicNetVerified) "OK" else "UNVERIFIED"} netprofm=${if (netprofmRegistered) "OK" else "UNREG"} dns=${dnsServers.joinToString(",")}"
+        val logLine = "[WINE-NET] tls_ca=${if (tlsCaOk) "OK" else "MISSING"} (certs=$caCount) cert_pem=${if (certPemOk) "OK" else "MISSING"} gnutls=${if (gnutlsOk) "OK" else "MISSING"} bionic_dns=${if (bionicNetVerified) "OK" else "UNVERIFIED"} netprofm=${if (netprofmRegistered) "OK" else "PENDING(builtin)"} dns=${dnsServers.joinToString(",")}"
         return WineNetworkDiagnosticResult(
             caBundleFile = caFile,
             tlsCaOk = tlsCaOk,

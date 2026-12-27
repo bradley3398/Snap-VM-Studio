@@ -384,15 +384,10 @@ object ProtonRuntimeAuditor {
                 }
                 addAll(existingLd.filterNot(::isPriorityVulkanPath))
             }
-            val systemTail = listOf("/system/lib64", "/vendor/lib64")
             val merged = (vulkanDirs + activeArm64LdDirs + otherLd)
-                .filter { it.isNotBlank() }
+                .filter { it.isNotBlank() && it != "/system/lib64" && it != "/vendor/lib64" }
                 .distinct()
-            val nonSystem = merged.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
-            val presentSystem = merged.filter { it == "/system/lib64" || it == "/vendor/lib64" }
-            env["LD_LIBRARY_PATH"] = (nonSystem + (presentSystem.ifEmpty { systemTail }))
-                .distinct()
-                .joinToString(":")
+            env["LD_LIBRARY_PATH"] = merged.joinToString(":")
             env.remove("BOX64_LD_LIBRARY_PATH")
             env.remove("BOX64_PATH")
         } else {
@@ -402,10 +397,9 @@ object ProtonRuntimeAuditor {
                 val lib64Dir = File(wineRoot, "lib64")
                 if (lib64Dir.isDirectory) add(lib64Dir.absolutePath)
             }
-            val nonSystem = (activeX64HostLibDirs + existingLd)
-                .filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
-            val presentSystem = existingLd.filter { it == "/system/lib64" || it == "/vendor/lib64" }
-            env["LD_LIBRARY_PATH"] = (nonSystem + presentSystem).distinct().joinToString(":")
+            val cleanLd = (activeX64HostLibDirs + existingLd)
+                .filter { it.isNotBlank() && it != "/system/lib64" && it != "/vendor/lib64" }
+            env["LD_LIBRARY_PATH"] = cleanLd.distinct().joinToString(":")
             val sanitizedBox64Ld = WineLaunchSpecBuilder.sanitizeBox64LdLibraryPath(
                 rawPath = env["BOX64_LD_LIBRARY_PATH"],
                 wineRootfs = wineRoot,
@@ -535,23 +529,21 @@ object ProtonRuntimeAuditor {
             }
         }
 
-        // Normalize LD_LIBRARY_PATH so /system/lib64 and /vendor/lib64 always appear strictly after app/sysroot/runtime dirs
+        // Strip /system/lib64 and /vendor/lib64 from Wine LD_LIBRARY_PATH so Android API 34-37
+        // default linker namespace resolution stays isolated from app/sysroot paths.
         val rawLd = env["LD_LIBRARY_PATH"].orEmpty()
             .split(':')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
-        val nonSystem = rawLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
-        val systemPaths = rawLd.filter { it == "/system/lib64" || it == "/vendor/lib64" }
-            .ifEmpty { listOf("/system/lib64", "/vendor/lib64") }
-        val orderedLd = (nonSystem + systemPaths).distinct()
+        val orderedLd = rawLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }.distinct()
         if (orderedLd.isNotEmpty()) {
             env["LD_LIBRARY_PATH"] = orderedLd.joinToString(":")
+        } else if (rawLd.any { it == "/system/lib64" || it == "/vendor/lib64" }) {
+            env.remove("LD_LIBRARY_PATH")
         }
 
-        val firstSystemIdx = orderedLd.indexOfFirst { it == "/system/lib64" || it == "/vendor/lib64" }
-        val lastNonSystemIdx = orderedLd.indexOfLast { it != "/system/lib64" && it != "/vendor/lib64" }
-        val systemOrderedAfter = firstSystemIdx == -1 || lastNonSystemIdx < firstSystemIdx
+        val systemOrderedAfter = orderedLd.none { it == "/system/lib64" || it == "/vendor/lib64" }
 
         val sharedSummary = if (foundShared.isEmpty()) {
             "none"
@@ -619,9 +611,8 @@ object ProtonRuntimeAuditor {
             }
         }
         if (currentLd.isNotEmpty()) {
-            val nonSystem = currentLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
-            val sysTail = currentLd.filter { it == "/system/lib64" || it == "/vendor/lib64" }
-            env["LD_LIBRARY_PATH"] = (nonSystem + sysTail).distinct().joinToString(":")
+            val cleanLd = currentLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }.distinct()
+            env["LD_LIBRARY_PATH"] = cleanLd.joinToString(":")
         }
 
         val resolved = LinkedHashMap<String, String>()

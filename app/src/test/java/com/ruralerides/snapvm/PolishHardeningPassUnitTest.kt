@@ -840,7 +840,9 @@ class PolishHardeningPassUnitTest {
             assertTrue(File(jniDir, "libpng16.so").isFile)
             assertTrue(File(jniDir, "libz_termux.so").isFile)
             val sysrootLib = File(workDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
-            File(sysrootLib, "libz.so.1").writeText("stale-regular-stub")
+            val staleZ = File(sysrootLib, "libz.so.1")
+            Files.deleteIfExists(staleZ.toPath())
+            staleZ.writeText("stale-regular-stub")
             val aliasDir = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.ensureRuntimeSonameAliases(
                 workDir,
                 jniDir.absolutePath
@@ -1211,22 +1213,31 @@ class PolishHardeningPassUnitTest {
                 "libGLESv2_angle.so",
                 Files.readSymbolicLink(File(glDir!!, "libGLESv2_angle.so").toPath()).fileName.toString()
             )
+            val runtimeDir = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar
+                .ensureVirglRuntimeLibDir(workDir, jniDir.absolutePath)
+            assertNotNull(runtimeDir)
             val vkLd = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildLdLibraryPathForMode(
                 modeLabel = "angle-vulkan",
                 nativeLibraryDir = jniDir.absolutePath,
                 aliasDir = null,
                 angleVulkanDir = vkDir,
-                angleGlDir = glDir
+                angleGlDir = glDir,
+                virglRuntimeLibDir = runtimeDir
             )
             val glLd = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildLdLibraryPathForMode(
                 modeLabel = "angle-gl",
                 nativeLibraryDir = jniDir.absolutePath,
                 aliasDir = null,
                 angleVulkanDir = vkDir,
-                angleGlDir = glDir
+                angleGlDir = glDir,
+                virglRuntimeLibDir = runtimeDir
             )
-            assertTrue("angle-vulkan must put angle/vulkan before nativeLibraryDir", vkLd.startsWith("${vkDir.absolutePath}:"))
-            assertTrue("angle-gl must put angle/gl before nativeLibraryDir", glLd.startsWith("${glDir.absolutePath}:"))
+            assertTrue("angle-vulkan must put angle/vulkan before virgl_runtime_lib", vkLd.startsWith("${vkDir.absolutePath}:"))
+            assertTrue("angle-gl must put angle/gl before virgl_runtime_lib", glLd.startsWith("${glDir.absolutePath}:"))
+            assertFalse("angle-vulkan LD_LIBRARY_PATH must NOT include raw nativeLibraryDir ($vkLd)", vkLd.contains(jniDir.absolutePath))
+            assertFalse("angle-gl LD_LIBRARY_PATH must NOT include raw nativeLibraryDir ($glLd)", glLd.contains(jniDir.absolutePath))
+            assertTrue("angle-vulkan LD_LIBRARY_PATH must include virgl_runtime_lib ($vkLd)", vkLd.contains(runtimeDir!!.absolutePath))
+            assertTrue("angle-gl LD_LIBRARY_PATH must include virgl_runtime_lib ($glLd)", glLd.contains(runtimeDir.absolutePath))
 
             // 3. vtest handshake protocol check: 8-byte VCMD_GET_CAPS reply passes; EOF on vrend failure rejects
             val okHdr = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -1569,18 +1580,21 @@ class PolishHardeningPassUnitTest {
             assertTrue("Direct fallback command must pass --use-egl-surfaceless", directFallbackCmd.contains("--use-egl-surfaceless"))
             assertTrue("Direct fallback command must pass --use-gles", directFallbackCmd.contains("--use-gles"))
             val (vkDir, glDir) = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.ensureAngleVariantSysrootDirs(workDir, nativeDir.absolutePath)
+            val runtimeDir = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.ensureVirglRuntimeLibDir(workDir, nativeDir.absolutePath)
             val ldPath = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildLdLibraryPathForMode(
                 modeLabel = "angle-vulkan",
                 nativeLibraryDir = nativeDir.absolutePath,
                 aliasDir = File(workDir, "bionic_arm64_sysroot/usr/lib"),
                 angleVulkanDir = vkDir,
-                angleGlDir = glDir
+                angleGlDir = glDir,
+                virglRuntimeLibDir = runtimeDir
             )
             assertFalse("LD_LIBRARY_PATH must NOT pollute with /system/lib64 ($ldPath)", ldPath.contains("/system/lib64"))
             assertFalse("LD_LIBRARY_PATH must NOT pollute with /vendor/lib64 ($ldPath)", ldPath.contains("/vendor/lib64"))
             assertFalse("LD_LIBRARY_PATH must NOT pollute with bionic_arm64_sysroot/usr/lib ($ldPath)", ldPath.contains("bionic_arm64_sysroot/usr/lib"))
+            assertFalse("LD_LIBRARY_PATH must NOT include raw nativeLibraryDir ($ldPath)", ldPath.contains(nativeDir.absolutePath))
             assertTrue("LD_LIBRARY_PATH must contain angle-vulkan dir ($ldPath)", ldPath.contains(requireNotNull(vkDir).absolutePath))
-            assertTrue("LD_LIBRARY_PATH must contain nativeLibraryDir ($ldPath)", ldPath.contains(nativeDir.absolutePath))
+            assertTrue("LD_LIBRARY_PATH must contain virgl_runtime_lib dir ($ldPath)", ldPath.contains(requireNotNull(runtimeDir).absolutePath))
 
             // 2. Debian 13 virpipe exports LIBGL_DRI3_DISABLE=1, auto-disables XFCE xfwm4 compositing,
             //    captures glxinfo stderr & optional eglinfo/es2_info, and never sets panfrost_icd on Mali
