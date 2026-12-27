@@ -136,13 +136,17 @@ export CXX="${TOOLCHAIN}/aarch64-linux-android${ANDROID_API}-clang++"
 export AR="${TOOLCHAIN}/llvm-ar"
 export STRIP="${TOOLCHAIN}/llvm-strip"
 export RANLIB="${TOOLCHAIN}/llvm-ranlib"
+export NM="${TOOLCHAIN}/llvm-nm"
+export OBJCOPY="${TOOLCHAIN}/llvm-objcopy"
+export READELF="${TOOLCHAIN}/llvm-readelf"
+export LD="${TOOLCHAIN}/ld.lld"
 export CFLAGS="-O2 -fPIC"
 export CXXFLAGS="-O2 -fPIC"
 export LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 -Wl,-rpath,\$ORIGIN"
 
 SYSROOT="${WORK_DIR}/sysroot"
 DEPS_DIR="${WORK_DIR}/deps"
-mkdir -p "${SYSROOT}/lib/pkgconfig" "${DEPS_DIR}"
+mkdir -p "${SYSROOT}/bin" "${SYSROOT}/lib/pkgconfig" "${DEPS_DIR}"
 
 # Generate a shared Meson cross file for Android ARM64 sysroot deps
 DEPS_CROSS="${WORK_DIR}/meson-android-arm64-deps.txt"
@@ -170,6 +174,18 @@ EOF
 
 export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig"
 export PKG_CONFIG_PATH="${SYSROOT}/lib/pkgconfig"
+
+# QEMU configure derives pkg-config as ${cross_prefix}pkg-config (aarch64-linux-android-pkg-config).
+# Provide an explicit cross wrapper that preserves PKG_CONFIG_LIBDIR for host-machine lookups.
+cat > "${SYSROOT}/bin/aarch64-linux-android-pkg-config" <<EOF
+#!/usr/bin/env bash
+export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig"
+export PKG_CONFIG_PATH="${SYSROOT}/lib/pkgconfig"
+exec pkg-config "\$@"
+EOF
+chmod +x "${SYSROOT}/bin/aarch64-linux-android-pkg-config"
+export PKG_CONFIG="${SYSROOT}/bin/aarch64-linux-android-pkg-config"
+export PATH="${SYSROOT}/bin:${PATH}"
 
 # Android NDK provides zlib.h + libz.so in its sysroot without a pkg-config .pc file.
 # Provide zlib.pc so glib's dependency('zlib') resolves cleanly under PKG_CONFIG_LIBDIR.
