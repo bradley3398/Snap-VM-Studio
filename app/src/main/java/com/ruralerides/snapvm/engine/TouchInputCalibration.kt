@@ -118,6 +118,34 @@ object TouchInputCalibration {
     }
 
     /**
+     * Maps view coordinates `(touchX, touchY)` inside an aspect-fit letterboxed viewport
+     * `(viewWidth x viewHeight)` directly to clamped VNC framebuffer coordinates
+     * `(0..fbWidth-1, 0..fbHeight-1)`.
+     */
+    fun mapLetterboxTouchToVnc(
+        touchX: Float,
+        touchY: Float,
+        viewWidth: Float,
+        viewHeight: Float,
+        fbWidth: Int,
+        fbHeight: Int
+    ): Pair<Int, Int> {
+        if (fbWidth <= 0 || fbHeight <= 0 || viewWidth <= 0f || viewHeight <= 0f) return 0 to 0
+        val scale = min(viewWidth / fbWidth.toFloat(), viewHeight / fbHeight.toFloat())
+        val renderedWidth = (fbWidth * scale).coerceAtLeast(1f)
+        val renderedHeight = (fbHeight * scale).coerceAtLeast(1f)
+        val offsetX = (viewWidth - renderedWidth) / 2f
+        val offsetY = (viewHeight - renderedHeight) / 2f
+        val normX = ((touchX - offsetX) / renderedWidth).coerceIn(0f, 1f)
+        val normY = ((touchY - offsetY) / renderedHeight).coerceIn(0f, 1f)
+        val maxFbX = (fbWidth - 1).coerceAtLeast(0)
+        val maxFbY = (fbHeight - 1).coerceAtLeast(0)
+        val vncX = (normX * maxFbX).roundToInt().coerceIn(0, maxFbX)
+        val vncY = (normY * maxFbY).roundToInt().coerceIn(0, maxFbY)
+        return vncX to vncY
+    }
+
+    /**
      * Maps an Android touch coordinate inside the display container to exact clamped
      * guest framebuffer pixel coordinates `(0..fbWidth-1, 0..fbHeight-1)` while applying
      * viewport scaling, pinch-zoom/pan, and user-calibrated X/Y offsets.
@@ -137,6 +165,24 @@ object TouchInputCalibration {
         calibrationOffsetY: Float = 0f
     ): Pair<Int, Int> {
         if (fbWidth <= 0 || fbHeight <= 0) return 0 to 0
+        val maxFbX = (fbWidth - 1).coerceAtLeast(0)
+        val maxFbY = (fbHeight - 1).coerceAtLeast(0)
+        if (scalingMode == ResolutionScalingMode.FIT_ASPECT &&
+            zoomScale <= 1.001f &&
+            panX == 0f &&
+            panY == 0f &&
+            calibrationOffsetX == 0f &&
+            calibrationOffsetY == 0f
+        ) {
+            return mapLetterboxTouchToVnc(
+                touchX = touchX,
+                touchY = touchY,
+                viewWidth = canvasWidth,
+                viewHeight = canvasHeight,
+                fbWidth = fbWidth,
+                fbHeight = fbHeight
+            )
+        }
         val rect = computeDisplayViewportRect(
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight,
@@ -149,8 +195,6 @@ object TouchInputCalibration {
         )
         val normX = ((touchX - rect.left) / rect.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
         val normY = ((touchY - rect.top) / rect.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        val maxFbX = (fbWidth - 1).coerceAtLeast(0)
-        val maxFbY = (fbHeight - 1).coerceAtLeast(0)
         val vx = (normX * maxFbX + calibrationOffsetX).roundToInt().coerceIn(0, maxFbX)
         val vy = (normY * maxFbY + calibrationOffsetY).roundToInt().coerceIn(0, maxFbY)
         return vx to vy

@@ -199,7 +199,28 @@ class QemuProcessManager(
     private val openStorageTargets = mutableListOf<ResolvedStorageTarget>()
     @Volatile
     private var processLaunchedAtMs: Long = 0L
+    @Volatile
+    private var activeLaunchedRamMb: Int = 0
     private val cachedCapabilitiesByBinary = java.util.concurrent.ConcurrentHashMap<String, QemuCapabilities>()
+
+    private fun extractLaunchedRamMb(commandArgs: List<String>, fallbackMb: Int): Int {
+        val mIdx = commandArgs.indexOf("-m")
+        if (mIdx >= 0 && mIdx + 1 < commandArgs.size) {
+            val raw = commandArgs[mIdx + 1].trim().uppercase(Locale.US)
+            val num = Regex("""^(\d+)([MGK]?)$""").find(raw)
+            if (num != null) {
+                val value = num.groupValues[1].toIntOrNull()
+                if (value != null && value > 0) {
+                    return when (num.groupValues[2]) {
+                        "G" -> value * 1024
+                        "K" -> (value / 1024).coerceAtLeast(64)
+                        else -> value
+                    }
+                }
+            }
+        }
+        return fallbackMb.coerceAtLeast(64)
+    }
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -1264,6 +1285,8 @@ class QemuProcessManager(
                 }
             }
             _activeRdpHostPort.value = extractLiveRdpHostPort(plan.commandArgs)
+            activeLaunchedRamMb = extractLaunchedRamMb(plan.commandArgs, effectiveVmForPlan.ramLimitMb)
+            appendLog("SYSTEM", "[RAM-ALIGN] Launched guest -m=${activeLaunchedRamMb}MB (host MemAvailable=${hostHeadroomNow.memAvailableMb}MB, configured=${effectiveVm.ramLimitMb}MB)")
 
             val cmdString = plan.commandArgs.joinToString(" ")
             _activeCommandLine.value = cmdString
@@ -1569,16 +1592,17 @@ class QemuProcessManager(
                     )
                 }
                 if (qmpPath != null && effectiveVmForPlan.virtioBalloonEnabled) {
-                    val guestBaseRamMb = effectiveVmForPlan.ramLimitMb
+                    val guestBaseRamMb = activeLaunchedRamMb.takeIf { it > 0 } ?: effectiveVmForPlan.ramLimitMb
                     SnapResourceFocusEngine.registerQmpBalloonReclaimCallback { memAvailMb ->
                         val activeQmp = _activeQmpSocketPath.value ?: return@registerQmpBalloonReclaimCallback false
                         if (_processState.value != QemuProcessState.RUNNING) return@registerQmpBalloonReclaimCallback false
-                        val reclaimTargetMb = (guestBaseRamMb * 65 / 100)
+                        val ceilingMb = activeLaunchedRamMb.takeIf { it > 0 } ?: guestBaseRamMb
+                        val rawTargetMb = (ceilingMb * 65 / 100)
                             .coerceAtMost((memAvailMb - 256).coerceAtLeast(512))
-                            .coerceAtLeast(512)
+                        val reclaimTargetMb = QemuCommandBuilder.clampBalloonTargetMb(rawTargetMb, ceilingMb)
                         scope.launch(Dispatchers.IO) {
                             val res = qmpClient.setBalloonMemoryMb(activeQmp, reclaimTargetMb)
-                            appendLog("QMP", "[SNAPGOVERNOR-BALLOON] memAvail=${memAvailMb}MB -> target=${reclaimTargetMb}MB (${res.message})")
+                            appendLog("QMP", "[SNAPGOVERNOR-BALLOON] memAvail=${memAvailMb}MB -> target=${reclaimTargetMb}MB (cap=${ceilingMb}MB) (${res.message})")
                         }
                         true
                     }
@@ -2584,8 +2608,12 @@ class QemuProcessManager(
                 onResult?.invoke(res)
                 return@launch
             }
-            val res = qmpClient.setBalloonMemoryMb(sockPath, targetMb)
-            appendLog("QMP", res.message)
+            val ceilingMb = activeLaunchedRamMb.takeIf { it > 0 }
+                ?: _lastLaunchedVm.value?.ramLimitMb
+                ?: targetMb
+            val clampedTargetMb = QemuCommandBuilder.clampBalloonTargetMb(targetMb, ceilingMb)
+            val res = qmpClient.setBalloonMemoryMb(sockPath, clampedTargetMb)
+            appendLog("QMP", if (clampedTargetMb != targetMb) "${res.message} (clamped ${targetMb}MB -> ${clampedTargetMb}MB to match -m)" else res.message)
             onResult?.invoke(res)
         }
     }
@@ -2814,13 +2842,11 @@ class QemuProcessManager(
         if (!targetVm.virtioBalloonEnabled || _processState.value != QemuProcessState.RUNNING) return
         val sockPath = _activeQmpSocketPath.value ?: return
         scope.launch(Dispatchers.IO) {
-            val targetMb = if (isBackground) {
-                (targetVm.ramLimitMb / 2).coerceAtLeast(512)
-            } else {
-                targetVm.ramLimitMb.coerceAtLeast(512)
-            }
+            val ceilingMb = activeLaunchedRamMb.takeIf { it > 0 } ?: targetVm.ramLimitMb
+            val rawTargetMb = if (isBackground) ceilingMb / 2 else ceilingMb
+            val targetMb = QemuCommandBuilder.clampBalloonTargetMb(rawTargetMb, ceilingMb)
             val res = qmpClient.setBalloonMemoryMb(sockPath, targetMb)
-            appendLog("QMP", "[BALLOON] ${if (isBackground) "App backgrounded" else "App foregrounded"} -> ${res.message}")
+            appendLog("QMP", "[BALLOON] ${if (isBackground) "App backgrounded" else "App foregrounded"} (cap=${ceilingMb}MB) -> ${res.message}")
         }
     }
 
@@ -3129,6 +3155,7 @@ class QemuProcessManager(
         _activeRdpHostPort.value = null
         stopTcpVncBridge()
         _activeAccelStatus.value = ""
+        activeLaunchedRamMb = 0
         _isSandboxSession.value = false
         _liveInspector.value = null
         if (preserveActiveStateForRecovery) {

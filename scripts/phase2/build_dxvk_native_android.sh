@@ -433,6 +433,44 @@ namespace snapvm_vk_filter {
     }
   }
 
+  static void clearSparseFeatures(VkPhysicalDeviceFeatures &f) {
+    f.sparseBinding = VK_FALSE;
+    f.sparseResidencyBuffer = VK_FALSE;
+    f.sparseResidencyImage2D = VK_FALSE;
+    f.sparseResidencyImage3D = VK_FALSE;
+    f.sparseResidency2Samples = VK_FALSE;
+    f.sparseResidency4Samples = VK_FALSE;
+    f.sparseResidency8Samples = VK_FALSE;
+    f.sparseResidency16Samples = VK_FALSE;
+    f.sparseResidencyAliased = VK_FALSE;
+  }
+
+  static VKAPI_ATTR void VKAPI_CALL hookedGetPhysFeats(
+      VkPhysicalDevice phys, VkPhysicalDeviceFeatures *pFeatures) {
+    PFN_vkGetPhysicalDeviceFeatures realFeats = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      ensureHelpersLocked();
+      realFeats = g_realGetPhysFeats;
+    }
+    if (!realFeats || !pFeatures) return;
+    realFeats(phys, pFeatures);
+    clearSparseFeatures(*pFeatures);
+  }
+
+  static VKAPI_ATTR void VKAPI_CALL hookedGetPhysFeats2(
+      VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *pFeatures) {
+    PFN_vkGetPhysicalDeviceFeatures2 realFeats2 = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      ensureHelpersLocked();
+      realFeats2 = g_realGetPhysFeats2;
+    }
+    if (!realFeats2 || !pFeatures) return;
+    realFeats2(phys, pFeatures);
+    clearSparseFeatures(pFeatures->features);
+  }
+
   static VKAPI_ATTR VkResult VKAPI_CALL hookedEnumDevExt(
       VkPhysicalDevice phys, const char *layer, uint32_t *pCount, VkExtensionProperties *pProps) {
     PFN_vkEnumerateDeviceExtensionProperties realEnum = nullptr;
@@ -511,7 +549,9 @@ namespace snapvm_vk_filter {
     if (pCreateInfo->pEnabledFeatures && realFeats) {
       VkPhysicalDeviceFeatures sup = {};
       realFeats(phys, &sup);
+      clearSparseFeatures(sup);
       modFeats = *pCreateInfo->pEnabledFeatures;
+      clearSparseFeatures(modFeats);
       maskBoolArray(reinterpret_cast<VkBool32 *>(&modFeats),
                     reinterpret_cast<const VkBool32 *>(&sup),
                     sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32));
@@ -529,10 +569,12 @@ namespace snapvm_vk_filter {
       VkPhysicalDeviceFeatures2 sup2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
       sup2.pNext = &sup11; sup11.pNext = &sup12; sup12.pNext = &sup13;
       realFeats2(phys, &sup2);
+      clearSparseFeatures(sup2.features);
       for (auto *node = const_cast<VkBaseOutStructure *>(reinterpret_cast<const VkBaseOutStructure *>(pCreateInfo->pNext));
            node != nullptr; node = node->pNext) {
         if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
           auto *req2 = reinterpret_cast<VkPhysicalDeviceFeatures2 *>(node);
+          clearSparseFeatures(req2->features);
           maskBoolArray(reinterpret_cast<VkBool32 *>(&req2->features),
                         reinterpret_cast<const VkBool32 *>(&sup2.features),
                         sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32));
@@ -584,8 +626,11 @@ namespace snapvm_vk_filter {
       g_realGetPhysProps = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(fn);
     } else if (std::strcmp(name, "vkGetPhysicalDeviceFeatures") == 0) {
       g_realGetPhysFeats = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(fn);
-    } else if (std::strcmp(name, "vkGetPhysicalDeviceFeatures2") == 0) {
+      return reinterpret_cast<PFN_vkVoidFunction>(hookedGetPhysFeats);
+    } else if (std::strcmp(name, "vkGetPhysicalDeviceFeatures2") == 0 ||
+               std::strcmp(name, "vkGetPhysicalDeviceFeatures2KHR") == 0) {
       g_realGetPhysFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(fn);
+      return reinterpret_cast<PFN_vkVoidFunction>(hookedGetPhysFeats2);
     }
     return fn;
   }

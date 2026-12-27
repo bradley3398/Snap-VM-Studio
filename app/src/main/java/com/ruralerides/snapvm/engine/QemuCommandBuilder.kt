@@ -478,9 +478,9 @@ object QemuCommandBuilder {
             }
         }
 
-        // 5. Guest RAM exceeding live host MemAvailable safety cap (80%)
+        // 5. Guest RAM exceeding live host MemAvailable safety cap
         if (availableHostRamMb > 0) {
-            val safeCapMb = (availableHostRamMb * 80 / 100).coerceAtLeast(512)
+            val safeCapMb = computeSafeRamCapMb(availableHostRamMb)
             if (guestRamMb > safeCapMb) {
                 errors += QemuValidationIssue(
                     code = "RAM_EXCEEDS_HOST_HEADROOM",
@@ -553,13 +553,73 @@ object QemuCommandBuilder {
             }
         }
         if (availableHostRamMb > 0) {
-            val safeCapMb = (availableHostRamMb * 80 / 100).coerceAtLeast(512)
+            val safeCapMb = computeSafeRamCapMb(availableHostRamMb)
             if (fixed.ramLimitMb > safeCapMb) {
                 fixed = fixed.copy(ramLimitMb = safeCapMb)
-                repairs += "Clamped guest RAM from ${vm.ramLimitMb} MB to ${safeCapMb} MB (80% of live MemAvailable)."
+                val capReason = if (availableHostRamMb > 3584) "leaving 768 MB host headroom" else "80% of live MemAvailable"
+                repairs += "Clamped guest RAM from ${vm.ramLimitMb} MB to ${safeCapMb} MB ($capReason)."
             }
         }
         return fixed to repairs
+    }
+
+    /**
+     * Computes the safe guest `-m` ceiling from live `MemAvailable`.
+     * Above 3.5 GB (`3584 MB`) free, reserve a fixed 768 MB Android LMKD margin instead of
+     * discarding a full 20% (>720–1200 MB) so a 3072 MB Windows 7 VM isn't over-clamped.
+     */
+    fun computeSafeRamCapMb(availableHostRamMb: Int): Int {
+        if (availableHostRamMb <= 0) return 512
+        val pctCap = availableHostRamMb * 80 / 100
+        return if (availableHostRamMb > 3584) {
+            maxOf(pctCap, availableHostRamMb - 768).coerceAtLeast(512)
+        } else {
+            pctCap.coerceAtLeast(512)
+        }
+    }
+
+    /**
+     * Clamps a QMP `balloon` target strictly inside `[minMb..launchedRamMb]` so QEMU is never
+     * asked to inflate above its actual launched `-m` ceiling.
+     */
+    fun clampBalloonTargetMb(requestedMb: Int, launchedRamMb: Int, minMb: Int = 512): Int {
+        val safeMax = launchedRamMb.coerceAtLeast(64)
+        val safeMin = minMb.coerceAtMost(safeMax)
+        return requestedMb.coerceIn(safeMin, safeMax)
+    }
+
+    /**
+     * Strips `order=...` from `-boot` whenever any drive/CD-ROM emits `bootindex=`, preventing
+     * conflicting boot order directives in SeaBIOS/QEMU.
+     */
+    fun stripConflictingBootOrderWhenBootIndexPresent(args: MutableList<String>) {
+        val hasBootIndex = args.any { it.contains("bootindex=", ignoreCase = true) }
+        if (!hasBootIndex) return
+        val hasPxeBootOrder = (0 until args.size - 1).any { i ->
+            args[i] == "-boot" && args[i + 1].split(",").any {
+                it.startsWith("order=n", ignoreCase = true)
+            }
+        }
+        if (hasPxeBootOrder) {
+            for (i in args.indices) {
+                if (args[i].contains("bootindex=", ignoreCase = true)) {
+                    args[i] = args[i]
+                        .split(",")
+                        .filter { !it.startsWith("bootindex=", ignoreCase = true) }
+                        .joinToString(",")
+                }
+            }
+            return
+        }
+        for (i in 0 until args.size - 1) {
+            if (args[i] == "-boot") {
+                val filtered = args[i + 1]
+                    .split(",")
+                    .filter { it.isNotBlank() && !it.startsWith("order=", ignoreCase = true) }
+                    .joinToString(",")
+                args[i + 1] = filtered.ifBlank { "menu=on" }
+            }
+        }
     }
 
     /**
@@ -3451,7 +3511,7 @@ object QemuCommandBuilder {
             "win11", "win 11", "windows 11", "server 2016", "server 2019",
             "server 2022", "server 2025"
         ).any { vmHintLower.contains(it) }
-        val isLegacyWindowsX86 = isX86Family && vm.osFamily.equals("Windows", ignoreCase = true) &&
+        val isLegacyWindowsX86 = isX86Family && vm.osFamily.contains("Windows", ignoreCase = true) &&
             !isModernWin8To11 &&
             (isPreVistaWindows || isLegacyXpCompat || listOf("win7", "win 7", "windows 7", "windows7", "vista", "server 2008", "2008", "standard vga", "vga")
                 .any { vmHintLower.contains(it) } ||
@@ -3874,6 +3934,9 @@ object QemuCommandBuilder {
             args.add("-device")
             args.add("virtio-blk-pci,drive=nfs0")
         }
+
+        // Prevent conflicting QEMU/SeaBIOS directives: omit -boot order=... whenever bootindex= is emitted.
+        stripConflictingBootOrderWhenBootIndexPresent(args)
 
         // Virtual Graphics Adapter & 3D Acceleration Pipeline (Crash-Proof Architecture Matching)
         // CRITICAL for Windows 11 ARM64: Windows bootmgfw.efi / winload.efi / BasicDisplay.sys CANNOT
@@ -5044,6 +5107,7 @@ object QemuCommandBuilder {
             out.add("-vga")
             out.add("std")
         }
+        stripConflictingBootOrderWhenBootIndexPresent(out)
         return out
     }
 

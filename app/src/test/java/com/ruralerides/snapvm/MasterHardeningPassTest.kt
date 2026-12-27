@@ -398,7 +398,7 @@ class MasterHardeningPassTest {
         assertEquals("AUTO_FAST", repaired.cpuModel)
         assertFalse(repaired.cpuExtraFlags.contains("avx", ignoreCase = true))
         assertNull(repaired.uefiBiosUri)
-        assertTrue(repaired.ramLimitMb <= 3276)
+        assertTrue(repaired.ramLimitMb <= 3328)
         assertTrue(notes.size >= 4)
     }
 

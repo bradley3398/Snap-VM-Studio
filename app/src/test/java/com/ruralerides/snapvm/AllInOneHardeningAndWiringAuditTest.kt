@@ -1328,7 +1328,7 @@ class AllInOneHardeningAndWiringAuditTest {
             assertTrue("cdrom0 must use ahci0.1: $ahciCmd", ahciCmd.contains("ide-cd,drive=cdrom0,bus=ahci0.1"))
             assertTrue("cdrom1 must use ahci0.2 with id=scsi_cdrom1: $ahciCmd", ahciCmd.contains("ide-cd,drive=cdrom1,bus=ahci0.2,id=scsi_cdrom1"))
             assertTrue("cdrom1 drive must be declared readonly=on: $ahciCmd", ahciCmd.contains("id=cdrom1,media=cdrom,readonly=on"))
-            assertTrue("unattend_cd0 must attach cleanly via usb-storage when xHCI is active: $ahciCmd", ahciCmd.contains("usb-storage,bus=xhci.0,drive=unattend_cd0"))
+            assertTrue("unattend_cd0 must attach cleanly via usb-storage on piix3-usb-uhci for Win7 SP1: $ahciCmd", ahciCmd.contains("usb-storage,bus=uhci.0,drive=unattend_cd0"))
             val ahciNoUsbCmd = QemuCommandBuilder.buildCommand(
                 vm = win7AhciVm.copy(usbController = "none", usbXhciEnabled = false),
                 nativeLibraryDir = tempRoot.absolutePath,
@@ -1409,6 +1409,145 @@ class AllInOneHardeningAndWiringAuditTest {
             }
         } finally {
             tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testVncLetterboxDxvkSparseBootFlagsAndBalloonAlignment() {
+        // 1. VNC letterbox coordinate calibration (portrait, landscape, post-resize DesktopSize, bar clamping)
+        assertEquals(
+            320 to 240,
+            com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToVnc(
+                touchX = 540f, touchY = 1200f,
+                viewWidth = 1080f, viewHeight = 2400f,
+                fbWidth = 640, fbHeight = 480
+            )
+        )
+        assertEquals(
+            320 to 0,
+            com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToVnc(
+                touchX = 540f, touchY = 100f,
+                viewWidth = 1080f, viewHeight = 2400f,
+                fbWidth = 640, fbHeight = 480
+            )
+        )
+        assertEquals(
+            320 to 479,
+            com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToVnc(
+                touchX = 540f, touchY = 2300f,
+                viewWidth = 1080f, viewHeight = 2400f,
+                fbWidth = 640, fbHeight = 480
+            )
+        )
+        // Post-DesktopSize resize 640x480 -> 1024x768
+        assertEquals(
+            512 to 384,
+            com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToVnc(
+                touchX = 540f, touchY = 1200f,
+                viewWidth = 1080f, viewHeight = 2400f,
+                fbWidth = 1024, fbHeight = 768
+            )
+        )
+        assertEquals(
+            1023 to 767,
+            com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToVnc(
+                touchX = 1080f, touchY = 1605f,
+                viewWidth = 1080f, viewHeight = 2400f,
+                fbWidth = 1024, fbHeight = 768
+            )
+        )
+        // Landscape 2400x1080 with 1280x720 (pillarbox offsetX = 240)
+        assertEquals(
+            0 to 360,
+            com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToVnc(
+                touchX = 50f, touchY = 540f,
+                viewWidth = 2400f, viewHeight = 1080f,
+                fbWidth = 1280, fbHeight = 720
+            )
+        )
+        assertEquals(
+            1279 to 360,
+            com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToVnc(
+                touchX = 2350f, touchY = 540f,
+                viewWidth = 2400f, viewHeight = 1080f,
+                fbWidth = 1280, fbHeight = 720
+            )
+        )
+        assertEquals(
+            640 to 360,
+            com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToVnc(
+                touchX = 1200f, touchY = 540f,
+                viewWidth = 2400f, viewHeight = 1080f,
+                fbWidth = 1280, fbHeight = 720
+            )
+        )
+
+        // 2. Non-mixed -boot menu=on flags (no order= when bootindex= present) + Win7 SP1 VMVGA USB/audio wiring
+        val win7Vmvga = VirtualMachineEntity(
+            name = "Win7 Pro SP1 VMVGA",
+            osFamily = "Windows 7 SP1",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 2,
+            ramLimitMb = 3072,
+            primaryImageUri = "/tmp/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 20_000_000_000L,
+            driverIsoUri = "/tmp/win7.iso",
+            driverIsoName = "win7.iso",
+            bootloaderMode = "SEABIOS_LEGACY",
+            bootOrder = "dc",
+            bootMenuEnabled = true,
+            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+            storageController = "ahci",
+            audioDevice = "intel-hda"
+        )
+        val win7Cmd = QemuCommandBuilder.buildCommand(
+            vm = win7Vmvga,
+            nativeLibraryDir = "/tmp/fake_jni",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7.qcow2",
+            driverIsoPath = "/tmp/win7.iso",
+            audioStreamWavPath = null,
+            qemuCapabilities = QemuCapabilities(
+                supportedDisplayBackends = setOf("vnc"),
+                supportedAudioBackends = setOf("aaudio", "none"),
+                supportedDevices = setOf("vmvga"),
+                probeSucceeded = true
+            )
+        )
+        val win7Joined = win7Cmd.joinToString(" ")
+        assertTrue("Expected bootindex= on Win7 drives/CDs: $win7Joined", win7Cmd.any { it.contains("bootindex=") })
+        val bootIdx = win7Cmd.indexOf("-boot")
+        assertTrue("Expected -boot flag on Win7 SeaBIOS: $win7Joined", bootIdx >= 0 && bootIdx + 1 < win7Cmd.size)
+        val bootVal = win7Cmd[bootIdx + 1]
+        assertTrue("Expected menu=on in -boot '$bootVal'", bootVal.contains("menu=on"))
+        assertFalse("Must NOT mix order= with bootindex= in -boot '$bootVal'", bootVal.contains("order="))
+        assertTrue("Win7 SP1 VMVGA must emit piix3-usb-uhci,id=uhci: $win7Joined", win7Joined.contains("piix3-usb-uhci,id=uhci"))
+        assertTrue("Win7 SP1 VMVGA must emit usb-tablet,bus=uhci.0: $win7Joined", win7Joined.contains("usb-tablet,bus=uhci.0"))
+        assertTrue("Win7 SP1 VMVGA must emit usb-kbd,bus=uhci.0: $win7Joined", win7Joined.contains("usb-kbd,bus=uhci.0"))
+        assertTrue("Win7 SP1 VMVGA must emit intel-hda: $win7Joined", win7Joined.contains("intel-hda"))
+        assertTrue("Win7 SP1 VMVGA must emit hda-duplex: $win7Joined", win7Joined.contains("hda-duplex"))
+
+        // 3. RAM clamp relaxation above 3584 MB + QMP balloon ceiling clamping
+        assertEquals(1731, QemuCommandBuilder.computeSafeRamCapMb(2164))
+        assertEquals(3328, QemuCommandBuilder.computeSafeRamCapMb(4096))
+        assertEquals(1731, QemuCommandBuilder.clampBalloonTargetMb(3072, 1731))
+        assertEquals(865, QemuCommandBuilder.clampBalloonTargetMb(865, 1731))
+        assertEquals(512, QemuCommandBuilder.clampBalloonTargetMb(200, 1731))
+
+        // 4. DXVK-Native build script unconditionally masks sparse Vulkan features for D3D11/D3D9
+        val repoRoot = generateSequence(File(".").canonicalFile) { it.parentFile }
+            .first { File(it, "scripts/phase2/build_dxvk_native_android.sh").isFile }
+        val dxvkText = File(repoRoot, "scripts/phase2/build_dxvk_native_android.sh").readText()
+        listOf(
+            "clearSparseFeatures",
+            "hookedGetPhysFeats",
+            "hookedGetPhysFeats2",
+            "vkGetPhysicalDeviceFeatures2KHR",
+            "sparseBinding = VK_FALSE"
+        ).forEach { token ->
+            assertTrue("build_dxvk_native_android.sh missing '$token'", dxvkText.contains(token))
         }
     }
 }
