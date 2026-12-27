@@ -204,6 +204,17 @@ jobs:
           chmod +x scripts/phase2/build_qemu_vmvga_android.sh
           bash scripts/phase2/build_qemu_vmvga_android.sh
 
+      - name: Dump QEMU Meson log on failure
+        if: failure()
+        run: |
+          MESON_LOG="${GITHUB_WORKSPACE}/build-phase2/work-qemu-vmvga/build-arm64/meson-logs/meson-log.txt"
+          if [[ -f "${MESON_LOG}" ]]; then
+            echo "=== Tail of meson-log.txt ==="
+            tail -n 120 "${MESON_LOG}"
+          else
+            echo "meson-log.txt not found."
+          fi
+
       - name: Upload QEMU VMVGA ARM64 artifacts
         uses: actions/upload-artifact@v4
         with:

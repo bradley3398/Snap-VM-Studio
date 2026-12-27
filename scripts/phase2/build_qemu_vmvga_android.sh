@@ -70,8 +70,10 @@ else
   exit 1
 fi
 
-# 1b. Android linker / jniLibs compatibility: patch hardcoded versioned SONAMEs in vmware_vga_dxvk.c
-#     so dlopen() resolves Android's unversioned libvulkan.so and jniLibs libdxvk_*.so files.
+# 1b. Android linker / jniLibs compatibility: patch hardcoded versioned SONAMEs in
+#     vmware_vga_dxvk.c and vmware_vga_dxvk_wsi.c so dlopen() resolves Android's
+#     unversioned libvulkan.so and jniLibs libdxvk_*.so files, and align the runtime
+#     headless WSI memfd ELF PT_LOAD segment to 16 KB (Android 15/16 16 KB page safety).
 DXVK_C="${WORK_DIR}/qemu/hw/display/vmware_vga_dxvk.c"
 if [[ -f "${DXVK_C}" ]]; then
   python3 - "${DXVK_C}" <<'PY'
@@ -94,6 +96,184 @@ if patched != src:
 print(f"Patched {applied}/3 Android unversioned dlopen SONAME macro(s) in vmware_vga_dxvk.c.")
 PY
 fi
+
+DXVK_WSI_C="${WORK_DIR}/qemu/hw/display/vmware_vga_dxvk_wsi.c"
+if [[ -f "${DXVK_WSI_C}" ]]; then
+  python3 - "${DXVK_WSI_C}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+replacements = [
+    ('#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so.1"', '#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so"'),
+    ('phdr[0].p_align = 4096;', 'phdr[0].p_align = 16384;'),
+]
+patched = src
+applied = 0
+for old, new in replacements:
+    if old in patched:
+        patched = patched.replace(old, new, 1)
+        applied += 1
+if patched != src:
+    p.write_text(patched, encoding="utf-8")
+print(f"Patched {applied}/2 Android SONAME/16KB WSI shim item(s) in vmware_vga_dxvk_wsi.c.")
+PY
+fi
+
+# 1c. Android NDK / Bionic portability patches for QEMU v11.1.1:
+#     - meson.build: Bionic has no librt (realtime funcs are in libc) and no shm_open(),
+#       so make find_library('rt') non-fatal, disable ivshmem, and disable signalfd.
+#     - util/oslib-posix.c: provide Android shm_open()/shm_unlink() via syscall(__NR_memfd_create).
+#     - util/drm.c: Bionic lacks <glob.h>.
+#     - block/file-posix.c: Bionic API 29 lacks statx() wrapper.
+#     - fsdev/9p-marshal.h: undef st_*time_nsec macros from Bionic <sys/stat.h>.
+#     - system/vl.c: disable Android 12+ MTE/TBI heap pointer tagging at startup for TCG stability.
+python3 - "${WORK_DIR}/qemu" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+
+# 1) meson.build: librt optional, disable ivshmem, disable signalfd
+mb = root / "meson.build"
+if mb.is_file():
+    src = mb.read_text(encoding="utf-8")
+    out = src
+    out = out.replace(
+        "rt = cc.find_library('rt', required: true)",
+        "rt = cc.find_library('rt', required: false)",
+    )
+    out = out.replace(
+        "have_ivshmem = config_host_data.get('CONFIG_EVENTFD')",
+        "have_ivshmem = false",
+    )
+    out = re.sub(
+        r"config_host_data\.set\('CONFIG_SIGNALFD',\s*cc\.links\(osdep_prefix \+ '''\s*#include <sys/signalfd\.h>\s*int main\(void\) \{ return signalfd\(-1, NULL, SFD_CLOEXEC\); \}'''\)\)",
+        "config_host_data.set('CONFIG_SIGNALFD', false)",
+        out,
+    )
+    if out != src:
+        mb.write_text(out, encoding="utf-8")
+        print("Patched meson.build for Android Bionic (optional librt, no ivshmem, no signalfd).")
+
+# 2) util/oslib-posix.c: memfd-backed shm_open/shm_unlink shim for Android Bionic
+oslib = root / "util/oslib-posix.c"
+if oslib.is_file():
+    src = oslib.read_text(encoding="utf-8")
+    if "SNAPVM_ANDROID_SHM_OPEN_SHIM" not in src:
+        shim = """/* SNAPVM_ANDROID_SHM_OPEN_SHIM */
+#ifdef __ANDROID__
+#include <sys/syscall.h>
+#include <linux/memfd.h>
+static int shm_open(const char *name, int oflag, mode_t mode)
+{
+    (void)oflag;
+    (void)mode;
+    while (name && name[0] == '/') {
+        name++;
+    }
+    return (int)syscall(__NR_memfd_create, (name && name[0]) ? name : "qemu-shm", MFD_CLOEXEC);
+}
+static int shm_unlink(const char *name)
+{
+    (void)name;
+    return 0;
+}
+#endif
+
+"""
+        anchor = "#define MAX_MEM_PREALLOC_THREAD_COUNT"
+        if anchor in src:
+            oslib.write_text(src.replace(anchor, shim + anchor, 1), encoding="utf-8")
+            print("Patched util/oslib-posix.c with Android memfd_create shm_open/shm_unlink shim.")
+
+# 3) util/drm.c: Bionic lacks <glob.h>
+drm_c = root / "util/drm.c"
+if drm_c.is_file():
+    src = drm_c.read_text(encoding="utf-8")
+    if "#include <glob.h>" in src and "#ifndef __ANDROID__\n#include <glob.h>" not in src:
+        out = src.replace("#include <glob.h>", "#ifndef __ANDROID__\n#include <glob.h>\n#endif", 1)
+        drm_c.write_text(out, encoding="utf-8")
+        print("Patched util/drm.c to guard <glob.h> on Android.")
+
+# 4) block/file-posix.c: Bionic API 29 lacks statx()
+fp_c = root / "block/file-posix.c"
+if fp_c.is_file():
+    src = fp_c.read_text(encoding="utf-8")
+    old = "#if defined(__linux__) && defined(STATX_DIOALIGN)"
+    new = "#if defined(__linux__) && defined(STATX_DIOALIGN) && !defined(__ANDROID__)"
+    if old in src and new not in src:
+        fp_c.write_text(src.replace(old, new), encoding="utf-8")
+        print("Patched block/file-posix.c to guard STATX_DIOALIGN on Android.")
+
+# 5) fsdev/9p-marshal.h: undef Bionic st_*time_nsec macros before V9fsStatDotl
+p9_h = root / "fsdev/9p-marshal.h"
+if p9_h.is_file():
+    src = p9_h.read_text(encoding="utf-8")
+    anchor = "typedef struct V9fsStatDotl {"
+    if anchor in src and "#undef st_atime_nsec" not in src:
+        guard = """#ifdef st_atime_nsec
+#undef st_atime_nsec
+#endif
+#ifdef st_mtime_nsec
+#undef st_mtime_nsec
+#endif
+#ifdef st_ctime_nsec
+#undef st_ctime_nsec
+#endif
+
+"""
+        p9_h.write_text(src.replace(anchor, guard + anchor, 1), encoding="utf-8")
+        print("Patched fsdev/9p-marshal.h to undef Bionic st_*time_nsec macros.")
+
+# 6) system/vl.c: disable Android 12+ MTE/TBI heap tagging before TCG init
+vl_c = root / "system/vl.c"
+if vl_c.is_file():
+    src = vl_c.read_text(encoding="utf-8")
+    if "android_disable_tags" not in src:
+        helper = """#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <malloc.h>
+#include <android/api-level.h>
+#ifndef M_BIONIC_SET_HEAP_TAGGING_LEVEL
+#define M_BIONIC_SET_HEAP_TAGGING_LEVEL (-204)
+#endif
+static void android_disable_tags(void)
+{
+    void *lib_handle = dlopen("libc.so", RTLD_LAZY);
+    if (!lib_handle) {
+        return;
+    }
+    if (android_get_device_api_level() >= 31) {
+        int (*mallopt_func)(int, int) = dlsym(lib_handle, "mallopt");
+        if (mallopt_func) {
+            mallopt_func(M_BIONIC_SET_HEAP_TAGGING_LEVEL, 0);
+        }
+    } else {
+        bool (*android_mallopt)(int, void *, size_t) = dlsym(lib_handle, "android_mallopt");
+        if (android_mallopt) {
+            int tag_level = 0;
+            android_mallopt(8, &tag_level, sizeof(tag_level));
+        }
+    }
+    dlclose(lib_handle);
+}
+#else
+static void android_disable_tags(void) {}
+#endif
+
+"""
+        out = src
+        if "#define MAX_VIRTIO_CONSOLES 1" in out:
+            out = out.replace("#define MAX_VIRTIO_CONSOLES 1", helper + "#define MAX_VIRTIO_CONSOLES 1", 1)
+        if "qemu_add_opts(&qemu_drive_opts);" in out:
+            out = out.replace(
+                "qemu_add_opts(&qemu_drive_opts);",
+                "android_disable_tags();\n    qemu_add_opts(&qemu_drive_opts);",
+                1,
+            )
+        if out != src:
+            vl_c.write_text(out, encoding="utf-8")
+            print("Patched system/vl.c with Android 12+ heap pointer-tagging workaround.")
+PY
 
 # 2. Optional deterministic ordered patch dir (808x/VMM + QEMU-GTKKit convention:
 #    apply sorted *.patch excluding GTK-only presenter patches on headless Android builds)
@@ -276,18 +456,27 @@ fi
 # Note: QEMU configure has no --enable-vulkan flag; vmware_vga_dxvk.c dlopen()s libvulkan.so at runtime.
 "${WORK_DIR}/qemu/configure" \
   --cross-prefix=aarch64-linux-android- \
+  --host-cc=gcc \
   --cc="${CC}" \
   --cxx="${CXX}" \
   --target-list=x86_64-softmmu,aarch64-softmmu \
   --extra-cflags="-O2 -fPIC -I${SYSROOT}/include -D__ANDROID__" \
-  --extra-ldflags="${LDFLAGS} -L${SYSROOT}/lib -pie" \
+  --extra-ldflags="${LDFLAGS} -L${SYSROOT}/lib -llog -pie" \
   --enable-tcg \
   --enable-vnc \
   --enable-slirp \
+  --audio-drv-list= \
   --disable-werror \
   --disable-docs \
   --disable-gtk \
   --disable-sdl \
+  --disable-dbus-display \
+  --disable-guest-agent \
+  --disable-tools \
+  --disable-stack-protector \
+  --disable-linux-io-uring \
+  --disable-xen \
+  --disable-kvm \
   "${VIRGL_FLAG}"
 
 ninja -j"$(nproc)" qemu-system-x86_64 qemu-system-aarch64
@@ -297,22 +486,26 @@ ninja -j"$(nproc)" qemu-system-x86_64 qemu-system-aarch64
 cp -f "${BUILD_DIR}/qemu-system-x86_64" "${OUTPUT_DIR}/libqemu-system-x86_64.so"
 cp -f "${BUILD_DIR}/qemu-system-aarch64" "${OUTPUT_DIR}/libqemu-system-aarch64.so"
 
-# Verify 16 KB ELF PT_LOAD alignment on built QEMU system binaries
+# Verify 16 KB ELF PT_LOAD alignment and vmvga device registration inside built QEMU binaries
 python3 - "${OUTPUT_DIR}/libqemu-system-x86_64.so" "${OUTPUT_DIR}/libqemu-system-aarch64.so" <<'PY'
 import struct, sys
 for p in sys.argv[1:]:
     with open(p, "rb") as f:
-        hdr = f.read(64)
+        data = f.read()
+        hdr = data[:64]
         assert hdr[:4] == b"\x7fELF" and hdr[4] == 2, f"{p}: not ELF64"
         e_phoff = struct.unpack_from("<Q", hdr, 32)[0]
         e_phentsize, e_phnum = struct.unpack_from("<HH", hdr, 54)
-        f.seek(e_phoff)
         for i in range(e_phnum):
-            ph = f.read(e_phentsize)
+            ph = data[e_phoff + i * e_phentsize : e_phoff + (i + 1) * e_phentsize]
             p_type = struct.unpack_from("<I", ph, 0)[0]
             p_align = struct.unpack_from("<Q", ph, 48)[0]
             if p_type == 1:
                 assert p_align >= 0x4000, f"{p}: PT_LOAD[{i}] align 0x{p_align:x} < 0x4000"
+        if p.endswith("libqemu-system-x86_64.so"):
+            assert b"vmvga" in data and b"libdxvk_d3d11.so" in data, (
+                f"{p}: missing vmvga / libdxvk_d3d11.so payload"
+            )
     print(f"OK 16KB aligned: {p}")
 PY
 

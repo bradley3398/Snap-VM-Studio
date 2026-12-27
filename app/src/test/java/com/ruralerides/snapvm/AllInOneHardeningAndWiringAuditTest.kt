@@ -610,6 +610,12 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(qemuText.contains("pixman-1.pc"))
         assertTrue(qemuText.contains("slirp.pc"))
         assertTrue(qemuText.contains("cpu-features-path"))
+        assertTrue(qemuText.contains("find_library('rt', required: false)"))
+        assertTrue(qemuText.contains("vmware_vga_dxvk_wsi.c"))
+        assertTrue(qemuText.contains("p_align = 16384"))
+        assertTrue(qemuText.contains("syscall(__NR_memfd_create"))
+        assertTrue(qemuText.contains("glob.h"))
+        assertTrue(qemuText.contains("android_disable_tags"))
 
         // Verify engine upstream constants & truthful DXVK/stock-QEMU probe snapshot
         assertEquals(
