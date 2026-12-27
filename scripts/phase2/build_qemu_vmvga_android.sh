@@ -208,11 +208,16 @@ if [[ ! -f "${SYSROOT}/lib/pkgconfig/pixman-1.pc" ]]; then
   curl -fsSL "https://gitlab.freedesktop.org/pixman/pixman/-/archive/pixman-${PIXMAN_VER}/pixman-pixman-${PIXMAN_VER}.tar.gz" -o "${DEPS_DIR}/pixman.tar.gz"
   rm -rf "${DEPS_DIR}/pixman" && mkdir -p "${DEPS_DIR}/pixman"
   tar -xzf "${DEPS_DIR}/pixman.tar.gz" -C "${DEPS_DIR}/pixman" --strip-components=1
+  PIXMAN_CPU_FEATURES_ARG=()
+  if [[ -d "${ANDROID_NDK_HOME}/sources/android/cpufeatures" ]]; then
+    PIXMAN_CPU_FEATURES_ARG+=("-Dcpu-features-path=${ANDROID_NDK_HOME}/sources/android/cpufeatures")
+  fi
   meson setup "${DEPS_DIR}/pixman-build" "${DEPS_DIR}/pixman" \
     --cross-file "${DEPS_CROSS}" \
     --prefix="${SYSROOT}" \
     --default-library=static \
-    -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled
+    -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled \
+    "${PIXMAN_CPU_FEATURES_ARG[@]}"
   ninja -C "${DEPS_DIR}/pixman-build" -j"$(nproc)" install
 fi
 
@@ -242,6 +247,7 @@ if [[ "${ENABLE_VIRGLRENDERER:-false}" == "true" ]]; then
   VIRGL_FLAG="--enable-virglrenderer"
 fi
 
+# Note: QEMU configure has no --enable-vulkan flag; vmware_vga_dxvk.c dlopen()s libvulkan.so at runtime.
 "${WORK_DIR}/qemu/configure" \
   --cross-prefix=aarch64-linux-android- \
   --cc="${CC}" \
@@ -252,7 +258,6 @@ fi
   --enable-tcg \
   --enable-vnc \
   --enable-slirp \
-  --enable-vulkan \
   --disable-werror \
   --disable-docs \
   --disable-gtk \
@@ -261,6 +266,8 @@ fi
 
 ninja -j"$(nproc)" qemu-system-x86_64 qemu-system-aarch64
 
+"${STRIP}" --strip-unneeded "${BUILD_DIR}/qemu-system-x86_64" || true
+"${STRIP}" --strip-unneeded "${BUILD_DIR}/qemu-system-aarch64" || true
 cp -f "${BUILD_DIR}/qemu-system-x86_64" "${OUTPUT_DIR}/libqemu-system-x86_64.so"
 cp -f "${BUILD_DIR}/qemu-system-aarch64" "${OUTPUT_DIR}/libqemu-system-aarch64.so"
 

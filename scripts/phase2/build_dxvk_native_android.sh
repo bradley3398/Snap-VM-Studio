@@ -22,19 +22,48 @@ set -euo pipefail
 ANDROID_API="${ANDROID_API:-29}"
 DXVK_REPO="${DXVK_REPO:-https://github.com/doitsujin/dxvk.git}"
 DXVK_TAG="${DXVK_TAG:-v2.6.1}"
-DXVK_WSI_MODE="${DXVK_WSI_MODE:-headless}" # headless | sdl2
+DXVK_WSI_MODE="${DXVK_WSI_MODE:-sdl2}" # sdl2 | headless
 ENABLE_DXGI="${ENABLE_DXGI:-true}"
+SDL2_VER="${SDL2_VER:-2.30.11}"
 WORK_DIR="${WORK_DIR:-$(pwd)/build-phase2/work-dxvk-native}"
 OUTPUT_DIR="${OUTPUT_DIR:-$(pwd)/build-phase2/dxvk-native/arm64-v8a}"
 CROSS_TEMPLATE="$(cd "$(dirname "$0")" && pwd)/meson-android-arm64-dxvk.txt"
 
-mkdir -p "${WORK_DIR}" "${OUTPUT_DIR}"
+SYSROOT="${WORK_DIR}/sysroot"
+DEPS_DIR="${WORK_DIR}/deps"
+mkdir -p "${WORK_DIR}" "${OUTPUT_DIR}" "${SYSROOT}/lib/pkgconfig" "${DEPS_DIR}"
 
 CROSS_FILE="${WORK_DIR}/meson-android-arm64-resolved.txt"
 sed \
   -e "s|@ANDROID_NDK_HOME@|${ANDROID_NDK_HOME}|g" \
   -e "s|@ANDROID_API@|${ANDROID_API}|g" \
   "${CROSS_TEMPLATE}" > "${CROSS_FILE}"
+
+# Stage official SDL2 headers ONLY (zero host glibc .so linkage).
+# doitsujin/dxvk v2.6.1 requires SDL3, SDL2, or GLFW headers at configure time even though
+# src/wsi/meson.build uses partial_dependency(compile_args: true, includes: true) and
+# wsi_platform_sdl2.cpp dlopen()s libSDL2-2.0.so.0 at runtime (satisfied by qemus/qemu-vmvga).
+SDL2_DIR="${DEPS_DIR}/sdl2-${SDL2_VER}"
+if [[ ! -f "${SDL2_DIR}/include/SDL.h" ]]; then
+  echo "=== Fetching SDL2 ${SDL2_VER} headers for DXVK-Native Android cross-build ==="
+  curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VER}/SDL2-${SDL2_VER}.tar.gz" -o "${DEPS_DIR}/SDL2.tar.gz"
+  rm -rf "${SDL2_DIR}" && mkdir -p "${SDL2_DIR}"
+  tar -xzf "${DEPS_DIR}/SDL2.tar.gz" -C "${SDL2_DIR}" --strip-components=1
+fi
+cat > "${SYSROOT}/lib/pkgconfig/sdl2.pc" <<EOF
+prefix=${SDL2_DIR}
+includedir=${SDL2_DIR}/include
+
+Name: sdl2
+Description: Simple DirectMedia Layer 2 (headers-only for DXVK-Native Android cross-build)
+Version: ${SDL2_VER}
+Cflags: -I${SDL2_DIR}/include
+EOF
+# Also provide uppercase alias for Meson dependency('SDL2') fallback consistency
+cp -f "${SYSROOT}/lib/pkgconfig/sdl2.pc" "${SYSROOT}/lib/pkgconfig/SDL2.pc"
+
+export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig"
+export PKG_CONFIG_PATH="${SYSROOT}/lib/pkgconfig"
 
 if [[ ! -d "${WORK_DIR}/dxvk" ]]; then
   git clone --depth 1 --branch "${DXVK_TAG}" --recurse-submodules "${DXVK_REPO}" "${WORK_DIR}/dxvk"
@@ -55,10 +84,10 @@ if [[ -f "${MESON_OPTS_FILE}" ]] && grep -q "'native_sdl2'" "${MESON_OPTS_FILE}"
   done
 elif [[ -f "${MESON_OPTS_FILE}" ]] && grep -q "'dxvk_native_wsi'" "${MESON_OPTS_FILE}"; then
   echo "Detected legacy dxvk_native_wsi option in meson_options.txt (mode=${DXVK_WSI_MODE})."
-  if [[ "${DXVK_WSI_MODE}" == "sdl2" ]]; then
-    WSI_ARGS+=("-Ddxvk_native_wsi=sdl2")
-  else
+  if [[ "${DXVK_WSI_MODE}" == "headless" ]]; then
     WSI_ARGS+=("-Ddxvk_native_wsi=headless")
+  else
+    WSI_ARGS+=("-Ddxvk_native_wsi=sdl2")
   fi
 else
   echo "NOTE: No explicit native WSI option found in meson_options.txt; using DXVK default WSI abstraction."
@@ -70,25 +99,40 @@ rm -rf "${BUILD_DIR}"
 meson setup "${BUILD_DIR}" "${WORK_DIR}/dxvk" \
   --cross-file "${CROSS_FILE}" \
   --buildtype=release \
+  -Denable_d3d8=false \
   -Denable_d3d9=true \
   -Denable_d3d10=false \
   -Denable_d3d11=true \
   -Denable_dxgi="${ENABLE_DXGI}" \
   "${WSI_ARGS[@]}"
 
-NINJA_TARGETS=(src/d3d9/libdxvk_d3d9.so src/d3d11/libdxvk_d3d11.so)
+ninja -C "${BUILD_DIR}" -j"$(nproc)"
+
+STRIP="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+copy_deref_so() {
+  local src_dir="$1"
+  local base_name="$2"
+  local dst="${OUTPUT_DIR}/${base_name}"
+  local src="${src_dir}/${base_name}"
+  if [[ ! -e "${src}" ]]; then
+    src="$(find "${src_dir}" -maxdepth 1 -name "${base_name}*" -type f | sort | head -n 1 || true)"
+  fi
+  if [[ -z "${src}" || ! -e "${src}" ]]; then
+    echo "ERROR: Expected built artifact ${base_name} not found in ${src_dir}" >&2
+    exit 1
+  fi
+  cp -Lf "${src}" "${dst}"
+  if [[ -x "${STRIP}" ]]; then
+    "${STRIP}" --strip-unneeded "${dst}" || true
+  fi
+}
+
 OUT_SOS=("${OUTPUT_DIR}/libdxvk_d3d9.so" "${OUTPUT_DIR}/libdxvk_d3d11.so")
+copy_deref_so "${BUILD_DIR}/src/d3d9" "libdxvk_d3d9.so"
+copy_deref_so "${BUILD_DIR}/src/d3d11" "libdxvk_d3d11.so"
 if [[ "${ENABLE_DXGI}" == "true" ]]; then
-  NINJA_TARGETS+=(src/dxgi/libdxvk_dxgi.so)
+  copy_deref_so "${BUILD_DIR}/src/dxgi" "libdxvk_dxgi.so"
   OUT_SOS+=("${OUTPUT_DIR}/libdxvk_dxgi.so")
-fi
-
-ninja -C "${BUILD_DIR}" "${NINJA_TARGETS[@]}"
-
-cp -f "${BUILD_DIR}/src/d3d9/libdxvk_d3d9.so" "${OUTPUT_DIR}/libdxvk_d3d9.so"
-cp -f "${BUILD_DIR}/src/d3d11/libdxvk_d3d11.so" "${OUTPUT_DIR}/libdxvk_d3d11.so"
-if [[ "${ENABLE_DXGI}" == "true" && -f "${BUILD_DIR}/src/dxgi/libdxvk_dxgi.so" ]]; then
-  cp -f "${BUILD_DIR}/src/dxgi/libdxvk_dxgi.so" "${OUTPUT_DIR}/libdxvk_dxgi.so"
 fi
 
 # Verify 16 KB ELF PT_LOAD alignment on all output shared libraries
@@ -109,5 +153,5 @@ for p in sys.argv[1:]:
             p_align = struct.unpack_from("<Q", ph, 48)[0]
             if p_type == 1:
                 assert p_align >= 0x4000, f"{p}: PT_LOAD[{i}] align 0x{p_align:x} < 0x4000"
-    print(f"OK 16KB aligned: {p}")
+    print(f"OK 16KB aligned: {p} ({os.path.getsize(p)} bytes)")
 PY

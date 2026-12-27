@@ -589,6 +589,9 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(dxvkText.contains("native_wayland"))
         assertTrue(dxvkText.contains("native_xcb"))
         assertTrue(dxvkText.contains("headless"))
+        assertTrue(dxvkText.contains("sdl2.pc"))
+        assertTrue(dxvkText.contains("SDL2-"))
+        assertTrue(dxvkText.contains("cp -Lf"))
 
         val qemuText = qemuScript.readText()
         assertTrue(qemuText.contains("qemus/qemu-vmvga"))
@@ -599,13 +602,14 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(qemuText.contains("enable_vmware_backdoor=Y"))
         assertTrue(qemuText.contains("virtio-gpu-virgl.c"))
         assertTrue(qemuText.contains("--enable-virglrenderer"))
-        assertTrue(qemuText.contains("--enable-vulkan"))
+        assertFalse("QEMU configure has no --enable-vulkan flag", qemuText.contains("\"--enable-vulkan\"") || qemuText.contains("  --enable-vulkan"))
         assertTrue(qemuText.contains("libdxvk_d3d9.so"))
         assertTrue(qemuText.contains("libdxvk_d3d11.so"))
         assertTrue(qemuText.contains("libvulkan.so"))
         assertTrue(qemuText.contains("glib-2.0.pc"))
         assertTrue(qemuText.contains("pixman-1.pc"))
         assertTrue(qemuText.contains("slirp.pc"))
+        assertTrue(qemuText.contains("cpu-features-path"))
 
         // Verify engine upstream constants & truthful DXVK/stock-QEMU probe snapshot
         assertEquals(

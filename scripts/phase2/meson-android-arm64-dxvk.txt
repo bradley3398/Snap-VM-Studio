@@ -19,8 +19,8 @@ glslangValidator = 'glslangValidator'
 [built-in options]
 c_args = ['-O2', '-fPIC', '-D__ANDROID__']
 cpp_args = ['-O2', '-fPIC', '-D__ANDROID__', '-DDXVK_NATIVE_ANDROID=1']
-c_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', '-Wl,-rpath,$ORIGIN', '-static-libstdc++']
-cpp_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', '-Wl,-rpath,$ORIGIN', '-static-libstdc++']
+c_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', '-Wl,-rpath,$ORIGIN', '-static-libstdc++', '-ldl', '-llog']
+cpp_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', '-Wl,-rpath,$ORIGIN', '-static-libstdc++', '-ldl', '-llog']
 
 [host_machine]
 system = 'android'

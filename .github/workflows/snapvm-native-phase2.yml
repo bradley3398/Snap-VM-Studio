@@ -16,12 +16,12 @@ on:
         required: false
         default: "v2.6.1"
       dxvk_wsi_mode:
-        description: "DXVK Native WSI mode (headless recommended on Android NDK)"
+        description: "DXVK Native WSI mode (sdl2 uses headers-only shim matching qemu-vmvga)"
         type: choice
         options:
-          - headless
           - sdl2
-        default: "headless"
+          - headless
+        default: "sdl2"
       build_snapdrivers_iso:
         description: "Assemble open-source SnapDrivers.iso (vgpu3d/VirtIO/SoftGPU/SETUP_AERO.CMD)"
         type: boolean
@@ -135,7 +135,7 @@ jobs:
       - name: Install Meson, Ninja, glslang, and build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build glslang-tools pkg-config python3 git
+          sudo apt-get install -y meson ninja-build glslang-tools pkg-config python3 git curl
 
       - name: Set up Android NDK r27c+
         uses: nttld/setup-ndk@v1
@@ -149,7 +149,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_API: ${{ env.ANDROID_API_LEVEL }}
           DXVK_TAG: ${{ inputs.dxvk_tag || 'v2.6.1' }}
-          DXVK_WSI_MODE: ${{ inputs.dxvk_wsi_mode || 'headless' }}
+          DXVK_WSI_MODE: ${{ inputs.dxvk_wsi_mode || 'sdl2' }}
           ENABLE_DXGI: "true"
           OUTPUT_DIR: ${{ github.workspace }}/build-phase2/dxvk-native/arm64-v8a
         run: |
@@ -183,7 +183,7 @@ jobs:
       - name: Install cross-build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build pkg-config python3 python3-venv python3-mako \
+          sudo apt-get install -y build-essential meson ninja-build pkg-config python3 python3-venv python3-mako \
             autoconf automake libtool-bin gettext texinfo acpica-tools git bison flex curl xz-utils
 
       - name: Set up Android NDK r27c+
