@@ -428,7 +428,8 @@ LIBSLIRP_VER="${LIBSLIRP_VER:-4.9.1}"
 
 if [[ ! -f "${SYSROOT}/lib/pkgconfig/libffi.pc" ]]; then
   echo "=== Building libffi ${LIBFFI_VER} (Android ARM64, 16 KB) ==="
-  curl -fsSL "https://github.com/libffi/libffi/releases/download/v${LIBFFI_VER}/libffi-${LIBFFI_VER}.tar.gz" -o "${DEPS_DIR}/libffi.tar.gz"
+  curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors \
+    "https://github.com/libffi/libffi/releases/download/v${LIBFFI_VER}/libffi-${LIBFFI_VER}.tar.gz" -o "${DEPS_DIR}/libffi.tar.gz"
   rm -rf "${DEPS_DIR}/libffi" && mkdir -p "${DEPS_DIR}/libffi"
   tar -xzf "${DEPS_DIR}/libffi.tar.gz" -C "${DEPS_DIR}/libffi" --strip-components=1
   (
@@ -441,7 +442,8 @@ fi
 
 if [[ ! -f "${SYSROOT}/lib/pkgconfig/glib-2.0.pc" ]]; then
   echo "=== Building glib ${GLIB_VER} (Android ARM64, 16 KB) ==="
-  curl -fsSL "https://download.gnome.org/sources/glib/${GLIB_MM}/glib-${GLIB_VER}.tar.xz" -o "${DEPS_DIR}/glib.tar.xz"
+  curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors \
+    "https://download.gnome.org/sources/glib/${GLIB_MM}/glib-${GLIB_VER}.tar.xz" -o "${DEPS_DIR}/glib.tar.xz"
   rm -rf "${DEPS_DIR}/glib" && mkdir -p "${DEPS_DIR}/glib"
   tar -xJf "${DEPS_DIR}/glib.tar.xz" -C "${DEPS_DIR}/glib" --strip-components=1
   meson setup "${DEPS_DIR}/glib-build" "${DEPS_DIR}/glib" \
@@ -454,9 +456,9 @@ fi
 
 if [[ ! -f "${SYSROOT}/lib/pkgconfig/pixman-1.pc" ]]; then
   echo "=== Building pixman ${PIXMAN_VER} (Android ARM64, 16 KB) ==="
-  curl -fsSL "https://gitlab.freedesktop.org/pixman/pixman/-/archive/pixman-${PIXMAN_VER}/pixman-pixman-${PIXMAN_VER}.tar.gz" -o "${DEPS_DIR}/pixman.tar.gz"
-  rm -rf "${DEPS_DIR}/pixman" && mkdir -p "${DEPS_DIR}/pixman"
-  tar -xzf "${DEPS_DIR}/pixman.tar.gz" -C "${DEPS_DIR}/pixman" --strip-components=1
+  rm -rf "${DEPS_DIR}/pixman" "${DEPS_DIR}/pixman-build"
+  git clone --depth 1 --branch "pixman-${PIXMAN_VER}" \
+    "https://gitlab.freedesktop.org/pixman/pixman.git" "${DEPS_DIR}/pixman"
   PIXMAN_CPU_FEATURES_ARG=()
   if [[ -d "${ANDROID_NDK_HOME}/sources/android/cpufeatures" ]]; then
     PIXMAN_CPU_FEATURES_ARG+=("-Dcpu-features-path=${ANDROID_NDK_HOME}/sources/android/cpufeatures")
@@ -472,9 +474,9 @@ fi
 
 if [[ ! -f "${SYSROOT}/lib/pkgconfig/slirp.pc" ]]; then
   echo "=== Building libslirp ${LIBSLIRP_VER} (Android ARM64, 16 KB) ==="
-  curl -fsSL "https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v${LIBSLIRP_VER}/libslirp-v${LIBSLIRP_VER}.tar.gz" -o "${DEPS_DIR}/slirp.tar.gz"
-  rm -rf "${DEPS_DIR}/slirp" && mkdir -p "${DEPS_DIR}/slirp"
-  tar -xzf "${DEPS_DIR}/slirp.tar.gz" -C "${DEPS_DIR}/slirp" --strip-components=1
+  rm -rf "${DEPS_DIR}/slirp" "${DEPS_DIR}/slirp-build"
+  git clone --depth 1 --branch "v${LIBSLIRP_VER}" \
+    "https://gitlab.freedesktop.org/slirp/libslirp.git" "${DEPS_DIR}/slirp"
   meson setup "${DEPS_DIR}/slirp-build" "${DEPS_DIR}/slirp" \
     --cross-file "${DEPS_CROSS}" \
     --prefix="${SYSROOT}" \

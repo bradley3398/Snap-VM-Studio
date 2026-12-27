@@ -193,6 +193,12 @@ jobs:
           ndk-version: r27c
           add-to-path: true
 
+      - name: Cache Android ARM64 QEMU sysroot deps (libffi, glib, pixman, slirp)
+        uses: actions/cache@v4
+        with:
+          path: build-phase2/work-qemu-vmvga/sysroot
+          key: qemu-arm64-sysroot-v1-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-ffi3.4.7-glib2.82.4-pixman0.46.4-slirp4.9.1
+
       - name: Build QEMU v11.1.1 + full qemus/qemu-vmvga overlay + 10ms VirGL fence poll patch
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
