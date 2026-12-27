@@ -241,14 +241,14 @@ enum class VmDriverPackageId(
         supportedArchs = setOf("x86_64", "i386")
     ),
     WIN7_AERO_VMWARE_WDDM_TOOLS(
-        title = "VMware Tools 11.3.5 (VMXNET3/Mouse — Warning: WDDM vm3d = Code 43 in QEMU)",
-        subtitle = "Official VMware Tools 11.3.5 ISO. NOTE: QEMU's vmware-svga is 2D SVGA-II (PCI 15AD:0405, no 3D FIFO / no SVGA3 15AD:0406), so VMware WDDM vm3d throws Code 43. Use VirGL 3D (viogpu3d) or QXL + Mesa3D for real 3D.",
+        title = "VMware SVGA 3D WDDM 8.17.03 (VMVGA+DXVK Aero Glass / Tools 11.3.5)",
+        subtitle = "For `vmvga-aero-dxvk` (QEMU 11.2.0 VMVGA): extract & install ONLY the standalone display INF 8.17.03 via Device Manager or AERO\\INSTALL_STANDALONE_INF.CMD for Windows 7/8 Aero Glass. NOTE: On stock 2D `vmware-svga` (15AD:0405 without VMVGA), vm3d fails with Code 43.",
         fileName = "VMware-tools-windows-11.3.5.iso",
         category = VmDriverCategory.GRAPHICS_AERO,
         primaryUrl = "https://packages-prod.broadcom.com/tools/releases/11.3.5/windows/VMware-tools-windows-11.3.5-18557794.iso",
         fallbackUrl = "https://packages.vmware.com/tools/releases/11.3.5/windows/VMware-tools-windows-11.3.5-18557794.iso",
         approxSizeLabel = "~145 MB",
-        targetOsHint = "VMXNET3/XPDM Only (Avoid vm3d WDDM in QEMU)",
+        targetOsHint = "Win7/Vista Aero on `vmvga-aero-dxvk` (Standalone INF Only — Skip Full Installer)",
         supportedArchs = setOf("x86_64", "i386")
     ),
     WIN7_AERO_VIRGL_WDDM(
@@ -984,6 +984,92 @@ class VmDriverManager(
     }
 
     companion object {
+        private const val GLOBAL_CUSTOM_DRIVER_ISO_POINTER = "default_custom_driver_iso.txt"
+
+        fun customDriverIsosDir(context: Context): File =
+            File(context.filesDir, "driver_isos").apply { mkdirs() }
+
+        private fun defaultCustomDriverIsoPointerFile(context: Context): File =
+            File(customDriverIsosDir(context), GLOBAL_CUSTOM_DRIVER_ISO_POINTER)
+
+        /**
+         * Returns the remembered global custom extracted driver ISO for `vmvga-aero-dxvk` VMs,
+         * or null if none is saved or the cached file no longer exists.
+         */
+        fun getGlobalDefaultCustomDriverIso(context: Context): File? {
+            val pointer = defaultCustomDriverIsoPointerFile(context)
+            if (!pointer.isFile) return null
+            val path = runCatching { pointer.readText().trim() }.getOrNull().orEmpty()
+            if (path.isBlank()) return null
+            return File(path).takeIf { it.isFile && it.length() > 0L }
+        }
+
+        /**
+         * Sets or clears the global default custom extracted driver ISO remembered for `vmvga-aero-dxvk` VMs.
+         */
+        fun setGlobalDefaultCustomDriverIso(context: Context, isoFile: File?) {
+            val pointer = defaultCustomDriverIsoPointerFile(context)
+            runCatching {
+                if (isoFile != null && isoFile.isFile && isoFile.length() > 0L) {
+                    pointer.writeText(isoFile.absolutePath)
+                } else if (pointer.exists()) {
+                    pointer.delete()
+                }
+            }
+        }
+
+        /**
+         * Lists cached custom extracted driver `.iso` files stored in `files/driver_isos/`.
+         */
+        fun listCachedCustomDriverIsos(context: Context): List<File> =
+            customDriverIsosDir(context)
+                .listFiles { f -> f.isFile && f.name.endsWith(".iso", ignoreCase = true) && f.length() > 0L }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+
+        /**
+         * Copies a user-supplied extracted driver ISO picked via SAF into persistent `files/driver_isos/`
+         * storage so it survives across VMs and app restarts without losing temporary SAF grants.
+         */
+        fun importCustomDriverIso(
+            context: Context,
+            safUri: android.net.Uri,
+            displayName: String,
+            setAsVmvgaDefault: Boolean = true
+        ): File? = runCatching {
+            val safeBase = displayName
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .trim('_')
+                .ifBlank { "custom_drivers.iso" }
+            val fileName = when {
+                safeBase.startsWith("custom_", ignoreCase = true) && safeBase.endsWith(".iso", ignoreCase = true) -> safeBase
+                safeBase.endsWith(".iso", ignoreCase = true) -> "custom_$safeBase"
+                else -> "custom_${safeBase}.iso"
+            }
+            val dest = File(customDriverIsosDir(context), fileName)
+            val tmp = File(customDriverIsosDir(context), "${fileName}.part")
+            val input = context.contentResolver.openInputStream(safUri) ?: return@runCatching null
+            input.use { src ->
+                FileOutputStream(tmp).use { out ->
+                    src.copyTo(out, bufferSize = 64 * 1024)
+                    out.flush()
+                }
+            }
+            if (!tmp.exists() || tmp.length() == 0L) {
+                tmp.delete()
+                return@runCatching null
+            }
+            if (dest.exists()) dest.delete()
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            if (setAsVmvgaDefault) {
+                setGlobalDefaultCustomDriverIso(context, dest)
+            }
+            dest
+        }.getOrNull()
+
         fun recommendedDriverIdsForVm(vm: VirtualMachineEntity): Set<VmDriverPackageId> {
             val rec = mutableSetOf<VmDriverPackageId>()
             val isArm64 = vm.architecture == QemuCommandBuilder.ARCH_AARCH64
@@ -1044,6 +1130,17 @@ class VmDriverManager(
                         rec.add(if (isWin7) VmDriverPackageId.VMWARE_TOOLS_WIN7_XPDM else VmDriverPackageId.VMWARE_TOOLS_WIN10_11)
                         rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
                         rec.add(VmDriverPackageId.SOFTGPU_DIRECTX_AERO)
+                    }
+                    "vmvga-aero-dxvk" -> {
+                        rec.add(VmDriverPackageId.WIN7_AERO_VMWARE_WDDM_TOOLS)
+                        rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
+                        if (isWin7) {
+                            rec.add(if (is32Bit) VmDriverPackageId.QXL_WIN7_SIGNED_INF_X86 else VmDriverPackageId.QXL_WIN7_SIGNED_INF_X64)
+                        }
+                    }
+                    "retro-3dfx-softgpu" -> {
+                        rec.add(VmDriverPackageId.SOFTGPU_DIRECTX_AERO)
+                        rec.add(VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL)
                     }
                     "win7-aero-virgl" -> {
                         rec.add(VmDriverPackageId.WIN7_AERO_VIRGL_WDDM)

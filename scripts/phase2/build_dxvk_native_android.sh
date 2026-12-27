@@ -522,7 +522,7 @@ namespace snapvm_vk_filter {
       VkPhysicalDeviceVulkan11Features sup11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
       VkPhysicalDeviceVulkan12Features sup12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
       VkPhysicalDeviceVulkan13Features sup13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
-#ifdef VK_EXT_robustness_2
+#ifdef VK_EXT_robustness2
       VkPhysicalDeviceRobustness2FeaturesEXT supRob2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT };
       sup13.pNext = &supRob2;
 #endif
@@ -548,7 +548,7 @@ namespace snapvm_vk_filter {
           auto *req13 = reinterpret_cast<VkPhysicalDeviceVulkan13Features *>(node);
           maskBoolArray(&req13->robustImageAccess, &sup13.robustImageAccess,
                         (sizeof(sup13) - offsetof(VkPhysicalDeviceVulkan13Features, robustImageAccess)) / sizeof(VkBool32));
-#ifdef VK_EXT_robustness_2
+#ifdef VK_EXT_robustness2
         } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT) {
           auto *reqRob2 = reinterpret_cast<VkPhysicalDeviceRobustness2FeaturesEXT *>(node);
           maskBoolArray(&reqRob2->robustBufferAccess2, &supRob2.robustBufferAccess2,

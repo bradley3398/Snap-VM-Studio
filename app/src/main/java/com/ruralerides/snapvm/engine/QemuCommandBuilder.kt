@@ -1890,8 +1890,86 @@ object QemuCommandBuilder {
             usbController = "piix3-usb-uhci",
             hidDeviceMode = "USB_TABLET_KBD",
             cpuModel = "AUTO_FAST",
-            audioDevice = "AC97",
+            audioDevice = "ich9-intel-hda",
             recommendedPortForwardRules = "tcp::2222-:22,tcp::8080-:80,tcp::3389-:3389"
+        ),
+        VmConfigurationPreset(
+            id = "WIN7_AERO_VMVGA_DXVK_X64",
+            title = "Windows 7 / Vista x64 Aero Glass (VMVGA + DXVK 3D)",
+            subtitle = "QEMU 11.2.0 VMVGA • vmport=on • Standalone WDDM 8.17.03 • SATA AHCI • USB UHCI • e1000e • HDA",
+            defaultVmName = "Windows 7 Aero (VMVGA + DXVK)",
+            osFamily = "Windows",
+            recommendedOsTheme = OsVisualTheme.WINDOWS_7_AERO,
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = ARCH_X86_64,
+            recommendedCores = 4,
+            recommendedRamMb = 3072,
+            recommendedDiskSizeGb = 32,
+            displayBackend = DISPLAY_VNC,
+            virglOpenGlEs = false,
+            turnipZinkEnabled = false,
+            vGpuEnabled = true,
+            gpuAccelMode = "AERO_WDDM_3D",
+            bootloaderMode = "SEABIOS_LEGACY",
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 1024,
+            diskCacheMode = "writeback",
+            diskAioMode = "threads",
+            ioThreadEnabled = true,
+            virtioMultiQueue = false,
+            virtioRngEnabled = true,
+            virtioBalloonEnabled = false,
+            cpuExtraFlags = "+topoext",
+            customCliFlags = "",
+            vgaCard = "vmvga-aero-dxvk",
+            enable3dAcceleration = true,
+            nicModel = "e1000e",
+            storageController = "ahci",
+            usbController = "piix3-usb-uhci",
+            hidDeviceMode = "USB_TABLET_KBD",
+            cpuModel = "AUTO_FAST",
+            audioDevice = "ich9-intel-hda",
+            displayResolution = "1280x800",
+            recommendedPortForwardRules = "tcp::2222-:22,tcp::8080-:80,tcp::3389-:3389"
+        ),
+        VmConfigurationPreset(
+            id = "LINUX_VMWGFX_VMVGA_X64",
+            title = "Linux Desktop x64 (VMVGA 3D • vmwgfx DRM)",
+            subtitle = "QEMU 11.2.0 VMVGA • vmport=on • Inbox vmwgfx OpenGL • VirtIO-Blk • VirtIO-Net • HDA",
+            defaultVmName = "Linux VMVGA 3D Desktop",
+            osFamily = "Linux",
+            recommendedOsTheme = OsVisualTheme.SNAPVM_CYBER,
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = ARCH_X86_64,
+            recommendedCores = 4,
+            recommendedRamMb = 3072,
+            recommendedDiskSizeGb = 32,
+            displayBackend = DISPLAY_VNC,
+            virglOpenGlEs = false,
+            turnipZinkEnabled = false,
+            vGpuEnabled = true,
+            gpuAccelMode = "AERO_WDDM_3D",
+            bootloaderMode = "SEABIOS_LEGACY",
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 1024,
+            diskCacheMode = "writeback",
+            diskAioMode = "threads",
+            ioThreadEnabled = true,
+            virtioMultiQueue = true,
+            virtioRngEnabled = true,
+            virtioBalloonEnabled = true,
+            cpuExtraFlags = "+topoext",
+            customCliFlags = "",
+            vgaCard = "vmvga-aero-dxvk",
+            enable3dAcceleration = true,
+            nicModel = "virtio-net-pci",
+            storageController = "virtio-blk",
+            usbController = "qemu-xhci",
+            hidDeviceMode = "USB_TABLET_KBD",
+            cpuModel = "AUTO_FAST",
+            audioDevice = "ich9-intel-hda",
+            displayResolution = "1280x800",
+            recommendedPortForwardRules = "tcp::2222-:22,tcp::8080-:80"
         ),
         VmConfigurationPreset(
             id = "WIN7_AERO_SPECIAL",
@@ -1905,7 +1983,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 40,
-            displayBackend = DISPLAY_SDL2,
+            displayBackend = DISPLAY_VNC,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -1934,7 +2012,7 @@ object QemuCommandBuilder {
         VmConfigurationPreset(
             id = "WIN7_CLASSIC_X64",
             title = "Windows 7 / Vista x64 Classic (SATA AHCI • UHCI)",
-            subtitle = "SeaBIOS • Intel SATA AHCI • USB UHCI Tablet • Standard VGA • e1000 • AC97",
+            subtitle = "SeaBIOS • Intel SATA AHCI • USB UHCI Tablet • Standard VGA • e1000 • HDA",
             defaultVmName = "Windows 7 Ultimate x64",
             osFamily = "Windows",
             recommendedOsTheme = OsVisualTheme.WINDOWS_11_FLUENT,
@@ -1966,7 +2044,7 @@ object QemuCommandBuilder {
             usbController = "piix3-usb-uhci",
             hidDeviceMode = "USB_TABLET_KBD",
             cpuModel = "AUTO_FAST",
-            audioDevice = "AC97",
+            audioDevice = "ich9-intel-hda",
             recommendedPortForwardRules = "tcp::2222-:22,tcp::8080-:80,tcp::3389-:3389"
         ),
         VmConfigurationPreset(
@@ -2132,7 +2210,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 4096,
             recommendedDiskSizeGb = 64,
-            displayBackend = DISPLAY_SDL2,
+            displayBackend = DISPLAY_VNC,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -2289,7 +2367,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_SDL2,
+            displayBackend = DISPLAY_VNC,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -2648,7 +2726,8 @@ object QemuCommandBuilder {
         luksPassphrase: String? = null,
         lanVncBindAll: Boolean = false,
         pcapOutputPath: String? = null,
-        adBlockDnsPort: Int? = null
+        adBlockDnsPort: Int? = null,
+        customDriverIsoPath: String? = vm.customDriverIsoUri
     ): List<String> {
         val selectedBinaryName = binaryFileNameForVm(
             vm = vm,
@@ -3367,12 +3446,19 @@ object QemuCommandBuilder {
         // Windows 7 / Vista / 2008 / XP lack inbox USB 3.0 xHCI drivers (`qemu-xhci`), which breaks
         // `usb-tablet` and forces relative PS/2 cursor drift. Automatically route default `qemu-xhci` to
         // `piix3-usb-uhci` unless the user explicitly selected `nec-usb-xhci`, `usb-ehci`, `pci-ohci`, or `none`.
+        val isModernWin8To11 = listOf(
+            "win8", "win 8", "windows 8", "win10", "win 10", "windows 10",
+            "win11", "win 11", "windows 11", "server 2016", "server 2019",
+            "server 2022", "server 2025"
+        ).any { vmHintLower.contains(it) }
         val isLegacyWindowsX86 = isX86Family && vm.osFamily.equals("Windows", ignoreCase = true) &&
+            !isModernWin8To11 &&
             (isPreVistaWindows || isLegacyXpCompat || listOf("win7", "win 7", "windows 7", "windows7", "vista", "server 2008", "2008", "standard vga", "vga")
                 .any { vmHintLower.contains(it) } ||
                 vm.primaryImageName.lowercase().let { it.contains("win7") || it.contains("windows7") || it.contains("vista") || it.contains("xp") } ||
                 vm.vgaCard.lowercase().contains("std") || vm.vgaCard.lowercase().contains("cirrus") ||
-                vm.vgaCard.lowercase().contains("vmware") || vm.vgaCard.equals("win7-aero-virgl", ignoreCase = true))
+                vm.vgaCard.lowercase().contains("vmware") || vm.vgaCard.equals("win7-aero-virgl", ignoreCase = true) ||
+                vm.vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true))
         val effectiveUsbController = when {
             isMaxPerfMinimal -> "none"
             isWindowsArm64 && vm.usbController == "none" && vm.fastRdpMode -> "none"
@@ -3445,12 +3531,39 @@ object QemuCommandBuilder {
             else -> preStorageCtrl
         }
 
+        // Windows Setup (Win10/11/Server) ships inbox AHCI (storahci.sys) but NOT VirtIO-SCSI (vioscsi.sys),
+        // so attach CD-ROMs to ich9-ahci when the primary OS disk uses NVMe to avoid "missing media driver".
+        val effectiveCustomDriverIso = customDriverIsoPath?.takeIf { it.isNotBlank() }
+        val isWindowsOsFamily = vm.osFamily.contains("Windows", ignoreCase = true)
+        val useAhciForWindowsNvmeCd = isX86Family &&
+            isWindowsOsFamily &&
+            effectiveStorageCtrl == "nvme"
+        // Also ensure ich9-ahci is present on x86/x86_64 Windows VMs when mounting a secondary custom driver ISO
+        // (cdrom1) alongside virtio-blk/virtio-scsi so Windows Setup/guest OS always sees cdrom1 via inbox AHCI.
+        val useAhciForCustomDriverCd = effectiveCustomDriverIso != null &&
+            isX86Family &&
+            effectiveStorageCtrl != "ahci" &&
+            effectiveStorageCtrl != "ide" &&
+            !useAhciForWindowsNvmeCd &&
+            (isWindowsOsFamily || effectiveStorageCtrl == "nvme")
+        val hasAhci0Controller = effectiveStorageCtrl == "ahci" || useAhciForWindowsNvmeCd || useAhciForCustomDriverCd
         // Pre-instantiate selected classic SCSI, SATA/AHCI, or SDHCI HBA controllers so both HDD & CD-ROM can bind cleanly
         when (effectiveStorageCtrl) {
             "ahci" -> {
                 args.add("-device")
                 args.add("ich9-ahci,id=ahci0")
             }
+            "nvme" -> if (useAhciForWindowsNvmeCd || useAhciForCustomDriverCd) {
+                args.add("-device")
+                args.add("ich9-ahci,id=ahci0")
+            }
+            else -> if (useAhciForCustomDriverCd) {
+                args.add("-device")
+                args.add("ich9-ahci,id=ahci0")
+            }
+        }
+        when (effectiveStorageCtrl) {
+            "ahci", "nvme" -> Unit
             "pvscsi" -> {
                 args.add("-device")
                 args.add("pvscsi,id=pvscsi0")
@@ -3514,7 +3627,7 @@ object QemuCommandBuilder {
                     args.add("file=$safePrimaryPath,media=cdrom,readonly=on,file.locking=off,if=none,id=cd0,cache=unsafe,aio=threads")
                     args.add("-device")
                     when {
-                        effectiveStorageCtrl == "ahci" ->
+                        effectiveStorageCtrl == "ahci" || useAhciForWindowsNvmeCd ->
                             args.add("ide-cd,drive=cd0,bus=ahci0.0,bootindex=$cdBootIdx")
                         isX86Family && effectiveStorageCtrl == "ide" ->
                             args.add("ide-cd,drive=cd0,bootindex=$cdBootIdx")
@@ -3660,7 +3773,7 @@ object QemuCommandBuilder {
             val bootIdxSuffix = if (includeBootIndex) ",bootindex=$secondaryCdBootIdx" else ""
             args.add("-device")
             when {
-                effectiveStorageCtrl == "ahci" ->
+                effectiveStorageCtrl == "ahci" || useAhciForWindowsNvmeCd ->
                     args.add("ide-cd,drive=cdrom0,bus=ahci0.1,id=scsi_cdrom0$bootIdxSuffix")
                 isX86Family && effectiveStorageCtrl == "ide" ->
                     args.add("ide-cd,drive=cdrom0,id=scsi_cdrom0$bootIdxSuffix")
@@ -3701,6 +3814,26 @@ object QemuCommandBuilder {
             appendCdrom0DeviceArg(includeBootIndex = false)
         }
 
+        // Secondary Extracted Custom Driver ISO (`cdrom1`, QMP device id=`scsi_cdrom1`)
+        // Mounted alongside `cdrom0` (OS install ISO / SnapDrivers.iso) with NO bootindex so the
+        // OS installer or HDD remains the boot target while Windows sees both discs simultaneously.
+        if (effectiveCustomDriverIso != null) {
+            val safeCustomIso = escapeQemuOpt(effectiveCustomDriverIso)
+            args.add("-drive")
+            args.add("file=$safeCustomIso,if=none,id=cdrom1,media=cdrom,readonly=on,file.locking=off,cache=unsafe,aio=threads")
+            args.add("-device")
+            when {
+                hasAhci0Controller ->
+                    args.add("ide-cd,drive=cdrom1,bus=ahci0.2,id=scsi_cdrom1")
+                isX86Family && effectiveStorageCtrl == "ide" ->
+                    args.add("ide-cd,drive=cdrom1,id=scsi_cdrom1")
+                isWindowsArm64 && usbBusName != null ->
+                    args.add("usb-storage,drive=cdrom1,bus=$usbBusName,removable=on,id=scsi_cdrom1")
+                else ->
+                    args.add("scsi-cd,drive=cdrom1,bus=scsi0.0,id=scsi_cdrom1")
+            }
+        }
+
         // Auto-mount Windows Unattended Setup ISO & Linux Cloud-Init `cidata` ISO when generated
         val unattendPath = vm.unattendedIsoPath?.takeIf { it.isNotBlank() }
         if (unattendPath != null) {
@@ -3709,8 +3842,8 @@ object QemuCommandBuilder {
             args.add("-device")
             if (usbBusName != null) {
                 args.add("usb-storage,bus=$usbBusName,drive=unattend_cd0,removable=on")
-            } else if (effectiveStorageCtrl == "ahci") {
-                args.add("ide-cd,drive=unattend_cd0,bus=ahci0.2")
+            } else if (hasAhci0Controller) {
+                args.add("ide-cd,drive=unattend_cd0,bus=ahci0.${if (effectiveCustomDriverIso != null) "3" else "2"}")
             } else if (isX86Family && effectiveStorageCtrl == "ide") {
                 args.add("ide-cd,drive=unattend_cd0")
             } else {
@@ -3724,8 +3857,8 @@ object QemuCommandBuilder {
             args.add("-device")
             if (isWindowsArm64 && usbBusName != null) {
                 args.add("usb-storage,bus=$usbBusName,drive=cidata0,removable=on")
-            } else if (effectiveStorageCtrl == "ahci") {
-                args.add("ide-cd,drive=cidata0,bus=ahci0.3")
+            } else if (hasAhci0Controller) {
+                args.add("ide-cd,drive=cidata0,bus=ahci0.${if (effectiveCustomDriverIso != null) "4" else "3"}")
             } else if (isX86Family && effectiveStorageCtrl == "ide") {
                 args.add("ide-cd,drive=cidata0")
             } else {
@@ -3766,7 +3899,7 @@ object QemuCommandBuilder {
             rawRequestedVga
         }
         val isAero3dActive = !isLegacyXpCompat && (vm.enable3dAcceleration || vm.gpuAccelMode == "AERO_WDDM_3D")
-        val isVirgl3dProfile = !isLegacyXpCompat && canEmitGlDisplay && (
+        val isVirgl3dProfile = !isLegacyXpCompat && !isDedicatedNonVirglWin7Gpu && canEmitGlDisplay && (
             (isWindowsArm64 && vm.virglOpenGlEs) || isExplicitVirglCard ||
                 (effectiveSupportsEglGl && (effectiveGpuMode == "VIRGL_HOST_BLOBS" || effectiveGpuMode == "VULKAN_VENUS"))
         )
@@ -3909,7 +4042,10 @@ object QemuCommandBuilder {
                         nativeLibraryDir = nativeLibraryDir,
                         isLegacyXpOr9x = isPreVistaWindows || isLegacyXpCompat
                     )
-                    if (res.emittedDeviceArg == "std") {
+                    // Stock libqemu-system-i386.so has no vmvga device compiled in (Phase 2 binary is x86_64-only).
+                    val i386MissingVmvga = vm.architecture == ARCH_I386 &&
+                        qemuCapabilities.probeSucceeded && !qemuCapabilities.supportsVmvga
+                    if (res.emittedDeviceArg == "std" || i386MissingVmvga) {
                         args.add("-vga")
                         args.add("std")
                     } else {

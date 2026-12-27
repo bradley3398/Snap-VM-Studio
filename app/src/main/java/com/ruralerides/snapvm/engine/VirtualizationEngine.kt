@@ -905,6 +905,13 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             withUnattendVm
         }
 
+        val resolvedCustomDriverIso = effectiveVm.customDriverIsoUri?.takeIf { it.isNotBlank() }
+            ?: if (isWindowsGuest && effectiveVm.vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true)) {
+                VmDriverManager.getGlobalDefaultCustomDriverIso(context)?.absolutePath
+            } else {
+                null
+            }
+
         val args = QemuCommandBuilder.buildCommand(
             vm = effectiveVm,
             nativeLibraryDir = nativeLibraryDir,
@@ -912,6 +919,7 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             primaryImagePath = primaryImagePath,
             driverIsoPath = driverIsoPath,
             uefiBiosPath = resolvedFirmwarePath,
+            customDriverIsoPath = resolvedCustomDriverIso,
             uefiVarsPath = resolvedUefiVarsPath,
             qmpSocketPath = qmpSocketPath,
             sharedFolderHostPath = sharedFolderHostPath,

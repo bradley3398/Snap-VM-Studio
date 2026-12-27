@@ -1013,7 +1013,7 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(dxvkBuildText.contains("hint = \"HEADLESS\";"))
         assertTrue(dxvkBuildText.contains("SnapVM Vulkan Filter:"))
         assertTrue(dxvkBuildText.contains("/system/lib64/libvulkan.so"))
-        assertTrue(dxvkBuildText.contains("VK_EXT_robustness_2"))
+        assertTrue(dxvkBuildText.contains("VK_EXT_robustness2"))
         assertTrue(dxvkBuildText.contains("d3d9.deferSurfaceCreation"))
         assertTrue(dxvkBuildText.contains("SNAPVM_ANDROID_HOST_WSI_PATCH"))
         assertTrue(dxvkBuildText.contains("dlopen(nullptr, RTLD_NOW)"))
@@ -1153,6 +1153,262 @@ class AllInOneHardeningAndWiringAuditTest {
             assertTrue("Expected libvulkan.so symlink in vmvga_vk_loader", File(loaderDir!!, "libvulkan.so").exists())
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `vmvga multi-os presets driver wiring win7 hda and windows nvme ahci cdrom are consistent`() {
+        // 1. VMVGA presets for Windows 7/Vista Aero AND Linux vmwgfx
+        val win7Vmvga = QemuCommandBuilder.VM_PRESETS.first { it.id == "WIN7_AERO_VMVGA_DXVK_X64" }
+        assertEquals("vmvga-aero-dxvk", win7Vmvga.vgaCard)
+        assertEquals("ahci", win7Vmvga.storageController)
+        assertEquals("piix3-usb-uhci", win7Vmvga.usbController)
+        assertEquals("ich9-intel-hda", win7Vmvga.audioDevice)
+        assertEquals("e1000e", win7Vmvga.nicModel)
+        assertFalse(win7Vmvga.virglOpenGlEs)
+
+        val linuxVmvga = QemuCommandBuilder.VM_PRESETS.first { it.id == "LINUX_VMWGFX_VMVGA_X64" }
+        assertEquals("vmvga-aero-dxvk", linuxVmvga.vgaCard)
+        assertEquals("Linux", linuxVmvga.osFamily)
+        assertEquals("virtio-blk", linuxVmvga.storageController)
+        assertEquals("virtio-net-pci", linuxVmvga.nicModel)
+        assertEquals("ich9-intel-hda", linuxVmvga.audioDevice)
+        assertFalse(linuxVmvga.virglOpenGlEs)
+
+        // 2. Android-valid display backend (no SDL2) & Win7/Vista HDA audio
+        for (id in listOf("WIN7_AERO_SPECIAL", "WIN11_X64_GAMING_VENUS", "ULTRA_REFRESH_144HZ_MEDIA")) {
+            val preset = QemuCommandBuilder.VM_PRESETS.first { it.id == id }
+            assertEquals("Preset $id must use VNC on headless Android", QemuCommandBuilder.DISPLAY_VNC, preset.displayBackend)
+        }
+        assertEquals("ich9-intel-hda", QemuCommandBuilder.VM_PRESETS.first { it.id == "WIN7_CLASSIC_X64" }.audioDevice)
+        assertEquals("ich9-intel-hda", QemuCommandBuilder.VM_PRESETS.first { it.id == "WIN7_AERO_3D_X64" }.audioDevice)
+
+        // 3. Stale VULKAN_VENUS / VIRGL_HOST_BLOBS must NOT hijack vmvga-aero-dxvk into virtio-gpu-gl-pci
+        val staleVenusVmvgaVm = VirtualMachineEntity(
+            name = "Custom Win7 VM",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 3072,
+            primaryImageUri = "content://test/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32L * 1024L * 1024L * 1024L,
+            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+            gpuAccelMode = "VULKAN_VENUS",
+            enable3dAcceleration = true,
+            virglOpenGlEs = true,
+            usbController = "qemu-xhci",
+            storageController = "ahci",
+            audioDevice = "ich9-intel-hda"
+        )
+        val cmdVmvgaNoHijack = QemuCommandBuilder.buildCommand(
+            vm = staleVenusVmvgaVm,
+            nativeLibraryDir = "/tmp/fake_jni",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7.qcow2",
+            qemuCapabilities = QemuCapabilities(
+                supportedDisplayBackends = setOf("vnc", "egl-headless"),
+                supportedDevices = setOf("vmvga", "virtio-vga-gl"),
+                probeSucceeded = true
+            )
+        ).joinToString(" ")
+        assertTrue("VMVGA must emit -device vmvga even if stale VULKAN_VENUS set: $cmdVmvgaNoHijack", cmdVmvgaNoHijack.contains("-device vmvga"))
+        assertFalse("VMVGA must NOT emit virtio-gpu-gl-pci: $cmdVmvgaNoHijack", cmdVmvgaNoHijack.contains("virtio-gpu-gl-pci"))
+        assertFalse("VMVGA must NOT emit virtio-vga-gl: $cmdVmvgaNoHijack", cmdVmvgaNoHijack.contains("virtio-vga-gl"))
+        assertTrue("Legacy Win7 VMVGA should route default xhci -> piix3-usb-uhci: $cmdVmvgaNoHijack", cmdVmvgaNoHijack.contains("piix3-usb-uhci"))
+
+        // 4. i386 stock binary without vmvga falls back cleanly to -vga std
+        val i386VmvgaCmd = QemuCommandBuilder.buildCommand(
+            vm = staleVenusVmvgaVm.copy(architecture = QemuCommandBuilder.ARCH_I386),
+            nativeLibraryDir = "/tmp/fake_jni",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7x86.qcow2",
+            qemuCapabilities = QemuCapabilities(
+                supportedDisplayBackends = setOf("vnc"),
+                supportedDevices = setOf("std"),
+                probeSucceeded = true
+            )
+        ).joinToString(" ")
+        assertTrue("i386 without vmvga must emit -vga std: $i386VmvgaCmd", i386VmvgaCmd.contains("-vga std"))
+        assertFalse("i386 without vmvga must NOT emit -device vmvga: $i386VmvgaCmd", i386VmvgaCmd.contains("-device vmvga"))
+
+        // 5. Windows x64 NVMe attaches CD-ROMs to ich9-ahci (inbox storahci.sys), NOT virtio-scsi, and keeps qemu-xhci
+        val win10NvmeVm = staleVenusVmvgaVm.copy(
+            name = "Windows 10 Pro x64",
+            primaryImageName = "win10.iso",
+            primaryImageFormat = "ISO",
+            vgaCard = "std",
+            gpuAccelMode = "VIRTIO_2D",
+            enable3dAcceleration = false,
+            virglOpenGlEs = false,
+            storageController = "nvme"
+        )
+        val win10NvmeCmd = QemuCommandBuilder.buildCommand(
+            vm = win10NvmeVm,
+            nativeLibraryDir = "/tmp/fake_jni",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win10.iso",
+            driverIsoPath = "/tmp/drivers.iso",
+            qemuCapabilities = QemuCapabilities(supportedDisplayBackends = setOf("vnc"), probeSucceeded = true)
+        ).joinToString(" ")
+        assertTrue("Win10 NVMe must pre-instantiate ich9-ahci: $win10NvmeCmd", win10NvmeCmd.contains("ich9-ahci,id=ahci0"))
+        assertTrue("Win10 NVMe primary ISO must use ahci0.0: $win10NvmeCmd", win10NvmeCmd.contains("ide-cd,drive=cd0,bus=ahci0.0"))
+        assertTrue("Win10 NVMe secondary ISO must use ahci0.1: $win10NvmeCmd", win10NvmeCmd.contains("ide-cd,drive=cdrom0,bus=ahci0.1"))
+        assertTrue("Win10 with std VGA must keep qemu-xhci: $win10NvmeCmd", win10NvmeCmd.contains("qemu-xhci,id=xhci"))
+
+        // 6. IsoOsDetector Win7 uses HDA and does not force virglOpenGlEs on qxl-vga
+        val win7Detected = com.ruralerides.snapvm.engine.IsoOsDetector.inspectBytes(
+            "en_windows_7_ultimate_x64.iso",
+            ByteArray(0)
+        )
+        assertEquals("ich9-intel-hda", win7Detected.audioDevice)
+        val appliedWin7 = win7Detected.applyToVm(win10NvmeVm, maxHostCores = 4, safeMaxRamMb = 4096)
+        assertFalse("qxl-vga Win7 must not force virglOpenGlEs=true", appliedWin7.virglOpenGlEs)
+
+        // 7. VmDriverManager recommends Aero WDDM for vmvga-aero-dxvk & SoftGPU for retro-3dfx-softgpu
+        val vmvgaDrivers = com.ruralerides.snapvm.engine.VmDriverManager.recommendedDriverIdsForVm(staleVenusVmvgaVm)
+        assertTrue(com.ruralerides.snapvm.engine.VmDriverPackageId.WIN7_AERO_VMWARE_WDDM_TOOLS in vmvgaDrivers)
+        val retroDrivers = com.ruralerides.snapvm.engine.VmDriverManager.recommendedDriverIdsForVm(
+            staleVenusVmvgaVm.copy(vgaCard = QemuNextGenGpuAndAeroEngine.CARD_RETRO_3DFX_SOFTGPU)
+        )
+        assertTrue(com.ruralerides.snapvm.engine.VmDriverPackageId.SOFTGPU_DIRECTX_AERO in retroDrivers)
+
+        // 8. Aero helper scripts & workflows include standalone INF installer and Linux vmwgfx check
+        val installInf = QemuNextGenGpuAndAeroEngine.generateInstallStandaloneInfCmd()
+        assertTrue(installInf.contains("pnputil -i -a"))
+        val vmwgfxCheck = QemuNextGenGpuAndAeroEngine.generateLinuxVmwgfxCheckScript()
+        assertTrue(vmwgfxCheck.contains("vmwgfx"))
+        val repoRoot = generateSequence(File(".").canonicalFile) { it.parentFile }
+            .first { File(it, ".github/workflows/build.yml").exists() }
+        for (wf in listOf(".github/workflows/build.yml", ".github/workflows/snapvm-native-phase2.yml")) {
+            val text = File(repoRoot, wf).readText()
+            assertTrue("$wf must package INSTALL_STANDALONE_INF.CMD", text.contains("INSTALL_STANDALONE_INF.CMD"))
+            assertTrue("$wf must package VMWGFX_CHECK.SH", text.contains("VMWGFX_CHECK.SH"))
+        }
+    }
+
+    @Test
+    fun testCustomDriverIsoSecondaryCdrom1AndSetupAeroRecursiveInfInstaller() {
+        val tempRoot = kotlin.io.path.createTempDirectory("snapvm_cdrom1_audit").toFile()
+        try {
+            val dummyUnattend = File(tempRoot, "autounattend.iso").apply { writeBytes(ByteArray(32)) }
+            val dummyCustomDriver = File(tempRoot, "vmware_svga_extracted.iso").apply { writeBytes(ByteArray(32)) }
+
+            // 1. AHCI Windows 7 x64 with cdrom0 + custom cdrom1 + unattend_cd0 must assign distinct SATA ports
+            val win7AhciVm = VirtualMachineEntity(
+                name = "Win7 Aero Dual CD",
+                osFamily = "Windows 7 SP1",
+                architecture = "x86_64",
+                cpuCores = 2,
+                ramLimitMb = 3072,
+                primaryImageUri = "/tmp/win7.qcow2",
+                primaryImageName = "win7.qcow2",
+                primaryImageFormat = "QCOW2",
+                primaryImageSizeBytes = 1024L,
+                driverIsoUri = "/tmp/win7_setup.iso",
+                driverIsoName = "win7_setup.iso",
+                customDriverIsoUri = dummyCustomDriver.absolutePath,
+                customDriverIsoName = dummyCustomDriver.name,
+                unattendedIsoPath = dummyUnattend.absolutePath,
+                storageController = "ahci",
+                vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+                audioDevice = "ich9-intel-hda",
+                nicModel = "e1000"
+            )
+            val ahciCmd = QemuCommandBuilder.buildCommand(
+                vm = win7AhciVm,
+                nativeLibraryDir = tempRoot.absolutePath,
+                kvmAccessible = false,
+                primaryImagePath = "/tmp/win7.qcow2",
+                driverIsoPath = "/tmp/win7_setup.iso",
+                customDriverIsoPath = dummyCustomDriver.absolutePath,
+                qemuCapabilities = QemuCapabilities(supportedDisplayBackends = setOf("vnc"), probeSucceeded = true)
+            ).joinToString(" ")
+            assertTrue("cdrom0 must use ahci0.1: $ahciCmd", ahciCmd.contains("ide-cd,drive=cdrom0,bus=ahci0.1"))
+            assertTrue("cdrom1 must use ahci0.2 with id=scsi_cdrom1: $ahciCmd", ahciCmd.contains("ide-cd,drive=cdrom1,bus=ahci0.2,id=scsi_cdrom1"))
+            assertTrue("cdrom1 drive must be declared readonly=on: $ahciCmd", ahciCmd.contains("id=cdrom1,media=cdrom,readonly=on"))
+            assertTrue("unattend_cd0 must attach cleanly via usb-storage when xHCI is active: $ahciCmd", ahciCmd.contains("usb-storage,bus=xhci.0,drive=unattend_cd0"))
+            val ahciNoUsbCmd = QemuCommandBuilder.buildCommand(
+                vm = win7AhciVm.copy(usbController = "none", usbXhciEnabled = false),
+                nativeLibraryDir = tempRoot.absolutePath,
+                kvmAccessible = false,
+                primaryImagePath = "/tmp/win7.qcow2",
+                driverIsoPath = "/tmp/win7_setup.iso",
+                customDriverIsoPath = dummyCustomDriver.absolutePath,
+                qemuCapabilities = QemuCapabilities(supportedDisplayBackends = setOf("vnc"), probeSucceeded = true)
+            ).joinToString(" ")
+            assertTrue("unattend_cd0 must shift to ahci0.3 when cdrom1 present without USB bus: $ahciNoUsbCmd", ahciNoUsbCmd.contains("ide-cd,drive=unattend_cd0,bus=ahci0.3"))
+            val cdrom1Segment = ahciCmd.substringAfter("id=cdrom1,").substringBefore(" -")
+            assertFalse("cdrom1 drive must not force bootindex: $cdrom1Segment", cdrom1Segment.contains("bootindex"))
+
+            // 2. virtio-blk Windows x64 with custom cdrom1 must auto-instantiate ich9-ahci once
+            val virtioVm = win7AhciVm.copy(
+                name = "Win10 VirtIO Dual CD",
+                osFamily = "Windows 10",
+                storageController = "virtio-blk",
+                driverIsoUri = null,
+                driverIsoName = null,
+                unattendedIsoPath = null
+            )
+            val virtioCmd = QemuCommandBuilder.buildCommand(
+                vm = virtioVm,
+                nativeLibraryDir = tempRoot.absolutePath,
+                kvmAccessible = false,
+                primaryImagePath = "/tmp/win10.qcow2",
+                driverIsoPath = null,
+                customDriverIsoPath = dummyCustomDriver.absolutePath,
+                qemuCapabilities = QemuCapabilities(supportedDisplayBackends = setOf("vnc"), probeSucceeded = true)
+            ).joinToString(" ")
+            assertTrue("virtio-blk with cdrom1 must instantiate ich9-ahci,id=ahci0: $virtioCmd", virtioCmd.contains("ich9-ahci,id=ahci0"))
+            assertEquals("ich9-ahci,id=ahci0 must appear exactly once", 1, Regex("ich9-ahci,id=ahci0").findAll(virtioCmd).count())
+            assertTrue("virtio-blk with cdrom1 must attach scsi_cdrom1 on ahci0.2: $virtioCmd", virtioCmd.contains("ide-cd,drive=cdrom1,bus=ahci0.2,id=scsi_cdrom1"))
+
+            // 3. Upgraded SETUP_AERO.CMD recursive INF auto-detection, pnputil, Code 52 / KB4474419, /a fallback, Aero activation
+            val setupAero = QemuNextGenGpuAndAeroEngine.generateSetupAeroCmd()
+            val requiredTokens = listOf(
+                "D E F G H I J K L M N O P Q R S T U V W X Y Z",
+                "vm3dmp_loader.inf",
+                "vm3dmp.inf",
+                "video_wddm",
+                "viostor.inf",
+                "vioscsi.inf",
+                "netkvm.inf",
+                "balloon.inf",
+                "vioserial.inf",
+                "viogpudo.inf",
+                "qxldod.inf",
+                "qxl.inf",
+                "pnputil -i -a",
+                "KB4474419",
+                "TARGETDIR=",
+                "/a /s /v\"/qn",
+                "net stop uxsms",
+                "winsat dwm",
+                "virtio-win-0.1.173-9",
+                "8.17.03",
+                "8.16.01",
+                "9.17.11",
+                "12.01.08",
+                "UxSms",
+                "Themes"
+            )
+            for (token in requiredTokens) {
+                assertTrue("SETUP_AERO.CMD missing required token '$token'", setupAero.contains(token))
+            }
+
+            // 4. Both GitHub workflows keep SnapDrivers.iso SETUP_AERO.CMD synced
+            val repoRoot = generateSequence(File(".").canonicalFile) { it.parentFile }
+                .first { File(it, ".github/workflows/build.yml").exists() }
+            for (wf in listOf(".github/workflows/build.yml", ".github/workflows/snapvm-native-phase2.yml")) {
+                val text = File(repoRoot, wf).readText()
+                assertTrue("$wf missing vm3dmp_loader.inf", text.contains("vm3dmp_loader.inf"))
+                assertTrue("$wf missing TARGETDIR=%EXTRACT_DIR%", text.contains("TARGETDIR=%EXTRACT_DIR%"))
+                assertTrue("$wf missing KB4474419", text.contains("KB4474419"))
+                assertTrue("$wf missing virtio-win-0.1.173-9", text.contains("virtio-win-0.1.173-9"))
+            }
+        } finally {
+            tempRoot.deleteRecursively()
         }
     }
 }

@@ -624,6 +624,20 @@ class QemuProcessManager(
                 }
             }
 
+            val rawCustomDriverUri = vm.customDriverIsoUri?.takeIf { it.isNotBlank() }
+                ?: if (vm.osFamily.equals("Windows", ignoreCase = true) &&
+                    vm.vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true)
+                ) {
+                    VmDriverManager.getGlobalDefaultCustomDriverIso(context)?.absolutePath
+                } else {
+                    null
+                }
+            val customDriverTarget = rawCustomDriverUri?.let { uriStr ->
+                safHelper.resolveForQemuProcess(uriStr, readOnly = true, onProgress = safProgress)?.also {
+                    openStorageTargets.add(it)
+                }
+            }
+
             val biosTarget = vm.uefiBiosUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
                 safHelper.resolveForQemuProcess(uriStr, readOnly = true, onProgress = safProgress)?.also {
                     openStorageTargets.add(it)
@@ -1107,11 +1121,10 @@ class QemuProcessManager(
             repairNotes.forEach { note ->
                 appendLog("SYSTEM", "[ANTI-BSOD-REPAIR] $note")
             }
-            val effectiveVmForPlan = if (effectivePrimaryPathForEngine != primaryPathForEngine) {
-                repairedVmForLaunch.copy(primaryImageFormat = "QCOW2")
-            } else {
-                repairedVmForLaunch
-            }
+            val effectiveVmForPlan = repairedVmForLaunch.copy(
+                primaryImageFormat = if (effectivePrimaryPathForEngine != primaryPathForEngine) "QCOW2" else repairedVmForLaunch.primaryImageFormat,
+                customDriverIsoUri = customDriverTarget?.pathForQemu ?: repairedVmForLaunch.customDriverIsoUri
+            )
 
             var plan = try {
                 engine.prepareLaunchPlan(
@@ -2484,6 +2497,46 @@ class QemuProcessManager(
                 return@launch
             }
             val res = qmpClient.ejectCdromIso(sockPath)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun hotSwapCustomDriverIsoViaQmp(newIsoUriOrPath: String, onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "VM is not running with QMP; cdrom1 hot-swap requires an active QEMU VM")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val resolved = safHelper.resolveForQemuProcess(newIsoUriOrPath, readOnly = true) { msg ->
+                appendLog("SYSTEM", msg)
+            }
+            if (resolved == null) {
+                val res = QmpResponse(false, "", "Unable to open custom driver ISO descriptor for $newIsoUriOrPath")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            openStorageTargets.add(resolved)
+            val res = qmpClient.hotSwapSecondaryCdromIso(sockPath, resolved.pathForQemu)
+            appendLog("QMP", res.message)
+            onResult?.invoke(res)
+        }
+    }
+
+    fun ejectCustomDriverIsoViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
+        val sockPath = _activeQmpSocketPath.value
+        scope.launch(Dispatchers.IO) {
+            if (sockPath.isNullOrBlank()) {
+                val res = QmpResponse(false, "", "VM is not running with QMP; cannot eject cdrom1")
+                appendLog("QMP", res.message)
+                onResult?.invoke(res)
+                return@launch
+            }
+            val res = qmpClient.ejectSecondaryCdromIso(sockPath)
             appendLog("QMP", res.message)
             onResult?.invoke(res)
         }

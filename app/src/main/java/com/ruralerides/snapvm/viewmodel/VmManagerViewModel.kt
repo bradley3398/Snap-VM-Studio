@@ -4316,10 +4316,37 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         headlessNoVnc: Boolean = false,
         legacyXpAcpiMode: Boolean = false,
         disableAcpi: Boolean = false,
+        unattendedIsoPath: String? = null,
+        customDriverIso: PickedSafFile? = null,
+        rememberCustomDriverDefault: Boolean = true,
         customCliFlags: String,
         launchImmediately: Boolean
     ) {
         viewModelScope.launch(Dispatchers.IO) {
+            val resolvedCustomDriver: Pair<String?, String?> = if (customDriverIso != null) {
+                val uriStr = customDriverIso.uriString
+                val cachedFile = if (uriStr.startsWith("content://")) {
+                    VmDriverManager.importCustomDriverIso(
+                        context = getApplication<Application>(),
+                        safUri = Uri.parse(uriStr),
+                        displayName = customDriverIso.displayName,
+                        setAsVmvgaDefault = rememberCustomDriverDefault
+                    )
+                } else {
+                    val f = File(uriStr)
+                    if (f.exists() && rememberCustomDriverDefault) {
+                        VmDriverManager.setGlobalDefaultCustomDriverIso(getApplication<Application>(), f)
+                    }
+                    f.takeIf { it.exists() }
+                }
+                if (cachedFile != null) {
+                    cachedFile.absolutePath to cachedFile.name
+                } else {
+                    uriStr to customDriverIso.displayName
+                }
+            } else {
+                null to null
+            }
             val entity = VirtualMachineEntity(
                 name = name.trim().ifBlank { "$osFamily ($engineType / $architecture)" },
                 osFamily = osFamily,
@@ -4338,8 +4365,16 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 useKvmIfAvailable = useKvm,
                 displayBackend = displayBackend,
                 displayPort = displayPort,
-                virglOpenGlEs = virglOpenGlEs || enable3dAcceleration || gpuAccelMode == "VIRGL_OPENGL_ES" || gpuAccelMode == "VULKAN_VENUS" || gpuAccelMode == "ZINK_TURNIP",
-                turnipZinkEnabled = turnipZinkEnabled || gpuAccelMode == "ZINK_TURNIP",
+                virglOpenGlEs = vgaCard !in setOf(
+                    "qxl-vga", "qxl", "vmvga-aero-dxvk", "vmware-svga",
+                    "vmware-svga-3d", "win7-aero-svga3d", "retro-3dfx-softgpu",
+                    "std", "ramfb", "cirrus-vga", "ati-vga", "ati-rage128", "ati-rv100"
+                ) && (virglOpenGlEs || enable3dAcceleration || gpuAccelMode == "VIRGL_OPENGL_ES" || gpuAccelMode == "VULKAN_VENUS" || gpuAccelMode == "ZINK_TURNIP"),
+                turnipZinkEnabled = vgaCard !in setOf(
+                    "qxl-vga", "qxl", "vmvga-aero-dxvk", "vmware-svga",
+                    "vmware-svga-3d", "win7-aero-svga3d", "retro-3dfx-softgpu",
+                    "std", "ramfb", "cirrus-vga", "ati-vga", "ati-rage128", "ati-rv100"
+                ) && (turnipZinkEnabled || gpuAccelMode == "ZINK_TURNIP"),
                 vGpuEnabled = vGpuEnabled,
                 gpuAccelMode = gpuAccelMode,
                 vulkanIcdMode = vulkanIcdMode,
@@ -4405,6 +4440,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 headlessNoVnc = headlessNoVnc,
                 legacyXpAcpiMode = legacyXpAcpiMode,
                 disableAcpi = disableAcpi,
+                unattendedIsoPath = unattendedIsoPath,
+                customDriverIsoUri = resolvedCustomDriver.first,
+                customDriverIsoName = resolvedCustomDriver.second,
                 customCliFlags = customCliFlags
             )
             val insertedId = repository.insertVm(entity).toInt()
@@ -4993,6 +5031,149 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
+     * Returns the globally remembered custom extracted driver ISO (cached in `files/driver_isos/`),
+     * used as the optional default secondary CD-ROM (`cdrom1`) for `vmvga-aero-dxvk` VMs.
+     */
+    fun getGlobalDefaultCustomDriverIso(): File? =
+        VmDriverManager.getGlobalDefaultCustomDriverIso(getApplication<Application>())
+
+    /**
+     * Clears the globally remembered default custom driver ISO for `vmvga-aero-dxvk` VMs.
+     */
+    fun clearGlobalDefaultCustomDriverIso() {
+        VmDriverManager.setGlobalDefaultCustomDriverIso(getApplication<Application>(), null)
+        _statusBanner.value = "Cleared global default custom driver ISO for VMVGA VMs"
+    }
+
+    /**
+     * Imports a user-picked extracted driver ISO into `files/driver_isos/` via SAF so it persists
+     * across VMs and optionally remembers it as the default for `vmvga-aero-dxvk` VMs.
+     */
+    fun importCustomDriverIsoForSheet(
+        uri: Uri,
+        setAsVmvgaDefault: Boolean = true,
+        onReady: (PickedSafFile) -> Unit
+    ) {
+        safHelper.persistUriPermission(uri)
+        val (name, size) = safHelper.queryUriDisplayNameAndSize(uri)
+        _statusBanner.value = "Importing custom driver ISO '$name' into files/driver_isos/..."
+        viewModelScope.launch(Dispatchers.IO) {
+            val cachedFile = VmDriverManager.importCustomDriverIso(
+                context = getApplication<Application>(),
+                safUri = uri,
+                displayName = name,
+                setAsVmvgaDefault = setAsVmvgaDefault
+            )
+            if (cachedFile != null) {
+                val picked = PickedSafFile(
+                    uriString = cachedFile.absolutePath,
+                    displayName = cachedFile.name,
+                    sizeBytes = cachedFile.length().coerceAtLeast(size),
+                    format = "ISO"
+                )
+                withContext(Dispatchers.Main) {
+                    onReady(picked)
+                }
+                _statusBanner.value = if (setAsVmvgaDefault) {
+                    "Cached custom driver ISO '${cachedFile.name}' (default for VMVGA VMs)"
+                } else {
+                    "Cached custom driver ISO '${cachedFile.name}' in files/driver_isos/"
+                }
+            } else {
+                _statusBanner.value = "Failed to import custom driver ISO '$name'"
+            }
+        }
+    }
+
+    /**
+     * Imports a user-supplied extracted driver ISO into `files/driver_isos/`, attaches it to the
+     * secondary optical drive (`cdrom1` / `scsi_cdrom1`) alongside `cdrom0`, remembers it as the
+     * global default for `vmvga-aero-dxvk` VMs, and live hot-swaps via QMP if the VM is running.
+     */
+    fun mountCustomDriverIsoForVm(
+        vm: VirtualMachineEntity?,
+        uri: Uri,
+        setAsVmvgaDefault: Boolean = true
+    ) {
+        safHelper.persistUriPermission(uri)
+        val (name, _) = safHelper.queryUriDisplayNameAndSize(uri)
+        val targetVm = vm
+            ?: virtualMachines.value.firstOrNull { it.id == activeVmId.value }
+            ?: virtualMachines.value.firstOrNull()
+        _statusBanner.value = "Importing custom driver ISO '$name' for cdrom1..."
+        viewModelScope.launch(Dispatchers.IO) {
+            val cachedFile = VmDriverManager.importCustomDriverIso(
+                context = getApplication<Application>(),
+                safUri = uri,
+                displayName = name,
+                setAsVmvgaDefault = setAsVmvgaDefault
+            )
+            if (cachedFile == null) {
+                _statusBanner.value = "Failed to import custom driver ISO '$name'"
+                return@launch
+            }
+            if (targetVm == null) {
+                processManager.hotSwapCustomDriverIsoViaQmp(cachedFile.absolutePath) { res ->
+                    _statusBanner.value = if (res.success) {
+                        "Mounted custom driver ISO '${cachedFile.name}' in cdrom1"
+                    } else {
+                        res.message
+                    }
+                }
+                return@launch
+            }
+            val updated = targetVm.copy(
+                customDriverIsoUri = cachedFile.absolutePath,
+                customDriverIsoName = cachedFile.name
+            )
+            repository.updateVm(updated)
+            val isRunning = processManager.activeVmId.value == targetVm.id &&
+                (processManager.processState.value == QemuProcessState.RUNNING ||
+                    processManager.processState.value == QemuProcessState.PAUSED)
+            if (isRunning) {
+                processManager.hotSwapCustomDriverIsoViaQmp(cachedFile.absolutePath) { res ->
+                    _statusBanner.value = if (res.success) {
+                        "Hot-swapped '${cachedFile.name}' into cdrom1 (secondary driver drive)"
+                    } else {
+                        "Attached '${cachedFile.name}' to cdrom1 on '${targetVm.name}' (relaunch VM to expose second optical drive)"
+                    }
+                }
+            } else {
+                _statusBanner.value = "Attached custom driver ISO '${cachedFile.name}' to cdrom1 on '${targetVm.name}'"
+            }
+        }
+    }
+
+    /**
+     * Ejects the custom extracted driver ISO from the secondary optical drive (`cdrom1`).
+     */
+    fun ejectCustomDriverIsoForVm(vm: VirtualMachineEntity?) {
+        val targetVm = vm
+            ?: virtualMachines.value.firstOrNull { it.id == activeVmId.value }
+            ?: virtualMachines.value.firstOrNull()
+        if (targetVm == null) {
+            processManager.ejectCustomDriverIsoViaQmp { res ->
+                _statusBanner.value = res.message
+            }
+            return
+        }
+        val updated = targetVm.copy(customDriverIsoUri = null, customDriverIsoName = null)
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateVm(updated)
+            val isRunning = processManager.activeVmId.value == targetVm.id &&
+                (processManager.processState.value == QemuProcessState.RUNNING ||
+                    processManager.processState.value == QemuProcessState.PAUSED)
+            if (isRunning) {
+                processManager.ejectCustomDriverIsoViaQmp { res ->
+                    _statusBanner.value = res.message
+                }
+            } else {
+                _statusBanner.value = "Ejected custom driver ISO from cdrom1 on '${targetVm.name}'"
+            }
+        }
+    }
+
+    /**
      * One-tap mounts the official VirtIO WHQL Device Drivers ISO (`virtio-win.iso`) onto the target VM
      * (or downloads and auto-mounts it if not yet downloaded).
      */
@@ -5389,20 +5570,30 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun quickSwitchVmGpu(vm: VirtualMachineEntity, newVgaCard: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val latestVm = virtualMachines.value.firstOrNull { it.id == vm.id } ?: vm
-            val enableAero = newVgaCard in setOf(
-                "win7-aero-svga3d", "win7-aero-virgl",
-                "qxl-vga", "intel-hd-graphics", "intel-gvt-vgpu", "virtio-vga-gl", "virtio-gpu-gl-pci"
+            val virglCards = setOf(
+                "virtio-vga-gl", "virtio-gpu-gl-pci", "win7-aero-virgl",
+                "virtio-vga-venus", "virtio-gpu-gl-venus", "virtio-gpu-rutabaga"
             )
+            val enableAero = newVgaCard in setOf(
+                "vmvga-aero-dxvk", "win7-aero-svga3d", "vmware-svga-3d", "win7-aero-virgl",
+                "qxl-vga", "intel-hd-graphics", "intel-gvt-vgpu", "virtio-vga-gl", "virtio-gpu-gl-pci",
+                "virtio-vga-venus", "virtio-gpu-gl-venus", "virtio-gpu-rutabaga"
+            )
+            val isVirgl = newVgaCard in virglCards
+            val newAccelMode = when {
+                newVgaCard in setOf("virtio-vga-venus", "virtio-gpu-gl-venus") -> "VULKAN_VENUS"
+                newVgaCard == "virtio-gpu-rutabaga" -> "RUTABAGA_VULKAN"
+                isVirgl -> "VIRGL_OPENGL_ES"
+                enableAero -> "AERO_WDDM_3D"
+                else -> "VIRTIO_2D"
+            }
             val updated = latestVm.copy(
                 vGpuEnabled = true,
                 vgaCard = newVgaCard,
                 enable3dAcceleration = enableAero,
-                virglOpenGlEs = newVgaCard in setOf("virtio-vga-gl", "virtio-gpu-gl-pci", "win7-aero-virgl"),
-                gpuAccelMode = if (newVgaCard in setOf("virtio-vga-gl", "virtio-gpu-gl-pci", "win7-aero-virgl")) {
-                    "VIRGL_OPENGL_ES"
-                } else {
-                    "AERO_WDDM_3D"
-                }
+                virglOpenGlEs = isVirgl,
+                turnipZinkEnabled = isVirgl,
+                gpuAccelMode = newAccelMode
             )
             repository.updateVm(updated)
             _statusBanner.value = "Switched '${latestVm.name}' display adapter to $newVgaCard"
@@ -8244,16 +8435,37 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     driverIsoUri = autoVirtioFile?.absolutePath,
                     driverIsoName = autoVirtioFile?.name,
                     bootloaderMode = if (preset.uefiBoot) "UEFI_EDK2" else "SEABIOS_LEGACY",
-                    vgaCard = "virtio-gpu-pci",
+                    vgaCard = when (preset) {
+                        QemuVmBundleManager.BundleOsPreset.WINDOWS_11_ARM64 -> "ramfb"
+                        QemuVmBundleManager.BundleOsPreset.WINDOWS_10_X86_64 -> "std"
+                        else -> "virtio-gpu-pci"
+                    },
                     gpuAccelMode = "VIRTIO_2D",
                     enable3dAcceleration = false,
                     virglOpenGlEs = false,
-                    storageController = "virtio-blk",
-                    nicModel = "virtio-net-pci",
+                    storageController = when (preset) {
+                        QemuVmBundleManager.BundleOsPreset.WINDOWS_11_ARM64,
+                        QemuVmBundleManager.BundleOsPreset.WINDOWS_10_X86_64 -> "nvme"
+                        else -> "virtio-blk"
+                    },
+                    nicModel = when (preset) {
+                        QemuVmBundleManager.BundleOsPreset.WINDOWS_11_ARM64,
+                        QemuVmBundleManager.BundleOsPreset.WINDOWS_10_X86_64 -> "e1000e"
+                        else -> "virtio-net-pci"
+                    },
+                    audioDevice = when (preset) {
+                        QemuVmBundleManager.BundleOsPreset.WINDOWS_11_ARM64,
+                        QemuVmBundleManager.BundleOsPreset.WINDOWS_10_X86_64 -> "intel-hda"
+                        else -> "virtio-sound-pci"
+                    },
                     usbController = if (preset.arch == QemuCommandBuilder.ARCH_AARCH64 && !isWin) "none" else "qemu-xhci",
-                    hidDeviceMode = if (preset.arch == QemuCommandBuilder.ARCH_AARCH64 && !isWin) "VIRTIO_ONLY" else "VIRTIO_AND_USB",
+                    hidDeviceMode = when {
+                        isWin -> "USB_TABLET_KBD"
+                        preset.arch == QemuCommandBuilder.ARCH_AARCH64 -> "VIRTIO_ONLY"
+                        else -> "VIRTIO_AND_USB"
+                    },
                     tpm2Enabled = preset == QemuVmBundleManager.BundleOsPreset.WINDOWS_11_ARM64,
-                    hyperVEnlightenments = isWin,
+                    hyperVEnlightenments = isWin && preset.arch != QemuCommandBuilder.ARCH_AARCH64,
                     performancePreset = "TURBO_MAX",
                     tcgTbSizeMb = 1024,
                     diskCacheMode = "unsafe",

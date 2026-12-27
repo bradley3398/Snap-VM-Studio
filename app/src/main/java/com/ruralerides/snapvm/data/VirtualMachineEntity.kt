@@ -172,6 +172,8 @@ data class VirtualMachineEntity(
     val gameStateUninterruptibleMode: Boolean = true,
     val legacyXpAcpiMode: Boolean = false,
     val disableAcpi: Boolean = false,
+    val customDriverIsoUri: String? = null,
+    val customDriverIsoName: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 

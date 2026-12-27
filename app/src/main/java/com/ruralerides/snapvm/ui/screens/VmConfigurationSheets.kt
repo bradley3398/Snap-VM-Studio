@@ -1,6 +1,7 @@
 package com.ruralerides.snapvm.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +61,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -112,6 +116,7 @@ import kotlin.math.roundToInt
 enum class SafPickerTarget {
     PRIMARY_IMAGE,
     DRIVER_ISO,
+    CUSTOM_DRIVER_ISO,
     UEFI_BIOS,
     HOTSWAP_ISO,
     KERNEL_FILE,
@@ -119,6 +124,7 @@ enum class SafPickerTarget {
     DTB_FILE,
     MOUNT_VM_ISO,
     MOUNT_VM_DRIVERS_ISO,
+    MOUNT_VM_CUSTOM_DRIVER_ISO,
     MOUNT_VM_DISK,
     IMPORT_VECTRAS_CVBI,
     IMPORT_SNAPVM,
@@ -203,7 +209,10 @@ data class CreateVmRequest(
     val fastRdpMode: Boolean = false,
     val headlessNoVnc: Boolean = false,
     val legacyXpAcpiMode: Boolean = false,
-    val disableAcpi: Boolean = false
+    val disableAcpi: Boolean = false,
+    val unattendedIsoPath: String? = null,
+    val customDriverIso: PickedSafFile? = null,
+    val rememberCustomDriverDefault: Boolean = true
 )
 
 private data class VmHardwareTab(
@@ -246,6 +255,7 @@ fun CreateVmBottomSheet(
     onSelectOsTheme: (OsVisualTheme) -> Unit,
     pickedPrimary: PickedSafFile?,
     pickedDriver: PickedSafFile?,
+    pickedCustomDriver: PickedSafFile? = null,
     pickedBios: PickedSafFile?,
     pickedKernel: PickedSafFile?,
     pickedInitrd: PickedSafFile?,
@@ -255,6 +265,9 @@ fun CreateVmBottomSheet(
     autoLinkedX86Uefi: PickedSafFile?,
     autoLinkedSeaBios: PickedSafFile?,
     autoLinkedVirtioWinIso: PickedSafFile?,
+    globalDefaultCustomDriverIso: PickedSafFile? = null,
+    onClearCustomDriverIso: () -> Unit = {},
+    onClearGlobalCustomDriverDefault: () -> Unit = {},
     onPickFile: (SafPickerTarget) -> Unit,
     onPickSharedFolder: () -> Unit,
     onAttachVirtioDriversIso: () -> Unit = {},
@@ -411,6 +424,7 @@ fun CreateVmBottomSheet(
     var headlessNoVnc by remember { mutableStateOf(false) }
     var legacyXpAcpiMode by remember { mutableStateOf(false) }
     var disableAcpi by remember { mutableStateOf(false) }
+    var unattendedIsoPath by remember { mutableStateOf<String?>(null) }
     var userEditedName by remember { mutableStateOf(false) }
     var lastAutoAppliedIsoUri by remember { mutableStateOf<String?>(null) }
 
@@ -441,7 +455,11 @@ fun CreateVmBottomSheet(
         cpuModel = detected.cpuModel
         vgaCard = detected.vgaCard
         enable3dAcceleration = detected.enable3dAcceleration
-        virglOpenGlEs = detected.enable3dAcceleration
+        virglOpenGlEs = detected.enable3dAcceleration && detected.vgaCard !in setOf(
+            "qxl-vga", "qxl", "vmvga-aero-dxvk", "vmware-svga",
+            "vmware-svga-3d", "win7-aero-svga3d", "retro-3dfx-softgpu",
+            "std", "ramfb", "cirrus-vga", "ati-vga", "ati-rage128", "ati-rv100"
+        )
         vGpuEnabled = true
         gpuAccelMode = detected.gpuAccelMode
         storageController = detected.storageController
@@ -503,6 +521,16 @@ fun CreateVmBottomSheet(
     } else {
         null
     }
+
+    var rememberCustomDriverDefault by remember { mutableStateOf(true) }
+    val effectiveCustomDriverIso = pickedCustomDriver
+        ?: if (vgaCard == com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK &&
+            osFamily.contains("Windows", ignoreCase = true)
+        ) {
+            globalDefaultCustomDriverIso
+        } else {
+            null
+        }
 
     fun buildRequest(launchNow: Boolean, primary: PickedSafFile) = CreateVmRequest(
         name = name,
@@ -582,7 +610,10 @@ fun CreateVmBottomSheet(
         fastRdpMode = fastRdpMode,
         headlessNoVnc = headlessNoVnc,
         legacyXpAcpiMode = legacyXpAcpiMode,
-        disableAcpi = disableAcpi
+        disableAcpi = disableAcpi,
+        unattendedIsoPath = unattendedIsoPath,
+        customDriverIso = effectiveCustomDriverIso,
+        rememberCustomDriverDefault = rememberCustomDriverDefault
     )
 
     Dialog(
@@ -1254,6 +1285,58 @@ fun CreateVmBottomSheet(
                                                 )
                                             }
                                         }
+                                        SafPickerRow(
+                                            title = "Custom Extracted Driver ISO (cdrom1 • Secondary)",
+                                            pickedFile = effectiveCustomDriverIso,
+                                            isAutoLinked = pickedCustomDriver == null && effectiveCustomDriverIso != null,
+                                            buttonLabel = "Pick Driver ISO",
+                                            testTag = "pick_custom_driver_iso_button",
+                                            onPickClick = { onPickFile(SafPickerTarget.CUSTOM_DRIVER_ISO) }
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .minimumInteractiveComponentSize()
+                                                    .clickable { rememberCustomDriverDefault = !rememberCustomDriverDefault }
+                                            ) {
+                                                Checkbox(
+                                                    checked = rememberCustomDriverDefault,
+                                                    onCheckedChange = { rememberCustomDriverDefault = it },
+                                                    modifier = Modifier.testTag("remember_custom_driver_default_checkbox")
+                                                )
+                                                Text(
+                                                    text = "Default for VMVGA VMs",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.textSecondary
+                                                )
+                                            }
+                                            if (pickedCustomDriver != null) {
+                                                TextButton(
+                                                    onClick = onClearCustomDriverIso,
+                                                    modifier = Modifier.testTag("clear_custom_driver_iso_button")
+                                                ) {
+                                                    Text("Clear", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            } else if (globalDefaultCustomDriverIso != null) {
+                                                TextButton(
+                                                    onClick = onClearGlobalCustomDriverDefault,
+                                                    modifier = Modifier.testTag("clear_global_custom_driver_default_button")
+                                                ) {
+                                                    Text("Forget Default", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "Mounts alongside cdrom0 on a second AHCI/IDE drive so your OS ISO stays plugged in. Cached in files/driver_isos/. Win7 VirtIO: virtio-win-0.1.173-9.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
                                         if (createdLocalDisks.isNotEmpty()) {
                                             Text(
                                                 text = "Or tap a local virtual disk to attach:",
@@ -1762,7 +1845,7 @@ fun CreateVmBottomSheet(
                                         accentSecondary = true
                                     ) {
                                         Text(
-                                            text = "Pick the real hardware 3D GPU that matches your Windows version. QEMU's vmware-svga is 2D-only SVGA-II (PCI 15AD:0405, no 3D FIFO / no SVGA3 0406) and causes Code 43 with VMware WDDM vm3d — use VirtIO-VGA VirGL 3D or Vulkan Venus 3D for genuine hardware 3D!",
+                                            text = "Pick the real hardware 3D GPU that matches your OS. Stock vmware-svga is 2D-only SVGA-II (PCI 15AD:0405, causes Code 43 with VMware WDDM vm3d). Use 'Win7/Vista Aero (VMVGA+DXVK)' for QEMU 11.2.0 VMVGA + standalone INF 8.17.03 Aero Glass (or Linux vmwgfx), or VirtIO-VGA VirGL / Vulkan Venus for VirtIO 3D.",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = tokens.textSecondary
                                         )
@@ -1863,6 +1946,14 @@ fun CreateVmBottomSheet(
                                                     gpuAccelMode = "AERO_WDDM_3D"
                                                     displayResolution = "1280x800"
                                                     tcgTbSizeMb = maxOf(tcgTbSizeMb, 1024)
+                                                    if (osFamily.equals("Windows", ignoreCase = true) && architecture != QemuCommandBuilder.ARCH_AARCH64) {
+                                                        bootloaderMode = "SEABIOS_LEGACY"
+                                                        storageController = "ahci"
+                                                        nicModel = "e1000e"
+                                                        audioDevice = "ich9-intel-hda"
+                                                        usbController = "piix3-usb-uhci"
+                                                        hidDeviceMode = "USB_TABLET_KBD"
+                                                    }
                                                 },
                                                 colors = snapVmTonalButtonColors(tokens),
                                                 shape = tokens.buttonShape(),
@@ -1899,6 +1990,7 @@ fun CreateVmBottomSheet(
                                             val vmvgaCap = remember(architecture) {
                                                 QemuNextGenGpuAndAeroEngine.probeQemuNextGenCapabilities(sheetContext, architecture)
                                             }
+                                            var aeroIsoStatus by remember { mutableStateOf<String?>(null) }
                                             Surface(
                                                 shape = RoundedCornerShape(10.dp),
                                                 color = if (vmvgaCap.isFullVmvgaAeroReady) {
@@ -1916,7 +2008,7 @@ fun CreateVmBottomSheet(
                                             ) {
                                                 Column(
                                                     modifier = Modifier.padding(10.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
                                                     Text(
                                                         text = "VMVGA Aero Status: ${vmvgaCap.vmvgaBadge}",
@@ -1925,10 +2017,36 @@ fun CreateVmBottomSheet(
                                                         color = MaterialTheme.colorScheme.onSecondaryContainer
                                                     )
                                                     Text(
-                                                        text = "Standalone display INF only (DO NOT install full VMware Tools). Emits -device vmvga and vmport=on in 10. CLI (requires Phase 2 qemu-vmvga + dxvk-native binaries at boot).",
+                                                        text = "Standalone display INF only (DO NOT install full VMware Tools): Win7/8 = 8.17.03 · Vista = 8.16.01 · Win10/11 = 9.17.11 · XP = 12.01.08. Emits -device vmvga and vmport=on in 10. CLI (requires Phase 2 qemu-vmvga + dxvk-native binaries at boot).",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSecondaryContainer
                                                     )
+                                                    FilledTonalButton(
+                                                        onClick = {
+                                                            val res = runCatching {
+                                                                QemuNextGenGpuAndAeroEngine.generateAeroHelperIso(sheetContext, "new_vm")
+                                                            }.getOrNull()
+                                                            if (res != null) {
+                                                                unattendedIsoPath = res.isoFile.absolutePath
+                                                                aeroIsoStatus = "Attached ${res.volumeLabel} (${res.isoFile.name}) — run SETUP_AERO.CMD inside Windows or VMWGFX_CHECK.SH in Linux."
+                                                            } else {
+                                                                aeroIsoStatus = "Failed to package AEROTOOLS ISO."
+                                                            }
+                                                        },
+                                                        shape = tokens.buttonShape(),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("create_vm_generate_aerotools_iso_button")
+                                                    ) {
+                                                        Text("Attach AEROTOOLS Helper ISO (SETUP_AERO.CMD)")
+                                                    }
+                                                    if (!aeroIsoStatus.isNullOrBlank()) {
+                                                        Text(
+                                                            text = aeroIsoStatus.orEmpty(),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -2455,14 +2573,14 @@ fun CreateVmBottomSheet(
                                         accentSecondary = true
                                     ) {
                                         Text(
-                                            text = "Live QEMU 11.1.4 arguments generated from your configured VM selections:",
+                                            text = "Live QEMU (11.1.4 stock / 11.2.0 VMVGA) arguments generated from your configured VM selections:",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = tokens.textSecondary
                                         )
 
                                         val previewVm = remember(
                                             name, osFamily, engineType, architecture, coresSlider, ramSliderMb,
-                                            pickedPrimary, effectiveDriverIso, effectiveBios,
+                                            pickedPrimary, effectiveDriverIso, effectiveCustomDriverIso, effectiveBios,
                                             vgaCard, virglOpenGlEs, enable3dAcceleration, displayBackend, displayPortText,
                                             storageController, nicModel, usbController, hidDeviceMode,
                                             performancePreset, tcgTbSizeMb, diskCacheMode, diskAioMode,
@@ -2486,6 +2604,8 @@ fun CreateVmBottomSheet(
                                                 primaryImageSizeBytes = pickedPrimary?.sizeBytes ?: (inlineDiskSizeGb * 1024L * 1024L * 1024L).toLong(),
                                                 driverIsoUri = effectiveDriverIso?.uriString,
                                                 driverIsoName = effectiveDriverIso?.displayName,
+                                                customDriverIsoUri = effectiveCustomDriverIso?.uriString,
+                                                customDriverIsoName = effectiveCustomDriverIso?.displayName,
                                                 uefiBiosUri = effectiveBios?.uriString,
                                                 uefiBiosName = effectiveBios?.displayName,
                                                 vGpuEnabled = vGpuEnabled,

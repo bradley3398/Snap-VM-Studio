@@ -281,6 +281,8 @@ private class DisplayConsoleProps(
     val onMountDriversIsoClick: () -> Unit,
     val onOpenSoftwareCatalogClick: () -> Unit,
     val onMountVirtioDriversClick: () -> Unit,
+    val onMountCustomDriverIsoClick: () -> Unit,
+    val onEjectCustomDriverIsoClick: () -> Unit,
     val onMountQuickQxlDriverClick: () -> Unit,
     val onMountDiskClick: () -> Unit,
     val onRelaunchVmClick: () -> Unit,
@@ -444,6 +446,8 @@ fun DisplayAndConsoleScreen(
     onMountDriversIsoClick: () -> Unit = onHotSwapIsoClick,
     onOpenSoftwareCatalogClick: () -> Unit = {},
     onMountVirtioDriversClick: () -> Unit = {},
+    onMountCustomDriverIsoClick: () -> Unit = {},
+    onEjectCustomDriverIsoClick: () -> Unit = {},
     onMountQuickQxlDriverClick: () -> Unit = {},
     onMountDiskClick: () -> Unit = {},
     onRelaunchVmClick: () -> Unit = {},
@@ -605,6 +609,8 @@ fun DisplayAndConsoleScreen(
         onMountDriversIsoClick = onMountDriversIsoClick,
         onOpenSoftwareCatalogClick = onOpenSoftwareCatalogClick,
         onMountVirtioDriversClick = onMountVirtioDriversClick,
+        onMountCustomDriverIsoClick = onMountCustomDriverIsoClick,
+        onEjectCustomDriverIsoClick = onEjectCustomDriverIsoClick,
         onMountQuickQxlDriverClick = onMountQuickQxlDriverClick,
         onMountDiskClick = onMountDiskClick,
         onRelaunchVmClick = onRelaunchVmClick,
@@ -1183,6 +1189,8 @@ private fun DisplayConsoleBody(
                         onToggleFullscreen = onToggleFullscreen,
                         onHotSwapIsoClick = props.onHotSwapIsoClick,
                         onMountVirtioDriversClick = props.onMountVirtioDriversClick,
+                        onMountCustomDriverIsoClick = props.onMountCustomDriverIsoClick,
+                        onEjectCustomDriverIsoClick = props.onEjectCustomDriverIsoClick,
                         onMountDiskClick = props.onMountDiskClick,
                         onEjectIsoClick = props.onEjectIsoClick,
                         onRefreshShareServer = props.onRefreshShareServer,
@@ -1588,6 +1596,8 @@ private fun DisplayConsoleSheetsBridge(
             onDismiss = { onShowControlCenterDialogChange(false) },
             onHotSwapIsoClick = props.onHotSwapIsoClick,
             onMountVirtioDriversClick = props.onMountVirtioDriversClick,
+            onMountCustomDriverIsoClick = props.onMountCustomDriverIsoClick,
+            onEjectCustomDriverIsoClick = props.onEjectCustomDriverIsoClick,
             onMountQuickQxlDriverClick = props.onMountQuickQxlDriverClick,
             onEjectIsoClick = props.onEjectIsoClick,
             onMountDiskClick = props.onMountDiskClick,
@@ -3238,6 +3248,8 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
     onToggleFullscreen: (Boolean) -> Unit,
     onHotSwapIsoClick: () -> Unit,
     onMountVirtioDriversClick: () -> Unit,
+    onMountCustomDriverIsoClick: () -> Unit = {},
+    onEjectCustomDriverIsoClick: () -> Unit = {},
     onMountDiskClick: () -> Unit,
     onEjectIsoClick: () -> Unit,
     onRefreshShareServer: () -> Unit,
@@ -3441,6 +3453,24 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                                     text = { Text("VirtIO Drivers ISO") },
                                     onClick = { showHudMediaMenu = false; onMountVirtioDriversClick() }
                                 )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (activeVm?.customDriverIsoName.isNullOrBlank()) {
+                                                "Custom Driver ISO (cdrom1)"
+                                            } else {
+                                                "Swap Driver ISO (cdrom1)"
+                                            }
+                                        )
+                                    },
+                                    onClick = { showHudMediaMenu = false; onMountCustomDriverIsoClick() }
+                                )
+                                if (!activeVm?.customDriverIsoName.isNullOrBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Eject Driver ISO (cdrom1)") },
+                                        onClick = { showHudMediaMenu = false; onEjectCustomDriverIsoClick() }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Mount Disk") },
                                     onClick = { showHudMediaMenu = false; onMountDiskClick() }
@@ -5287,6 +5317,8 @@ private fun DisplayConsoleControlCenterDialog(
     onDismiss: () -> Unit,
     onHotSwapIsoClick: () -> Unit,
     onMountVirtioDriversClick: () -> Unit,
+    onMountCustomDriverIsoClick: () -> Unit = {},
+    onEjectCustomDriverIsoClick: () -> Unit = {},
     onMountQuickQxlDriverClick: () -> Unit,
     onEjectIsoClick: () -> Unit,
     onMountDiskClick: () -> Unit,
@@ -5386,6 +5418,20 @@ private fun DisplayConsoleControlCenterDialog(
                         onClick = { onDismiss(); onMountVirtioDriversClick() },
                         testTag = "qmp_mount_virtio_drivers_button"
                     )
+                    QmpActionChip(
+                        icon = Icons.Default.Album,
+                        label = if (activeVm?.customDriverIsoName.isNullOrBlank()) "Driver ISO (cdrom1)" else "Swap Driver ISO",
+                        onClick = { onDismiss(); onMountCustomDriverIsoClick() },
+                        testTag = "qmp_mount_custom_driver_iso_button"
+                    )
+                    if (!activeVm?.customDriverIsoName.isNullOrBlank()) {
+                        QmpActionChip(
+                            icon = Icons.Default.Eject,
+                            label = "Eject Driver ISO",
+                            onClick = { onDismiss(); onEjectCustomDriverIsoClick() },
+                            testTag = "qmp_eject_custom_driver_iso_button"
+                        )
+                    }
                     if (showQxlOption) {
                         QmpActionChip(
                             icon = Icons.Default.Album,

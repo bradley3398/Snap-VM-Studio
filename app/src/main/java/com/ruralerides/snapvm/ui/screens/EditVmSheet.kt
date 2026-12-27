@@ -135,6 +135,9 @@ fun EditVmBottomSheet(
     onMountIsoClick: (VirtualMachineEntity) -> Unit,
     onMountDriversIsoClick: (VirtualMachineEntity) -> Unit = onMountIsoClick,
     onMountVirtioDriversClick: (VirtualMachineEntity) -> Unit = {},
+    onMountCustomDriverIsoClick: (VirtualMachineEntity) -> Unit = {},
+    onEjectCustomDriverIsoClick: (VirtualMachineEntity) -> Unit = {},
+    globalDefaultCustomDriverIsoName: String? = null,
     onEjectIsoClick: (VirtualMachineEntity) -> Unit,
     onMountDiskClick: (VirtualMachineEntity) -> Unit,
     onSelectLocalDiskClick: (VirtualMachineEntity, DiskImageInfo) -> Unit,
@@ -763,6 +766,75 @@ fun EditVmBottomSheet(
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text("VirtIO ISO", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
                                             }
+                                        }
+                                        val isVmvgaWin = vm.osFamily.contains("Windows", ignoreCase = true) &&
+                                            vgaCard == com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK
+                                        val customDriverLabel = vm.customDriverIsoName?.takeIf { it.isNotBlank() }
+                                            ?: if (isVmvgaWin && !globalDefaultCustomDriverIsoName.isNullOrBlank()) {
+                                                "$globalDefaultCustomDriverIsoName (Global VMVGA default)"
+                                            } else {
+                                                "None attached (mounts alongside cdrom0)"
+                                            }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(tokens.nestedPanelShape())
+                                                .background(tokens.surfaceColor)
+                                                .border(1.dp, tokens.borderColor, tokens.nestedPanelShape())
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Custom Extracted Driver ISO (cdrom1)",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = tokens.textPrimary
+                                            )
+                                            Text(
+                                                text = customDriverLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.testTag("edit_vm_custom_driver_iso_label")
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                FilledTonalButton(
+                                                    onClick = { onMountCustomDriverIsoClick(vm) },
+                                                    colors = snapVmTonalButtonColors(tokens),
+                                                    shape = tokens.buttonShape(),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("edit_vm_mount_custom_driver_iso_button")
+                                                ) {
+                                                    Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        if (vm.customDriverIsoName.isNullOrBlank()) "Mount Driver ISO" else "Swap Driver ISO",
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                                if (!vm.customDriverIsoName.isNullOrBlank()) {
+                                                    OutlinedButton(
+                                                        onClick = { onEjectCustomDriverIsoClick(vm) },
+                                                        shape = tokens.buttonShape(),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                        modifier = Modifier.testTag("edit_vm_eject_custom_driver_iso_button")
+                                                    ) {
+                                                        Icon(Icons.Default.Close, contentDescription = "Eject Custom Driver ISO", modifier = Modifier.size(16.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Eject", maxLines = 1, softWrap = false)
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = "Cached in files/driver_isos/. SETUP_AERO.CMD auto-scans D:-Z: via pnputil -i -a (never runs VMware hypervisor setup). Win7 VirtIO: virtio-win-0.1.173-9.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textSecondary
+                                            )
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             OutlinedButton(
@@ -1439,7 +1511,7 @@ fun EditVmBottomSheet(
                                 4 -> {
                                     CategorySectionCard("Windows Real 3D GPU Profiles (Per Windows Version — No Code 43)", Icons.Default.Bolt, accentSecondary = true) {
                                         Text(
-                                            text = "Pick the real hardware 3D GPU that matches your Windows version. QEMU's vmware-svga is 2D-only SVGA-II (PCI 15AD:0405, no 3D FIFO / no SVGA3 0406) and causes Code 43 with VMware WDDM vm3d — use VirtIO-VGA VirGL 3D or Vulkan Venus 3D for genuine hardware 3D!",
+                                            text = "Pick the real hardware 3D GPU that matches your OS. Stock vmware-svga is 2D-only SVGA-II (PCI 15AD:0405, causes Code 43 with VMware WDDM vm3d). Use 'Win7/Vista Aero (VMVGA+DXVK)' for QEMU 11.2.0 VMVGA + standalone INF 8.17.03 Aero Glass (or Linux vmwgfx), or VirtIO-VGA VirGL / Vulkan Venus for VirtIO 3D.",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = tokens.textSecondary
                                         )
@@ -1540,6 +1612,14 @@ fun EditVmBottomSheet(
                                                     gpuAccelMode = "AERO_WDDM_3D"
                                                     displayResolution = "1280x800"
                                                     tcgTbSizeMb = maxOf(tcgTbSizeMb, 1024)
+                                                    if (vm.osFamily.equals("Windows", ignoreCase = true) && architecture != QemuCommandBuilder.ARCH_AARCH64) {
+                                                        bootloaderMode = "SEABIOS_LEGACY"
+                                                        storageController = "ahci"
+                                                        nicModel = "e1000e"
+                                                        audioDevice = "ich9-intel-hda"
+                                                        usbController = "piix3-usb-uhci"
+                                                        hidDeviceMode = "USB_TABLET_KBD"
+                                                    }
                                                 },
                                                 colors = snapVmTonalButtonColors(tokens),
                                                 shape = tokens.buttonShape(),
@@ -2187,7 +2267,7 @@ fun EditVmBottomSheet(
                                 9 -> {
                                     CategorySectionCard("QEMU Parameters & CLI Command Line", Icons.Default.Tune, accentSecondary = true) {
                                         Text(
-                                            text = "Live QEMU 11.1.4 arguments generated from your configured VM selections:",
+                                            text = "Live QEMU (11.1.4 stock / 11.2.0 VMVGA) arguments generated from your configured VM selections:",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = tokens.textSecondary
                                         )
@@ -2271,7 +2351,7 @@ fun EditVmBottomSheet(
                                 .testTag("edit_vm_bottom_save_button")
                         ) {
                             Text(
-                                text = if (isEditEngineBinaryMissing) "Binary Not Bundled — Import .so or Use Default QEMU 11.1.4" else "Save Changes",
+                                text = if (isEditEngineBinaryMissing) "Binary Not Bundled — Import .so or Use Default QEMU" else "Save Changes",
                                 fontWeight = FontWeight.Bold
                             )
                         }

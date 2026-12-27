@@ -69,7 +69,11 @@ data class IsoOsDetectionResult(
             cpuModel = cpuModel,
             vgaCard = vgaCard,
             enable3dAcceleration = enable3dAcceleration,
-            virglOpenGlEs = enable3dAcceleration,
+            virglOpenGlEs = enable3dAcceleration && vgaCard !in setOf(
+                "qxl-vga", "qxl", "vmvga-aero-dxvk", "vmware-svga",
+                "vmware-svga-3d", "win7-aero-svga3d", "retro-3dfx-softgpu",
+                "std", "ramfb", "cirrus-vga", "ati-vga", "ati-rage128", "ati-rv100"
+            ),
             vGpuEnabled = true,
             gpuAccelMode = gpuAccelMode,
             storageController = storageController,
@@ -708,7 +712,7 @@ object IsoOsDetector {
                     gpuAccelMode = "AERO_WDDM_3D",
                     storageController = "ahci",
                     nicModel = "e1000",
-                    audioDevice = "AC97",
+                    audioDevice = if (winArch == QemuCommandBuilder.ARCH_I386) "intel-hda" else "ich9-intel-hda",
                     usbController = "piix3-usb-uhci",
                     hidDeviceMode = "USB_TABLET_KBD",
                     hyperVEnlightenments = true,
@@ -719,7 +723,7 @@ object IsoOsDetector {
                     portForwardRules = "tcp::2222-:22,tcp::8080-:80,tcp::3389-:3389",
                     inlineDiskNameHint = "win7_${archLabel.replace(" ", "_").lowercase()}_root",
                     recommendedVmName = title,
-                    hardwareSummary = "$winArch • SeaBIOS • SATA AHCI • QXL 128MB • RDP 3389 Aero • USB UHCI • e1000 • AC97"
+                    hardwareSummary = "$winArch • SeaBIOS • SATA AHCI • QXL 128MB • RDP 3389 Aero • USB UHCI • e1000 • HDA"
                 )
             }
 

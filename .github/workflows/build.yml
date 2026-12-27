@@ -158,43 +158,181 @@ jobs:
           STAGE="${GITHUB_WORKSPACE}/build-phase2/snapdrivers_stage"
           OUT_ISO="${GITHUB_WORKSPACE}/build-phase2/bundle/SnapDrivers.iso"
           rm -rf "${STAGE}"
-          mkdir -p "${STAGE}/LICENSES" "${STAGE}/AERO" "${STAGE}/VIRTIO" "${STAGE}/SOFTGPU" "${STAGE}/VGPU3D"
+          mkdir -p "${STAGE}/LICENSES" "${STAGE}/AERO" "${STAGE}/LINUX" "${STAGE}/VIRTIO" "${STAGE}/SOFTGPU" "${STAGE}/VGPU3D"
 
           cat > "${STAGE}/README_SNAPDRIVERS.TXT" <<'EOF'
           SnapVM Studio — Open-Source Guest Driver & Aero Helper ISO (SnapDrivers.iso)
           ===========================================================================
           Contains ONLY open-source drivers & automation scripts (zero proprietary
           Microsoft or VMware binaries):
-            - AERO/SETUP_AERO.CMD      : Windows 7/Vista Aero DWM enablement & WinSAT helper
-            - VGPU3D/                  : fastchain/vgpu3d open-source WDDM driver reference
-            - VIRTIO/                  : Fedora virtio-win open-source VirtIO storage/net/GPU
-            - SOFTGPU/                 : JHRobotics SoftGPU (VMDisp9x) for Windows 9x/Me
-            - LICENSES/                : GPL-2.0, LGPL-2.1, and zlib license notices
+            - AERO/SETUP_AERO.CMD            : Auto-scans D:-Z: for extracted INFs, pnputil -i -a, /a unpack fallback & Aero activation
+            - AERO/INSTALL_STANDALONE_INF.CMD: Installs user-supplied standalone display INF in AERO\DRV\
+            - LINUX/VMWGFX_CHECK.SH          : Verifies vmwgfx DRM/OpenGL acceleration inside Linux guests
+            - VGPU3D/                        : fastchain/vgpu3d open-source WDDM driver reference
+            - VIRTIO/                        : Fedora virtio-win (Win7: virtio-win-0.1.173-9; Win10/11: latest)
+            - SOFTGPU/                       : JHRobotics SoftGPU (VMDisp9x) for Windows 9x/Me
+            - LICENSES/                      : GPL-2.0, LGPL-2.1, and zlib license notices
           EOF
 
           cat > "${STAGE}/AERO/SETUP_AERO.CMD" <<'EOF'
           @echo off
-          title SnapVM Studio - Windows 7 / Vista Aero Helper
+          setlocal enabledelayedexpansion
+          title SnapVM Studio - Windows Aero Glass & Extracted INF Auto-Installer
+          set "LOGFILE=%TEMP%\SnapVM_Aero_Install.log"
+          set "INF_COUNT=0"
+          set "ERR_COUNT=0"
+          set "SIGN_WARN=0"
+          set "RAW_SETUP="
+          set "EXTRACT_DIR=C:\SnapVMDrivers"
           echo ========================================================================
-          echo  SnapVM Studio VMVGA + DXVK-Native Aero Helper (QEMU 11.2.0)
+          echo  SnapVM Studio VMVGA + DXVK-Native Zero-Check INF & Aero Helper (11.2.0)
           echo ========================================================================
-          echo  IMPORTANT: Install ONLY the standalone display INF (never full VMware Tools).
+          echo  POLICY: NEVER runs VMware Tools normal setup.exe (fails hypervisor check).
           echo   - Windows 7 / 8 : Standalone display INF 8.17.03 (Tools ref: 11.3.5)
           echo   - Windows Vista : Standalone display INF 8.16.01 (Tools ref: 10.3.10)
           echo   - Windows 10/11 : Standalone display INF 9.17.11 (Tools ref: 13.1.5)
           echo   - Windows XP    : Standalone display INF 12.01.08 (Tools ref: 10.0.12)
-          echo   - Runtime note  : QEMU must emit -machine ...,vmport=on (KVM hosts: enable_vmware_backdoor=Y)
+          echo   - VirtIO Win7   : virtio-win-0.1.173-9 (last Win7-compatible pack)
+          echo   - Runtime note  : QEMU must emit -machine ...,vmport=on (KVM: enable_vmware_backdoor=Y)
           echo.
+          echo === SnapVM Studio Aero/INF Auto-Install Log === > "%LOGFILE%"
+          echo [1/4] Checking installed Video Controller & WDDM driver...
+          wmic path win32_VideoController get Name,DriverVersion,AdapterRAM
+          wmic path win32_VideoController get Name,DriverVersion,AdapterRAM >> "%LOGFILE%" 2>&1
+          echo.
+          echo [2/4] Scanning drives D: through Z: recursively for extracted .inf drivers...
+          for %%D in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do (
+            if exist "%%D:\" (
+              for /r "%%D:\" %%F in (
+                vm3dmp_loader.inf vm3dmp.inf
+                viostor.inf vioscsi.inf netkvm.inf balloon.inf vioserial.inf viogpudo.inf
+                qxldod.inf qxl.inf
+              ) do (
+                if exist "%%~fF" call :install_inf "%%~fF"
+              )
+              for /d /r "%%D:\" %%W in (video_wddm) do (
+                if exist "%%~fW\*.inf" (
+                  for %%F in ("%%~fW\*.inf") do (
+                    if exist "%%~fF" call :install_inf "%%~fF"
+                  )
+                )
+              )
+              if not defined RAW_SETUP (
+                if exist "%%D:\setup64.exe" (
+                  set "RAW_SETUP=%%D:\setup64.exe"
+                ) else if exist "%%D:\setup.exe" (
+                  set "RAW_SETUP=%%D:\setup.exe"
+                )
+              )
+            )
+          )
+          if "!INF_COUNT!"=="0" if defined RAW_SETUP (
+            echo [FALLBACK] Extracting !RAW_SETUP! silently via /a to bypass hypervisor check...
+            if not exist "%EXTRACT_DIR%" mkdir "%EXTRACT_DIR%"
+            "!RAW_SETUP!" /a /s /v"/qn TARGETDIR=%EXTRACT_DIR%" >> "%LOGFILE%" 2>&1
+            for /r "%EXTRACT_DIR%" %%F in (vm3dmp_loader.inf vm3dmp.inf) do (
+              if exist "%%~fF" call :install_inf "%%~fF"
+            )
+            for /d /r "%EXTRACT_DIR%" %%W in (video_wddm) do (
+              for %%F in ("%%~fW\vm3dmp*.inf") do (
+                if exist "%%~fF" call :install_inf "%%~fF"
+              )
+            )
+          )
+          echo [SUMMARY] Matched/installed INFs: !INF_COUNT! ^| Errors: !ERR_COUNT!
+          if "!SIGN_WARN!"=="1" (
+            echo [WARN] Possible Code 52 / SHA-2 rejection. Install KB4474419 on Win7 RTM/SP1.
+          )
+          echo.
+          echo [3/4] One-step Aero Glass activation (UxSms, Themes, DWM, WinSAT)...
+          choice /C YN /M "Activate Aero Glass now (UxSms restart + winsat dwm)"
+          if errorlevel 2 goto :done
           sc config UxSms start= auto
-          sc start UxSms
+          net stop uxsms >nul 2>&1 && net start uxsms
+          if errorlevel 1 net start UxSms
           sc config Themes start= auto
-          sc start Themes
+          net start Themes
+          reg add "HKCU\Software\Microsoft\Windows\DWM" /v Composition /t REG_DWORD /d 1 /f >nul 2>&1
+          reg add "HKCU\Software\Microsoft\Windows\DWM" /v CompositionPolicy /t REG_DWORD /d 2 /f >nul 2>&1
+          reg add "HKCU\Software\Microsoft\Windows\DWM" /v ColorizationOpaqueBlend /t REG_DWORD /d 0 /f >nul 2>&1
           winsat dwm
           winsat formal
-          echo.
-          echo Done. Reboot Windows to activate Aero glass desktop compositing.
+          :done
+          echo [4/4] Done. Log saved to %LOGFILE%. Reboot Windows for full Aero Glass.
+          pause
+          exit /b 0
+          :install_inf
+          set "TARGET_INF=%~1"
+          set /a INF_COUNT+=1
+          echo   [INSTALL] pnputil -i -a "!TARGET_INF!"
+          pnputil -i -a "!TARGET_INF!" >> "%LOGFILE%" 2>&1
+          if not "!ERRORLEVEL!"=="0" (
+            set /a ERR_COUNT+=1
+            set "SIGN_WARN=1"
+          )
+          exit /b 0
+          EOF
+
+          cat > "${STAGE}/AERO/INSTALL_STANDALONE_INF.CMD" <<'EOF'
+          @echo off
+          setlocal enabledelayedexpansion
+          title SnapVM Studio - Standalone SVGA 3D INF Installer
+          set "INF_DIR=%~dp0DRV"
+          if not "%~1"=="" set "INF_DIR=%~1"
+          if not exist "%INF_DIR%" (
+            echo Place your extracted standalone SVGA 3D display INF files in: %INF_DIR%
+            echo Or pass folder path: INSTALL_STANDALONE_INF.CMD C:\path\to\inf
+            pause
+            exit /b 1
+          )
+          set "FOUND=0"
+          for %%F in ("%INF_DIR%\*.inf") do (
+            set "FOUND=1"
+            echo [INSTALL] pnputil -i -a "%%~fF"
+            pnputil -i -a "%%~fF"
+          )
+          if "%FOUND%"=="0" (
+            echo [WARN] No .inf files found in %INF_DIR%
+            pause
+            exit /b 1
+          )
+          echo [OK] Standalone INF install finished. Run SETUP_AERO.CMD next and reboot!
           pause
           EOF
+
+          cat > "${STAGE}/LINUX/VMWGFX_CHECK.SH" <<'EOF'
+          #!/bin/sh
+          echo "=== SnapVM Studio VMVGA Linux (vmwgfx) Check ==="
+          if lsmod 2>/dev/null | grep -q '^vmwgfx'; then
+            echo "[OK] vmwgfx kernel module is loaded."
+          else
+            sudo modprobe vmwgfx 2>/dev/null || echo "[WARN] Could not load vmwgfx."
+          fi
+          ls -la /dev/dri/ 2>/dev/null || echo "[WARN] /dev/dri/ not present."
+          command -v glxinfo >/dev/null 2>&1 && glxinfo -B 2>/dev/null || echo "[TIP] Install mesa-utils for glxinfo -B."
+          EOF
+          chmod +x "${STAGE}/LINUX/VMWGFX_CHECK.SH"
+
+          cat > "${STAGE}/VGPU3D/README.TXT" <<'EOF'
+          Open-source WDDM guest driver reference: https://github.com/fastchain/vgpu3d
+          Note: Build/download signed WDDM packages directly from upstream releases if needed.
+          EOF
+
+          # Best-effort open-source driver fetches (non-fatal so CI never flakes on mirror hiccups)
+          echo "Downloading open-source Fedora virtio-win-guest-tools.exe (best-effort)..."
+          curl -fsSL --retry 2 --max-time 60 \
+            -o "${STAGE}/VIRTIO/virtio-win-guest-tools.exe" \
+            "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win-guest-tools.exe" \
+            || { rm -f "${STAGE}/VIRTIO/virtio-win-guest-tools.exe"; echo "Fetch virtio-win: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/" > "${STAGE}/VIRTIO/README.TXT"; }
+
+          echo "Downloading open-source JHRobotics SoftGPU release (best-effort)..."
+          SOFTGPU_URL="$(curl -fsSL --retry 2 --max-time 20 https://api.github.com/repos/JHRobotics/softgpu/releases/latest | jq -r '.assets[]? | select(.name | endswith(".iso") or endswith(".zip")) | .browser_download_url' | head -n 1 || true)"
+          if [[ -n "${SOFTGPU_URL}" && "${SOFTGPU_URL}" != "null" ]]; then
+            curl -fsSL --retry 2 --max-time 60 -o "${STAGE}/SOFTGPU/$(basename "${SOFTGPU_URL}")" "${SOFTGPU_URL}" || rm -f "${STAGE}/SOFTGPU/$(basename "${SOFTGPU_URL}")"
+          fi
+          if [[ -z "$(ls -A "${STAGE}/SOFTGPU")" ]]; then
+            echo "Fetch SoftGPU (VMDisp9x): https://github.com/JHRobotics/softgpu/releases" > "${STAGE}/SOFTGPU/README.TXT"
+          fi
 
           cat > "${STAGE}/LICENSES/NOTICES.TXT" <<'EOF'
           Third-Party Open-Source License Notices for SnapDrivers.iso

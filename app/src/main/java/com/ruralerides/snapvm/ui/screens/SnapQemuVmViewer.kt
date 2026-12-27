@@ -123,6 +123,7 @@ fun SnapQemuVmViewer(
     onSendCtrlAltDel: () -> Unit,
     onSendAltTab: () -> Unit,
     onHotSwapIso: () -> Unit,
+    onHotSwapCustomDriverIso: () -> Unit = {},
     onSnapshotQcow2: () -> Unit,
     onRestoreSnapshot: () -> Unit,
     onOpenQmpMonitor: () -> Unit,
@@ -493,6 +494,17 @@ fun SnapQemuVmViewer(
                                     icon = Icons.Default.Album,
                                     onClick = { floppyPicker.launch(arrayOf("*/*")) },
                                     modifier = Modifier.weight(1f).testTag("qemu_hot_swap_floppy_btn")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                QemuMenuActionButton(
+                                    label = "Driver ISO (cdrom1)",
+                                    icon = Icons.Default.Album,
+                                    onClick = { quickMenuOpen = false; onHotSwapCustomDriverIso() },
+                                    modifier = Modifier.weight(1f).testTag("qemu_hot_swap_custom_driver_iso_btn")
                                 )
                             }
 

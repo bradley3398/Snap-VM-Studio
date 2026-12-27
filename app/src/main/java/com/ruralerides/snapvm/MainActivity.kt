@@ -921,6 +921,18 @@ fun SnapVmStudioApp(
     var mountTargetVm by remember { mutableStateOf<com.ruralerides.snapvm.data.VirtualMachineEntity?>(null) }
     var pendingPrimaryFile by remember { mutableStateOf<PickedSafFile?>(null) }
     var pendingDriverFile by remember { mutableStateOf<PickedSafFile?>(null) }
+    var pendingCustomDriverFile by remember { mutableStateOf<PickedSafFile?>(null) }
+    var globalDefaultCustomDriverVersion by remember { mutableStateOf(0) }
+    val globalDefaultCustomDriverIso = remember(globalDefaultCustomDriverVersion) {
+        vmViewModel.getGlobalDefaultCustomDriverIso()?.let { f ->
+            PickedSafFile(
+                uriString = f.absolutePath,
+                displayName = f.name,
+                sizeBytes = f.length(),
+                format = "ISO"
+            )
+        }
+    }
     var pendingBiosFile by remember { mutableStateOf<PickedSafFile?>(null) }
     var pendingKernelFile by remember { mutableStateOf<PickedSafFile?>(null) }
     var pendingInitrdFile by remember { mutableStateOf<PickedSafFile?>(null) }
@@ -975,6 +987,12 @@ fun SnapVmStudioApp(
                 SafPickerTarget.DRIVER_ISO -> {
                     pendingDriverFile = vmViewModel.resolvePickedAuxiliaryFile(uri)
                 }
+                SafPickerTarget.CUSTOM_DRIVER_ISO -> {
+                    vmViewModel.importCustomDriverIsoForSheet(uri, setAsVmvgaDefault = true) { picked ->
+                        pendingCustomDriverFile = picked
+                        globalDefaultCustomDriverVersion++
+                    }
+                }
                 SafPickerTarget.UEFI_BIOS -> {
                     pendingBiosFile = vmViewModel.resolvePickedAuxiliaryFile(uri)
                 }
@@ -1006,6 +1024,14 @@ fun SnapVmStudioApp(
                         ?: virtualMachines.firstOrNull { it.id == activeVmId }
                         ?: virtualMachines.firstOrNull()
                     vmViewModel.mountDriversIsoForVm(target, uri)
+                    mountTargetVm = null
+                }
+                SafPickerTarget.MOUNT_VM_CUSTOM_DRIVER_ISO -> {
+                    val target = mountTargetVm
+                        ?: virtualMachines.firstOrNull { it.id == activeVmId }
+                        ?: virtualMachines.firstOrNull()
+                    vmViewModel.mountCustomDriverIsoForVm(target, uri, setAsVmvgaDefault = true)
+                    globalDefaultCustomDriverVersion++
                     mountTargetVm = null
                 }
                 SafPickerTarget.MOUNT_VM_DISK -> {
@@ -1335,6 +1361,12 @@ fun SnapVmStudioApp(
                     currentSafTarget = SafPickerTarget.MOUNT_VM_ISO
                     safPickerLauncher.launch(arrayOf("*/*"))
                 },
+                onHotSwapCustomDriverIso = {
+                    vmViewModel.setImmersiveFullscreen(false)
+                    mountTargetVm = qemuVm
+                    currentSafTarget = SafPickerTarget.MOUNT_VM_CUSTOM_DRIVER_ISO
+                    safPickerLauncher.launch(arrayOf("*/*"))
+                },
                 onSnapshotQcow2 = {
                     qemuVm?.let {
                         vmViewModel.createSnapshot(it.id, "quick_${System.currentTimeMillis() % 10000}", "Live viewer checkpoint")
@@ -1386,6 +1418,15 @@ fun SnapVmStudioApp(
                     onMountDriversIsoClick = {
                         vmViewModel.setImmersiveFullscreen(false)
                         qemuVm?.let { driversSheetVmId = it.id }
+                    },
+                    onMountCustomDriverIsoClick = {
+                        vmViewModel.setImmersiveFullscreen(false)
+                        mountTargetVm = qemuVm
+                        currentSafTarget = SafPickerTarget.MOUNT_VM_CUSTOM_DRIVER_ISO
+                        safPickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onEjectCustomDriverIsoClick = {
+                        vmViewModel.ejectCustomDriverIsoForVm(qemuVm)
                     },
                     onOpenSoftwareCatalogClick = {
                         vmViewModel.setImmersiveFullscreen(false)
@@ -1707,6 +1748,7 @@ fun SnapVmStudioApp(
                                 },
                                 pendingPrimaryFile = pendingPrimaryFile,
                                 pendingDriverFile = pendingDriverFile,
+                                pendingCustomDriverFile = pendingCustomDriverFile,
                                 pendingBiosFile = pendingBiosFile,
                                 pendingKernelFile = pendingKernelFile,
                                 pendingInitrdFile = pendingInitrdFile,
@@ -1716,6 +1758,12 @@ fun SnapVmStudioApp(
                                 autoLinkedX86Uefi = autoLinkedX86Uefi,
                                 autoLinkedSeaBios = autoLinkedSeaBios,
                                 autoLinkedVirtioWinIso = autoLinkedVirtioWinIso,
+                                globalDefaultCustomDriverIso = globalDefaultCustomDriverIso,
+                                onClearCustomDriverIso = { pendingCustomDriverFile = null },
+                                onClearGlobalCustomDriverDefault = {
+                                    vmViewModel.clearGlobalDefaultCustomDriverIso()
+                                    globalDefaultCustomDriverVersion++
+                                },
                                 onLaunchSafPicker = { target ->
                                     currentSafTarget = target
                                     safPickerLauncher.launch(arrayOf("*/*"))
@@ -1726,6 +1774,7 @@ fun SnapVmStudioApp(
                                 onClearPendingFiles = {
                                     pendingPrimaryFile = null
                                     pendingDriverFile = null
+                                    pendingCustomDriverFile = null
                                     pendingBiosFile = null
                                     pendingKernelFile = null
                                     pendingInitrdFile = null
@@ -1823,9 +1872,13 @@ fun SnapVmStudioApp(
                                         headlessNoVnc = req.headlessNoVnc,
                                         legacyXpAcpiMode = req.legacyXpAcpiMode,
                                         disableAcpi = req.disableAcpi,
+                                        unattendedIsoPath = req.unattendedIsoPath,
+                                        customDriverIso = req.customDriverIso,
+                                        rememberCustomDriverDefault = req.rememberCustomDriverDefault,
                                         customCliFlags = req.customCliFlags,
                                         launchImmediately = req.launchNow
                                     )
+                                    globalDefaultCustomDriverVersion++
                                 },
                                 onUpdateVm = { vmViewModel.updateVm(it) },
                                 onCloneVm = { vmViewModel.cloneVm(it) },
@@ -1864,6 +1917,14 @@ fun SnapVmStudioApp(
                                 },
                                 onMountVirtioDriversForVm = { target ->
                                     vmViewModel.mountVirtioDriversIsoForVm(target)
+                                },
+                                onMountCustomDriverIsoForVm = { target ->
+                                    mountTargetVm = target
+                                    currentSafTarget = SafPickerTarget.MOUNT_VM_CUSTOM_DRIVER_ISO
+                                    safPickerLauncher.launch(arrayOf("*/*"))
+                                },
+                                onEjectCustomDriverIsoForVm = { target ->
+                                    vmViewModel.ejectCustomDriverIsoForVm(target)
                                 },
                                 onAttachVirtioDriversIso = {
                                     vmViewModel.mountVirtioDriversIsoForVm(
@@ -2104,6 +2165,14 @@ fun SnapVmStudioApp(
                                         currentSafTarget = SafPickerTarget.MOUNT_VM_DRIVERS_ISO
                                         safPickerLauncher.launch(arrayOf("*/*"))
                                     }
+                                },
+                                onMountCustomDriverIsoClick = {
+                                    mountTargetVm = activeVm
+                                    currentSafTarget = SafPickerTarget.MOUNT_VM_CUSTOM_DRIVER_ISO
+                                    safPickerLauncher.launch(arrayOf("*/*"))
+                                },
+                                onEjectCustomDriverIsoClick = {
+                                    vmViewModel.ejectCustomDriverIsoForVm(activeVm)
                                 },
                                 onOpenSoftwareCatalogClick = {
                                     activeVm?.let { softwareSheetVmId = it.id }
@@ -2359,6 +2428,8 @@ private fun SnapVmDisplayTabHost(
     onEnterPipMode: () -> Unit,
     onHotSwapIsoClick: () -> Unit,
     onMountDriversIsoClick: () -> Unit,
+    onMountCustomDriverIsoClick: () -> Unit = {},
+    onEjectCustomDriverIsoClick: () -> Unit = {},
     onOpenSoftwareCatalogClick: () -> Unit,
     onMountDiskClick: () -> Unit,
     onOpenDeepInspector: (VirtualMachineEntity) -> Unit = {}
@@ -2491,6 +2562,8 @@ private fun SnapVmDisplayTabHost(
         onMountDriversIsoClick = onMountDriversIsoClick,
         onOpenSoftwareCatalogClick = onOpenSoftwareCatalogClick,
         onMountVirtioDriversClick = { vmViewModel.mountVirtioDriversIsoForVm(activeVm) },
+        onMountCustomDriverIsoClick = onMountCustomDriverIsoClick,
+        onEjectCustomDriverIsoClick = onEjectCustomDriverIsoClick,
         onMountQuickQxlDriverClick = { vmViewModel.mountQuickQxlDriverIsoForVm(activeVm) },
         onMountDiskClick = onMountDiskClick,
         onRelaunchVmClick = { vmViewModel.relaunchActiveVm() },

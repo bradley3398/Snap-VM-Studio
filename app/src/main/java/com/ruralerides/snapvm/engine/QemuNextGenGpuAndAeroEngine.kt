@@ -440,65 +440,231 @@ object QemuNextGenGpuAndAeroEngine {
 
     /**
      * Generates the open-source `SETUP_AERO.CMD` helper script for Windows 7 / Vista Aero Glass.
-     * Automates driver status verification, `winsat dwm` / `winsat formal` WEI scoring,
-     * Desktop Window Manager (`UxSms`) & `Themes` service activation, and reboot prompt.
+     * Recursively scans drives D:..Z: for extracted `.inf` drivers (VMware SVGA3D WDDM, VirtIO,
+     * QXL), installs them directly via `pnputil -i -a` with Code 52 / SHA-2 (KB4474419) logging,
+     * falls back to silent administrative extraction (`/a /s /v"/qn TARGETDIR=C:\SnapVMDrivers"`)
+     * if only a raw VMware Tools ISO is found (never running the normal hypervisor-checked setup),
+     * and provides a one-step Aero activation (`winsat dwm` + `net stop uxsms && net start uxsms`).
      */
     fun generateSetupAeroCmd(): String = """
         @echo off
         setlocal enabledelayedexpansion
-        title SnapVM Studio — Windows 7 / Vista Aero Glass Helper (AEROTOOLS)
+        title SnapVM Studio - Windows Aero Glass & Extracted INF Auto-Installer
+        set "LOGFILE=%TEMP%\SnapVM_Aero_Install.log"
+        set "INF_COUNT=0"
+        set "ERR_COUNT=0"
+        set "SIGN_WARN=0"
+        set "RAW_SETUP="
+        set "EXTRACT_DIR=C:\SnapVMDrivers"
         echo ============================================================================
-        echo   SnapVM Studio - Windows Aero Glass Setup Helper (Open-Source Script)
+        echo   SnapVM Studio - Zero-Check Extracted INF Auto-Installer & Aero Helper
         echo ============================================================================
+        echo   Log file: %LOGFILE%
         echo.
-        echo [IMPORTANT DRIVER POLICY]
-        echo   Install ONLY the standalone VMware SVGA 3D display INF via Device Manager:
-        echo     - Windows 7 / 8 / 8.1 : SVGA 3D WDDM 8.17.03 (Tools ref 11.3.5)
-        echo     - Windows Vista       : SVGA 3D WDDM 8.16.01 (Tools ref 10.3.10)
-        echo     - Windows 10 / 11     : SVGA 3D WDDM 9.17.11 (experimental; Tools ref 13.1.5)
-        echo     - Windows XP          : SVGA II XPDM 12.01.08 (Tools ref 10.0.12)
-        echo   Runtime requires QEMU -device vmvga with -machine ...,vmport=on.
-        echo   Linux KVM hosts also need: options kvm enable_vmware_backdoor=Y
-        echo   DO NOT install full VMware Tools (causes unnecessary services / BSODs).
+        echo [POLICY] This script NEVER runs VMware Tools normal setup.exe installer
+        echo          (which fails the VMware hypervisor check under QEMU).
+        echo   - Windows 7 / 8 / 8.1 : SVGA 3D WDDM 8.17.03 (Tools ref 11.3.5)
+        echo   - Windows Vista       : SVGA 3D WDDM 8.16.01 (Tools ref 10.3.10)
+        echo   - Windows 10 / 11     : SVGA 3D WDDM 9.17.11 (experimental; Tools ref 13.1.5)
+        echo   - Windows XP          : SVGA II XPDM 12.01.08 (Tools ref 10.0.12)
+        echo   - VirtIO (Windows 7)  : Use virtio-win-0.1.173-9 (last Win7-compatible pack)
+        echo   - VirtIO (Win 10/11)  : Use latest Fedora virtio-win ISO
+        echo   - Runtime requires    : -device vmvga with -machine ...,vmport=on
+        echo   - Linux KVM hosts only: options kvm enable_vmware_backdoor=Y
         echo.
+        echo === SnapVM Studio Aero/INF Auto-Install Log === > "%LOGFILE%"
+        date /t >> "%LOGFILE%" 2>&1
+        time /t >> "%LOGFILE%" 2>&1
+
         echo [1/4] Checking installed Video Controller & WDDM driver...
         wmic path win32_VideoController get Name,DriverVersion,AdapterRAM
+        wmic path win32_VideoController get Name,DriverVersion,AdapterRAM >> "%LOGFILE%" 2>&1
         echo.
-        echo [2/4] Enabling Desktop Window Manager Session Manager (UxSms) and Themes...
+
+        echo [2/4] Scanning drives D: through Z: recursively for extracted .inf drivers...
+        for %%D in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do (
+          if exist "%%D:\" (
+            echo   [SCAN] Checking %%D:\ ...
+            for /r "%%D:\" %%F in (
+              vm3dmp_loader.inf vm3dmp.inf
+              viostor.inf vioscsi.inf netkvm.inf balloon.inf vioserial.inf viogpudo.inf
+              qxldod.inf qxl.inf
+            ) do (
+              if exist "%%~fF" call :install_inf "%%~fF"
+            )
+            for /d /r "%%D:\" %%W in (video_wddm) do (
+              if exist "%%~fW\*.inf" (
+                for %%F in ("%%~fW\*.inf") do (
+                  if exist "%%~fF" call :install_inf "%%~fF"
+                )
+              )
+            )
+            if not defined RAW_SETUP (
+              if exist "%%D:\setup64.exe" (
+                set "RAW_SETUP=%%D:\setup64.exe"
+              ) else if exist "%%D:\setup.exe" (
+                set "RAW_SETUP=%%D:\setup.exe"
+              )
+            )
+          )
+        )
+
+        if "!INF_COUNT!"=="0" if defined RAW_SETUP (
+          echo.
+          echo [FALLBACK] No pre-extracted .inf found. Found raw VMware Tools installer:
+          echo            !RAW_SETUP!
+          echo            Extracting silently via administrative mode /a to bypass hypervisor check...
+          if not exist "%EXTRACT_DIR%" mkdir "%EXTRACT_DIR%"
+          echo [EXTRACT] "!RAW_SETUP!" /a /s /v"/qn TARGETDIR=%EXTRACT_DIR%" >> "%LOGFILE%"
+          "!RAW_SETUP!" /a /s /v"/qn TARGETDIR=%EXTRACT_DIR%" >> "%LOGFILE%" 2>&1
+          echo [INFO] Installing ONLY extracted video_wddm\vm3dmp*.inf files...
+          for /r "%EXTRACT_DIR%" %%F in (vm3dmp_loader.inf vm3dmp.inf) do (
+            if exist "%%~fF" call :install_inf "%%~fF"
+          )
+          for /d /r "%EXTRACT_DIR%" %%W in (video_wddm) do (
+            for %%F in ("%%~fW\vm3dmp*.inf") do (
+              if exist "%%~fF" call :install_inf "%%~fF"
+            )
+          )
+        )
+
+        echo.
+        echo [SUMMARY] Matched/installed INFs: !INF_COUNT!  ^|  Errors: !ERR_COUNT!
+        echo [SUMMARY] Matched/installed INFs: !INF_COUNT!  ^|  Errors: !ERR_COUNT! >> "%LOGFILE%"
+        if "!SIGN_WARN!"=="1" (
+          echo.
+          echo [WARN] Possible Code 52 / SHA-2 driver signature rejection detected.
+          echo        On unpatched Windows 7 RTM/SP1, install Microsoft SHA-2 update KB4474419
+          echo        (and reboot) before retrying pnputil -i -a.
+          echo [WARN] Code 52 / SHA-2 rejection hint logged - install KB4474419 on Win7 RTM/SP1. >> "%LOGFILE%"
+        )
+        if "!INF_COUNT!"=="0" (
+          echo [INFO] No extracted .inf packages or setup64.exe/setup.exe detected on D:-Z:.
+          echo        Mount your extracted driver ISO on cdrom1 (Custom Driver ISO) and re-run.
+        )
+
+        echo.
+        echo [3/4] One-step Aero Glass activation (UxSms, Themes, DWM, WinSAT)...
+        choice /C YN /M "Activate Aero Glass now (UxSms restart + winsat dwm)"
+        if errorlevel 2 goto :skip_aero
         sc config UxSms start= auto
-        net start UxSms
+        net stop uxsms >nul 2>&1 && net start uxsms
+        if errorlevel 1 net start UxSms
         sc config Themes start= auto
         net start Themes
         reg add "HKCU\Software\Microsoft\Windows\DWM" /v Composition /t REG_DWORD /d 1 /f >nul 2>&1
         reg add "HKCU\Software\Microsoft\Windows\DWM" /v CompositionPolicy /t REG_DWORD /d 2 /f >nul 2>&1
         reg add "HKCU\Software\Microsoft\Windows\DWM" /v ColorizationOpaqueBlend /t REG_DWORD /d 0 /f >nul 2>&1
-        echo.
-        echo [3/4] Running WinSAT DWM & Formal Graphics Assessment to unlock Aero Glass...
         winsat dwm
         winsat formal
+        goto :reboot_step
+
+        :skip_aero
+        echo [INFO] Skipped Aero activation step. Re-run SETUP_AERO.CMD after rebooting.
+
+        :reboot_step
         echo.
-        echo [4/4] Aero Glass setup complete!
+        echo [4/4] Done! Log saved to %LOGFILE%.
         echo A reboot is recommended for full WDDM Aero Glass composition.
-        choice /C YN /M "Reboot Windows now to activate Aero Glass"
+        choice /C YN /M "Reboot Windows now to finish driver and Aero setup"
         if errorlevel 2 goto :done
         shutdown /r /t 10 /c "SnapVM Aero Glass Activation Reboot"
         :done
         echo You can reboot manually whenever ready.
         pause
+        exit /b 0
+
+        :install_inf
+        set "TARGET_INF=%~1"
+        set /a INF_COUNT+=1
+        echo   [INSTALL] pnputil -i -a "!TARGET_INF!"
+        echo   [INSTALL] pnputil -i -a "!TARGET_INF!" >> "%LOGFILE%"
+        pnputil -i -a "!TARGET_INF!" >> "%LOGFILE%" 2>&1
+        set "RC=!ERRORLEVEL!"
+        if not "!RC!"=="0" (
+          set /a ERR_COUNT+=1
+          echo     [WARN] pnputil returned exit code !RC! for !TARGET_INF!
+          echo     [WARN] pnputil exit code !RC! for !TARGET_INF! >> "%LOGFILE%"
+          set "SIGN_WARN=1"
+        )
+        exit /b 0
     """.trimIndent() + "\r\n"
 
+    /**
+     * Generates `INSTALL_STANDALONE_INF.CMD` which installs a user-supplied standalone VMware
+     * SVGA 3D display INF placed inside `AERO\DRV\` (or passed as arg 1) via `pnputil -i -a`
+     * so users never run the full VMware Tools installer.
+     */
+    fun generateInstallStandaloneInfCmd(): String = """
+        @echo off
+        setlocal enabledelayedexpansion
+        title SnapVM Studio - Standalone SVGA 3D INF Installer
+        set "INF_DIR=%~dp0DRV"
+        if not "%~1"=="" set "INF_DIR=%~1"
+        echo ============================================================================
+        echo   SnapVM Studio - Standalone Display INF Installer (No Full VMware Tools)
+        echo ============================================================================
+        if not exist "%INF_DIR%" (
+          echo [INFO] Place your extracted standalone SVGA 3D display INF files in:
+          echo        %INF_DIR%
+          echo        (e.g. vm3d.inf / svga3d.inf + .sys/.dll/.cat from Tools ref 11.3.5)
+          echo        Or pass the folder path: INSTALL_STANDALONE_INF.CMD C:\path\to\inf
+          pause
+          exit /b 1
+        )
+        set "FOUND=0"
+        for %%F in ("%INF_DIR%\*.inf") do (
+          set "FOUND=1"
+          echo [INSTALL] pnputil -i -a "%%~fF"
+          pnputil -i -a "%%~fF"
+        )
+        if "%FOUND%"=="0" (
+          echo [WARN] No .inf files found in %INF_DIR%
+          pause
+          exit /b 1
+        )
+        echo [OK] Standalone INF install finished. Run SETUP_AERO.CMD next and reboot!
+        pause
+    """.trimIndent() + "\r\n"
+
+    /**
+     * Generates `VMWGFX_CHECK.SH` for Linux guests running `-device vmvga` to verify the
+     * inbox `vmwgfx` DRM/OpenGL kernel module and render node.
+     */
+    fun generateLinuxVmwgfxCheckScript(): String = """
+        #!/bin/sh
+        echo "=== SnapVM Studio VMVGA Linux (vmwgfx) Check ==="
+        if lsmod 2>/dev/null | grep -q '^vmwgfx'; then
+          echo "[OK] vmwgfx kernel module is loaded."
+        else
+          echo "[INFO] vmwgfx module not loaded yet. Attempting: sudo modprobe vmwgfx"
+          sudo modprobe vmwgfx 2>/dev/null || echo "[WARN] Could not load vmwgfx (check kernel config)."
+        fi
+        ls -la /dev/dri/ 2>/dev/null || echo "[WARN] /dev/dri/ not present."
+        if command -v glxinfo >/dev/null 2>&1; then
+          glxinfo -B 2>/dev/null || echo "[INFO] glxinfo requires an active X11/Wayland session."
+        else
+          echo "[TIP] Install mesa-utils to run glxinfo -B and verify SVGA3D OpenGL acceleration."
+        fi
+    """.trimIndent() + "\n"
+
     fun generateAeroDriverReadme(): String = buildString {
-        appendLine("SnapVM Studio - Windows Aero Helper (AEROTOOLS)")
-        appendLine("===============================================")
+        appendLine("SnapVM Studio - Windows Aero & Multi-OS VMVGA Helper (AEROTOOLS)")
+        appendLine("=================================================================")
         appendLine("SnapVM Studio bundles ZERO proprietary Microsoft or VMware binaries.")
-        appendLine("Use this helper disk alongside the standalone VMware SVGA 3D display INF")
-        appendLine("when booting with the 'VMware SVGA3D (VMVGA + DXVK)' preset on a Phase 2 VMVGA QEMU build.")
+        appendLine("Mount your extracted driver ISO on the secondary CD-ROM slot (cdrom1 / Custom Driver ISO)")
+        appendLine("alongside your Windows install ISO (cdrom0) when using 'VMware SVGA3D (VMVGA + DXVK)'.")
         appendLine()
         appendLine("Recommended Standalone Display Driver Versions (NO Full VMware Tools!):")
         AERO_DRIVER_MATRIX.forEach { row ->
             appendLine("- ${row.guestOs}: ${row.driverVersion}")
             appendLine("  Note: ${row.notes}")
         }
+        appendLine()
+        appendLine("VirtIO Driver Pack Matching:")
+        appendLine("- Windows 7 / Server 2008 R2 : virtio-win-0.1.173-9 (last Win7-compatible signed pack)")
+        appendLine("- Windows 10 / 11            : latest Fedora virtio-win ISO")
+        appendLine("- Windows 7 RTM/SP1 SHA-2    : Install KB4474419 if pnputil reports Code 52 signing rejection")
         appendLine()
         appendLine("Upstream references:")
         appendLine("- qemu-vmvga : $UPSTREAM_VMVGA_REPO")
@@ -512,23 +678,34 @@ object QemuNextGenGpuAndAeroEngine {
         appendLine("- Linux KVM hosts only: $KVM_VMWARE_BACKDOOR_PARAM (Android TCG unaffected)")
         appendLine()
         appendLine("Steps inside Windows 7 / Vista:")
-        appendLine("1. Open Device Manager -> Display Adapters -> Update Driver -> Browse to standalone SVGA 3D INF.")
-        appendLine("2. Run SETUP_AERO.CMD as Administrator from this AEROTOOLS CD-ROM.")
+        appendLine("1. Mount your extracted driver ISO on cdrom1 (Custom Driver ISO) in Create/Edit VM or toolbar.")
+        appendLine("2. Run SETUP_AERO.CMD as Administrator — it auto-scans D:-Z: for vm3dmp/VirtIO/QXL INFs,")
+        appendLine("   installs them via pnputil -i -a (or silently unpacks raw setup64.exe via /a),")
+        appendLine("   logs any Code 52 / KB4474419 hint, and runs winsat dwm + UxSms restart.")
         appendLine("3. Reboot to enjoy full DWM Aero Glass translucency.")
+        appendLine()
+        appendLine("Steps inside Linux (vmwgfx DRM/OpenGL):")
+        appendLine("1. Boot with the 'Linux Desktop x64 (VMVGA 3D • vmwgfx DRM)' preset.")
+        appendLine("2. Run: sh VMWGFX_CHECK.SH to verify the inbox vmwgfx driver and /dev/dri/renderD128.")
     }
 
     /**
-     * Packages `SETUP_AERO.CMD` + `README_AERO_DRIVERS.txt` into a mountable `AEROTOOLS` ISO-9660 CD.
+     * Packages `SETUP_AERO.CMD`, `INSTALL_STANDALONE_INF.CMD`, `VMWGFX_CHECK.SH`, and
+     * `README_AERO_DRIVERS.TXT` into a mountable `AEROTOOLS` ISO-9660 CD.
      */
     fun generateAeroHelperIso(context: Context, vmTag: String = "win7"): GeneratedAeroHelperIso {
         val dir = File(context.filesDir, "unattend").apply { mkdirs() }
         val safeTag = vmTag.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "win7" }
         val outIso = File(dir, "aerotools_${safeTag}.iso")
         val cmdText = generateSetupAeroCmd()
+        val installInfText = generateInstallStandaloneInfCmd()
+        val linuxCheckText = generateLinuxVmwgfxCheckScript()
         val readmeText = generateAeroDriverReadme()
         val packaged = IsoImagePackager.packageRawFilesToIso(
             rawFiles = mapOf(
                 "SETUP_AERO.CMD" to cmdText.toByteArray(StandardCharsets.UTF_8),
+                "INSTALL_STANDALONE_INF.CMD" to installInfText.toByteArray(StandardCharsets.UTF_8),
+                "VMWGFX_CHECK.SH" to linuxCheckText.toByteArray(StandardCharsets.UTF_8),
                 "README_AERO_DRIVERS.TXT" to readmeText.toByteArray(StandardCharsets.UTF_8)
             ),
             outputIsoFile = outIso,

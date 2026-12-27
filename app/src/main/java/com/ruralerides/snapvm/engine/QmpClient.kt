@@ -211,6 +211,35 @@ class QmpClient {
         return devRes
     }
 
+    suspend fun hotSwapSecondaryCdromIso(socketPath: String, newIsoFilePath: String): QmpResponse {
+        val escapedPath = newIsoFilePath.replace("\\", "\\\\").replace("\"", "\\\"")
+        val primaryPayload = """{"execute":"blockdev-change-medium","arguments":{"id":"scsi_cdrom1","filename":"$escapedPath","format":"raw","read-only-mode":"read-only"}}"""
+        val res = executeCommand(socketPath, primaryPayload, "Hot-swapped secondary driver CD-ROM (cdrom1) to $newIsoFilePath")
+        if (res.success) return res
+        val fallbackPayload = """{"execute":"blockdev-change-medium","arguments":{"device":"cdrom1","filename":"$escapedPath","format":"raw","read-only-mode":"read-only"}}"""
+        val devRes = executeCommand(socketPath, fallbackPayload, "Hot-swapped secondary driver CD-ROM (cdrom1) to $newIsoFilePath")
+        if (devRes.success) return devRes
+        val hmpRes = runHumanMonitorCommand(socketPath, "change cdrom1 $newIsoFilePath")
+        if (hmpRes.success) {
+            return hmpRes.copy(message = "Hot-swapped secondary driver CD-ROM (cdrom1) to $newIsoFilePath")
+        }
+        return devRes
+    }
+
+    suspend fun ejectSecondaryCdromIso(socketPath: String): QmpResponse {
+        val primaryPayload = """{"execute":"eject","arguments":{"id":"scsi_cdrom1","force":true}}"""
+        val res = executeCommand(socketPath, primaryPayload, "Ejected secondary driver CD-ROM (cdrom1) via QMP")
+        if (res.success) return res
+        val fallbackPayload = """{"execute":"eject","arguments":{"device":"cdrom1","force":true}}"""
+        val devRes = executeCommand(socketPath, fallbackPayload, "Ejected secondary driver CD-ROM (cdrom1) via QMP")
+        if (devRes.success) return devRes
+        val hmpRes = runHumanMonitorCommand(socketPath, "eject cdrom1")
+        if (hmpRes.success) {
+            return hmpRes.copy(message = "Ejected secondary driver CD-ROM (cdrom1) via QMP")
+        }
+        return devRes
+    }
+
     suspend fun captureScreenshot(socketPath: String, outputFilePath: String): QmpResponse {
         val escapedPath = outputFilePath.replace("\\", "\\\\").replace("\"", "\\\"")
         val payload = """{"execute":"screendump","arguments":{"filename":"$escapedPath"}}"""

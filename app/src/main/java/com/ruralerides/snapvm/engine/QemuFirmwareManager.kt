@@ -13,9 +13,10 @@ data class QemuBundledFileEntry(
 )
 
 /**
- * Extracts and manages all open-source QEMU 11.1.4 ROM, BIOS, UEFI, NVRAM Vars, Secure Boot,
+ * Extracts and manages all open-source QEMU (11.1.4 stock / 11.2.0 VMVGA) ROM, BIOS, UEFI, NVRAM Vars, Secure Boot,
  * VGA BIOS, EFI/PXE NIC ROM, OpenSBI, U-Boot, QBoot, firmware descriptor JSON, and keymap data files
- * bundled in `assets/qemu/`.
+ * bundled in `assets/qemu/` (note: optional serial graphics `sgabios.bin` is not bundled because SnapVM
+ * uses VNC/SPICE/RAMFB framebuffers directly).
  *
  * All files are non-executable static firmware/data assets (100% Google Play & Android W^X compliant)
  * extracted once into `context.filesDir/qemu-share/` and supplied to QEMU via `-L <qemu-share>`.
