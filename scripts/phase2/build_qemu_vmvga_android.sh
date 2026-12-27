@@ -171,6 +171,16 @@ EOF
 export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig"
 export PKG_CONFIG_PATH="${SYSROOT}/lib/pkgconfig"
 
+# Android NDK provides zlib.h + libz.so in its sysroot without a pkg-config .pc file.
+# Provide zlib.pc so glib's dependency('zlib') resolves cleanly under PKG_CONFIG_LIBDIR.
+cat > "${SYSROOT}/lib/pkgconfig/zlib.pc" <<'EOF'
+Name: zlib
+Description: zlib compression library (Android NDK sysroot)
+Version: 1.2.13
+Libs: -lz
+Cflags:
+EOF
+
 LIBFFI_VER="${LIBFFI_VER:-3.4.7}"
 GLIB_VER="${GLIB_VER:-2.82.4}"
 GLIB_MM="${GLIB_VER%.*}"
