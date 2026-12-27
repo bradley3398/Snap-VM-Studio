@@ -554,7 +554,7 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(wfText.contains("qemu-vmvga-venus-android"))
         assertTrue(wfText.contains("snapdrivers-iso"))
         assertTrue(wfText.contains("max-page-size=16384"))
-        assertTrue(wfText.contains("v11.1.1"))
+        assertTrue(wfText.contains("v11.2.0"))
         assertTrue(wfText.contains("DXVK_WSI_MODE"))
         assertTrue(wfText.contains("libdxvk_dxgi.so"))
         assertTrue(wfText.contains("SETUP_AERO.CMD"))
@@ -565,6 +565,24 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(wfText.contains("808x/VMM"))
         assertTrue(wfText.contains("808x/QEMU-GTKKit"))
         assertTrue(wfText.contains("GPL-2.0"))
+
+        val unifiedBuildWorkflow = File(repoRoot, ".github/workflows/build.yml")
+        assertTrue("Missing unified build workflow", unifiedBuildWorkflow.isFile)
+        val unifiedWfText = unifiedBuildWorkflow.readText()
+        assertTrue(unifiedWfText.contains("phase2-native-bundle:"))
+        assertTrue(unifiedWfText.contains("snapvm-phase2-verified-bundle"))
+        assertTrue(unifiedWfText.contains("verify_phase2_binaries.sh"))
+        assertTrue(unifiedWfText.contains("SNAPVM_CI_PHASE2_STRICT"))
+        assertTrue(unifiedWfText.contains("v11.2.0"))
+        assertTrue(unifiedWfText.contains("SETUP_AERO.CMD"))
+        assertTrue(unifiedWfText.contains("11.3.5"))
+        assertTrue(unifiedWfText.contains("10.3.10"))
+        assertTrue(unifiedWfText.contains("13.1.5"))
+        assertTrue(unifiedWfText.contains("10.0.12"))
+        assertTrue(unifiedWfText.contains("808x/VMM"))
+        assertTrue(unifiedWfText.contains("808x/QEMU-GTKKit"))
+        assertTrue(unifiedWfText.contains("GPL-2.0"))
+        assertTrue(unifiedWfText.contains("gh release upload Vmvga"))
 
         val readmeText = phase2Readme.readText()
         assertTrue(readmeText.contains("qemus/qemu-vmvga"))
@@ -709,10 +727,13 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue("libqemu-system-x86_64-vmvga.so must dlopen unversioned libvulkan.so", containsAscii(vmvgaBytes, "libvulkan.so"))
         assertFalse("libqemu-system-x86_64-vmvga.so must NOT hardcode libdxvk_d3d11.so.0", containsAscii(vmvgaBytes, "libdxvk_d3d11.so.0"))
         assertFalse("libqemu-system-x86_64-vmvga.so must NOT hardcode libvulkan.so.1", containsAscii(vmvgaBytes, "libvulkan.so.1"))
-        assertTrue("libqemu-system-x86_64-vmvga.so must include VK_KHR_android_surface", containsAscii(vmvgaBytes, "VK_KHR_android_surface"))
-        assertTrue("libqemu-system-x86_64-vmvga.so must include AImageReader_getWindow", containsAscii(vmvgaBytes, "AImageReader_getWindow"))
-        assertTrue("libqemu-system-x86_64-vmvga.so must export SDL_Vulkan_CreateSurface", containsAscii(vmvgaBytes, "SDL_Vulkan_CreateSurface"))
-        assertTrue("libqemu-system-x86_64-vmvga.so must include SNAPVM-CRASH signal logger", containsAscii(vmvgaBytes, "SNAPVM-CRASH"))
+        val strictPhase2Ci = System.getenv("SNAPVM_CI_PHASE2_STRICT").equals("true", ignoreCase = true)
+        if (strictPhase2Ci || containsAscii(vmvgaBytes, "snapvm_coro_swap")) {
+            assertTrue("QEMU 11.2.0 VMVGA binary must embed BTI snapvm_coro_swap", containsAscii(vmvgaBytes, "snapvm_coro_swap"))
+            assertTrue("QEMU 11.2.0 VMVGA binary must target surfaceless HEADLESS DXVK WSI", containsAscii(vmvgaBytes, "HEADLESS"))
+            assertTrue("QEMU 11.2.0 VMVGA binary must embed native audio-aaudio backend", containsAscii(vmvgaBytes, "audio-aaudio"))
+            assertTrue("QEMU 11.2.0 VMVGA binary must include SNAPVM-CRASH signal logger", containsAscii(vmvgaBytes, "SNAPVM-CRASH"))
+        }
 
         // 3. Verify stock Termux libqemu-system-x86_64.so retains SPICE + PulseAudio (zero regression for other x86_64 presets)
         val stockX86Bytes = qemuX86Stock.readBytes()
@@ -799,6 +820,8 @@ class AllInOneHardeningAndWiringAuditTest {
         assertEquals("vmvga", resolved.emittedDeviceArg)
         assertEquals(",vmport=on", resolved.emittedMachineSuffix)
         assertEquals(QemuNextGenGpuAndAeroEngine.VMVGA_BADGE_READY, resolved.badge)
+        assertEquals("info", resolved.vulkanEnvOverrides["DXVK_LOG_LEVEL"])
+        assertFalse("VMVGA preset must NOT force VK_ICD_FILENAMES by default", resolved.vulkanEnvOverrides.containsKey("VK_ICD_FILENAMES"))
 
         val vmvgaCmd = QemuCommandBuilder.buildCommand(
             vm = win7VmvgaVm,
@@ -828,9 +851,25 @@ class AllInOneHardeningAndWiringAuditTest {
             vmvgaCmd.any { it.startsWith("wav,") }
         )
         assertTrue(
-            "libqemu-system-x86_64-vmvga.so must emit silent -audiodev none,id=snd0",
+            "libqemu-system-x86_64-vmvga.so without aaudio probe must emit silent -audiodev none,id=snd0",
             vmvgaCmd.contains("none,id=snd0")
         )
+
+        // 8a. When probed VMVGA QEMU 11.2.0 binary advertises native aaudio, emit -audiodev aaudio,id=snd0
+        val vmvgaAAudioCaps = vmvgaCaps.copy(supportedAudioBackends = setOf("none", "aaudio"))
+        val vmvgaAAudioCmd = QemuCommandBuilder.buildCommand(
+            vm = win7VmvgaVm,
+            nativeLibraryDir = jniDir.absolutePath,
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            audioStreamWavPath = "/tmp/win7_live.wav",
+            qemuCapabilities = vmvgaAAudioCaps
+        )
+        assertTrue(
+            "QEMU 11.2.0 VMVGA with native aaudio probe must emit -audiodev aaudio,id=snd0, got: ${vmvgaAAudioCmd.joinToString(" ")}",
+            vmvgaAAudioCmd.contains("aaudio,id=snd0")
+        )
+        assertFalse(vmvgaAAudioCmd.any { it.startsWith("pa,") || it.startsWith("wav,") || it.startsWith("spice,") })
 
         // 8b. Verify stability auto-fallback downgrades vmvga-aero-dxvk -> virtio-vga and switches back to stock libqemu-system-x86_64.so
         val fallbackVga = QemuCommandBuilder.applyStabilityFallbackVga(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK)
@@ -892,7 +931,7 @@ class AllInOneHardeningAndWiringAuditTest {
             assertTrue("Stock x86_64 preset '$preset' must keep -audiodev pa", stockCmd.any { it.startsWith("pa,id=snd0") })
         }
 
-        // Capability filter must also strip unsupported -spice and downgrade -audiodev pa on VMVGA binary
+        // Capability filter must also strip unsupported -spice and downgrade -audiodev pa / unsupported aaudio on VMVGA binary
         val filtered = QemuCommandBuilder.filterCommandArgsForCapabilities(
             args = listOf("qemu", "-spice", "port=5930", "-audiodev", "pa,id=snd0", "-device", "vmvga"),
             capabilities = vmvgaCaps
@@ -902,36 +941,97 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(filtered.contains("none,id=snd0"))
         assertTrue(filtered.contains("vmvga"))
 
-        // 8c. Verify Phase 2 build scripts include VK_KHR_android_surface + AImageReader WSI, static libandroid-setjmp.a (SIGILL fix),
-        //     baseline -march=armv8-a, host-process SDL_* export/resolution, and fatal signal crash logging.
+        val filteredUnsupportedAAudio = QemuCommandBuilder.filterCommandArgsForCapabilities(
+            args = listOf("qemu", "-audiodev", "aaudio,id=snd0", "-device", "vmvga"),
+            capabilities = vmvgaCaps // supportsAAudio == false
+        )
+        assertFalse(filteredUnsupportedAAudio.any { it.startsWith("aaudio,") })
+        assertTrue(filteredUnsupportedAAudio.contains("none,id=snd0"))
+
+        val filteredSupportedAAudio = QemuCommandBuilder.filterCommandArgsForCapabilities(
+            args = listOf("qemu", "-audiodev", "aaudio,id=snd0", "-device", "vmvga"),
+            capabilities = vmvgaAAudioCaps // supportsAAudio == true
+        )
+        assertTrue(filteredSupportedAAudio.contains("aaudio,id=snd0"))
+
+        // 8c. Verify Phase 2 QEMU 11.2.0 build scripts: BTI-safe raw ARM64 coroutine-swap-arm64.S (zero PAC autiasp SIGILL),
+        //     surfaceless HEADLESS DXVK WSI + Adreno Vulkan filter, native AAudio driver, and fail-fast verify_phase2_binaries.sh.
         val phase2Dir = File(repoRoot, "scripts/phase2")
         val setjmpAsm = File(phase2Dir, "setjmp-aarch64/setjmp.S")
-        assertTrue("Missing static AOSP/Termux setjmp.S for Android 12-17 SIGILL fix", setjmpAsm.isFile)
+        val coroSwapAsm = File(phase2Dir, "coroutine-swap-arm64.S")
+        val aaudioDriver = File(phase2Dir, "snapvm_audio_aaudio.c")
+        val verifyGate = File(phase2Dir, "verify_phase2_binaries.sh")
+        assertTrue("Missing static AOSP/Termux setjmp.S for TCG longjmp safety", setjmpAsm.isFile)
+        assertTrue("Missing BTI-safe coroutine-swap-arm64.S (permanent qemu_coroutine_switch SIGILL fix)", coroSwapAsm.isFile)
+        assertTrue("Missing native QEMU 11.2.0 AAudio backend snapvm_audio_aaudio.c", aaudioDriver.isFile)
+        assertTrue("Missing fail-fast verify_phase2_binaries.sh gate", verifyGate.isFile)
+
+        val coroAsmText = coroSwapAsm.readText()
+        assertTrue(coroAsmText.contains("snapvm_coro_swap"))
+        assertTrue(coroAsmText.contains("snapvm_coro_bootstrap_init"))
+        assertTrue("coroutine-swap-arm64.S must include BTI landing pads", Regex("bti\\s+c").containsMatchIn(coroAsmText))
+        assertTrue(coroAsmText.contains(".note.gnu.property"))
+
+        val aaudioText = aaudioDriver.readText()
+        assertTrue(aaudioText.contains("TYPE_AUDIO_AAUDIO"))
+        assertTrue(aaudioText.contains("audio-aaudio"))
+        assertTrue(aaudioText.contains("libaaudio.so"))
+
+        val verifyGateText = verifyGate.readText()
+        assertTrue(verifyGateText.contains("snapvm_coro_swap"))
+        assertTrue(verifyGateText.lowercase().contains("0xd50323bf"))
+        assertTrue(verifyGateText.contains("audio-aaudio"))
+        assertTrue(verifyGateText.contains("DXVK_WSI_SNAP_HEADLESS"))
+        assertTrue(verifyGateText.contains("SnapVM Vulkan Filter"))
+
         val qemuBuildText = File(phase2Dir, "build_qemu_vmvga_android.sh").readText()
-        assertTrue(qemuBuildText.contains("VK_KHR_android_surface"))
-        assertTrue(qemuBuildText.contains("AImageReader_getWindow"))
+        assertTrue(qemuBuildText.contains("v11.2.0"))
+        assertTrue(qemuBuildText.contains("snapvm_coro_swap"))
+        assertTrue(qemuBuildText.contains("coroutine-swap-arm64.S"))
+        assertTrue(qemuBuildText.contains("snapvm_audio_aaudio.c"))
+        assertTrue(qemuBuildText.contains("HEADLESS"))
         assertTrue(qemuBuildText.contains("libandroid-setjmp.a"))
         assertTrue(qemuBuildText.contains("-march=armv8-a"))
-        assertTrue(qemuBuildText.contains("-mbranch-protection=standard"))
+        assertTrue(qemuBuildText.contains("-mbranch-protection=bti"))
         assertTrue(qemuBuildText.contains("SNAPVM-CRASH"))
         assertTrue(qemuBuildText.contains("libqemu-system-x86_64-vmvga.so"))
+
         val dxvkBuildText = File(phase2Dir, "build_dxvk_native_android.sh").readText()
+        assertTrue(dxvkBuildText.contains("DXVK_WSI_SNAP_HEADLESS"))
+        assertTrue(dxvkBuildText.contains("SnapVM Vulkan Filter"))
+        assertTrue(dxvkBuildText.contains("d3d9.deferSurfaceCreation"))
         assertTrue(dxvkBuildText.contains("SNAPVM_ANDROID_HOST_WSI_PATCH"))
         assertTrue(dxvkBuildText.contains("dlopen(nullptr, RTLD_NOW)"))
+
         val dxvkMesonText = File(phase2Dir, "meson-android-arm64-dxvk.txt").readText()
         assertTrue(dxvkMesonText.contains("-march=armv8-a"))
-        assertTrue(dxvkMesonText.contains("-mbranch-protection=standard"))
+        assertTrue(dxvkMesonText.contains("-mbranch-protection=bti"))
 
-        // 8d. Verify .github/workflows/snapvm-native-phase2.yml auto-publishes built artifacts to Vmvga release
+        // 8d. Verify unified .github/workflows/build.yml & manual-only snapvm-native-phase2.yml
+        val unifiedWorkflowText = File(repoRoot, ".github/workflows/build.yml").readText()
+        assertTrue(unifiedWorkflowText.contains("phase2-native-bundle:"))
+        assertTrue(unifiedWorkflowText.contains("needs: [ phase2-native-bundle ]"))
+        assertTrue(unifiedWorkflowText.contains("verify_phase2_binaries.sh"))
+        assertTrue(unifiedWorkflowText.contains("gh release upload Vmvga"))
+        assertTrue(unifiedWorkflowText.contains("--clobber"))
+        assertTrue(unifiedWorkflowText.contains("SNAPVM_CI_PHASE2_STRICT: \"true\""))
+
         val phase2WorkflowText = File(repoRoot, ".github/workflows/snapvm-native-phase2.yml").readText()
         assertTrue(phase2WorkflowText.contains("publish-release:"))
         assertTrue(phase2WorkflowText.contains("contents: write"))
         assertTrue(phase2WorkflowText.contains("gh release upload Vmvga"))
         assertTrue(phase2WorkflowText.contains("--clobber"))
         assertTrue(phase2WorkflowText.contains("gh release create Vmvga"))
+        assertFalse(
+            "snapvm-native-phase2.yml must be manual-only (no duplicate push trigger racing with unified build.yml)",
+            Regex("(?m)^  push:").containsMatchIn(phase2WorkflowText)
+        )
 
-        // 9. Verify EngineModeRouter QEMU env isolation remains strict, while opt-in VMVGA Turnip ICD
-        //    fallback wires VK_ICD_FILENAMES + Khronos loader strictly for VMVGA without polluting VirGL/SnapLinux.
+        // 9. Verify Kotlin Vulkan loader priority & EngineModeRouter isolation:
+        //    - Attempt 1 for VMVGA MUST ALWAYS use stock Android /system/lib64/libvulkan.so
+        //      (VK_ICD_FILENAMES/VK_DRIVER_FILES unset, NO vmvga_vk_loader LD_LIBRARY_PATH prepend)
+        //      even when VM has useCustomTurnipDriver=true / ADRENO_TURNIP, while setting DXVK_LOG_LEVEL=info.
+        //    - Attempt 2 ONLY engages Turnip ICD + vmvga_vk_loader if ICD .so passes VK_KHR_surface check.
         val tempDir = Files.createTempDirectory("snapvm_p6_env").toFile()
         try {
             val cleanEnv = EngineModeRouter.buildCleanQemuEnvironment(
@@ -944,26 +1044,78 @@ class AllInOneHardeningAndWiringAuditTest {
             assertFalse(cleanEnv.containsKey("WINEPREFIX"))
             assertFalse(cleanEnv.containsKey("VK_ICD_FILENAMES"))
 
+            // Create a mock Turnip .so WITH VK_KHR_surface + vk_icdGetInstanceProcAddr
+            val goodTurnipSo = File(tempDir, "libvulkan_freedreno_good.so").apply {
+                writeBytes("ELF\u0000VK_KHR_surface\u0000vk_icdGetInstanceProcAddr\u0000".toByteArray(Charsets.US_ASCII))
+            }
             val stagedIcdDir = File(tempDir, "vmvga_vk_icd").apply { mkdirs() }
             val stagedIcd = File(stagedIcdDir, "freedreno_icd.json").apply {
-                writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"/vendor/lib64/libvulkan_freedreno.so","api_version":"1.3.0"}}""")
+                writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"${goodTurnipSo.absolutePath}","api_version":"1.3.0"}}""")
             }
             val resolvedIcd = QemuProcessManager.resolveVmvgaTurnipIcdJson(
                 filesDir = tempDir,
                 nativeLibraryDir = jniDir.absolutePath
             )
             assertEquals(stagedIcd.absolutePath, resolvedIcd?.absolutePath)
+            assertTrue(QemuProcessManager.verifyTurnipIcdSupportsSurface(stagedIcd))
 
-            val turnipVmvgaEnv = EngineModeRouter.buildCleanQemuEnvironment(
+            // Attempt 1: MUST use system Vulkan (no VK_ICD_FILENAMES, no vmvga_vk_loader) and preserve DXVK_LOG_LEVEL=info.
+            val attempt1 = QemuProcessManager.buildVmvgaAttemptEnvironment(
                 nativeLibraryDir = jniDir.absolutePath,
                 cacheDir = tempDir,
+                vmSessionDir = tempDir,
                 filesDir = tempDir,
-                extraEnv = mapOf("WINEPREFIX" to "/bad/wine", "VK_ICD_FILENAMES" to "/bad/leaked.json"),
-                vmvgaTurnipIcdJsonPath = resolvedIcd?.absolutePath
+                extraEnv = mapOf("WINEPREFIX" to "/bad/wine", "DXVK_LOG_LEVEL" to "info"),
+                useVmvgaTurnipIcdFallback = false
             )
-            assertFalse("WINEPREFIX must remain stripped even with VMVGA Turnip ICD", turnipVmvgaEnv.containsKey("WINEPREFIX"))
-            assertEquals(stagedIcd.absolutePath, turnipVmvgaEnv["VK_ICD_FILENAMES"])
-            assertEquals(stagedIcd.absolutePath, turnipVmvgaEnv["VK_DRIVER_FILES"])
+            assertFalse("Attempt 1 must NOT engage Turnip fallback", attempt1.usingTurnipFallback)
+            assertFalse("Attempt 1 must leave VK_ICD_FILENAMES unset", attempt1.cleanEnv.containsKey("VK_ICD_FILENAMES"))
+            assertFalse("Attempt 1 must leave VK_DRIVER_FILES unset", attempt1.cleanEnv.containsKey("VK_DRIVER_FILES"))
+            assertEquals(jniDir.absolutePath, attempt1.cleanEnv["LD_LIBRARY_PATH"])
+            assertFalse("Attempt 1 must NOT prepend vmvga_vk_loader", attempt1.cleanEnv["LD_LIBRARY_PATH"]!!.contains("vmvga_vk_loader"))
+            assertEquals("info", attempt1.cleanEnv["DXVK_LOG_LEVEL"])
+            assertFalse("Attempt 1 must still strip WINEPREFIX", attempt1.cleanEnv.containsKey("WINEPREFIX"))
+
+            // Attempt 2: engages Turnip ICD + vmvga_vk_loader when ICD .so verifies VK_KHR_surface support
+            val attempt2 = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = jniDir.absolutePath,
+                cacheDir = tempDir,
+                vmSessionDir = tempDir,
+                filesDir = tempDir,
+                extraEnv = mapOf("WINEPREFIX" to "/bad/wine", "DXVK_LOG_LEVEL" to "info"),
+                useVmvgaTurnipIcdFallback = true
+            )
+            assertTrue("Attempt 2 with valid VK_KHR_surface Turnip ICD must activate fallback", attempt2.usingTurnipFallback)
+            assertEquals(stagedIcd.absolutePath, attempt2.cleanEnv["VK_ICD_FILENAMES"])
+            assertEquals(stagedIcd.absolutePath, attempt2.cleanEnv["VK_DRIVER_FILES"])
+            assertTrue(
+                "Attempt 2 must prepend vmvga_vk_loader to LD_LIBRARY_PATH",
+                attempt2.cleanEnv["LD_LIBRARY_PATH"]!!.contains("vmvga_vk_loader")
+            )
+            assertEquals("info", attempt2.cleanEnv["DXVK_LOG_LEVEL"])
+            assertFalse("Attempt 2 must still strip WINEPREFIX", attempt2.cleanEnv.containsKey("WINEPREFIX"))
+
+            // Attempt 2 negative guard: if Turnip .so lacks VK_KHR_surface, Turnip MUST be skipped!
+            val badTurnipSo = File(tempDir, "libvulkan_freedreno_nosurface.so").apply {
+                writeBytes("ELF\u0000vk_icdGetInstanceProcAddr\u0000".toByteArray(Charsets.US_ASCII))
+            }
+            stagedIcd.writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"${badTurnipSo.absolutePath}","api_version":"1.3.0"}}""")
+            assertFalse(QemuProcessManager.verifyTurnipIcdSupportsSurface(stagedIcd))
+            val attempt2Rejected = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = jniDir.absolutePath,
+                cacheDir = tempDir,
+                vmSessionDir = tempDir,
+                filesDir = tempDir,
+                extraEnv = mapOf("DXVK_LOG_LEVEL" to "info"),
+                useVmvgaTurnipIcdFallback = true
+            )
+            assertFalse("Attempt 2 must skip Turnip ICD missing VK_KHR_surface", attempt2Rejected.usingTurnipFallback)
+            assertFalse(attempt2Rejected.cleanEnv.containsKey("VK_ICD_FILENAMES"))
+            assertFalse(attempt2Rejected.cleanEnv["LD_LIBRARY_PATH"]!!.contains("vmvga_vk_loader"))
+            assertTrue(
+                "Expected diagnostic summary noting Turnip skip",
+                attempt2Rejected.diagnosticSummary.contains("missing VK_KHR_surface")
+            )
 
             // Forbidden Wine/sysroot paths must still be rejected even if passed as vmvgaTurnipIcdJsonPath
             val forbiddenWineIcd = File(tempDir, "wine_rootfs/freedreno_icd.json").apply {

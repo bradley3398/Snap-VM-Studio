@@ -1,25 +1,31 @@
 #!/usr/bin/env bash
-# SnapVM Studio — Ensure Android 17 16 KB-aligned Phase 2 VMVGA binary
-# (libqemu-system-x86_64-vmvga.so) is present and up-to-date before unit tests and APK builds.
+# SnapVM Studio — Ensure Android 15–17 16 KB-aligned Phase 2 VMVGA binary
+# (libqemu-system-x86_64-vmvga.so) is present and valid before unit tests and APK builds.
 #
 # Why this exists:
 #   Large native binaries (>33 MB) can be skipped by web-based GitHub sync pushes while
-#   GitHub Releases (`Vmvga` tag) always holds the latest Phase 2 build artifact.
-#   This script NEVER overwrites stock `libqemu-system-x86_64.so` (SPICE/PulseAudio) or
-#   VirGL-enabled `libqemu-system-aarch64.so`.
+#   GitHub Releases (`Vmvga` tag) holds the latest published Phase 2 build artifact.
+#   In the unified pipeline (.github/workflows/build.yml), Job 1 builds & verifies the
+#   QEMU 11.2.0 VMVGA bundle directly and passes it to Job 2 via actions/upload-artifact.
+#   This script is retained for auxiliary workflows and local syncs; it NEVER overwrites
+#   stock `libqemu-system-x86_64.so` (SPICE/PulseAudio) or VirGL `libqemu-system-aarch64.so`.
 set -euo pipefail
 
 TARGET="${1:-app/src/main/jniLibs/arm64-v8a/libqemu-system-x86_64-vmvga.so}"
 REPO="${GITHUB_REPOSITORY:-bradley3398/Snap-VM-Studio}"
 RELEASE_TAG="${SNAPVM_VMVGA_RELEASE_TAG:-Vmvga}"
+STRICT_11_2="${SNAPVM_CI_PHASE2_STRICT:-false}"
 mkdir -p "$(dirname "$TARGET")"
 
 verify_phase2_vmvga_elf() {
   local elf_path="$1"
-  python3 - "$elf_path" <<'PYEOF'
+  local strict_mode="$2"
+  python3 - "$elf_path" "$strict_mode" <<'PYEOF'
 import os, struct, sys
 
 path = sys.argv[1]
+strict = sys.argv[2].lower() == "true"
+
 if not os.path.isfile(path) or os.path.getsize(path) < 10_000_000:
     print(f"Missing or truncated VMVGA binary: {path}", file=sys.stderr)
     sys.exit(1)
@@ -68,16 +74,15 @@ for banned in ("sigsetjmp", "siglongjmp", "setjmp", "longjmp"):
         print(f"Stale VMVGA binary has undefined Bionic {banned} import (Android 17 SIGILL risk)", file=sys.stderr)
         sys.exit(1)
 
-required_markers = (
+base_markers = (
     b"vmvga\x00",
-    b"VK_KHR_android_surface",
-    b"AImageReader_getWindow",
-    b"SDL_Vulkan_CreateSurface",
+    b"VMSVGA3D",
     b"SNAPVM-CRASH",
+    b"libdxvk_d3d9.so",
     b"libdxvk_d3d11.so",
     b"libvulkan.so",
 )
-for marker in required_markers:
+for marker in base_markers:
     if marker not in data:
         print(f"Stale VMVGA binary missing required marker {marker!r}", file=sys.stderr)
         sys.exit(1)
@@ -87,11 +92,38 @@ for forbidden in (b"libdxvk_d3d11.so.0", b"libvulkan.so.1"):
         print(f"VMVGA binary contains forbidden versioned SONAME {forbidden!r}", file=sys.stderr)
         sys.exit(1)
 
-print(f"Verified Phase 2 VMVGA binary ({path}): {len(data)} bytes, 16KB aligned, static setjmp, Android WSI OK.")
+has_qemu_11_2 = b"snapvm_coro_swap" in data
+if strict or has_qemu_11_2:
+    for marker in (b"snapvm_coro_swap", b"HEADLESS", b"audio-aaudio"):
+        if marker not in data:
+            print(f"QEMU 11.2.0 VMVGA binary missing required marker {marker!r}", file=sys.stderr)
+            sys.exit(1)
+    # Check qemu_coroutine_switch (if in .symtab or .dynsym) has ZERO autiasp (0xd50323bf)
+    for sec_name in (".symtab", ".dynsym"):
+        if sec_name not in sections:
+            continue
+        soff, ssz, slink, sentsz = sections[sec_name]
+        sstroff = struct.unpack_from("<Q", data, e_shoff + slink * e_shentsize + 24)[0]
+        for i in range(ssz // sentsz):
+            st_name, st_info, st_other, st_shndx, st_value, st_size = struct.unpack_from("<IBBHQQ", data, soff + i * sentsz)
+            end = data.index(b"\x00", sstroff + st_name)
+            name = data[sstroff + st_name:end].decode(errors="ignore")
+            if name == "qemu_coroutine_switch" and st_size > 0 and st_shndx > 0:
+                sec_hdr_off = e_shoff + st_shndx * e_shentsize
+                _, _, _, sh_addr, sh_offset, _, _, _, _, _ = struct.unpack_from("<IIQQQQIIQQ", data, sec_hdr_off)
+                fn_off = sh_offset + (st_value - sh_addr)
+                fn_bytes = data[fn_off : fn_off + st_size]
+                for woff in range(0, len(fn_bytes) - 3, 4):
+                    if struct.unpack_from("<I", fn_bytes, woff)[0] == 0xd50323bf:
+                        print("FAIL: qemu_coroutine_switch contains PAC autiasp (0xd50323bf) — Android 17 SIGILL risk!", file=sys.stderr)
+                        sys.exit(1)
+    print(f"Verified QEMU 11.2.0 Phase 2 VMVGA binary ({path}): {len(data)} bytes, 16KB aligned, snapvm_coro_swap BTI, HEADLESS WSI, native AAudio.")
+else:
+    print(f"Verified Phase 2 VMVGA binary ({path}): {len(data)} bytes, 16KB aligned, static setjmp, unversioned Android SONAMEs.")
 PYEOF
 }
 
-if verify_phase2_vmvga_elf "$TARGET" 2>/dev/null; then
+if verify_phase2_vmvga_elf "$TARGET" "$STRICT_11_2" 2>/dev/null; then
   exit 0
 fi
 
@@ -110,7 +142,7 @@ curl -fsSL -L --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 \
   "${CURL_AUTH[@]}" \
   "$URL" -o "$TMP_OUT"
 
-verify_phase2_vmvga_elf "$TMP_OUT"
+verify_phase2_vmvga_elf "$TMP_OUT" "$STRICT_11_2"
 chmod 755 "$TMP_OUT"
 mv -f "$TMP_OUT" "$TARGET"
 echo "Staged verified Phase 2 VMVGA binary -> ${TARGET} (stock libqemu-system-x86_64.so and VirGL libqemu-system-aarch64.so untouched)."

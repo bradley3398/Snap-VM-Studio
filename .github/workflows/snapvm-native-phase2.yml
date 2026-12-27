@@ -1,14 +1,18 @@
-name: SnapVM Native Phase 2 Build Pipeline
+name: SnapVM Native Phase 2 Manual Rebuild Pipeline
 
+# Note: Automated pushes to main/master now run inside the unified atomic pipeline
+# (.github/workflows/build.yml) so native compilation, fail-fast ELF verification,
+# unit tests, and APK/Vmvga publishing never race. Keep this workflow manual-only
+# (`workflow_dispatch`) for targeted standalone native debugging or tag overrides.
 on:
   workflow_dispatch:
     inputs:
       qemu_version:
         description: "QEMU upstream release tag"
         required: false
-        default: "v11.1.1"
+        default: "v11.2.0"
       build_qemu_vmvga:
-        description: "Build QEMU v11.1.1 + qemus/qemu-vmvga + Venus Vulkan Android ARM64"
+        description: "Build QEMU v11.2.0 + qemus/qemu-vmvga + BTI coroutine swap + native AAudio"
         type: boolean
         default: true
       dxvk_tag:
@@ -16,24 +20,19 @@ on:
         required: false
         default: "v2.6.1"
       dxvk_wsi_mode:
-        description: "DXVK Native WSI mode (sdl2 uses headers-only shim matching qemu-vmvga)"
+        description: "DXVK Native WSI mode (headless uses surfaceless Android WSI + Adreno Vulkan Filter)"
         type: choice
         options:
-          - sdl2
           - headless
-        default: "sdl2"
+          - sdl2
+        default: "headless"
       build_snapdrivers_iso:
         description: "Assemble open-source SnapDrivers.iso (vgpu3d/VirtIO/SoftGPU/SETUP_AERO.CMD)"
         type: boolean
         default: true
-  push:
-    paths:
-      - ".github/workflows/snapvm-native-phase2.yml"
-      - "scripts/phase2/**"
-      - "app/src/main/cpp/**"
 
 concurrency:
-  group: snapvm-native-phase2-${{ github.ref }}
+  group: snapvm-native-phase2-manual-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -43,10 +42,10 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Job 1: NDK r27c+ 16 KB Page-Aligned JNI Native Libraries
+  # Job 1: NDK r27c+ 16 KB Page-Aligned BTI JNI Native Libraries
   # ---------------------------------------------------------------------------
   ndk-jni-16kb:
-    name: NDK r27c+ 16 KB JNI (Display / AAudio / Vulkan Probe)
+    name: NDK r27c+ 16 KB BTI JNI (Display / AAudio / Vulkan Probe)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -59,7 +58,7 @@ jobs:
           ndk-version: r27c
           add-to-path: true
 
-      - name: Configure & compile 16 KB-aligned ARM64 JNI libraries
+      - name: Configure & compile 16 KB-aligned BTI ARM64 JNI libraries
         env:
           NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
@@ -68,7 +67,7 @@ jobs:
           mkdir -p "${OUT_DIR}"
           CLANGXX="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang++"
           COMMON_FLAGS=(
-            -std=c++20 -O2 -march=armv8-a -mbranch-protection=standard -fPIC -shared
+            -std=c++20 -O2 -march=armv8-a -mbranch-protection=bti -fPIC -shared
             -Wl,-z,max-page-size=16384
             -Wl,-z,common-page-size=16384
             -Wl,--build-id=sha1
@@ -123,10 +122,10 @@ jobs:
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
-  # Job 2: Android ARM64 dxvk-native (libdxvk_d3d9.so + libdxvk_d3d11.so)
+  # Job 2: Android ARM64 dxvk-native (libdxvk_d3d9.so + libdxvk_d3d11.so + dxgi)
   # ---------------------------------------------------------------------------
   dxvk-native-android-arm64:
-    name: dxvk-native Android ARM64 (16 KB Aligned)
+    name: dxvk-native Android ARM64 (16 KB BTI Surfaceless HEADLESS)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -149,7 +148,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_API: ${{ env.ANDROID_API_LEVEL }}
           DXVK_TAG: ${{ inputs.dxvk_tag || 'v2.6.1' }}
-          DXVK_WSI_MODE: ${{ inputs.dxvk_wsi_mode || 'sdl2' }}
+          DXVK_WSI_MODE: ${{ inputs.dxvk_wsi_mode || 'headless' }}
           ENABLE_DXGI: "true"
           OUTPUT_DIR: ${{ github.workspace }}/build-phase2/dxvk-native/arm64-v8a
         run: |
@@ -163,12 +162,12 @@ jobs:
           path: build-phase2/dxvk-native/arm64-v8a/
 
   # ---------------------------------------------------------------------------
-  # Job 3: QEMU v11.1.1 + qemus/qemu-vmvga + Venus Vulkan (workflow_dispatch)
+  # Job 3: QEMU v11.2.0 + qemus/qemu-vmvga + BTI snapvm_coro_swap + AAudio
   # ---------------------------------------------------------------------------
   qemu-vmvga-venus-android:
-    name: QEMU v11.1.1 + VMVGA + Venus Vulkan (Android ARM64)
+    name: QEMU v11.2.0 + VMVGA + BTI Coroutine Swap + AAudio (Android ARM64)
     needs: [dxvk-native-android-arm64]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_qemu_vmvga }}
+    if: ${{ inputs.build_qemu_vmvga }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -184,7 +183,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential meson ninja-build pkg-config python3 python3-venv python3-mako \
-            autoconf automake libtool-bin gettext texinfo acpica-tools git bison flex curl xz-utils
+            autoconf automake libtool-bin gettext texinfo acpica-tools git bison flex curl xz-utils binutils-aarch64-linux-gnu
 
       - name: Set up Android NDK r27c+
         uses: nttld/setup-ndk@v1
@@ -197,13 +196,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build-phase2/work-qemu-vmvga/sysroot
-          key: qemu-arm64-sysroot-v2-armv8a-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-ffi3.4.7-glib2.82.4-pixman0.46.4-slirp4.9.1
+          key: qemu-arm64-sysroot-v3-bti-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-ffi3.4.7-glib2.82.4-pixman0.46.4-slirp4.9.1
 
-      - name: Build QEMU v11.1.1 + full qemus/qemu-vmvga overlay + 10ms VirGL fence poll patch
+      - name: Build QEMU v11.2.0 + qemus/qemu-vmvga + BTI snapvm_coro_swap + native AAudio
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_API: ${{ env.ANDROID_API_LEVEL }}
-          QEMU_TAG: ${{ inputs.qemu_version || 'v11.1.1' }}
+          QEMU_TAG: ${{ inputs.qemu_version || 'v11.2.0' }}
           DXVK_NATIVE_DIR: ${{ github.workspace }}/build-phase2/dxvk-native/arm64-v8a
           OUTPUT_DIR: ${{ github.workspace }}/build-phase2/qemu-vmvga/arm64-v8a
         run: |
@@ -232,7 +231,7 @@ jobs:
   # ---------------------------------------------------------------------------
   snapdrivers-iso:
     name: Build Open-Source SnapDrivers.iso (Zero Proprietary Binaries)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_snapdrivers_iso }}
+    if: ${{ inputs.build_snapdrivers_iso }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -267,7 +266,7 @@ jobs:
           @echo off
           title SnapVM Studio - Windows 7 / Vista Aero Helper
           echo ========================================================================
-          echo  SnapVM Studio VMVGA + DXVK-Native Aero Helper
+          echo  SnapVM Studio VMVGA + DXVK-Native Aero Helper (QEMU 11.2.0)
           echo ========================================================================
           echo  IMPORTANT: Install ONLY the standalone display INF (never full VMware Tools).
           echo   - Windows 7 / 8 : Standalone display INF 8.17.03 (Tools ref: 11.3.5)
@@ -290,7 +289,7 @@ jobs:
           cat > "${STAGE}/LICENSES/NOTICES.TXT" <<'EOF'
           Third-Party Open-Source License Notices for SnapDrivers.iso
           -----------------------------------------------------------
-          1. QEMU & qemus/qemu-vmvga: GNU General Public License v2.0 (GPL-2.0)
+          1. QEMU 11.2.0 & qemus/qemu-vmvga: GNU General Public License v2.0 (GPL-2.0)
           2. 808x/VMM & 808x/QEMU-GTKKit (patch/presenter reference conventions): GPL-2.0
           3. doitsujin/dxvk & misyltoad/dxvk-native: zlib License
           4. virglrenderer & Mesa3D: MIT / LGPL-2.1
@@ -314,20 +313,23 @@ jobs:
           path: build-phase2/SnapDrivers.iso
 
   # ---------------------------------------------------------------------------
-  # Job 5: Auto-Publish All Phase 2 Artifacts to the `Vmvga` GitHub Release
+  # Job 5: Verify & Publish All Phase 2 Artifacts to the `Vmvga` GitHub Release
   # ---------------------------------------------------------------------------
   publish-release:
-    name: Publish Phase 2 Binaries & SnapDrivers.iso to Vmvga Release
+    name: Verify & Publish Phase 2 Binaries + SnapDrivers.iso to Vmvga Release
     needs:
       - ndk-jni-16kb
       - dxvk-native-android-arm64
       - qemu-vmvga-venus-android
       - snapdrivers-iso
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_qemu_vmvga && inputs.build_snapdrivers_iso }}
+    if: ${{ inputs.build_qemu_vmvga && inputs.build_snapdrivers_iso }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download NDK JNI 16 KB artifacts
         uses: actions/download-artifact@v4
         with:
@@ -352,17 +354,18 @@ jobs:
           name: snapvm-phase2-snapdrivers-iso
           path: release-stage/snapdrivers
 
-      - name: Collect and publish artifacts to Vmvga GitHub Release
+      - name: Audit and publish artifacts to Vmvga GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu python3
           UPLOAD_DIR="${GITHUB_WORKSPACE}/release-upload"
           mkdir -p "${UPLOAD_DIR}"
           find release-stage -type f \( -name '*.so' -o -name '*.iso' \) -exec cp -vf {} "${UPLOAD_DIR}/" \;
-          # Ensure both canonical side-by-side name (libqemu-system-x86_64-vmvga.so) and
-          # legacy asset name (libqemu-system-x86_64.so) are available if needed.
+          chmod +x scripts/phase2/verify_phase2_binaries.sh
+          bash scripts/phase2/verify_phase2_binaries.sh "${UPLOAD_DIR}" "${UPLOAD_DIR}/SnapDrivers.iso"
           if [[ -f "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" && ! -f "${UPLOAD_DIR}/libqemu-system-x86_64.so" ]]; then
             cp -vf "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" "${UPLOAD_DIR}/libqemu-system-x86_64.so"
           fi
@@ -375,8 +378,8 @@ jobs:
           fi
           if ! gh release view Vmvga >/dev/null 2>&1; then
             gh release create Vmvga \
-              --title "SnapVM Studio Phase 2 VMVGA + DXVK-Native (Android ARM64)" \
-              --notes "Automated Phase 2 16 KB-aligned Android ARM64 build (QEMU VMVGA with VK_KHR_android_surface + AImageReader + static libandroid-setjmp.a, dxvk-native, NDK JNI libs, and open-source SnapDrivers.iso)."
+              --title "SnapVM Studio Phase 2 VMVGA + DXVK-Native (QEMU 11.2.0 Android ARM64)" \
+              --notes "Automated Phase 2 16 KB-aligned Android ARM64 build (QEMU 11.2.0 VMVGA with BTI snapvm_coro_swap, surfaceless HEADLESS dxvk-native, Adreno Vulkan filter, native AAudio, NDK JNI libs, and open-source SnapDrivers.iso)."
           fi
           gh release upload Vmvga "${ASSETS[@]}" --clobber
           echo "Published ${#ASSETS[@]} Phase 2 asset(s) to GitHub Release tag Vmvga."

@@ -1,4 +1,4 @@
-name: Build, Verify & Publish SnapVM Studio APK Release
+name: Build, Verify & Publish SnapVM Studio (Unified Native + APK Pipeline)
 
 on:
   push:
@@ -9,20 +9,238 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish a GitHub Release with APK attached"
+        description: "Publish GitHub Releases (APK + Vmvga Phase 2 bundle)"
         type: boolean
         default: true
         required: false
+      force_rebuild_native:
+        description: "Bypass native cache and rebuild QEMU 11.2.0 + DXVK + NDK JNI from source"
+        type: boolean
+        default: false
+        required: false
+
+concurrency:
+  group: snapvm-unified-build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  ANDROID_NDK_VERSION: "27.2.12479018"
+  ANDROID_API_LEVEL: "29"
+  TARGET_PAGE_SIZE: "16384"
+  QEMU_TAG: "v11.2.0"
+  DXVK_TAG: "v2.6.1"
+  DXVK_WSI_MODE: "headless"
 
 jobs:
+  # ===========================================================================
+  # Job 1: Unified Phase 2 Native Bundle (Cached by script/source hash)
+  #   - NDK r27c+ 16 KB BTI JNI (Display / AAudio / Vulkan Probe)
+  #   - dxvk-native Android ARM64 (surfaceless HEADLESS WSI + Adreno Vulkan Filter)
+  #   - QEMU v11.2.0 + qemus/qemu-vmvga + BTI snapvm_coro_swap + native AAudio
+  #   - Open-source SnapDrivers.iso (SETUP_AERO.CMD + GPL-2.0/zlib notices)
+  #   - Fail-fast scripts/phase2/verify_phase2_binaries.sh ELF/BTI/PAC audit
+  # ===========================================================================
+  phase2-native-bundle:
+    name: Phase 2 Native Bundle (QEMU 11.2.0 VMVGA + DXVK + AAudio + SnapDrivers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore cached Phase 2 verified native bundle
+        id: phase2-cache
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.force_rebuild_native) }}
+        uses: actions/cache@v4
+        with:
+          path: build-phase2/bundle
+          key: snapvm-phase2-bundle-v11.2.0-${{ env.QEMU_TAG }}-${{ env.DXVK_TAG }}-${{ env.DXVK_WSI_MODE }}-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-${{ hashFiles('scripts/phase2/**', 'app/src/main/cpp/**') }}
+
+      - name: Install host cross-build & ELF audit dependencies
+        run: |
+          sudo apt-get update
+          if [ "${{ steps.phase2-cache.outputs.cache-hit }}" = "true" ]; then
+            sudo apt-get install -y binutils-aarch64-linux-gnu python3
+          else
+            sudo apt-get install -y build-essential meson ninja-build glslang-tools pkg-config \
+              python3 python3-venv python3-mako autoconf automake libtool-bin gettext texinfo \
+              acpica-tools git bison flex curl xz-utils xorriso jq unzip binutils-aarch64-linux-gnu
+          fi
+
+      - name: Set up Android NDK r27c+
+        if: steps.phase2-cache.outputs.cache-hit != 'true'
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+          add-to-path: true
+
+      - name: Cache Android ARM64 QEMU sysroot deps (libffi, glib, pixman, slirp)
+        if: steps.phase2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: build-phase2/work-qemu-vmvga/sysroot
+          key: qemu-arm64-sysroot-v3-bti-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-ffi3.4.7-glib2.82.4-pixman0.46.4-slirp4.9.1
+
+      - name: Compile NDK r27c+ 16 KB BTI JNI libraries
+        if: steps.phase2-cache.outputs.cache-hit != 'true'
+        env:
+          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="${GITHUB_WORKSPACE}/build-phase2/bundle/arm64-v8a"
+          mkdir -p "${OUT_DIR}"
+          CLANGXX="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang++"
+          COMMON_FLAGS=(
+            -std=c++20 -O2 -march=armv8-a -mbranch-protection=bti -fPIC -shared
+            -Wl,-z,max-page-size=16384
+            -Wl,-z,common-page-size=16384
+            -Wl,--build-id=sha1
+          )
+          for src_pair in \
+            "snap_display_host.cpp:libsnap_display_host.so:-landroid -llog" \
+            "snap_audio_aaudio.cpp:libsnap_audio_aaudio.so:-laaudio -llog" \
+            "snap_vulkan_probe.cpp:libsnap_vulkan_probe.so:-lvulkan -ldl -llog"; do
+            IFS=':' read -r src_name out_so libs <<< "${src_pair}"
+            SRC_PATH=$(find app/src/main/cpp -maxdepth 3 -name "${src_name}" | head -n 1 || true)
+            if [[ -n "${SRC_PATH}" && -f "${SRC_PATH}" ]]; then
+              echo "Compiling ${SRC_PATH} -> ${OUT_DIR}/${out_so}"
+              "${CLANGXX}" "${COMMON_FLAGS[@]}" "${SRC_PATH}" -o "${OUT_DIR}/${out_so}" ${libs}
+            else
+              echo "ERROR: Required JNI source ${src_name} not found under app/src/main/cpp" >&2
+              exit 1
+            fi
+          done
+
+      - name: Build Android ARM64 dxvk-native (surfaceless HEADLESS WSI + Adreno Vulkan Filter)
+        if: steps.phase2-cache.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_API: ${{ env.ANDROID_API_LEVEL }}
+          DXVK_TAG: ${{ env.DXVK_TAG }}
+          DXVK_WSI_MODE: ${{ env.DXVK_WSI_MODE }}
+          ENABLE_DXGI: "true"
+          OUTPUT_DIR: ${{ github.workspace }}/build-phase2/bundle/arm64-v8a
+        run: |
+          chmod +x scripts/phase2/build_dxvk_native_android.sh
+          bash scripts/phase2/build_dxvk_native_android.sh
+
+      - name: Build QEMU v11.2.0 + VMVGA + BTI snapvm_coro_swap + native AAudio (Android ARM64)
+        if: steps.phase2-cache.outputs.cache-hit != 'true'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_API: ${{ env.ANDROID_API_LEVEL }}
+          QEMU_TAG: ${{ env.QEMU_TAG }}
+          DXVK_NATIVE_DIR: ${{ github.workspace }}/build-phase2/bundle/arm64-v8a
+          OUTPUT_DIR: ${{ github.workspace }}/build-phase2/bundle/arm64-v8a
+        run: |
+          chmod +x scripts/phase2/build_qemu_vmvga_android.sh
+          bash scripts/phase2/build_qemu_vmvga_android.sh
+
+      - name: Dump QEMU Meson log on failure
+        if: failure()
+        run: |
+          MESON_LOG="${GITHUB_WORKSPACE}/build-phase2/work-qemu-vmvga/build-arm64/meson-logs/meson-log.txt"
+          if [[ -f "${MESON_LOG}" ]]; then
+            echo "=== Tail of meson-log.txt ==="
+            tail -n 120 "${MESON_LOG}"
+          fi
+
+      - name: Assemble open-source SnapDrivers.iso (zero proprietary binaries)
+        if: steps.phase2-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          STAGE="${GITHUB_WORKSPACE}/build-phase2/snapdrivers_stage"
+          OUT_ISO="${GITHUB_WORKSPACE}/build-phase2/bundle/SnapDrivers.iso"
+          rm -rf "${STAGE}"
+          mkdir -p "${STAGE}/LICENSES" "${STAGE}/AERO" "${STAGE}/VIRTIO" "${STAGE}/SOFTGPU" "${STAGE}/VGPU3D"
+
+          cat > "${STAGE}/README_SNAPDRIVERS.TXT" <<'EOF'
+          SnapVM Studio — Open-Source Guest Driver & Aero Helper ISO (SnapDrivers.iso)
+          ===========================================================================
+          Contains ONLY open-source drivers & automation scripts (zero proprietary
+          Microsoft or VMware binaries):
+            - AERO/SETUP_AERO.CMD      : Windows 7/Vista Aero DWM enablement & WinSAT helper
+            - VGPU3D/                  : fastchain/vgpu3d open-source WDDM driver reference
+            - VIRTIO/                  : Fedora virtio-win open-source VirtIO storage/net/GPU
+            - SOFTGPU/                 : JHRobotics SoftGPU (VMDisp9x) for Windows 9x/Me
+            - LICENSES/                : GPL-2.0, LGPL-2.1, and zlib license notices
+          EOF
+
+          cat > "${STAGE}/AERO/SETUP_AERO.CMD" <<'EOF'
+          @echo off
+          title SnapVM Studio - Windows 7 / Vista Aero Helper
+          echo ========================================================================
+          echo  SnapVM Studio VMVGA + DXVK-Native Aero Helper (QEMU 11.2.0)
+          echo ========================================================================
+          echo  IMPORTANT: Install ONLY the standalone display INF (never full VMware Tools).
+          echo   - Windows 7 / 8 : Standalone display INF 8.17.03 (Tools ref: 11.3.5)
+          echo   - Windows Vista : Standalone display INF 8.16.01 (Tools ref: 10.3.10)
+          echo   - Windows 10/11 : Standalone display INF 9.17.11 (Tools ref: 13.1.5)
+          echo   - Windows XP    : Standalone display INF 12.01.08 (Tools ref: 10.0.12)
+          echo   - Runtime note  : QEMU must emit -machine ...,vmport=on (KVM hosts: enable_vmware_backdoor=Y)
+          echo.
+          sc config UxSms start= auto
+          sc start UxSms
+          sc config Themes start= auto
+          sc start Themes
+          winsat dwm
+          winsat formal
+          echo.
+          echo Done. Reboot Windows to activate Aero glass desktop compositing.
+          pause
+          EOF
+
+          cat > "${STAGE}/LICENSES/NOTICES.TXT" <<'EOF'
+          Third-Party Open-Source License Notices for SnapDrivers.iso
+          -----------------------------------------------------------
+          1. QEMU 11.2.0 & qemus/qemu-vmvga: GNU General Public License v2.0 (GPL-2.0)
+          2. 808x/VMM & 808x/QEMU-GTKKit (patch/presenter reference conventions): GPL-2.0
+          3. doitsujin/dxvk & misyltoad/dxvk-native: zlib License
+          4. virglrenderer & Mesa3D: MIT / LGPL-2.1
+          5. Fedora virtio-win / kvm-guest-drivers-windows: BSD-3-Clause / Apache-2.0
+          6. JHRobotics SoftGPU (VMDisp9x): MIT / GPL-2.0
+          7. fastchain/vgpu3d: Open-source WDDM guest driver reference
+          Zero proprietary VMware or Microsoft redistributable binaries are included.
+          EOF
+
+          xorriso -as mkisofs \
+            -V "SNAPDRIVERS" \
+            -J -R -l \
+            -o "${OUT_ISO}" \
+            "${STAGE}"
+          ls -lh "${OUT_ISO}"
+
+      - name: Fail-fast Phase 2 ELF / BTI / zero-PAC / AAudio / DXVK verification gate
+        run: |
+          chmod +x scripts/phase2/verify_phase2_binaries.sh
+          bash scripts/phase2/verify_phase2_binaries.sh \
+            "${GITHUB_WORKSPACE}/build-phase2/bundle/arm64-v8a" \
+            "${GITHUB_WORKSPACE}/build-phase2/bundle/SnapDrivers.iso"
+
+      - name: Upload verified Phase 2 native bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapvm-phase2-verified-bundle
+          path: build-phase2/bundle/
+          if-no-files-found: error
+          retention-days: 14
+
+  # ===========================================================================
+  # Job 2: Stage Verified Phase 2 Binaries Directly, Run All Gates & Publish APK
+  #   - Never overwrites stock libqemu-system-x86_64.so or VirGL aarch64
+  #   - Runs verify_phase2_binaries.sh + 16 KB check + Gradle gates + unit tests
+  #   - Publishes BOTH the `Vmvga` native release AND the signed APK release
+  # ===========================================================================
   build:
-    runs-on: ubuntu-latest
+    name: Stage Phase 2, Verify Gates & Publish Signed APK
+    needs: [ phase2-native-bundle ]
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
 
     steps:
@@ -38,6 +256,48 @@ jobs:
           else
             bash scripts/restore_missing_repo_files.sh
           fi
+
+      - name: Download verified Phase 2 native bundle directly from Job 1
+        uses: actions/download-artifact@v4
+        with:
+          name: snapvm-phase2-verified-bundle
+          path: phase2-bundle
+
+      - name: Stage Phase 2 binaries side-by-side (preserving stock x86_64 SPICE/Pulse & VirGL aarch64)
+        run: |
+          set -euo pipefail
+          JNI_DIR="app/src/main/jniLibs/arm64-v8a"
+          ASSETS_QEMU="app/src/main/assets/qemu"
+          mkdir -p "${JNI_DIR}" "${ASSETS_QEMU}"
+
+          # Explicitly copy ONLY Phase 2 libraries — never touch stock libqemu-system-x86_64.so
+          # or VirGL libqemu-system-aarch64.so.
+          for so_name in \
+            libqemu-system-x86_64-vmvga.so \
+            libdxvk_d3d9.so \
+            libdxvk_d3d11.so \
+            libdxvk_dxgi.so \
+            libsnap_display_host.so \
+            libsnap_audio_aaudio.so \
+            libsnap_vulkan_probe.so; do
+            SRC="phase2-bundle/arm64-v8a/${so_name}"
+            if [[ ! -f "${SRC}" ]]; then
+              echo "ERROR: Missing Phase 2 artifact ${SRC}" >&2
+              exit 1
+            fi
+            cp -vf "${SRC}" "${JNI_DIR}/${so_name}"
+            chmod 755 "${JNI_DIR}/${so_name}"
+          done
+
+          cp -vf "phase2-bundle/SnapDrivers.iso" "${ASSETS_QEMU}/SnapDrivers.iso"
+          ls -lh \
+            "${JNI_DIR}/libqemu-system-x86_64.so" \
+            "${JNI_DIR}/libqemu-system-x86_64-vmvga.so" \
+            "${JNI_DIR}/libqemu-system-aarch64.so" \
+            "${JNI_DIR}/libdxvk_d3d9.so" \
+            "${JNI_DIR}/libdxvk_d3d11.so" \
+            "${JNI_DIR}/libdxvk_dxgi.so" \
+            "${ASSETS_QEMU}/SnapDrivers.iso"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -119,22 +379,22 @@ jobs:
       - name: Ensure Android Bionic ARM64 libbox64.so is bundled in jniLibs
         run: bash scripts/ensure_libbox64.sh
 
-      - name: Ensure latest Phase 2 VMVGA binary is synced from Vmvga GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash scripts/ensure_phase2_vmvga.sh
+      - name: Audit staged jniLibs (Phase 2 VMVGA + preserved stock x86_64 + VirGL aarch64)
+        run: |
+          sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu
+          chmod +x scripts/phase2/verify_phase2_binaries.sh
+          bash scripts/phase2/verify_phase2_binaries.sh app/src/main/jniLibs/arm64-v8a app/src/main/assets/qemu/SnapDrivers.iso
+          bash scripts/check_16kb_alignment.sh
 
-      - name: Verify 16 KB ELF LOAD alignment on bundled arm64-v8a libraries
-        run: bash scripts/check_16kb_alignment.sh
-
-      - name: Run JVM unit tests
+      - name: Run Gradle verification gates & JVM unit tests
         env:
+          SNAPVM_CI_PHASE2_STRICT: "true"
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
         run: |
           set -o pipefail
-          if ! "$GRADLE_CMD" :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace 2>&1 | tee build-unit-test.log; then
+          if ! "$GRADLE_CMD" :app:verifyPermanentSigningKey :app:verifyJniLibsDeps :app:verify16KbAlignment :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace 2>&1 | tee build-unit-test.log; then
             echo "=== CONCISE FAILURE SUMMARY ==="
             grep -nE "^(> Task .* FAILED|FAILURE:|\* What went wrong:|Caused by:|e: |.* > .* FAILED|.*GradleException)" build-unit-test.log | tail -n 40 || tail -n 40 build-unit-test.log
             exit 1
@@ -276,6 +536,29 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Publish verified Phase 2 binaries to Vmvga GitHub Release
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.publish_release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          UPLOAD_DIR="${GITHUB_WORKSPACE}/vmvga-release-upload"
+          rm -rf "${UPLOAD_DIR}"
+          mkdir -p "${UPLOAD_DIR}"
+          cp -vf phase2-bundle/arm64-v8a/*.so "${UPLOAD_DIR}/"
+          cp -vf phase2-bundle/SnapDrivers.iso "${UPLOAD_DIR}/"
+          if [[ -f "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" && ! -f "${UPLOAD_DIR}/libqemu-system-x86_64.so" ]]; then
+            cp -vf "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" "${UPLOAD_DIR}/libqemu-system-x86_64.so"
+          fi
+          if ! gh release view Vmvga >/dev/null 2>&1; then
+            gh release create Vmvga \
+              --title "SnapVM Studio Phase 2 VMVGA + DXVK-Native (QEMU 11.2.0 Android ARM64)" \
+              --notes "Automated Phase 2 16 KB-aligned Android ARM64 build: QEMU 11.2.0 + VMVGA + BTI snapvm_coro_swap (zero autiasp SIGILL) + surfaceless HEADLESS dxvk-native + Adreno Vulkan filter + native AAudio + open-source SnapDrivers.iso."
+          fi
+          gh release upload Vmvga "${UPLOAD_DIR}"/* --clobber
+          echo "Published Phase 2 QEMU 11.2.0 bundle to GitHub Release tag Vmvga."
+
       - name: Publish public GitHub Release with direct APK download
         if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.publish_release)
         uses: softprops/action-gh-release@v2
@@ -292,13 +575,10 @@ jobs:
             Native ARM64 & x86_64 virtualization, custom firmware, guest driver, and non-QEMU Wine container studio for Android (zero root, zero `proot`), architected by **Lord Bradley Callison**.
 
             ### Highlights
-            - **Full QEMU 11.2.0 + SnapCore & SnapAccel (`aarch64`, `x86_64`, `i386`, `qemu-img`)**: 1–16 vCPU SMP scaling, Virtual TPM 2.0 & Secure Boot for Windows 11, `-object monitor-qmp` control bus, UFS 4.1 Direct I/O (`io_uring` + `cache=none`), VirtIO-GPU Native Context / VirGL 3D, Multi-Monitor (`max_outputs=2`), and ARM64 SVE/SME vector support
-            - **SnapVM X11 Non-QEMU Wine Containers (`Box64` / `FEX-Emu`)**: Full Android Bionic Vanilla Wine (`x86_64` `.wcp` container packages + local `.wcp` importer) & Proton 9.0/11 runtime selector with native `libbox64.so` Dynarec bundled in `nativeLibraryDir`, embedded loopback SnapVM X11 server (`127.0.0.1:0`, serialized `writeLock` sequence tracking), 3-layer Installed Apps Start Menu discovery (Registry Uninstall + `.lnk` + Program Files), Browser/Electron compatibility shims (Chrome/Firefox/Steam), TLS CA & DNS network bridge, Wine Software Hub, unified Windows 10 dark titlebar + 6 modern titlebar themes, Adreno Turnip + Mesa Zink + DXVK, and custom branded wallpapers — **zero QEMU used for Wine**
-            - **SnapUEFI Custom Firmware & SnapDrivers Studio**: Branded firmware UI with persistent NVRAM, legacy `0x7C00` BIOS/MBR boot, built-in debugger, COM1 serial console, and automated ARM64/x64 guest driver + offline software staging
-            - **AVF Microdroid EL2 & Multi-Engine Suite**: Android 15–17 Virtualization Framework reflection pipeline alongside Cloud Hypervisor, Firecracker, 86Box, PCem, Bochs, DOSBox-X, and TinyEMU
-            - **Display, Audio & 6 True OS Themes**: Simple Mode & Advanced Mode UX, SnapVM Studio Cyber (`#00B4D8` + `#10B981`), Windows 95, Windows XP Luna, Windows 7 Aero Glass, Windows 11 Fluent Mica, and macOS Dark; AGSL CRT/Retro shaders, Android 16 ARR Sync, External Display + Touchpad mode, PiP, and live 44.1 kHz Intel HDA audio (`attributionTag=snapvm_audio`, clean 4s standby)
-            - **Storage, Snapshots & Security**: 6 virtual disk formats (`QCOW2`, `RAW`, `VMDK`, `VHDX`, `VHD`, `VDI`), Zero-Space Linked Clones, Snapshot Tree, AES-256 LUKS disk encryption, Cloud-Init ISO builder, LAN QR-Code Remote Desktop, and Live H.264 MP4 Recorder
-            - **16 KB Page-Size Compliant**: All **134/134** bundled `arm64-v8a` `.so` libraries (+ 1 standalone userspace translator `libbox64.so`) verified `>= 0x4000` ELF LOAD aligned for Android 15–17, plus `app-debug-androidTest.apk` with 16 KB-aligned ABI marker and `LabAudit01`–`LabAudit06` instrumentation suites
+            - **Full QEMU 11.2.0 + VMVGA 3D + Native AAudio (`aarch64`, `x86_64`, `x86_64-vmvga`, `i386`, `qemu-img`)**: Side-by-side QEMU 11.2.0 VMVGA build with BTI-safe ARM64 coroutine switching (`snapvm_coro_swap`, zero PAC `autiasp` SIGILL on Android 15–17), surfaceless `HEADLESS` DXVK-Native + Adreno Vulkan extension/feature filter, native `-audiodev aaudio` audio, Virtual TPM 2.0 & Secure Boot, VirGL 3D on ARM64, and preserved stock x86_64 SPICE/PulseAudio binary
+            - **SnapVM X11 Non-QEMU Wine Containers (`Box64` / `FEX-Emu`)**: Full Android Bionic Vanilla Wine (`x86_64` `.wcp` container packages + local `.wcp` importer) & Proton 9.0/11 runtime selector with native `libbox64.so` Dynarec bundled in `nativeLibraryDir`, embedded loopback SnapVM X11 server (`127.0.0.1:0`), Adreno Turnip + Mesa Zink + DXVK, and custom branded wallpapers — **zero QEMU used for Wine**
+            - **SnapUEFI Custom Firmware & SnapDrivers Studio**: Branded firmware UI with persistent NVRAM, legacy `0x7C00` BIOS/MBR boot, built-in debugger, COM1 serial console, and open-source `SnapDrivers.iso` Aero/VirtIO/SoftGPU staging
+            - **16 KB Page-Size Compliant**: All bundled `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned for Android 15–17, plus `app-debug-androidTest.apk` with 16 KB-aligned ABI marker
 
             ### Install Instructions & Permanent Signing Verification
             1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below and install directly over previous SnapVM Studio builds (no uninstall required).

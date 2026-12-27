@@ -408,7 +408,7 @@ object QemuNextGenGpuAndAeroEngine {
                 put("DXVK_STATE_CACHE_PATH", cacheDir.absolutePath)
                 put("DXVK_SHADER_CACHE_PATH", cacheDir.absolutePath)
             }
-            put("DXVK_LOG_LEVEL", "warn")
+            put("DXVK_LOG_LEVEL", "info")
         }
 
         if (!isLegacyXpOr9x) {

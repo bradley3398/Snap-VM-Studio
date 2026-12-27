@@ -963,8 +963,13 @@ class QemuProcessManager(
             if (usesPulseAudio) {
                 runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.ensureStarted(context) }
             }
-            // Phase 2 VMVGA binary is built with --audio-drv-list=; keep live launch aligned with
-            // 10. CLI preview (-audiodev none,id=snd0) and never force -audiodev wav (ac97.pi error).
+            // Phase 2 VMVGA QEMU 11.2.0 binary supports native Android AAudio (`-audiodev aaudio,id=snd0`)
+            // when probed with `aaudio`; otherwise stay on silent `-audiodev none,id=snd0` (never wav/pa/spice).
+            val vmvgaSupportsNativeAAudio = usesVmvgaSideBySideBinary &&
+                hasSoundCard &&
+                !rawAudioBackend.equals("none", ignoreCase = true) &&
+                archMatchedCaps.probeSucceeded &&
+                archMatchedCaps.supportsAAudio
             val wantsLiveWavAudio = !usesVmvgaSideBySideBinary &&
                 hasSoundCard &&
                 !rawAudioBackend.equals("none", ignoreCase = true) &&
@@ -972,7 +977,7 @@ class QemuProcessManager(
                 !usesPulseAudio
             val baseEffectiveVm = when {
                 disableAudioFallback -> vm.copy(audioDevice = "none", audioBackend = "none")
-                usesVmvgaSideBySideBinary -> vm.copy(audioBackend = "none")
+                usesVmvgaSideBySideBinary -> vm.copy(audioBackend = if (vmvgaSupportsNativeAAudio) "aaudio" else "none")
                 !hasSoundCard || rawAudioBackend == "none" -> vm
                 usesSpiceAudio -> vm.copy(audioBackend = "spice")
                 usesPulseAudio -> vm.copy(audioBackend = "pa")
@@ -1410,46 +1415,35 @@ class QemuProcessManager(
                 if (virglRenderServerFile.exists() && !virglRenderServerFile.canExecute()) {
                     virglRenderServerFile.setExecutable(true)
                 }
-                val vmvgaTurnipIcdFile = if (
-                    usesVmvgaSideBySideBinary &&
-                    !disableGlAndSdlFallback &&
-                    (useVmvgaTurnipIcdFallback ||
-                        effectiveVm.useCustomTurnipDriver ||
-                        effectiveVm.vulkanIcdMode.equals("ADRENO_TURNIP", ignoreCase = true) ||
-                        effectiveVm.vulkanIcdMode.equals("TURNIP_ADRENO", ignoreCase = true))
-                ) {
-                    resolveVmvgaTurnipIcdJson(
-                        filesDir = context.filesDir,
-                        nativeLibraryDir = preFlight.nativeLibraryDir
-                    )
-                } else {
-                    null
-                }
-                val cleanQemuEnv = EngineModeRouter.buildCleanQemuEnvironment(
-                    nativeLibraryDir = preFlight.nativeLibraryDir,
-                    cacheDir = context.cacheDir,
-                    filesDir = vmSessionDir,
-                    extraEnv = buildMap {
-                        plan.environmentVars.forEach { (k, v) ->
-                            if (EngineModeRouter.isAllowedQemuEnvEntry(k, v)) {
-                                put(k, v)
-                            }
+                val baseExtraEnv = buildMap {
+                    plan.environmentVars.forEach { (k, v) ->
+                        if (EngineModeRouter.isAllowedQemuEnvEntry(k, v)) {
+                            put(k, v)
                         }
-                        if (virglRenderServerFile.exists()) {
-                            put("VIRGL_RENDER_SERVER_PATH", virglRenderServerFile.absolutePath)
-                        }
-                    },
-                    vmvgaTurnipIcdJsonPath = vmvgaTurnipIcdFile?.absolutePath
-                )
-                if (vmvgaTurnipIcdFile != null && cleanQemuEnv["VK_ICD_FILENAMES"] != null) {
-                    val loaderDir = stageVmvgaTurnipVulkanLoaderDir(vmSessionDir, preFlight.nativeLibraryDir)
-                    if (loaderDir != null) {
-                        cleanQemuEnv["LD_LIBRARY_PATH"] = "${loaderDir.absolutePath}:${cleanQemuEnv["LD_LIBRARY_PATH"]}"
                     }
-                    appendLog(
-                        "SYSTEM",
-                        "[VMVGA-VULKAN] Turnip/Freedreno ICD active for DXVK: VK_ICD_FILENAMES=${cleanQemuEnv["VK_ICD_FILENAMES"]}" +
-                            if (loaderDir != null) " (Khronos loader=${loaderDir.name})" else ""
+                    if (virglRenderServerFile.exists()) {
+                        put("VIRGL_RENDER_SERVER_PATH", virglRenderServerFile.absolutePath)
+                    }
+                }
+                val cleanQemuEnv = if (usesVmvgaSideBySideBinary) {
+                    val vmvgaEnvConfig = buildVmvgaAttemptEnvironment(
+                        nativeLibraryDir = preFlight.nativeLibraryDir,
+                        cacheDir = context.cacheDir,
+                        vmSessionDir = vmSessionDir,
+                        filesDir = context.filesDir,
+                        extraEnv = plan.environmentVars + baseExtraEnv,
+                        useVmvgaTurnipIcdFallback = useVmvgaTurnipIcdFallback,
+                        disableGlAndSdlFallback = disableGlAndSdlFallback
+                    )
+                    appendLog("SYSTEM", vmvgaEnvConfig.diagnosticSummary)
+                    vmvgaEnvConfig.cleanEnv
+                } else {
+                    EngineModeRouter.buildCleanQemuEnvironment(
+                        nativeLibraryDir = preFlight.nativeLibraryDir,
+                        cacheDir = context.cacheDir,
+                        filesDir = vmSessionDir,
+                        extraEnv = baseExtraEnv,
+                        vmvgaTurnipIcdJsonPath = null
                     )
                 }
                 val env = pb.environment()
@@ -2068,9 +2062,10 @@ class QemuProcessManager(
                                     lowTail.isBlank()
                                 )
                             )
-                        // Before downgrading VMVGA all the way to stock 2D VirtIO-VGA, if Qualcomm's
-                        // system libvulkan.so failed DXVK extension checks and a staged Turnip/Freedreno
-                        // ICD JSON is available, retry VMVGA once with isolated VK_ICD_FILENAMES.
+                        // Before downgrading VMVGA all the way to stock 2D VirtIO-VGA, if Android's
+                        // system /system/lib64/libvulkan.so failed DXVK initialization on Attempt 1
+                        // and a staged Turnip/Freedreno ICD JSON passes VK_KHR_surface verification,
+                        // retry VMVGA once (Attempt 2) with isolated VK_ICD_FILENAMES + Khronos loader.
                         val isVmvgaVulkanExtensionFailure = usesVmvgaSideBySideBinary &&
                             !useVmvgaTurnipIcdFallback &&
                             !disableGlAndSdlFallback &&
@@ -2078,19 +2073,22 @@ class QemuProcessManager(
                             VirtualizationEngineType.isQemuBackedRuntime(engine.engineId) && (
                             fullStderrLow.contains("vk_ext_headless_surface") ||
                                 fullStderrLow.contains("vk_khr_android_surface") ||
+                                fullStderrLow.contains("vk_khr_surface") ||
                                 fullStderrLow.contains("vulkan instance extension") ||
                                 fullStderrLow.contains("dxvk initialization failed") ||
-                                fullStderrLow.contains("vkcreateinstance")
+                                fullStderrLow.contains("vkcreateinstance") ||
+                                fullStderrLow.contains("vkcreatedevice") ||
+                                fullStderrLow.contains("failed to create vulkan")
                             )
                         if (isVmvgaVulkanExtensionFailure) {
                             val turnipIcd = resolveVmvgaTurnipIcdJson(
                                 filesDir = context.filesDir,
                                 nativeLibraryDir = preFlight.nativeLibraryDir
                             )
-                            if (turnipIcd != null) {
+                            if (turnipIcd != null && verifyTurnipIcdSupportsSurface(turnipIcd)) {
                                 appendLog(
                                     "SYSTEM",
-                                    "[VMVGA-VULKAN] System Vulkan failed DXVK extension check — retrying VMVGA once with staged Turnip/Freedreno ICD (${turnipIcd.name})..."
+                                    "[VMVGA-VULKAN] Attempt 1 system Vulkan failed DXVK check — retrying VMVGA (Attempt 2) with verified Turnip/Freedreno ICD (${turnipIcd.name})..."
                                 )
                                 _lastError.value = null
                                 cleanupAfterExit(preserveActiveStateForRecovery = true)
@@ -2107,6 +2105,11 @@ class QemuProcessManager(
                                     useVmvgaTurnipIcdFallback = true
                                 )
                                 return@launch
+                            } else if (turnipIcd != null) {
+                                appendLog(
+                                    "SYSTEM",
+                                    "[VMVGA-VULKAN] Skipping Attempt 2 Turnip fallback (${turnipIcd.name}) — ICD target library is missing VK_KHR_surface; falling back cleanly to stock QEMU VirtIO-2D."
+                                )
                             }
                         }
                         if (!disableGlAndSdlFallback && recoveryAttemptCount < 2 && isDisplayOrExperimentalFlagFailure && VirtualizationEngineType.isQemuBackedRuntime(engine.engineId)) {
@@ -3871,6 +3874,132 @@ class QemuProcessManager(
                 java.nio.file.Files.createSymbolicLink(linkFile.toPath(), genericLoader.toPath())
                 loaderDir
             }.getOrNull()
+        }
+
+        data class VmvgaVulkanAttemptConfig(
+            val cleanEnv: MutableMap<String, String>,
+            val usingTurnipFallback: Boolean,
+            val loaderDir: File?,
+            val diagnosticSummary: String
+        )
+
+        /**
+         * Verifies that a Turnip/Freedreno ICD manifest points to an existing `.so` library that
+         * advertises Vulkan entry points (`vk_icdGetInstanceProcAddr` / `vkGetInstanceProcAddr`)
+         * and `VK_KHR_surface`, preventing Attempt 2 from loading an incompatible headless-only ICD.
+         */
+        fun verifyTurnipIcdSupportsSurface(icdFile: File): Boolean {
+            if (!icdFile.isFile) return false
+            val text = runCatching { icdFile.readText(Charsets.UTF_8) }.getOrNull() ?: return false
+            val match = Regex("\"library_path\"\\s*:\\s*\"([^\"]+)\"").find(text) ?: return false
+            val rawPath = match.groupValues[1].trim()
+            if (rawPath.isEmpty()) return false
+            val libFile = File(rawPath).let { candidate ->
+                if (candidate.isAbsolute) candidate else File(icdFile.parentFile ?: File("."), rawPath)
+            }
+            if (!libFile.isFile || libFile.length() < 16L) return false
+            return runCatching {
+                val content = libFile.readBytes().toString(Charsets.ISO_8859_1)
+                val hasSurface = content.contains("VK_KHR_surface")
+                val hasEntry = content.contains("vk_icdGetInstanceProcAddr") ||
+                    content.contains("vkGetInstanceProcAddr")
+                hasSurface && hasEntry
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Builds the isolated VMVGA QEMU environment enforcing strict Vulkan loader priority:
+         * - **Attempt 1 (`useVmvgaTurnipIcdFallback == false`):** ALWAYS leaves `VK_ICD_FILENAMES`
+         *   and `VK_DRIVER_FILES` unset and NEVER prepends `vmvga_vk_loader` to `LD_LIBRARY_PATH`
+         *   (even if `useCustomTurnipDriver` or `vulkanIcdMode=ADRENO_TURNIP` is set on the VM),
+         *   so `dlopen("libvulkan.so")` hits Android's `/system/lib64/libvulkan.so` first.
+         * - **Attempt 2 (`useVmvgaTurnipIcdFallback == true`):** ONLY engages Turnip/Freedreno ICD
+         *   + `vmvga_vk_loader` if the resolved ICD library passes [verifyTurnipIcdSupportsSurface].
+         * - Always sets `DXVK_LOG_LEVEL=info` (unless explicitly overridden) strictly for VMVGA
+         *   while non-VMVGA QEMU VMs keep `EngineModeRouter` stripping `DXVK_*`.
+         */
+        fun buildVmvgaAttemptEnvironment(
+            nativeLibraryDir: String,
+            cacheDir: File,
+            vmSessionDir: File,
+            filesDir: File,
+            extraEnv: Map<String, String> = emptyMap(),
+            useVmvgaTurnipIcdFallback: Boolean = false,
+            disableGlAndSdlFallback: Boolean = false,
+            activeTurnipDriverId: String = ""
+        ): VmvgaVulkanAttemptConfig {
+            val vmvgaExtra = linkedMapOf<String, String>()
+            extraEnv.forEach { (k, v) ->
+                if (EngineModeRouter.isAllowedQemuEnvEntry(k, v)) {
+                    vmvgaExtra[k] = v
+                }
+            }
+            val requestedDxvkLogLevel = extraEnv["DXVK_LOG_LEVEL"]
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && it.matches(Regex("[a-zA-Z0-9_-]+")) }
+                ?: "info"
+            val applyVmvgaDxvkEnv: (MutableMap<String, String>) -> Unit = { envMap ->
+                envMap["DXVK_LOG_LEVEL"] = requestedDxvkLogLevel
+                listOf("DXVK_STATE_CACHE_PATH", "DXVK_SHADER_CACHE_PATH").forEach { key ->
+                    val candidate = extraEnv[key]?.trim()
+                    if (!candidate.isNullOrEmpty() &&
+                        !candidate.lowercase().contains("wine_rootfs") &&
+                        !candidate.lowercase().contains("bionic_arm64_sysroot")
+                    ) {
+                        envMap[key] = candidate
+                    }
+                }
+            }
+
+            if (!useVmvgaTurnipIcdFallback || disableGlAndSdlFallback) {
+                val cleanEnv = EngineModeRouter.buildCleanQemuEnvironment(
+                    nativeLibraryDir = nativeLibraryDir,
+                    cacheDir = cacheDir,
+                    filesDir = vmSessionDir,
+                    extraEnv = vmvgaExtra,
+                    vmvgaTurnipIcdJsonPath = null
+                ).also(applyVmvgaDxvkEnv)
+                return VmvgaVulkanAttemptConfig(
+                    cleanEnv = cleanEnv,
+                    usingTurnipFallback = false,
+                    loaderDir = null,
+                    diagnosticSummary = "[VMVGA-VULKAN] Attempt 1: using Android system /system/lib64/libvulkan.so (VK_ICD_FILENAMES unset, vmvga_vk_loader disabled, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]})"
+                )
+            }
+
+            val turnipIcd = resolveVmvgaTurnipIcdJson(
+                filesDir = filesDir,
+                nativeLibraryDir = nativeLibraryDir,
+                activeTurnipDriverId = activeTurnipDriverId
+            )
+            val verifiedIcd = turnipIcd?.takeIf { verifyTurnipIcdSupportsSurface(it) }
+            val cleanEnv = EngineModeRouter.buildCleanQemuEnvironment(
+                nativeLibraryDir = nativeLibraryDir,
+                cacheDir = cacheDir,
+                filesDir = vmSessionDir,
+                extraEnv = vmvgaExtra,
+                vmvgaTurnipIcdJsonPath = verifiedIcd?.absolutePath
+            ).also(applyVmvgaDxvkEnv)
+            if (verifiedIcd != null && cleanEnv["VK_ICD_FILENAMES"] != null) {
+                val loaderDir = stageVmvgaTurnipVulkanLoaderDir(vmSessionDir, nativeLibraryDir)
+                if (loaderDir != null) {
+                    cleanEnv["LD_LIBRARY_PATH"] = "${loaderDir.absolutePath}:${cleanEnv["LD_LIBRARY_PATH"]}"
+                }
+                return VmvgaVulkanAttemptConfig(
+                    cleanEnv = cleanEnv,
+                    usingTurnipFallback = true,
+                    loaderDir = loaderDir,
+                    diagnosticSummary = "[VMVGA-VULKAN] Attempt 2: verified Turnip/Freedreno ICD active for DXVK: VK_ICD_FILENAMES=${cleanEnv["VK_ICD_FILENAMES"]}" +
+                        (if (loaderDir != null) " (Khronos loader=${loaderDir.name})" else "") +
+                        ", DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}"
+                )
+            }
+            return VmvgaVulkanAttemptConfig(
+                cleanEnv = cleanEnv,
+                usingTurnipFallback = false,
+                loaderDir = null,
+                diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 Turnip ICD unavailable or missing VK_KHR_surface — keeping Android system /system/lib64/libvulkan.so (DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]})"
+            )
         }
     }
 }

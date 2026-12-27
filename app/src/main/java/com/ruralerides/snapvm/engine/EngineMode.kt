@@ -219,9 +219,10 @@ object EngineModeRouter {
      * Any Wine, Box64, FEXCore, X11 DISPLAY, PulseAudio, or Vulkan ICD entries in [extraEnv]
      * are stripped so Wine/SnapLinux/VirGL state never leaks into QEMU.
      *
-     * Optional [vmvgaTurnipIcdJsonPath] is ONLY wired when launching `vmvga-aero-dxvk` with
-     * Turnip/Freedreno ICD fallback (or explicit custom Turnip opt-in), pointing strictly to a
-     * verified staged `freedreno_icd.json` without touching VirGL or SnapLinux isolation.
+     * Optional [vmvgaTurnipIcdJsonPath] is NEVER set on Attempt 1 (Android's native
+     * `/system/lib64/libvulkan.so` is always tried first with `VK_ICD_FILENAMES` unset). It is
+     * ONLY wired on Attempt 2 Turnip fallback after verifying the staged `freedreno_icd.json`
+     * target library exposes `VK_KHR_surface`, without touching VirGL or SnapLinux isolation.
      */
     fun buildCleanQemuEnvironment(
         nativeLibraryDir: String,

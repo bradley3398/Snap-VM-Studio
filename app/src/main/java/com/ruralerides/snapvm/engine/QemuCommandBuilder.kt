@@ -22,6 +22,7 @@ data class QemuCapabilities(
     val supportsSpiceDisplay: Boolean get() = "spice-app" in supportedDisplayBackends || "spice" in supportedDisplayBackends
     val supportsSpiceAudio: Boolean get() = "spice" in supportedAudioBackends
     val supportsPulseAudio: Boolean get() = "pa" in supportedAudioBackends
+    val supportsAAudio: Boolean get() = "aaudio" in supportedAudioBackends
     val supportsWavAudio: Boolean get() = "wav" in supportedAudioBackends
     val supportsTcgAccel: Boolean get() = supportedAccelerators.isEmpty() || "tcg" in supportedAccelerators
     val supportsKvmAccel: Boolean
@@ -254,7 +255,8 @@ object QemuCommandBuilder {
         val stripIoThread = capabilities.supportedDevices.isNotEmpty() && !capabilities.supportsIoThread
         val stripSpice = capabilities.supportedDisplayBackends.isNotEmpty() && !capabilities.supportsSpiceDisplay
         val stripPulse = capabilities.supportedAudioBackends.isNotEmpty() && !capabilities.supportsPulseAudio
-        if (!stripBalloon && !stripScsi && !stripIoThread && !stripSpice && !stripPulse) return args
+        val stripAAudio = capabilities.supportedAudioBackends.isNotEmpty() && !capabilities.supportsAAudio
+        if (!stripBalloon && !stripScsi && !stripIoThread && !stripSpice && !stripPulse && !stripAAudio) return args
 
         val out = mutableListOf<String>()
         var i = 0
@@ -280,6 +282,11 @@ object QemuCommandBuilder {
                     i += 2
                 }
                 stripPulse && tok == "-audiodev" && next != null && next.lowercase().startsWith("pa,") -> {
+                    out.add(tok)
+                    out.add("none," + next.substringAfter(","))
+                    i += 2
+                }
+                stripAAudio && tok == "-audiodev" && next != null && next.lowercase().startsWith("aaudio,") -> {
                     out.add(tok)
                     out.add("none," + next.substringAfter(","))
                     i += 2
@@ -716,7 +723,7 @@ object QemuCommandBuilder {
         return 3389 + offset
     }
 
-    val SUPPORTED_QEMU_AUDIO_BACKENDS = setOf("android_live", "none", "pa", "alsa", "wav", "spice", "jack")
+    val SUPPORTED_QEMU_AUDIO_BACKENDS = setOf("android_live", "aaudio", "none", "pa", "alsa", "wav", "spice", "jack")
 
     val AUDIO_BACKEND_OPTIONS = listOf(
         "android_live" to "Live Android Speakers / Bluetooth (44.1kHz Stereo)",
@@ -4157,15 +4164,20 @@ object QemuCommandBuilder {
             val pulseSupportedForBinary = !usesVmvgaSideBySideBinary &&
                 (!qemuCapabilities.probeSucceeded || qemuCapabilities.supportsPulseAudio)
             val spiceAudioSupportedForBinary = spiceSupportedForBinary && backendUpper == DISPLAY_SPICE
+            val aaudioSupportedForBinary = usesVmvgaSideBySideBinary &&
+                qemuCapabilities.probeSucceeded &&
+                qemuCapabilities.supportsAAudio
             val resolvedAudioBackend = when {
-                // Phase 2 VMVGA binary is built with --audio-drv-list= (silent/none-only); never inject
-                // -audiodev wav (which fails AC97 capture with "Can not open 'ac97.pi'") or pa/spice.
+                // Phase 2 VMVGA QEMU 11.2.0 binary supports native Android AAudio (`-audiodev aaudio,id=snd0`)
+                // when probed with `aaudio`; otherwise fall back safely to `none` (never wav/pa/spice).
+                usesVmvgaSideBySideBinary && aaudioSupportedForBinary && rawBackend != "none" -> "aaudio"
                 usesVmvgaSideBySideBinary -> "none"
                 rawBackend == "spice" && spiceAudioSupportedForBinary -> "spice"
                 rawBackend == "pa" && pulseSupportedForBinary -> "pa"
                 (rawBackend == "android_live" || rawBackend == "wav") && !audioStreamWavPath.isNullOrBlank() -> "wav"
                 rawBackend in SUPPORTED_QEMU_AUDIO_BACKENDS &&
                     rawBackend != "android_live" &&
+                    rawBackend != "aaudio" &&
                     rawBackend != "wav" &&
                     rawBackend != "spice" &&
                     rawBackend != "pa" -> rawBackend

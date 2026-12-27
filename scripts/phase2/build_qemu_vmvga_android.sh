@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Builds QEMU v11.1.1 + qemus/qemu-vmvga + Venus Vulkan + 10 ms VirGL fence poll patch
-# for Android ARM64 (16 KB page-aligned, $ORIGIN DT_RUNPATH).
+# Builds QEMU v11.2.0 + qemus/qemu-vmvga + surfaceless Android HEADLESS DXVK WSI +
+# raw ARM64 BTI-safe coroutine switcher (`snapvm_coro_swap`, permanently fixing
+# Android 15-17 FEAT_FPAC `autiasp` SIGILL at `qemu_coroutine_switch`) + native Android
+# AAudio backend (`-audiodev aaudio,id=snd0`) + 10 ms VirGL fence poll patch for Android ARM64.
 #
 # Upstream alignment:
 # - qemus/qemu-vmvga (https://github.com/qemus/qemu-vmvga): full overlay onto QEMU tree,
@@ -18,7 +20,7 @@ set -euo pipefail
 
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to Android NDK r27c+ root}"
 ANDROID_API="${ANDROID_API:-29}"
-QEMU_TAG="${QEMU_TAG:-v11.1.1}"
+QEMU_TAG="${QEMU_TAG:-v11.2.0}"
 QEMU_REPO="${QEMU_REPO:-https://gitlab.com/qemu-project/qemu.git}"
 VMVGA_REPO="${VMVGA_REPO:-https://github.com/qemus/qemu-vmvga.git}"
 DXVK_NATIVE_DIR="${DXVK_NATIVE_DIR:-}"
@@ -94,6 +96,8 @@ replacements = [
     ('#define VMSVGA3D_DXVK_D3D9_SONAME "libdxvk_d3d9.so.0"', '#define VMSVGA3D_DXVK_D3D9_SONAME "libdxvk_d3d9.so"'),
     ('#define VMSVGA3D_DXVK_D3D11_SONAME "libdxvk_d3d11.so.0"', '#define VMSVGA3D_DXVK_D3D11_SONAME "libdxvk_d3d11.so"'),
     ('#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so.1"', '#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so"'),
+    ('#define VMSVGA3D_DXVK_WSI_VALUE "SDL2"',
+     '#ifdef __ANDROID__\n#define VMSVGA3D_DXVK_WSI_VALUE "HEADLESS"\n#else\n#define VMSVGA3D_DXVK_WSI_VALUE "SDL2"\n#endif'),
     ('#define VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE "VK_EXT_headless_surface"',
      '#define VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE "VK_EXT_headless_surface"\n#define VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE "VK_KHR_android_surface"'),
 ]
@@ -103,22 +107,8 @@ for old, new in replacements:
         patched = patched.replace(old, new, 1)
         applied += 1
 
-old_probe = '''    static const char *const required_instance_extensions[] = {
-        VMSVGA3D_DXVK_VK_KHR_SURFACE,
-        VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE,
-    };'''
-new_probe = '''    const char *required_instance_extensions[2] = {
-        VMSVGA3D_DXVK_VK_KHR_SURFACE,
-#ifdef __ANDROID__
-        VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE,
-#else
-        VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE,
-#endif
-    };'''
-if old_probe in patched:
-    patched = patched.replace(old_probe, new_probe, 1)
-    applied += 1
-
+# On Android, surfaceless HEADLESS DXVK requires ZERO Vulkan surface instance extensions
+# during the initial Vulkan 1.3 probe (avoids both VK_EXT_headless_surface and VK_KHR_surface errors).
 old_check = '''    for (i = 0; i < G_N_ELEMENTS(required_instance_extensions); i++) {
         if (!vmsvga3d_dxvk_has_extension(instance_extensions,
                                          instance_extension_count,
@@ -128,46 +118,38 @@ old_check = '''    for (i = 0; i < G_N_ELEMENTS(required_instance_extensions); i
             goto out;
         }
     }'''
-new_check = '''    if (!vmsvga3d_dxvk_has_extension(instance_extensions,
-                                     instance_extension_count,
-                                     VMSVGA3D_DXVK_VK_KHR_SURFACE)) {
-        error_setg(errp, "Vulkan instance extension %s is unavailable",
-                   VMSVGA3D_DXVK_VK_KHR_SURFACE);
-        goto out;
-    }
-#ifdef __ANDROID__
-    if (vmsvga3d_dxvk_has_extension(instance_extensions,
-                                    instance_extension_count,
-                                    VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE)) {
-        required_instance_extensions[1] = VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE;
-    } else if (vmsvga3d_dxvk_has_extension(instance_extensions,
-                                           instance_extension_count,
-                                           VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE)) {
-        required_instance_extensions[1] = VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE;
-    } else {
-        error_setg(errp, "Vulkan instance extension %s (or %s) is unavailable",
-                   VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE,
-                   VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE);
-        goto out;
-    }
+new_check = '''#ifdef __ANDROID__
+    /* Surfaceless Android HEADLESS WSI: probe Vulkan 1.3 device without requiring surface extensions */
+    (void)required_instance_extensions;
+    (void)instance_extensions;
+    (void)instance_extension_count;
+    create_info.enabled_extension_count = 0;
+    create_info.enabled_extension_names = NULL;
 #else
-    if (!vmsvga3d_dxvk_has_extension(instance_extensions,
-                                     instance_extension_count,
-                                     VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE)) {
-        error_setg(errp, "Vulkan instance extension %s is unavailable",
-                   VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE);
-        goto out;
+    for (i = 0; i < G_N_ELEMENTS(required_instance_extensions); i++) {
+        if (!vmsvga3d_dxvk_has_extension(instance_extensions,
+                                         instance_extension_count,
+                                         required_instance_extensions[i])) {
+            error_setg(errp, "Vulkan instance extension %s is unavailable",
+                       required_instance_extensions[i]);
+            goto out;
+        }
     }
-#endif
-    create_info.enabled_extension_names = (const char *const *)required_instance_extensions;'''
+#endif'''
 if old_check in patched:
     patched = patched.replace(old_check, new_check, 1)
     applied += 1
 
-if applied < 5:
-    raise SystemExit(f"ERROR: Expected >=5 Android Vulkan patches in vmware_vga_dxvk.c, only applied {applied}")
+# Preserve caller-provided DXVK_LOG_LEVEL (e.g. DXVK_LOG_LEVEL=info) instead of overwriting with "none"
+old_log_set = 'g_setenv("DXVK_LOG_LEVEL", "none", true);'
+if old_log_set in patched:
+    patched = patched.replace(old_log_set, 'g_setenv("DXVK_LOG_LEVEL", "none", false);', 1)
+    applied += 1
+
+if applied < 4:
+    raise SystemExit(f"ERROR: Expected >=4 Android Vulkan patches in vmware_vga_dxvk.c, only applied {applied}")
 p.write_text(patched, encoding="utf-8")
-print(f"Patched {applied} Android SONAME & VK_KHR_android_surface items in vmware_vga_dxvk.c.")
+print(f"Patched {applied} Android SONAME & surfaceless HEADLESS Vulkan items in vmware_vga_dxvk.c.")
 PY
 fi
 
@@ -805,6 +787,166 @@ for imx_rel in ("hw/arm/fsl-imx8mm.c", "hw/arm/fsl-imx8mp.c"):
             print(f"Patched {imx_rel} local static const struct tables for Clang 18.")
 PY
 
+# 1d. Permanently fix Android 15-17 ARM64 FEAT_FPAC `autiasp` SIGILL in `qemu_coroutine_switch`:
+#     Replace sigaltstack/SIGUSR2/sigsetjmp in `util/coroutine-sigaltstack.c` with our raw
+#     BTI-safe ARM64 assembly context switcher (`coroutine-swap-arm64.S`: `snapvm_coro_swap`).
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cp -f "${SCRIPT_DIR}/coroutine-swap-arm64.S" "${WORK_DIR}/qemu/util/coroutine-swap-arm64.S"
+python3 - "${WORK_DIR}/qemu" <<'PY'
+import pathlib, sys
+
+root = pathlib.Path(sys.argv[1])
+
+util_meson = root / "util/meson.build"
+src = util_meson.read_text(encoding="utf-8")
+if "coroutine-swap-arm64.S" not in src:
+    anchor = "'coroutine-sigaltstack.c'"
+    if anchor not in src:
+        raise SystemExit("ERROR: Could not locate coroutine-sigaltstack.c in util/meson.build")
+    util_meson.write_text(
+        src.replace(anchor, "'coroutine-sigaltstack.c', 'coroutine-swap-arm64.S'", 1),
+        encoding="utf-8",
+    )
+    print("Wired util/coroutine-swap-arm64.S into util/meson.build.")
+
+coro_c = root / "util/coroutine-sigaltstack.c"
+coro_c.write_text('''/*
+ * SnapVM Studio — Android AArch64 BTI-safe coroutine implementation using
+ * raw assembly context switching (`snapvm_coro_swap` / `snapvm_coro_bootstrap_init`),
+ * eliminating libc sigaltstack/SIGUSR2/sigsetjmp/autiasp SIGILL on Android 15-17.
+ */
+#include "qemu/osdep.h"
+#include "qemu/coroutine_int.h"
+#include "qemu/coroutine-tls.h"
+
+typedef struct {
+    Coroutine base;
+    void *stack;
+    size_t stack_size;
+    void *saved_sp;
+    CoroutineAction action;
+} CoroutineSnapArm64;
+
+extern void snapvm_coro_swap(void **from_sp_slot, void *to_sp);
+extern void *snapvm_coro_bootstrap_init(void *stack_top, void (*entry)(void *), void *arg);
+
+QEMU_DEFINE_STATIC_CO_TLS(Coroutine *, current);
+QEMU_DEFINE_STATIC_CO_TLS(CoroutineSnapArm64, leader);
+
+static void __attribute__((noreturn)) snapvm_coro_trampoline(void *arg)
+{
+    CoroutineSnapArm64 *self = (CoroutineSnapArm64 *)arg;
+    Coroutine *co = &self->base;
+
+    while (true) {
+        co->entry(co->entry_arg);
+        qemu_coroutine_switch(co, co->caller, COROUTINE_TERMINATE);
+    }
+}
+
+Coroutine *qemu_coroutine_new(void)
+{
+    CoroutineSnapArm64 *co;
+    uintptr_t top;
+
+    co = g_new0(CoroutineSnapArm64, 1);
+    co->stack_size = COROUTINE_STACK_SIZE;
+    co->stack = qemu_alloc_stack(&co->stack_size);
+    top = ((uintptr_t)co->stack + co->stack_size) & ~(uintptr_t)15u;
+    co->saved_sp = snapvm_coro_bootstrap_init((void *)top, snapvm_coro_trampoline, co);
+    return &co->base;
+}
+
+void qemu_coroutine_delete(Coroutine *co_)
+{
+    CoroutineSnapArm64 *co = DO_UPCAST(CoroutineSnapArm64, base, co_);
+    qemu_free_stack(co->stack, co->stack_size);
+    g_free(co);
+}
+
+CoroutineAction __attribute__((noinline))
+qemu_coroutine_switch(Coroutine *from_, Coroutine *to_, CoroutineAction action)
+{
+    CoroutineSnapArm64 *from = DO_UPCAST(CoroutineSnapArm64, base, from_);
+    CoroutineSnapArm64 *to = DO_UPCAST(CoroutineSnapArm64, base, to_);
+
+    set_current(to_);
+    to->action = action;
+    snapvm_coro_swap(&from->saved_sp, to->saved_sp);
+    return from->action;
+}
+
+Coroutine *qemu_coroutine_self(void)
+{
+    Coroutine *self = get_current();
+    CoroutineSnapArm64 *leaderp = get_ptr_leader();
+
+    if (!self) {
+        self = &leaderp->base;
+        set_current(self);
+    }
+    return self;
+}
+
+bool qemu_in_coroutine(void)
+{
+    Coroutine *self = get_current();
+    return self && self->caller;
+}
+''', encoding="utf-8")
+print("Replaced util/coroutine-sigaltstack.c with BTI-safe snapvm_coro_swap backend.")
+PY
+
+# 1e. Wire self-contained native Android AAudio backend (`audio/aaudio.c`) into QEMU 11.2.0
+#     so Windows 7/Vista guests get live low-latency audio via `-audiodev aaudio,id=snd0`.
+cp -f "${SCRIPT_DIR}/snapvm_audio_aaudio.c" "${WORK_DIR}/qemu/audio/aaudio.c"
+python3 - "${WORK_DIR}/qemu" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+
+audio_meson = root / "audio/meson.build"
+src = audio_meson.read_text(encoding="utf-8")
+if "'aaudio.c'" not in src:
+    anchor = "'noaudio.c',"
+    if anchor in src:
+        audio_meson.write_text(src.replace(anchor, "'noaudio.c',\n  'aaudio.c',", 1), encoding="utf-8")
+    else:
+        audio_meson.write_text(src + "\nsystem_ss.add(files('aaudio.c'))\n", encoding="utf-8")
+    print("Wired audio/aaudio.c into audio/meson.build.")
+
+qapi_audio = root / "qapi/audio.json"
+src = qapi_audio.read_text(encoding="utf-8")
+if "'aaudio'" not in src:
+    out = src.replace("'none',", "'none',\n    'aaudio',", 1)
+    out = out.replace("'none':      'AudiodevGenericOptions',", "'none':      'AudiodevGenericOptions',\n    'aaudio':    'AudiodevGenericOptions',", 1)
+    if "'aaudio':" not in out:
+        out = re.sub(r"('none'\s*:\s*'AudiodevGenericOptions',)", r"\1\n    'aaudio':    'AudiodevGenericOptions',", out, count=1)
+    if "'aaudio'" not in out:
+        raise SystemExit("ERROR: Failed to register aaudio in qapi/audio.json")
+    qapi_audio.write_text(out, encoding="utf-8")
+    print("Registered aaudio driver in qapi/audio.json.")
+
+for rel in ("audio/audio.c", "audio/audio_template.h"):
+    p = root / rel
+    if p.is_file():
+        s = p.read_text(encoding="utf-8")
+        if "AUDIODEV_DRIVER_AAUDIO" not in s and "AUDIODEV_DRIVER_NONE" in s:
+            o = re.sub(
+                r'(case\s+AUDIODEV_DRIVER_NONE\s*:\s*\n\s*return\s+"audio-none";)',
+                r'\1\n    case AUDIODEV_DRIVER_AAUDIO:\n        return "audio-aaudio";',
+                s,
+            )
+            if o == s:
+                o = s.replace(
+                    '[AUDIODEV_DRIVER_NONE] = "audio-none",',
+                    '[AUDIODEV_DRIVER_NONE] = "audio-none",\n    [AUDIODEV_DRIVER_AAUDIO] = "audio-aaudio",',
+                )
+            if o != s:
+                p.write_text(o, encoding="utf-8")
+                print(f"Registered AUDIODEV_DRIVER_AAUDIO in {rel}.")
+PY
+
 # 2. Optional deterministic ordered patch dir (808x/VMM + QEMU-GTKKit convention:
 #    apply sorted *.patch excluding GTK-only presenter patches on headless Android builds)
 if [[ -n "${APPLY_ORDERED_PATCH_DIR}" && -d "${APPLY_ORDERED_PATCH_DIR}" ]]; then
@@ -850,17 +992,16 @@ export NM="${TOOLCHAIN}/llvm-nm"
 export OBJCOPY="${TOOLCHAIN}/llvm-objcopy"
 export READELF="${TOOLCHAIN}/llvm-readelf"
 export LD="${TOOLCHAIN}/ld.lld"
-export CFLAGS="-O2 -march=armv8-a -mbranch-protection=standard -fPIC"
-export CXXFLAGS="-O2 -march=armv8-a -mbranch-protection=standard -fPIC"
+export CFLAGS="-O2 -march=armv8-a -mbranch-protection=bti -fPIC"
+export CXXFLAGS="-O2 -march=armv8-a -mbranch-protection=bti -fPIC"
 export LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 -Wl,-rpath,\$ORIGIN"
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SYSROOT="${WORK_DIR}/sysroot"
 DEPS_DIR="${WORK_DIR}/deps"
 mkdir -p "${SYSROOT}/bin" "${SYSROOT}/lib/pkgconfig" "${DEPS_DIR}"
 
-# Build static AOSP/Termux libandroid-setjmp.a (workarounds Termux #12261: Bionic libc.so
-# sigsetjmp/siglongjmp PAC/cookie SIGILL exit code 132 in QEMU TCG on Android 12-17 ARM64).
+# Build static AOSP/Termux libandroid-setjmp.a for TCG cpu-exec.c (prevents Bionic libc.so
+# sigsetjmp/siglongjmp PAC/cookie SIGILL exit code 132 on Android 12-17 ARM64).
 SETJMP_SRC_DIR="${SCRIPT_DIR}/setjmp-aarch64"
 if [[ ! -f "${SETJMP_SRC_DIR}/setjmp.S" ]]; then
   echo "ERROR: Missing ${SETJMP_SRC_DIR}/setjmp.S required to prevent Android 12-17 SIGILL (132)." >&2
@@ -882,8 +1023,8 @@ ranlib = '${RANLIB}'
 pkg-config = 'pkg-config'
 
 [built-in options]
-c_args = ['-O2', '-march=armv8-a', '-mbranch-protection=standard', '-fPIC', '-D__ANDROID__']
-cpp_args = ['-O2', '-march=armv8-a', '-mbranch-protection=standard', '-fPIC', '-D__ANDROID__']
+c_args = ['-O2', '-march=armv8-a', '-mbranch-protection=bti', '-fPIC', '-D__ANDROID__']
+cpp_args = ['-O2', '-march=armv8-a', '-mbranch-protection=bti', '-fPIC', '-D__ANDROID__']
 c_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', '-Wl,-rpath,\$ORIGIN']
 cpp_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', '-Wl,-rpath,\$ORIGIN']
 
@@ -1006,8 +1147,9 @@ fi
   --cc="${CC}" \
   --cxx="${CXX}" \
   --target-list=x86_64-softmmu,aarch64-softmmu \
-  --extra-cflags="-O2 -march=armv8-a -mbranch-protection=standard -fPIC -I${SYSROOT}/include -D__ANDROID__" \
+  --extra-cflags="-O2 -march=armv8-a -mbranch-protection=bti -fPIC -I${SYSROOT}/include -D__ANDROID__" \
   --extra-ldflags="${LDFLAGS} -L${SYSROOT}/lib -Wl,--whole-archive -l:libandroid-setjmp.a -Wl,--no-whole-archive -Wl,--export-dynamic -llog -pie" \
+  --with-coroutine=sigaltstack \
   --enable-tcg \
   --enable-vnc \
   --enable-slirp \
@@ -1037,12 +1179,44 @@ fi
 
 ninja -j"$(nproc)" qemu-system-x86_64 qemu-system-aarch64
 
+# Verify symbols & zero autiasp BEFORE stripping debug/local symbols
+python3 - "${BUILD_DIR}/qemu-system-x86_64" <<'PY'
+import struct, sys
+p = sys.argv[1]
+data = open(p, "rb").read()
+e_shoff = struct.unpack_from("<Q", data, 40)[0]
+e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+shstr_off = struct.unpack_from("<Q", data, e_shoff + e_shstrndx * e_shentsize + 24)[0]
+sections = {}
+for i in range(e_shnum):
+    off = e_shoff + i * e_shentsize
+    sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_addralign, sh_entsize = struct.unpack_from("<IIQQQQIIQQ", data, off)
+    end = data.index(b"\x00", shstr_off + sh_name)
+    sections[data[shstr_off + sh_name:end].decode()] = (sh_addr, sh_offset, sh_size, sh_link, sh_entsize)
+if ".symtab" in sections:
+    _, sym_off, sym_sz, sym_link, sym_entsz = sections[".symtab"]
+    sym_str_off = struct.unpack_from("<Q", data, e_shoff + sym_link * e_shentsize + 24)[0]
+    symtab = {}
+    for i in range(sym_sz // sym_entsz):
+        st_name, st_info, st_other, st_shndx, st_value, st_size = struct.unpack_from("<IBBHQQ", data, sym_off + i * sym_entsz)
+        end = data.index(b"\x00", sym_str_off + st_name)
+        symtab[data[sym_str_off + st_name:end].decode()] = (st_shndx, st_value, st_size)
+    assert "snapvm_coro_swap" in symtab, f"{p}: missing BTI-safe snapvm_coro_swap symbol"
+    if "qemu_coroutine_switch" in symtab and ".text" in sections:
+        _, qcs_addr, qcs_size = symtab["qemu_coroutine_switch"]
+        text_addr, text_off, text_sz, _, _ = sections[".text"]
+        fn_bytes = data[text_off + (qcs_addr - text_addr) : text_off + (qcs_addr - text_addr) + qcs_size]
+        words = [struct.unpack_from("<I", fn_bytes, off)[0] for off in range(0, len(fn_bytes), 4)]
+        assert 0xd50323bf not in words, f"{p}: qemu_coroutine_switch contains autiasp (0xd50323bf) — FEAT_FPAC SIGILL hazard!"
+        print(f"OK verified snapvm_coro_swap and ZERO autiasp in qemu_coroutine_switch ({qcs_size} bytes)")
+PY
+
 "${STRIP}" --strip-unneeded "${BUILD_DIR}/qemu-system-x86_64" || true
 "${STRIP}" --strip-unneeded "${BUILD_DIR}/qemu-system-aarch64" || true
 cp -f "${BUILD_DIR}/qemu-system-x86_64" "${OUTPUT_DIR}/libqemu-system-x86_64-vmvga.so"
 cp -f "${BUILD_DIR}/qemu-system-aarch64" "${OUTPUT_DIR}/libqemu-system-aarch64.so"
 
-# Verify 16 KB ELF PT_LOAD alignment, vmvga + VK_KHR_android_surface + AImageReader payload,
+# Verify 16 KB ELF PT_LOAD alignment, vmvga + HEADLESS + audio-aaudio + SNAPVM-CRASH payload,
 # exported SDL_* WSI symbols, and ZERO undefined Bionic sigsetjmp/siglongjmp imports.
 python3 - "${OUTPUT_DIR}/libqemu-system-x86_64-vmvga.so" "${OUTPUT_DIR}/libqemu-system-aarch64.so" <<'PY'
 import struct, sys
@@ -1083,11 +1257,11 @@ for p in sys.argv[1:]:
     for banned in ("sigsetjmp", "siglongjmp", "setjmp", "longjmp"):
         assert syms.get(banned, -1) != 0, f"{p}: undefined Bionic {banned} import will trigger SIGILL (132) on Android 12-17!"
     if p.endswith("libqemu-system-x86_64-vmvga.so"):
-        for marker in (b"vmvga\x00", b"libdxvk_d3d11.so", b"VK_KHR_android_surface", b"AImageReader_getWindow", b"SNAPVM-CRASH"):
+        for marker in (b"vmvga\x00", b"VMSVGA3D", b"HEADLESS", b"audio-aaudio", b"libdxvk_d3d11.so", b"SNAPVM-CRASH"):
             assert marker in data, f"{p}: missing expected marker {marker!r}"
         for wsi_sym in ("SDL_Vulkan_CreateSurface", "SDL_Vulkan_GetInstanceExtensions", "SDL_Vulkan_LoadLibrary", "SDL_GetWindowSize"):
             assert syms.get(wsi_sym, 0) > 0, f"{p}: missing exported WSI symbol {wsi_sym}"
-    print(f"OK 16KB aligned + static setjmp + Android WSI verified: {p}")
+    print(f"OK 16KB aligned + snapvm_coro_swap + HEADLESS WSI + native AAudio verified: {p}")
 PY
 
 cat <<'EOF'
