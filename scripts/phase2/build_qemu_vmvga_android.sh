@@ -141,13 +141,20 @@ if old_check in patched:
     applied += 1
 
 # Preserve caller-provided DXVK_LOG_LEVEL (e.g. DXVK_LOG_LEVEL=info) instead of overwriting with "none"
-old_log_set = 'g_setenv("DXVK_LOG_LEVEL", "none", true);'
-if old_log_set in patched:
-    patched = patched.replace(old_log_set, 'g_setenv("DXVK_LOG_LEVEL", "none", false);', 1)
+old_log_block = '''    if (!g_setenv(VMSVGA3D_DXVK_LOG_LEVEL_ENV,
+                  VMSVGA3D_DXVK_LOG_LEVEL_QUIET, true)) {'''
+new_log_block = '''    if (log_level != NULL) {
+        return true;
+    }
+
+    if (!g_setenv(VMSVGA3D_DXVK_LOG_LEVEL_ENV,
+                  VMSVGA3D_DXVK_LOG_LEVEL_QUIET, false)) {'''
+if old_log_block in patched:
+    patched = patched.replace(old_log_block, new_log_block, 1)
     applied += 1
 
-if applied < 4:
-    raise SystemExit(f"ERROR: Expected >=4 Android Vulkan patches in vmware_vga_dxvk.c, only applied {applied}")
+if applied < 6:
+    raise SystemExit(f"ERROR: Expected >=6 Android Vulkan patches in vmware_vga_dxvk.c, only applied {applied}")
 p.write_text(patched, encoding="utf-8")
 print(f"Patched {applied} Android SONAME & surfaceless HEADLESS Vulkan items in vmware_vga_dxvk.c.")
 PY
@@ -584,6 +591,9 @@ if oslib.is_file():
 #ifdef __ANDROID__
 #include <sys/syscall.h>
 #include <linux/memfd.h>
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
 static int shm_open(const char *name, int oflag, mode_t mode)
 {
     (void)oflag;
@@ -785,6 +795,40 @@ for imx_rel in ("hw/arm/fsl-imx8mm.c", "hw/arm/fsl-imx8mp.c"):
         if out != src:
             imx_c.write_text(out, encoding="utf-8")
             print(f"Patched {imx_rel} local static const struct tables for Clang 18.")
+
+# 10) target/i386/cpu.c: QubeVM Windows-guest fix — count is guest-controlled ECX in CPUID[0x1f];
+#     asserting count <= CPU_TOPOLOGY_LEVEL_SOCKET lets guest software abort QEMU.
+cpu_c = root / "target/i386/cpu.c"
+if cpu_c.is_file():
+    src = cpu_c.read_text(encoding="utf-8")
+    old_assert = "    assert(count <= CPU_TOPOLOGY_LEVEL_SOCKET);"
+    if old_assert in src and "SNAPVM_CPUID1F_GUARD" not in src:
+        new_assert = """    /* SNAPVM_CPUID1F_GUARD: count is guest-controlled ECX; return invalid leaf instead of aborting */
+    if (count > CPU_TOPOLOGY_LEVEL_SOCKET) {
+        *eax = 0;
+        *ebx = 0;
+        *ecx = count;
+        *edx = 0;
+        return;
+    }"""
+        cpu_c.write_text(src.replace(old_assert, new_assert, 1), encoding="utf-8")
+        print("Patched target/i386/cpu.c CPUID[0x1f] guest ECX assertion guard.")
+
+# 11) target/i386/tcg/system/seg_helper.c: QubeVM fix — allow Ring-3 VMware backdoor I/O
+#     on ports 0x5658/0x5659 with magic EAX == 0x564d5868u ("VMXh") for Windows guest drivers.
+seg_c = root / "target/i386/tcg/system/seg_helper.c"
+if seg_c.is_file():
+    src = seg_c.read_text(encoding="utf-8")
+    anchor = "    /* TSS must be a valid 32 bit one */"
+    if anchor in src and "SNAPVM_VMWARE_BACKDOOR_IO" not in src:
+        guard = """    /* SNAPVM_VMWARE_BACKDOOR_IO: allow Ring-3 VMware backdoor hypercall (VMXh) */
+    if ((addr == 0x5658u || addr == 0x5659u) && (uint32_t)env->regs[R_EAX] == 0x564d5868u) {
+        return;
+    }
+
+"""
+        seg_c.write_text(src.replace(anchor, guard + anchor, 1), encoding="utf-8")
+        print("Patched target/i386/tcg/system/seg_helper.c to allow Ring-3 VMware backdoor I/O.")
 PY
 
 # 1d. Permanently fix Android 15-17 ARM64 FEAT_FPAC `autiasp` SIGILL in `qemu_coroutine_switch`:
@@ -800,13 +844,24 @@ root = pathlib.Path(sys.argv[1])
 util_meson = root / "util/meson.build"
 src = util_meson.read_text(encoding="utf-8")
 if "coroutine-swap-arm64.S" not in src:
-    anchor = "'coroutine-sigaltstack.c'"
-    if anchor not in src:
-        raise SystemExit("ERROR: Could not locate coroutine-sigaltstack.c in util/meson.build")
-    util_meson.write_text(
-        src.replace(anchor, "'coroutine-sigaltstack.c', 'coroutine-swap-arm64.S'", 1),
-        encoding="utf-8",
-    )
+    anchor_v11 = "util_ss.add(files(f'coroutine-@coroutine_backend@.c'))"
+    anchor_legacy = "'coroutine-sigaltstack.c'"
+    if anchor_v11 in src:
+        util_meson.write_text(
+            src.replace(
+                anchor_v11,
+                anchor_v11 + "\n  util_ss.add(files('coroutine-swap-arm64.S'))",
+                1,
+            ),
+            encoding="utf-8",
+        )
+    elif anchor_legacy in src:
+        util_meson.write_text(
+            src.replace(anchor_legacy, "'coroutine-sigaltstack.c', 'coroutine-swap-arm64.S'", 1),
+            encoding="utf-8",
+        )
+    else:
+        raise SystemExit("ERROR: Could not locate coroutine backend entry in util/meson.build")
     print("Wired util/coroutine-swap-arm64.S into util/meson.build.")
 
 coro_c = root / "util/coroutine-sigaltstack.c"
@@ -814,10 +869,11 @@ coro_c.write_text('''/*
  * SnapVM Studio — Android AArch64 BTI-safe coroutine implementation using
  * raw assembly context switching (`snapvm_coro_swap` / `snapvm_coro_bootstrap_init`),
  * eliminating libc sigaltstack/SIGUSR2/sigsetjmp/autiasp SIGILL on Android 15-17.
+ * Matches QEMU v11.2.0 pthread_key_t + CoroutineThreadState API and QubeVM bootstrap handshake.
  */
 #include "qemu/osdep.h"
+#include <pthread.h>
 #include "qemu/coroutine_int.h"
-#include "qemu/coroutine-tls.h"
 
 typedef struct {
     Coroutine base;
@@ -827,16 +883,52 @@ typedef struct {
     CoroutineAction action;
 } CoroutineSnapArm64;
 
+typedef struct {
+    Coroutine *current;
+    CoroutineSnapArm64 leader;
+} CoroutineThreadState;
+
 extern void snapvm_coro_swap(void **from_sp_slot, void *to_sp);
 extern void *snapvm_coro_bootstrap_init(void *stack_top, void (*entry)(void *), void *arg);
 
-QEMU_DEFINE_STATIC_CO_TLS(Coroutine *, current);
-QEMU_DEFINE_STATIC_CO_TLS(CoroutineSnapArm64, leader);
+static pthread_key_t thread_state_key;
+
+static CoroutineThreadState *coroutine_get_thread_state(void)
+{
+    CoroutineThreadState *s = pthread_getspecific(thread_state_key);
+
+    if (!s) {
+        s = g_malloc0(sizeof(*s));
+        s->current = &s->leader.base;
+        pthread_setspecific(thread_state_key, s);
+    }
+    return s;
+}
+
+static void qemu_coroutine_thread_cleanup(void *opaque)
+{
+    CoroutineThreadState *s = opaque;
+    g_free(s);
+}
+
+static void __attribute__((constructor)) coroutine_init(void)
+{
+    int ret = pthread_key_create(&thread_state_key, qemu_coroutine_thread_cleanup);
+    if (ret != 0) {
+        fprintf(stderr, "unable to create leader key: %s\\n", strerror(errno));
+        abort();
+    }
+}
 
 static void __attribute__((noreturn)) snapvm_coro_trampoline(void *arg)
 {
     CoroutineSnapArm64 *self = (CoroutineSnapArm64 *)arg;
     Coroutine *co = &self->base;
+    void **creator_sp = (void **)co->entry_arg;
+
+    /* Handshake back to qemu_coroutine_new() before QEMU populates co->entry/entry_arg */
+    co->entry_arg = NULL;
+    snapvm_coro_swap(&self->saved_sp, *creator_sp);
 
     while (true) {
         co->entry(co->entry_arg);
@@ -847,13 +939,16 @@ static void __attribute__((noreturn)) snapvm_coro_trampoline(void *arg)
 Coroutine *qemu_coroutine_new(void)
 {
     CoroutineSnapArm64 *co;
+    void *creator_sp = NULL;
     uintptr_t top;
 
     co = g_new0(CoroutineSnapArm64, 1);
     co->stack_size = COROUTINE_STACK_SIZE;
     co->stack = qemu_alloc_stack(&co->stack_size);
     top = ((uintptr_t)co->stack + co->stack_size) & ~(uintptr_t)15u;
+    co->base.entry_arg = &creator_sp;
     co->saved_sp = snapvm_coro_bootstrap_init((void *)top, snapvm_coro_trampoline, co);
+    snapvm_coro_swap(&creator_sp, co->saved_sp);
     return &co->base;
 }
 
@@ -869,8 +964,9 @@ qemu_coroutine_switch(Coroutine *from_, Coroutine *to_, CoroutineAction action)
 {
     CoroutineSnapArm64 *from = DO_UPCAST(CoroutineSnapArm64, base, from_);
     CoroutineSnapArm64 *to = DO_UPCAST(CoroutineSnapArm64, base, to_);
+    CoroutineThreadState *s = coroutine_get_thread_state();
 
-    set_current(to_);
+    s->current = to_;
     to->action = action;
     snapvm_coro_swap(&from->saved_sp, to->saved_sp);
     return from->action;
@@ -878,23 +974,17 @@ qemu_coroutine_switch(Coroutine *from_, Coroutine *to_, CoroutineAction action)
 
 Coroutine *qemu_coroutine_self(void)
 {
-    Coroutine *self = get_current();
-    CoroutineSnapArm64 *leaderp = get_ptr_leader();
-
-    if (!self) {
-        self = &leaderp->base;
-        set_current(self);
-    }
-    return self;
+    CoroutineThreadState *s = coroutine_get_thread_state();
+    return s->current;
 }
 
 bool qemu_in_coroutine(void)
 {
-    Coroutine *self = get_current();
-    return self && self->caller;
+    CoroutineThreadState *s = pthread_getspecific(thread_state_key);
+    return s && s->current->caller;
 }
 ''', encoding="utf-8")
-print("Replaced util/coroutine-sigaltstack.c with BTI-safe snapvm_coro_swap backend.")
+print("Replaced util/coroutine-sigaltstack.c with QEMU v11.2.0 BTI-safe snapvm_coro_swap backend.")
 PY
 
 # 1e. Wire self-contained native Android AAudio backend (`audio/aaudio.c`) into QEMU 11.2.0
@@ -906,45 +996,76 @@ import pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
 
 audio_meson = root / "audio/meson.build"
+if not audio_meson.is_file():
+    raise SystemExit("ERROR: Missing audio/meson.build")
 src = audio_meson.read_text(encoding="utf-8")
 if "'aaudio.c'" not in src:
     anchor = "'noaudio.c',"
-    if anchor in src:
-        audio_meson.write_text(src.replace(anchor, "'noaudio.c',\n  'aaudio.c',", 1), encoding="utf-8")
-    else:
-        audio_meson.write_text(src + "\nsystem_ss.add(files('aaudio.c'))\n", encoding="utf-8")
+    if anchor not in src:
+        raise SystemExit("ERROR: Could not locate 'noaudio.c', in audio/meson.build")
+    audio_meson.write_text(src.replace(anchor, "'noaudio.c',\n  'aaudio.c',", 1), encoding="utf-8")
     print("Wired audio/aaudio.c into audio/meson.build.")
 
 qapi_audio = root / "qapi/audio.json"
+if not qapi_audio.is_file():
+    raise SystemExit("ERROR: Missing qapi/audio.json")
 src = qapi_audio.read_text(encoding="utf-8")
 if "'aaudio'" not in src:
-    out = src.replace("'none',", "'none',\n    'aaudio',", 1)
-    out = out.replace("'none':      'AudiodevGenericOptions',", "'none':      'AudiodevGenericOptions',\n    'aaudio':    'AudiodevGenericOptions',", 1)
-    if "'aaudio':" not in out:
-        out = re.sub(r"('none'\s*:\s*'AudiodevGenericOptions',)", r"\1\n    'aaudio':    'AudiodevGenericOptions',", out, count=1)
-    if "'aaudio'" not in out:
-        raise SystemExit("ERROR: Failed to register aaudio in qapi/audio.json")
+    out = src
+    if "'none'," not in out:
+        raise SystemExit("ERROR: Could not locate 'none', enum in qapi/audio.json")
+    out = out.replace("'none',", "'none',\n            'aaudio',", 1)
+    if "'none':      'AudiodevGenericOptions'," in out:
+        out = out.replace(
+            "'none':      'AudiodevGenericOptions',",
+            "'none':      'AudiodevGenericOptions',\n    'aaudio':    'AudiodevGenericOptions',",
+            1,
+        )
+    else:
+        out = re.sub(
+            r"('none'\s*:\s*'AudiodevGenericOptions',)",
+            r"\1\n    'aaudio':    'AudiodevGenericOptions',",
+            out,
+            count=1,
+        )
+    if "'aaudio'" not in out or "'aaudio':" not in out:
+        raise SystemExit("ERROR: Failed to register aaudio in both enum and union of qapi/audio.json")
     qapi_audio.write_text(out, encoding="utf-8")
     print("Registered aaudio driver in qapi/audio.json.")
 
-for rel in ("audio/audio.c", "audio/audio_template.h"):
-    p = root / rel
-    if p.is_file():
-        s = p.read_text(encoding="utf-8")
-        if "AUDIODEV_DRIVER_AAUDIO" not in s and "AUDIODEV_DRIVER_NONE" in s:
-            o = re.sub(
-                r'(case\s+AUDIODEV_DRIVER_NONE\s*:\s*\n\s*return\s+"audio-none";)',
-                r'\1\n    case AUDIODEV_DRIVER_AAUDIO:\n        return "audio-aaudio";',
-                s,
-            )
-            if o == s:
-                o = s.replace(
-                    '[AUDIODEV_DRIVER_NONE] = "audio-none",',
-                    '[AUDIODEV_DRIVER_NONE] = "audio-none",\n    [AUDIODEV_DRIVER_AAUDIO] = "audio-aaudio",',
-                )
-            if o != s:
-                p.write_text(o, encoding="utf-8")
-                print(f"Registered AUDIODEV_DRIVER_AAUDIO in {rel}.")
+# QEMU v11.2.0 audio/audio.c uses CASE(NONE, none, ); and dev->u.none.{out,in}
+audio_c = root / "audio/audio.c"
+if not audio_c.is_file():
+    raise SystemExit("ERROR: Missing audio/audio.c")
+s = audio_c.read_text(encoding="utf-8")
+if "AUDIODEV_DRIVER_AAUDIO" not in s:
+    o = s
+    anchors = [
+        ("        CASE(NONE, none, );", "        CASE(NONE, none, );\n        CASE(AAUDIO, aaudio, );"),
+        ("    case AUDIODEV_DRIVER_NONE:\n        return dev->u.none.out;",
+         "    case AUDIODEV_DRIVER_NONE:\n        return dev->u.none.out;\n    case AUDIODEV_DRIVER_AAUDIO:\n        return dev->u.aaudio.out;"),
+        ("    case AUDIODEV_DRIVER_NONE:\n        return dev->u.none.in;",
+         "    case AUDIODEV_DRIVER_NONE:\n        return dev->u.none.in;\n    case AUDIODEV_DRIVER_AAUDIO:\n        return dev->u.aaudio.in;"),
+    ]
+    for old, new in anchors:
+        if old not in o:
+            raise SystemExit(f"ERROR: Missing expected QEMU v11.2.0 anchor in audio/audio.c: {old!r}")
+        o = o.replace(old, new, 1)
+    audio_c.write_text(o, encoding="utf-8")
+    print("Registered AUDIODEV_DRIVER_AAUDIO in audio/audio.c.")
+
+# QEMU v11.2.0 audio/audio_template.h uses dev->u.none.TYPE
+audio_tpl = root / "audio/audio_template.h"
+if not audio_tpl.is_file():
+    raise SystemExit("ERROR: Missing audio/audio_template.h")
+s = audio_tpl.read_text(encoding="utf-8")
+if "AUDIODEV_DRIVER_AAUDIO" not in s:
+    old = "    case AUDIODEV_DRIVER_NONE:\n        return dev->u.none.TYPE;"
+    new = "    case AUDIODEV_DRIVER_NONE:\n        return dev->u.none.TYPE;\n    case AUDIODEV_DRIVER_AAUDIO:\n        return dev->u.aaudio.TYPE;"
+    if old not in s:
+        raise SystemExit("ERROR: Missing expected QEMU v11.2.0 anchor in audio/audio_template.h")
+    audio_tpl.write_text(s.replace(old, new, 1), encoding="utf-8")
+    print("Registered AUDIODEV_DRIVER_AAUDIO in audio/audio_template.h.")
 PY
 
 # 2. Optional deterministic ordered patch dir (808x/VMM + QEMU-GTKKit convention:
@@ -1259,8 +1380,8 @@ for p in sys.argv[1:]:
     if p.endswith("libqemu-system-x86_64-vmvga.so"):
         for marker in (b"vmvga\x00", b"VMSVGA3D", b"HEADLESS", b"audio-aaudio", b"libdxvk_d3d11.so", b"SNAPVM-CRASH"):
             assert marker in data, f"{p}: missing expected marker {marker!r}"
-        for wsi_sym in ("SDL_Vulkan_CreateSurface", "SDL_Vulkan_GetInstanceExtensions", "SDL_Vulkan_LoadLibrary", "SDL_GetWindowSize"):
-            assert syms.get(wsi_sym, 0) > 0, f"{p}: missing exported WSI symbol {wsi_sym}"
+        for wsi_sym in ("snapvm_coro_swap", "SDL_Vulkan_CreateSurface", "SDL_Vulkan_GetInstanceExtensions", "SDL_Vulkan_LoadLibrary", "SDL_GetWindowSize"):
+            assert syms.get(wsi_sym, 0) > 0, f"{p}: missing exported symbol {wsi_sym}"
     print(f"OK 16KB aligned + snapvm_coro_swap + HEADLESS WSI + native AAudio verified: {p}")
 PY
 

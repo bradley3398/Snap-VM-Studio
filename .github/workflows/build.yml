@@ -216,12 +216,19 @@ jobs:
             "${STAGE}"
           ls -lh "${OUT_ISO}"
 
-      - name: Fail-fast Phase 2 ELF / BTI / zero-PAC / AAudio / DXVK verification gate
+      - name: Fail-fast Phase 2 ELF / BTI / zero-PAC / AAudio / DXVK / ISO verification gate
         run: |
           chmod +x scripts/phase2/verify_phase2_binaries.sh
           bash scripts/phase2/verify_phase2_binaries.sh \
             "${GITHUB_WORKSPACE}/build-phase2/bundle/arm64-v8a" \
-            "${GITHUB_WORKSPACE}/build-phase2/bundle/SnapDrivers.iso"
+            "app/src/main/jniLibs/arm64-v8a"
+          python3 - "${GITHUB_WORKSPACE}/build-phase2/bundle/SnapDrivers.iso" <<'PY'
+          import sys
+          iso = open(sys.argv[1], "rb").read()
+          assert len(iso) > 0x8006 and iso[0x8001:0x8006] == b"CD001", "SnapDrivers.iso missing ISO-9660 CD001 signature"
+          assert b"SETUP_AERO.CMD" in iso, "SnapDrivers.iso missing SETUP_AERO.CMD"
+          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes)")
+          PY
 
       - name: Upload verified Phase 2 native bundle artifact
         uses: actions/upload-artifact@v4
@@ -383,7 +390,14 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu
           chmod +x scripts/phase2/verify_phase2_binaries.sh
-          bash scripts/phase2/verify_phase2_binaries.sh app/src/main/jniLibs/arm64-v8a app/src/main/assets/qemu/SnapDrivers.iso
+          bash scripts/phase2/verify_phase2_binaries.sh app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/arm64-v8a
+          python3 - app/src/main/assets/qemu/SnapDrivers.iso <<'PY'
+          import sys
+          iso = open(sys.argv[1], "rb").read()
+          assert len(iso) > 0x8006 and iso[0x8001:0x8006] == b"CD001", "SnapDrivers.iso missing ISO-9660 CD001 signature"
+          assert b"SETUP_AERO.CMD" in iso, "SnapDrivers.iso missing SETUP_AERO.CMD"
+          print(f"OK staged SnapDrivers.iso verified ({len(iso)} bytes)")
+          PY
           bash scripts/check_16kb_alignment.sh
 
       - name: Run Gradle verification gates & JVM unit tests

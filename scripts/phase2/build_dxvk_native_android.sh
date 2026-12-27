@@ -219,8 +219,8 @@ namespace dxvk::wsi {
     return getDefaultMonitor();
   }
 
-  bool SnapHeadlessWsiDriver::isWindow(HWND hWindow) {
-    return hWindow != nullptr;
+  bool SnapHeadlessWsiDriver::isWindow(HWND) {
+    return true;
   }
 
   bool SnapHeadlessWsiDriver::isMinimized(HWND) {
@@ -236,7 +236,7 @@ namespace dxvk::wsi {
   VkResult SnapHeadlessWsiDriver::createSurface(
       HWND, PFN_vkGetInstanceProcAddr, VkInstance, VkSurfaceKHR *pSurface) {
     if (pSurface) *pSurface = VK_NULL_HANDLE;
-    return VK_ERROR_FEATURE_NOT_PRESENT;
+    return VK_ERROR_EXTENSION_NOT_PRESENT;
   }
 
   WsiBootstrap SnapHeadlessWSI = {
@@ -259,104 +259,164 @@ import pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
 
 # (a) src/wsi/meson.build: include snap_headless/wsi_platform_snap_headless.cpp
+#     Upstream dxvk v2.6.1 uses `wsi_src = [` (list literal, NOT `files(`) and unconditionally
+#     requires `dep_displayinfo`; handle both cleanly and assert the file is registered.
 wsi_meson = root / "src/wsi/meson.build"
-if wsi_meson.is_file():
-    src = wsi_meson.read_text(encoding="utf-8")
-    if "wsi_platform_snap_headless.cpp" not in src:
-        anchor = "wsi_src = files("
-        if anchor in src:
-            out = src.replace(
-                anchor,
-                "wsi_src = files(\n  'snap_headless/wsi_platform_snap_headless.cpp',",
-                1,
-            )
-            wsi_meson.write_text(out, encoding="utf-8")
-            print("Patched src/wsi/meson.build to compile SnapHeadlessWsiDriver.")
+if not wsi_meson.is_file():
+    raise SystemExit("ERROR: Missing src/wsi/meson.build")
+src = wsi_meson.read_text(encoding="utf-8")
+out = src
+if "wsi_platform_snap_headless.cpp" not in out:
+    if "wsi_src = [" in out:
+        out = out.replace(
+            "wsi_src = [",
+            "wsi_src = [\n  'snap_headless/wsi_platform_snap_headless.cpp',",
+            1,
+        )
+    elif "wsi_src = files(" in out:
+        out = out.replace(
+            "wsi_src = files(",
+            "wsi_src = files(\n  'snap_headless/wsi_platform_snap_headless.cpp',",
+            1,
+        )
+    else:
+        raise SystemExit("ERROR: Could not locate wsi_src in src/wsi/meson.build")
+if "wsi_deps = [ dep_displayinfo ]" in out:
+    out = out.replace(
+        "wsi_deps = [ dep_displayinfo ]",
+        "wsi_deps = []\nif dep_displayinfo.found()\n  wsi_deps += [ dep_displayinfo ]\nendif",
+        1,
+    )
+if "snap_headless/wsi_platform_snap_headless.cpp" not in out:
+    raise SystemExit("ERROR: Failed to register SnapHeadlessWsiDriver in src/wsi/meson.build")
+wsi_meson.write_text(out, encoding="utf-8")
+print("Patched src/wsi/meson.build to compile SnapHeadlessWsiDriver.")
 
-# (b) src/wsi/wsi_platform.cpp: register SnapHeadlessWSI first on Android
+# (b) src/wsi/wsi_platform.cpp: register &SnapHeadlessWSI in wsiBootstrap[] and default
+#     DXVK_WSI_DRIVER to "HEADLESS" on Android when unset (matching QubeVM).
 wsi_plat = root / "src/wsi/wsi_platform.cpp"
-if wsi_plat.is_file():
-    src = wsi_plat.read_text(encoding="utf-8")
-    if "SnapHeadlessWSI" not in src:
-        out = src
-        decl_anchor = "extern WsiBootstrap"
-        if decl_anchor in out:
-            out = out.replace(decl_anchor, "extern WsiBootstrap SnapHeadlessWSI;\n  " + decl_anchor, 1)
-        else:
-            out = out.replace(
-                "namespace dxvk::wsi {",
-                "namespace dxvk::wsi {\n  extern WsiBootstrap SnapHeadlessWSI;",
-                1,
-            )
-        list_anchor = "static const std::array<WsiBootstrap *, "
-        m = re.search(r"(static const std::array<WsiBootstrap \*,\s*\d+>\s*wsiBootstrap\s*=\s*\{\{?|static const WsiBootstrap \*\s*wsiBootstrap\[\]\s*=\s*\{)", out)
-        if m:
-            # Make it a plain array or insert &SnapHeadlessWSI cleanly
-            out = re.sub(
-                r"static const std::array<WsiBootstrap \*,\s*\d+>\s*wsiBootstrap\s*=\s*\{\{",
-                "static const std::vector<WsiBootstrap *> wsiBootstrap = {\n    &SnapHeadlessWSI,",
-                out,
-                count=1,
-            )
-            out = out.replace("}};", "};", 1)
-        else:
-            # Generic fallback: register inside wsiDriver list
-            m2 = re.search(r"(wsiDrivers\s*=\s*\{)", out)
-            if m2:
-                out = out.replace(m2.group(1), m2.group(1) + "\n    &SnapHeadlessWSI,", 1)
+if not wsi_plat.is_file():
+    raise SystemExit("ERROR: Missing src/wsi/wsi_platform.cpp")
+src = wsi_plat.read_text(encoding="utf-8")
+out = src
+if "extern WsiBootstrap SnapHeadlessWSI;" not in out:
+    out = out.replace(
+        "namespace dxvk::wsi {",
+        "namespace dxvk::wsi {\n  extern WsiBootstrap SnapHeadlessWSI;",
+        1,
+    )
+if "&SnapHeadlessWSI" not in out:
+    replaced = False
+    if "static const WsiBootstrap *wsiBootstrap[] = {" in out:
+        out = out.replace(
+            "static const WsiBootstrap *wsiBootstrap[] = {",
+            "static const WsiBootstrap *wsiBootstrap[] = {\n    &SnapHeadlessWSI,",
+            1,
+        )
+        replaced = True
+    elif re.search(r"static const std::array<WsiBootstrap \*,\s*\d+>\s*wsiBootstrap\s*=\s*\{\{", out):
+        out = re.sub(
+            r"static const std::array<WsiBootstrap \*,\s*\d+>\s*wsiBootstrap\s*=\s*\{\{",
+            "static const std::vector<WsiBootstrap *> wsiBootstrap = {\n    &SnapHeadlessWSI,",
+            out,
+            count=1,
+        )
+        out = out.replace("}};", "};", 1)
         if "#include <vector>" not in out:
             out = "#include <vector>\n" + out
-        if "SnapHeadlessWSI" not in out:
-            raise SystemExit("ERROR: Failed to register SnapHeadlessWSI in src/wsi/wsi_platform.cpp")
-        wsi_plat.write_text(out, encoding="utf-8")
-        print("Patched src/wsi/wsi_platform.cpp to register HEADLESS WSI driver.")
+        replaced = True
+    if not replaced:
+        raise SystemExit("ERROR: Failed to insert &SnapHeadlessWSI into wsiBootstrap[] in src/wsi/wsi_platform.cpp")
+if 'throw DxvkError("DXVK_WSI_DRIVER environment variable unset");' in out and "SNAPVM_ANDROID_WSI_DEFAULT" not in out:
+    out = out.replace(
+        'throw DxvkError("DXVK_WSI_DRIVER environment variable unset");',
+        '/* SNAPVM_ANDROID_WSI_DEFAULT */\n#if defined(__ANDROID__)\n        hint = "HEADLESS";\n#else\n        throw DxvkError("DXVK_WSI_DRIVER environment variable unset");\n#endif',
+        1,
+    )
+if "&SnapHeadlessWSI" not in out or 'hint = "HEADLESS";' not in out:
+    raise SystemExit("ERROR: src/wsi/wsi_platform.cpp missing &SnapHeadlessWSI or Android HEADLESS default")
+wsi_plat.write_text(out, encoding="utf-8")
+print("Patched src/wsi/wsi_platform.cpp to register HEADLESS WSI driver and Android default.")
 
 # (c) src/d3d9/d3d9_options.cpp: default deferSurfaceCreation = true on Android
 d3d9_opt = root / "src/d3d9/d3d9_options.cpp"
-if d3d9_opt.is_file():
-    src = d3d9_opt.read_text(encoding="utf-8")
-    if "SNAPVM_ANDROID_DEFER_SURFACE" not in src:
-        old = 'this->deferSurfaceCreation            = config.getOption<bool>("d3d9.deferSurfaceCreation",           false);'
-        if old in src:
-            new = '/* SNAPVM_ANDROID_DEFER_SURFACE */\n#ifdef __ANDROID__\n    this->deferSurfaceCreation            = config.getOption<bool>("d3d9.deferSurfaceCreation",           true);\n#else\n    this->deferSurfaceCreation            = config.getOption<bool>("d3d9.deferSurfaceCreation",           false);\n#endif'
-            d3d9_opt.write_text(src.replace(old, new, 1), encoding="utf-8")
-            print("Patched src/d3d9/d3d9_options.cpp: deferSurfaceCreation=true on Android.")
-        else:
-            out = re.sub(
-                r'(deferSurfaceCreation\s*=\s*config\.getOption<bool>\("d3d9\.deferSurfaceCreation",\s*)false(\);)',
-                r'/* SNAPVM_ANDROID_DEFER_SURFACE */ \1true\2',
-                src,
-                count=1,
-            )
-            if out != src:
-                d3d9_opt.write_text(out, encoding="utf-8")
-                print("Patched src/d3d9/d3d9_options.cpp via regex: deferSurfaceCreation=true.")
+if not d3d9_opt.is_file():
+    raise SystemExit("ERROR: Missing src/d3d9/d3d9_options.cpp")
+src = d3d9_opt.read_text(encoding="utf-8")
+if "SNAPVM_ANDROID_DEFER_SURFACE" not in src:
+    pat = r'(this->deferSurfaceCreation\s*=\s*config\.getOption<bool>\s*\("d3d9\.deferSurfaceCreation",\s*)false(\s*\);)'
+    m = re.search(pat, src)
+    if not m:
+        raise SystemExit("ERROR: Could not locate d3d9.deferSurfaceCreation in src/d3d9/d3d9_options.cpp")
+    repl = (
+        "/* SNAPVM_ANDROID_DEFER_SURFACE */\n"
+        "#ifdef __ANDROID__\n"
+        f"    {m.group(1)}true{m.group(2)}\n"
+        "#else\n"
+        f"    {m.group(1)}false{m.group(2)}\n"
+        "#endif"
+    )
+    out = src[:m.start()] + repl + src[m.end():]
+    d3d9_opt.write_text(out, encoding="utf-8")
+    print("Patched src/d3d9/d3d9_options.cpp: deferSurfaceCreation=true on Android.")
 
-# (d) src/vulkan/vulkan_loader.cpp: Android/Adreno SnapVM Vulkan Filter
+# (d) src/vulkan/vulkan_loader.cpp: Android/Adreno SnapVM Vulkan Filter (QubeVM pattern)
+#     - Loads /system/lib64/libvulkan.so first, then libvulkan.so (never libvulkan.so.1)
+#     - Logs real compiled string literal "SnapVM Vulkan Filter" via Logger::info(...)
+#     - Wraps vkGetInstanceProcAddr to hide unsupported desktop/Adreno extensions and
+#       mask unsupported device feature bits (Core, Vulkan11/12/13, Robustness2FeaturesEXT).
 vk_loader = root / "src/vulkan/vulkan_loader.cpp"
-if vk_loader.is_file():
-    src = vk_loader.read_text(encoding="utf-8")
-    if "SnapVM Vulkan Filter" not in src:
-        out = src
-        # Ensure Android loads unversioned libvulkan.so with /system/lib64/libvulkan.so fallback
-        if '"libvulkan.so.1"' in out:
-            out = out.replace(
-                '"libvulkan.so.1"',
-                '"libvulkan.so"',
-            )
-        filter_code = '''
-/* SnapVM Vulkan Filter — Android / Qualcomm Adreno compatibility wrapper */
+if not vk_loader.is_file():
+    raise SystemExit("ERROR: Missing src/vulkan/vulkan_loader.cpp")
+src = vk_loader.read_text(encoding="utf-8")
+if "SnapVM Vulkan Filter" not in src:
+    out = src
+    old_dll_list = '''#else
+      "libvulkan.so",
+      "libvulkan.so.1",
+#endif'''
+    new_dll_list = '''#elif defined(__ANDROID__)
+      "/system/lib64/libvulkan.so",
+      "libvulkan.so",
+#else
+      "libvulkan.so",
+      "libvulkan.so.1",
+#endif'''
+    if old_dll_list in out:
+        out = out.replace(old_dll_list, new_dll_list, 1)
+    elif '"libvulkan.so.1"' in out:
+        out = out.replace('"libvulkan.so.1"', '"/system/lib64/libvulkan.so"', 1)
+    else:
+        raise SystemExit("ERROR: Could not locate Vulkan SONAME list in src/vulkan/vulkan_loader.cpp")
+
+    filter_code = '''
 #if defined(__ANDROID__)
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 namespace snapvm_vk_filter {
+  static std::mutex g_mutex;
+  static PFN_vkGetInstanceProcAddr g_realGipa = nullptr;
+  static VkInstance g_lastInstance = VK_NULL_HANDLE;
   static PFN_vkEnumerateDeviceExtensionProperties g_realEnumDevExt = nullptr;
   static PFN_vkCreateDevice g_realCreateDevice = nullptr;
   static PFN_vkGetPhysicalDeviceProperties g_realGetPhysProps = nullptr;
   static PFN_vkGetPhysicalDeviceFeatures g_realGetPhysFeats = nullptr;
   static PFN_vkGetPhysicalDeviceFeatures2 g_realGetPhysFeats2 = nullptr;
+  static bool g_loggedInit = false;
+
+  static void ensureHelpersLocked() {
+    if (!g_realGipa) return;
+    if (!g_realGetPhysProps)
+      g_realGetPhysProps = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(g_realGipa(g_lastInstance, "vkGetPhysicalDeviceProperties"));
+    if (!g_realGetPhysFeats)
+      g_realGetPhysFeats = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(g_realGipa(g_lastInstance, "vkGetPhysicalDeviceFeatures"));
+    if (!g_realGetPhysFeats2)
+      g_realGetPhysFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(g_realGipa(g_lastInstance, "vkGetPhysicalDeviceFeatures2"));
+  }
 
   static bool isBlockedExtension(const char *name, uint32_t vendorId) {
     if (!name) return false;
@@ -375,20 +435,29 @@ namespace snapvm_vk_filter {
 
   static VKAPI_ATTR VkResult VKAPI_CALL hookedEnumDevExt(
       VkPhysicalDevice phys, const char *layer, uint32_t *pCount, VkExtensionProperties *pProps) {
-    if (!g_realEnumDevExt) return VK_ERROR_INITIALIZATION_FAILED;
+    PFN_vkEnumerateDeviceExtensionProperties realEnum = nullptr;
+    PFN_vkGetPhysicalDeviceProperties realProps = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      ensureHelpersLocked();
+      realEnum = g_realEnumDevExt;
+      realProps = g_realGetPhysProps;
+    }
+    if (!realEnum) return VK_ERROR_INITIALIZATION_FAILED;
     uint32_t vendorId = 0;
-    if (g_realGetPhysProps) {
+    if (realProps) {
       VkPhysicalDeviceProperties props = {};
-      g_realGetPhysProps(phys, &props);
+      realProps(phys, &props);
       vendorId = props.vendorID;
     }
     uint32_t rawCount = 0;
-    VkResult res = g_realEnumDevExt(phys, layer, &rawCount, nullptr);
+    VkResult res = realEnum(phys, layer, &rawCount, nullptr);
     if (res != VK_SUCCESS) return res;
     std::vector<VkExtensionProperties> raw(rawCount);
     if (rawCount > 0) {
-      res = g_realEnumDevExt(phys, layer, &rawCount, raw.data());
+      res = realEnum(phys, layer, &rawCount, raw.data());
       if (res != VK_SUCCESS && res != VK_INCOMPLETE) return res;
+      raw.resize(rawCount);
     }
     std::vector<VkExtensionProperties> filtered;
     filtered.reserve(raw.size());
@@ -410,11 +479,23 @@ namespace snapvm_vk_filter {
   static VKAPI_ATTR VkResult VKAPI_CALL hookedCreateDevice(
       VkPhysicalDevice phys, const VkDeviceCreateInfo *pCreateInfo,
       const VkAllocationCallbacks *pAlloc, VkDevice *pDevice) {
-    if (!g_realCreateDevice || !pCreateInfo) return VK_ERROR_INITIALIZATION_FAILED;
+    PFN_vkCreateDevice realCreate = nullptr;
+    PFN_vkGetPhysicalDeviceProperties realProps = nullptr;
+    PFN_vkGetPhysicalDeviceFeatures realFeats = nullptr;
+    PFN_vkGetPhysicalDeviceFeatures2 realFeats2 = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      ensureHelpersLocked();
+      realCreate = g_realCreateDevice;
+      realProps = g_realGetPhysProps;
+      realFeats = g_realGetPhysFeats;
+      realFeats2 = g_realGetPhysFeats2;
+    }
+    if (!realCreate || !pCreateInfo) return VK_ERROR_INITIALIZATION_FAILED;
     uint32_t vendorId = 0;
-    if (g_realGetPhysProps) {
+    if (realProps) {
       VkPhysicalDeviceProperties props = {};
-      g_realGetPhysProps(phys, &props);
+      realProps(phys, &props);
       vendorId = props.vendorID;
     }
     VkDeviceCreateInfo mod = *pCreateInfo;
@@ -427,9 +508,9 @@ namespace snapvm_vk_filter {
     mod.ppEnabledExtensionNames = keptExts.empty() ? nullptr : keptExts.data();
 
     VkPhysicalDeviceFeatures modFeats = {};
-    if (pCreateInfo->pEnabledFeatures && g_realGetPhysFeats) {
+    if (pCreateInfo->pEnabledFeatures && realFeats) {
       VkPhysicalDeviceFeatures sup = {};
-      g_realGetPhysFeats(phys, &sup);
+      realFeats(phys, &sup);
       modFeats = *pCreateInfo->pEnabledFeatures;
       maskBoolArray(reinterpret_cast<VkBool32 *>(&modFeats),
                     reinterpret_cast<const VkBool32 *>(&sup),
@@ -437,13 +518,17 @@ namespace snapvm_vk_filter {
       mod.pEnabledFeatures = &modFeats;
     }
 
-    if (g_realGetPhysFeats2 && pCreateInfo->pNext) {
+    if (realFeats2 && pCreateInfo->pNext) {
       VkPhysicalDeviceVulkan11Features sup11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
       VkPhysicalDeviceVulkan12Features sup12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
       VkPhysicalDeviceVulkan13Features sup13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+#ifdef VK_EXT_robustness_2
+      VkPhysicalDeviceRobustness2FeaturesEXT supRob2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT };
+      sup13.pNext = &supRob2;
+#endif
       VkPhysicalDeviceFeatures2 sup2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
       sup2.pNext = &sup11; sup11.pNext = &sup12; sup12.pNext = &sup13;
-      g_realGetPhysFeats2(phys, &sup2);
+      realFeats2(phys, &sup2);
       for (auto *node = const_cast<VkBaseOutStructure *>(reinterpret_cast<const VkBaseOutStructure *>(pCreateInfo->pNext));
            node != nullptr; node = node->pNext) {
         if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
@@ -463,14 +548,30 @@ namespace snapvm_vk_filter {
           auto *req13 = reinterpret_cast<VkPhysicalDeviceVulkan13Features *>(node);
           maskBoolArray(&req13->robustImageAccess, &sup13.robustImageAccess,
                         (sizeof(sup13) - offsetof(VkPhysicalDeviceVulkan13Features, robustImageAccess)) / sizeof(VkBool32));
+#ifdef VK_EXT_robustness_2
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT) {
+          auto *reqRob2 = reinterpret_cast<VkPhysicalDeviceRobustness2FeaturesEXT *>(node);
+          maskBoolArray(&reqRob2->robustBufferAccess2, &supRob2.robustBufferAccess2,
+                        (sizeof(supRob2) - offsetof(VkPhysicalDeviceRobustness2FeaturesEXT, robustBufferAccess2)) / sizeof(VkBool32));
+#endif
         }
       }
     }
-    return g_realCreateDevice(phys, &mod, pAlloc, pDevice);
+    return realCreate(phys, &mod, pAlloc, pDevice);
   }
 
-  static PFN_vkVoidFunction intercept(VkInstance inst, const char *name, PFN_vkVoidFunction fn) {
-    if (!fn || !name) return fn;
+  static PFN_vkVoidFunction getInstanceProcAddr(
+      PFN_vkGetInstanceProcAddr realGipa, VkInstance inst, const char *name) {
+    if (!realGipa || !name) return nullptr;
+    PFN_vkVoidFunction fn = realGipa(inst, name);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_loggedInit) {
+      g_loggedInit = true;
+      dxvk::Logger::info("SnapVM Vulkan Filter: active for Android/Adreno extension & feature compatibility");
+    }
+    g_realGipa = realGipa;
+    if (inst != VK_NULL_HANDLE) g_lastInstance = inst;
+    if (!fn) return nullptr;
     if (std::strcmp(name, "vkEnumerateDeviceExtensionProperties") == 0) {
       g_realEnumDevExt = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(fn);
       return reinterpret_cast<PFN_vkVoidFunction>(hookedEnumDevExt);
@@ -486,45 +587,44 @@ namespace snapvm_vk_filter {
     } else if (std::strcmp(name, "vkGetPhysicalDeviceFeatures2") == 0) {
       g_realGetPhysFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(fn);
     }
-    (void)inst;
     return fn;
   }
 }
 #endif
 '''
-        out = out.replace("namespace dxvk::vk {", filter_code + "\nnamespace dxvk::vk {", 1)
-        old_sym = "return m_getInstanceProcAddr(m_instance, name);"
-        new_sym = """PFN_vkVoidFunction fn = m_getInstanceProcAddr(m_instance, name);
-#if defined(__ANDROID__)
-    fn = snapvm_vk_filter::intercept(m_instance, name, fn);
-#endif
-    return fn;"""
-        if old_sym in out:
-            out = out.replace(old_sym, new_sym, 1)
-        # Fallback to /system/lib64/libvulkan.so if dlopen("libvulkan.so") fails
-        old_dl = 'dlopen("libvulkan.so", RTLD_NOW)'
-        if old_dl in out:
-            out = out.replace(
-                old_dl,
-                '(dlopen("libvulkan.so", RTLD_NOW) ?: dlopen("/system/lib64/libvulkan.so", RTLD_NOW))',
-                1,
-            )
-        vk_loader.write_text(out, encoding="utf-8")
-        print("Patched src/vulkan/vulkan_loader.cpp with Android/Adreno SnapVM Vulkan Filter.")
+    if "namespace dxvk::vk {" not in out:
+        raise SystemExit("ERROR: Could not locate namespace dxvk::vk in src/vulkan/vulkan_loader.cpp")
+    out = out.replace("namespace dxvk::vk {", filter_code + "\nnamespace dxvk::vk {", 1)
+    old_sym = "return m_getInstanceProcAddr(instance, name);"
+    new_sym = """#if defined(__ANDROID__)
+    return snapvm_vk_filter::getInstanceProcAddr(m_getInstanceProcAddr, instance, name);
+#else
+    return m_getInstanceProcAddr(instance, name);
+#endif"""
+    if old_sym not in out:
+        raise SystemExit("ERROR: Could not locate LibraryLoader::sym return in src/vulkan/vulkan_loader.cpp")
+    out = out.replace(old_sym, new_sym, 1)
+    if '"SnapVM Vulkan Filter:' not in out:
+        raise SystemExit("ERROR: Failed to embed SnapVM Vulkan Filter log string")
+    vk_loader.write_text(out, encoding="utf-8")
+    print("Patched src/vulkan/vulkan_loader.cpp with Android/Adreno SnapVM Vulkan Filter.")
 
 # (e) src/util/util_env.cpp: guard create_directories against non-writable Android paths
 util_env = root / "src/util/util_env.cpp"
-if util_env.is_file():
-    src = util_env.read_text(encoding="utf-8")
-    if "SNAPVM_SAFE_CREATE_DIRS" not in src and "std::filesystem::create_directories" in src:
-        out = src.replace(
-            "return std::filesystem::create_directories(path);",
-            "/* SNAPVM_SAFE_CREATE_DIRS */\n    std::error_code ec;\n    return std::filesystem::create_directories(path, ec) || std::filesystem::exists(path, ec);",
-            1,
-        )
-        if out != src:
-            util_env.write_text(out, encoding="utf-8")
-            print("Patched src/util/util_env.cpp with non-throwing create_directories.")
+if not util_env.is_file():
+    raise SystemExit("ERROR: Missing src/util/util_env.cpp")
+src = util_env.read_text(encoding="utf-8")
+if "SNAPVM_SAFE_CREATE_DIRS" not in src:
+    old_cd = "return std::filesystem::create_directories(path);"
+    if old_cd not in src:
+        raise SystemExit("ERROR: Could not locate create_directories(path) in src/util/util_env.cpp")
+    out = src.replace(
+        old_cd,
+        "/* SNAPVM_SAFE_CREATE_DIRS */\n    std::error_code ec;\n    return std::filesystem::create_directories(path, ec) || std::filesystem::exists(path, ec);",
+        1,
+    )
+    util_env.write_text(out, encoding="utf-8")
+    print("Patched src/util/util_env.cpp with non-throwing create_directories.")
 
 # (f) src/wsi/sdl2/wsi_platform_sdl2.cpp: keep Android host-process WSI resolution fallback
 wsi_sdl2 = root / "src/wsi/sdl2/wsi_platform_sdl2.cpp"

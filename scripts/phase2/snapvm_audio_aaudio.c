@@ -11,8 +11,7 @@
 #include "qemu/osdep.h"
 #include "qemu/module.h"
 #include "qemu/audio.h"
-#include "qemu/error-report.h"
-#include "qapi/error.h"
+#include "qom/object.h"
 
 #define AUDIO_CAP "aaudio"
 #include "audio_int.h"
@@ -189,11 +188,10 @@ static void *snap_aaudio_push_thread(void *arg)
     return NULL;
 }
 
-static int aaudio_init_out(HWVoiceOut *hw, struct audsettings *as, void *drv_opaque)
+static int aaudio_init_out(HWVoiceOut *hw, struct audsettings *as)
 {
     AAudioVoiceOut *vo = container_of(hw, AAudioVoiceOut, hw);
     struct audsettings obt_as;
-    (void)drv_opaque;
 
     pthread_once(&g_aaudio_once, snap_aaudio_load_once);
     pthread_mutex_init(&vo->lock, NULL);
@@ -313,10 +311,9 @@ static void aaudio_enable_out(HWVoiceOut *hw, bool enable)
     pthread_mutex_unlock(&vo->lock);
 }
 
-static int aaudio_init_in(HWVoiceIn *hw, struct audsettings *as, void *drv_opaque)
+static int aaudio_init_in(HWVoiceIn *hw, struct audsettings *as)
 {
     struct audsettings obt_as = *as;
-    (void)drv_opaque;
     obt_as.fmt = AUDIO_FORMAT_S16;
     obt_as.big_endian = false;
     audio_pcm_init_info(&hw->info, &obt_as);
@@ -344,50 +341,38 @@ static void aaudio_enable_in(HWVoiceIn *hw, bool enable)
     (void)enable;
 }
 
-static bool audio_aaudio_realize(AudioBackend *abe, Audiodev *dev, Error **errp)
-{
-    if (!AUDIO_MIXENG_BACKEND_CLASS(audio_aaudio_parent_class)->realize(abe, dev, errp)) {
-        return false;
-    }
-    return true;
-}
-
-static struct audio_pcm_ops aaudio_pcm_ops = {
-    .init_out   = aaudio_init_out,
-    .fini_out   = aaudio_fini_out,
-    .write      = aaudio_write,
-    .run_buffer_out = audio_generic_run_buffer_out,
-    .enable_out = aaudio_enable_out,
-    .init_in    = aaudio_init_in,
-    .fini_in    = aaudio_fini_in,
-    .read       = aaudio_read,
-    .enable_in  = aaudio_enable_in,
-};
-
 static void audio_aaudio_class_init(ObjectClass *klass, const void *data)
 {
-    AudioBackendClass *b = AUDIO_BACKEND_CLASS(klass);
     AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_CLASS(klass);
     (void)data;
 
-    b->realize = audio_aaudio_realize;
     k->max_voices_out = INT_MAX;
     k->max_voices_in = INT_MAX;
     k->voice_size_out = sizeof(AAudioVoiceOut);
     k->voice_size_in = sizeof(AAudioVoiceIn);
-    k->pcm_ops = &aaudio_pcm_ops;
+
+    k->init_out = aaudio_init_out;
+    k->fini_out = aaudio_fini_out;
+    k->write = aaudio_write;
+    k->buffer_get_free = audio_generic_buffer_get_free;
+    k->run_buffer_out = audio_generic_run_buffer_out;
+    k->enable_out = aaudio_enable_out;
+
+    k->init_in = aaudio_init_in;
+    k->fini_in = aaudio_fini_in;
+    k->read = aaudio_read;
+    k->run_buffer_in = audio_generic_run_buffer_in;
+    k->enable_in = aaudio_enable_in;
 }
 
-static const TypeInfo audio_aaudio_info = {
-    .name = TYPE_AUDIO_AAUDIO,
-    .parent = TYPE_AUDIO_MIXENG_BACKEND,
-    .instance_size = sizeof(AudioAAudio),
-    .class_init = audio_aaudio_class_init,
+static const TypeInfo audio_types[] = {
+    {
+        .name = TYPE_AUDIO_AAUDIO,
+        .parent = TYPE_AUDIO_MIXENG_BACKEND,
+        .instance_size = sizeof(AudioAAudio),
+        .class_init = audio_aaudio_class_init,
+    },
 };
 
-static void register_audio_aaudio(void)
-{
-    type_register_static(&audio_aaudio_info);
-}
-
-type_init(register_audio_aaudio);
+DEFINE_TYPES(audio_types)
+module_obj(TYPE_AUDIO_AAUDIO);

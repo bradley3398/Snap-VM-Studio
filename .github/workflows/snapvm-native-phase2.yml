@@ -365,7 +365,14 @@ jobs:
           mkdir -p "${UPLOAD_DIR}"
           find release-stage -type f \( -name '*.so' -o -name '*.iso' \) -exec cp -vf {} "${UPLOAD_DIR}/" \;
           chmod +x scripts/phase2/verify_phase2_binaries.sh
-          bash scripts/phase2/verify_phase2_binaries.sh "${UPLOAD_DIR}" "${UPLOAD_DIR}/SnapDrivers.iso"
+          bash scripts/phase2/verify_phase2_binaries.sh "${UPLOAD_DIR}" "app/src/main/jniLibs/arm64-v8a"
+          python3 - "${UPLOAD_DIR}/SnapDrivers.iso" <<'PY'
+          import sys
+          iso = open(sys.argv[1], "rb").read()
+          assert len(iso) > 0x8006 and iso[0x8001:0x8006] == b"CD001", "SnapDrivers.iso missing ISO-9660 CD001 signature"
+          assert b"SETUP_AERO.CMD" in iso, "SnapDrivers.iso missing SETUP_AERO.CMD"
+          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes)")
+          PY
           if [[ -f "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" && ! -f "${UPLOAD_DIR}/libqemu-system-x86_64.so" ]]; then
             cp -vf "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" "${UPLOAD_DIR}/libqemu-system-x86_64.so"
           fi
