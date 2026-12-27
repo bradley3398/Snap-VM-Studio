@@ -709,6 +709,10 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue("libqemu-system-x86_64-vmvga.so must dlopen unversioned libvulkan.so", containsAscii(vmvgaBytes, "libvulkan.so"))
         assertFalse("libqemu-system-x86_64-vmvga.so must NOT hardcode libdxvk_d3d11.so.0", containsAscii(vmvgaBytes, "libdxvk_d3d11.so.0"))
         assertFalse("libqemu-system-x86_64-vmvga.so must NOT hardcode libvulkan.so.1", containsAscii(vmvgaBytes, "libvulkan.so.1"))
+        assertTrue("libqemu-system-x86_64-vmvga.so must include VK_KHR_android_surface", containsAscii(vmvgaBytes, "VK_KHR_android_surface"))
+        assertTrue("libqemu-system-x86_64-vmvga.so must include AImageReader_getWindow", containsAscii(vmvgaBytes, "AImageReader_getWindow"))
+        assertTrue("libqemu-system-x86_64-vmvga.so must export SDL_Vulkan_CreateSurface", containsAscii(vmvgaBytes, "SDL_Vulkan_CreateSurface"))
+        assertTrue("libqemu-system-x86_64-vmvga.so must include SNAPVM-CRASH signal logger", containsAscii(vmvgaBytes, "SNAPVM-CRASH"))
 
         // 3. Verify stock Termux libqemu-system-x86_64.so retains SPICE + PulseAudio (zero regression for other x86_64 presets)
         val stockX86Bytes = qemuX86Stock.readBytes()
