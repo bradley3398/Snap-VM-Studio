@@ -45,7 +45,7 @@ object VulkanLoaderManager {
     const val TERMUX_BASE_URL =
         "https://packages-cf.termux.dev/apt/termux-main/"
     const val FALLBACK_DEB_URL =
-        "https://packages-cf.termux.dev/apt/termux-main/pool/main/v/vulkan-loader-generic/vulkan-loader-generic_1.4.371_aarch64.deb"
+        "https://packages-cf.termux.dev/apt/termux-main/pool/main/v/vulkan-loader-generic/vulkan-loader-generic_1.4.372_aarch64.deb"
 
     private val httpClient: OkHttpClient by lazy {
         SnapNetworkDnsResolver.newClientBuilder()

@@ -125,7 +125,9 @@ object UniversalCompatibilityMatrix {
                 HostGpuTier.MALI_IMMORTALIS_VK11
             low.contains("xclipse") || low.contains("amd") || low.contains("radeon") ->
                 HostGpuTier.XCLIPSE_RDNA
-            low.contains("powervr") || low.contains("llvmpipe") || low.contains("swiftshader") ->
+            low.contains("powervr") || low.contains("imagination") || low.contains("dxt-") ||
+                low.contains("tensor g5") || low.contains("tensor g6") || low.contains("maleoon") ||
+                low.contains("llvmpipe") || low.contains("swiftshader") ->
                 HostGpuTier.POWERVR_OR_SOFTWARE
             else -> HostGpuTier.GENERIC_VULKAN
         }
@@ -166,7 +168,9 @@ object UniversalCompatibilityMatrix {
                 HostGpuTier.MALI_IMMORTALIS_VK11
             low.contains("xclipse") || low.contains("amd") || low.contains("radeon") ->
                 HostGpuTier.XCLIPSE_RDNA
-            low.contains("powervr") || low.contains("llvmpipe") || low.contains("swiftshader") ->
+            low.contains("powervr") || low.contains("imagination") || low.contains("dxt-") ||
+                low.contains("tensor g5") || low.contains("tensor g6") || low.contains("maleoon") ||
+                low.contains("llvmpipe") || low.contains("swiftshader") ->
                 HostGpuTier.POWERVR_OR_SOFTWARE
             else -> HostGpuTier.GENERIC_VULKAN
         }
@@ -224,7 +228,9 @@ object UniversalCompatibilityMatrix {
             low.contains("adreno") || low.contains("turnip") -> HostGpuTier.ADRENO_TURNIP
             low.contains("mali") || low.contains("immortalis") -> HostGpuTier.MALI_IMMORTALIS_VK11
             low.contains("xclipse") || low.contains("radeon") -> HostGpuTier.XCLIPSE_RDNA
-            low.contains("powervr") || low.contains("llvmpipe") -> HostGpuTier.POWERVR_OR_SOFTWARE
+            low.contains("powervr") || low.contains("imagination") || low.contains("dxt-") ||
+                low.contains("tensor g5") || low.contains("tensor g6") || low.contains("maleoon") ||
+                low.contains("llvmpipe") -> HostGpuTier.POWERVR_OR_SOFTWARE
             else -> HostGpuTier.GENERIC_VULKAN
         }
         return HostHardwareProfile(

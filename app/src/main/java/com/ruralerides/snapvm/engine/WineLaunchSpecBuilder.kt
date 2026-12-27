@@ -676,6 +676,35 @@ object WineLaunchSpecBuilder {
     }
 
     /**
+     * Normalizes a `DISPLAY` string for Vulkan WSI (`vkCreateXcbSurfaceKHR`) compatibility:
+     * bare filesystem socket paths (`/data/.../X0`) are rejected by some Vulkan WSI ICDs,
+     * so fall back cleanly to `:<displayNumber>` when a Vulkan-safe display string is required.
+     */
+    fun normalizeVulkanSafeDisplay(rawDisplay: String?, displayNumber: Int = 0): String {
+        val trimmed = rawDisplay?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ":$displayNumber"
+        if (trimmed.startsWith("/")) return ":$displayNumber"
+        return trimmed
+    }
+
+    /**
+     * Strips any ARM64 Bionic `libandroid-sysvshm.so` / `libandroid-shmem.so` entries from
+     * `BOX64_LD_PRELOAD` so x86_64 guest processes never attempt to preload an ARM64 ELF.
+     */
+    fun sanitizeBox64LdPreload(rawPreload: String?): String {
+        if (rawPreload.isNullOrBlank()) return ""
+        return rawPreload.split(':', ' ')
+            .map { it.trim() }
+            .filter { token ->
+                token.isNotEmpty() &&
+                    !token.contains("libandroid-sysvshm", ignoreCase = true) &&
+                    !token.contains("libandroid-shmem", ignoreCase = true)
+            }
+            .distinct()
+            .joinToString(":")
+    }
+
+    /**
      * Applies all mandatory Android Bionic Proton 11 / 10 / Vanilla Wine + Box64/FEX invariants onto [env].
      */
     fun applySharedWineBionicEnv(
@@ -711,19 +740,42 @@ object WineLaunchSpecBuilder {
             filesystemUnixSocketPath = filesystemUnixSocketPath
         )
         env["DISPLAY"] = resolvedDisplay
+        env["SNAPVM_VULKAN_SAFE_DISPLAY"] = normalizeVulkanSafeDisplay(resolvedDisplay, displayNumber)
         if (!resolvedDisplay.startsWith("127.0.0.1:")) {
             env["QT_X11_NO_MITSHM"] = "0"
             env["GDK_DISABLE_SHM"] = "0"
-            // Hostile Zygote LD_PRELOAD was stripped above; now selectively preload verified
-            // 16KB-aligned ARM64 libandroid-sysvshm.so/libandroid-shmem.so for Unix MIT-SHM.
+            // Hostile Zygote LD_PRELOAD was stripped above; selectively preload verified
+            // 16KB-aligned ARM64 libandroid-sysvshm.so for ARM64/ARM64EC Wine & Box64 host
+            // while never leaking ARM64 sysvshm into x86_64 guest BOX64_LD_PRELOAD.
+            val isExplicitX64Wine = wineRootfs != null && !isArm64Wine && !isArm64EcProton
             resolveVerifiedAndroidSysvShmPath(filesDir, nativeLibraryDir)?.let { shmLibPath ->
-                env["LD_PRELOAD"] = shmLibPath
+                if (!isExplicitX64Wine) {
+                    env["LD_PRELOAD"] = shmLibPath
+                    env["SNAPVM_SYSVSHM_GATE"] = "arm64_native"
+                } else {
+                    env["SNAPVM_SYSVSHM_GATE"] = "x86_64_box64_isolated"
+                }
             }
+        }
+        val cleanBox64Preload = sanitizeBox64LdPreload(env["BOX64_LD_PRELOAD"])
+        if (cleanBox64Preload.isNotEmpty()) {
+            env["BOX64_LD_PRELOAD"] = cleanBox64Preload
+        } else {
+            env.remove("BOX64_LD_PRELOAD")
         }
         env["XMODIFIERS"] = "@im=none"
         env["STAGING_SHARED_MEMORY"] = "0"
         env["WINEARCH"] = "win64"
         env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
+        val wineFastYieldOptOut = env["SNAPVM_WINE_FAST_YIELD"] == "0"
+        val isProton11OrArm64Ec = isArm64EcProton ||
+            wineRootfs?.name?.contains("proton_11", ignoreCase = true) == true ||
+            wineRootfs?.name?.contains("proton-11", ignoreCase = true) == true
+        if (isProton11OrArm64Ec && !wineFastYieldOptOut) {
+            env.putIfAbsent("WINE_FAST_YIELD", "1")
+        } else if (wineFastYieldOptOut) {
+            env["WINE_FAST_YIELD"] = "0"
+        }
         if (isWinebootInit) {
             env["WINEBOOT_DISABLE_WINEGECKO"] = "1"
         } else {

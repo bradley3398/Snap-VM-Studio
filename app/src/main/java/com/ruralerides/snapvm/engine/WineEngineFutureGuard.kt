@@ -56,7 +56,9 @@ object WineEngineFutureGuard {
         val hasBox64Cpu: Boolean,
         val resolvedHodllEnv: String?,
         val activeTranslatorLabel: String,
-        val resolvedHodll64Env: String? = null
+        val resolvedHodll64Env: String? = null,
+        val hasArm64EcUnixLib: Boolean = false,
+        val hasWow64FexUnixLib: Boolean = false
     )
 
     data class FexWow64SyncResult(
@@ -372,13 +374,33 @@ object WineEngineFutureGuard {
         filesDir: File? = null
     ): HodllProbeResult {
         val searchDirs = fexCandidateSearchDirs(wineRoot, prefixDir, filesDir)
+        val unixSearchDirs = buildList {
+            if (wineRoot != null) {
+                add(File(wineRoot, "lib/wine/aarch64-unix"))
+                add(File(wineRoot, "lib/wine/arm64ec-unix"))
+                add(File(wineRoot, "lib64/wine/aarch64-unix"))
+                add(File(wineRoot, "lib64/wine/arm64ec-unix"))
+            }
+            val resolvedFilesDir = filesDir ?: inferFilesDirFromWinePaths(wineRoot, prefixDir)
+            if (resolvedFilesDir != null) {
+                add(File(resolvedFilesDir, "wine_fexcore_dlls"))
+                add(File(resolvedFilesDir, "wine_fexcore_dlls/unix"))
+                add(File(resolvedFilesDir, "bionic_arm64_sysroot/usr/lib"))
+            }
+        }
         fun present(dll: String): Boolean = searchDirs.any { d ->
             val f = File(d, dll)
+            f.isFile && f.length() > 0L
+        }
+        fun presentUnix(soName: String): Boolean = unixSearchDirs.any { d ->
+            val f = File(d, soName)
             f.isFile && f.length() > 0L
         }
         val hasArm64Ec = present("libarm64ecfex.dll")
         val hasWow64Fex = present("libwow64fex.dll")
         val hasBox64Cpu = present("box64cpu.dll")
+        val hasArm64EcUnix = presentUnix("libarm64ecfex.so") || presentUnix("libarm64ecfex.dll.so")
+        val hasWow64FexUnix = presentUnix("libwow64fex.so") || presentUnix("libwow64fex.dll.so")
 
         // CRITICAL Wine/Proton ARM64EC + Hangover ABI split:
         // - HODLL   = 32-bit x86 WoW64 emulator DLL (libwow64fex.dll or box64cpu.dll). NEVER libarm64ecfex.dll!
@@ -399,13 +421,14 @@ object WineEngineFutureGuard {
             HodllSelection.FEXCORE, HodllSelection.AUTO ->
                 if (preferArm64Ec && hasArm64Ec) "libarm64ecfex.dll" else null
         }
+        val unixTag = if (hasArm64EcUnix || hasWow64FexUnix) " + unixlib" else ""
         val label = when {
             resolvedArm64Ec != null && resolvedWow64 != null ->
-                "FEXCore ($resolvedArm64Ec + $resolvedWow64)"
+                "FEXCore ($resolvedArm64Ec + $resolvedWow64$unixTag)"
             resolvedArm64Ec != null ->
-                "FEXCore ($resolvedArm64Ec)"
+                "FEXCore ($resolvedArm64Ec$unixTag)"
             resolvedWow64 == "libwow64fex.dll" ->
-                "FEXCore ($resolvedWow64)"
+                "FEXCore ($resolvedWow64$unixTag)"
             resolvedWow64 == "box64cpu.dll" ->
                 "Box64 WoW64 (box64cpu.dll)"
             else -> if (preferArm64Ec) "ARM64EC Native (FEXCore DLL missing)" else "Box64 Dynarec"
@@ -416,7 +439,9 @@ object WineEngineFutureGuard {
             hasBox64Cpu = hasBox64Cpu,
             resolvedHodllEnv = resolvedWow64,
             activeTranslatorLabel = label,
-            resolvedHodll64Env = resolvedArm64Ec
+            resolvedHodll64Env = resolvedArm64Ec,
+            hasArm64EcUnixLib = hasArm64EcUnix,
+            hasWow64FexUnixLib = hasWow64FexUnix
         )
     }
 
@@ -1261,16 +1286,32 @@ object WineEngineFutureGuard {
             )
         }
 
-        // Apply auto-gated leegao-style BCn wrapper controls (NEVER enable software BCn on Adreno)
+        // Apply universal 7-GPU Vulkan/BCn/DXVK/VKD3D quirk controls (Adreno 8xx/7xx/710-720/6xx, Mali, Xclipse, PowerVR, Maleoon)
         val gpuCaps = gpuCapabilitiesOverride ?: VulkanCapabilityProber.probeHostCapabilities(context)
-        val bcnPolicy = VulkanCapabilityProber.computeBcnWrapperPolicy(gpuCaps.gpuFamily)
-        VulkanCapabilityProber.applyBcnWrapperEnvironment(bcnPolicy, env)
+        val useMesaRadvXclipse = env["SNAPVM_XCLIPSE_USE_MESA_RADV"] == "1"
+        val adreno710TurnipOptIn = env["SNAPVM_ADRENO_710_TURNIP_OPT_IN"] == "1" ||
+            effectiveSource == WineGpuDriverSource.CUSTOM_TURNIP
+        val adreno7xxSsboOptIn = env["SNAPVM_ADRENO_7XX_SSBO_EMULATION"] == "1"
+        val bcnPolicy = VulkanCapabilityProber.computeBcnWrapperPolicy(
+            gpuFamily = gpuCaps.gpuFamily,
+            useMesaRadvXclipse = useMesaRadvXclipse
+        )
+        VulkanCapabilityProber.applyUniversalGpuQuirksEnv(
+            caps = gpuCaps,
+            env = env,
+            enableAdreno7xxSsboEmulation = adreno7xxSsboOptIn,
+            useMesaRadvXclipse = useMesaRadvXclipse,
+            enableAdreno710TurnipOptIn = adreno710TurnipOptIn
+        )
 
         // Tier 1: Turnip Vulkan (STRICT: Khronos loader ELF + valid ICD JSON + valid ICD .so ELF + Adreno gen match)
-        // NEVER load Turnip on Mali, Immortalis, Xclipse, PowerVR, or Unknown GPUs (except explicit user CUSTOM_TURNIP
-        // on generic/headless test environments).
+        // NEVER load Turnip on Mali, Immortalis, Xclipse, PowerVR, Maleoon, or Unknown GPUs;
+        // Adreno 710/720 defaults to System Vulkan unless opted into Mesa 26.1+ Turnip.
         val khronosLib = VulkanLoaderManager.findKhronosLoader(filesDir, nativeLibraryDir)
-        if (wantsTurnip) {
+        val allowTurnipAttempt = wantsTurnip && (
+            gpuCaps.gpuFamily != VulkanCapabilityProber.GpuFamily.ADRENO_710_720 || adreno710TurnipOptIn
+        )
+        if (allowTurnipAttempt) {
             val resolvedGpu = TurnipDriverManager.resolveVulkanIcdAndLdPaths(filesDir, nativeLibraryDir, config)
             val extraDriverDirs = buildList {
                 resolvedGpu.extraLdLibraryPath
@@ -1390,10 +1431,28 @@ object WineEngineFutureGuard {
             val wrapperDir = bionicWrapperLib.parentFile ?: File(filesDir, "bionic_arm64_sysroot/usr/lib")
             val khronosDir = khronosLib.parentFile ?: VulkanLoaderManager.khronosLoaderDir(filesDir)
             val wrapperIcdFile = File(filesDir, "bionic_arm64_sysroot/usr/share/vulkan/icd.d/snapvm_vulkan_wrapper_icd.json")
+            val wrapperImplicitLayerFile = File(filesDir, "bionic_arm64_sysroot/usr/share/vulkan/implicit_layer.d/snapvm_vulkan_wrapper_layer.json")
             runCatching {
                 wrapperIcdFile.parentFile?.mkdirs()
                 wrapperIcdFile.writeText(
                     """{"file_format_version":"1.0.0","ICD":{"library_path":"${bionicWrapperLib.absolutePath}","api_version":"1.3.0"}}"""
+                )
+                wrapperImplicitLayerFile.parentFile?.mkdirs()
+                wrapperImplicitLayerFile.writeText(
+                    """
+                    {
+                      "file_format_version": "1.0.0",
+                      "layer": {
+                        "name": "VK_LAYER_SNAPVM_bionic_wrapper",
+                        "type": "GLOBAL",
+                        "library_path": "${bionicWrapperLib.absolutePath}",
+                        "api_version": "1.3.0",
+                        "implementation_version": "1",
+                        "description": "SnapVM Bionic Vulkan Wrapper & BCn Emulation Layer",
+                        "disable_environment": { "DISABLE_SNAPVM_VK_WRAPPER_LAYER": "1" }
+                      }
+                    }
+                    """.trimIndent() + "\n"
                 )
             }
             if (!wrapperIcdFile.isFile) return null
@@ -1403,6 +1462,9 @@ object WineEngineFutureGuard {
             }
             env["VK_ICD_FILENAMES"] = wrapperIcdFile.absolutePath
             env["VK_DRIVER_FILES"] = wrapperIcdFile.absolutePath
+            wrapperImplicitLayerFile.parentFile?.absolutePath?.let { layerDir ->
+                env["VK_ADD_IMPLICIT_LAYER_PATH"] = layerDir
+            }
             env["BOX64_VULKAN"] = "1"
             env.remove("PROTON_USE_WINED3D")
             if (env["WINE_D3D_CONFIG"] == "renderer=gl") {

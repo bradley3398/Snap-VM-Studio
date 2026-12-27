@@ -4422,11 +4422,13 @@ object WineDeviceAutoDetector {
     ): WineDeviceAutoTuneReport {
         val gpu = profile?.gpuFamily ?: when (VulkanCapabilityProber.probeHostCapabilities().gpuFamily) {
             VulkanCapabilityProber.GpuFamily.ADRENO_8XX -> HostGpuFamily.ADRENO_8XX
+            VulkanCapabilityProber.GpuFamily.ADRENO_710_720 -> HostGpuFamily.ADRENO_7XX
             VulkanCapabilityProber.GpuFamily.ADRENO_7XX -> HostGpuFamily.ADRENO_7XX
             VulkanCapabilityProber.GpuFamily.ADRENO_6XX -> HostGpuFamily.ADRENO_6XX
             VulkanCapabilityProber.GpuFamily.MALI_IMMORTALIS -> HostGpuFamily.ARM_MALI_IMMORTALIS
             VulkanCapabilityProber.GpuFamily.XCLIPSE_RDNA -> HostGpuFamily.SAMSUNG_XCLIPSE_RDNA
             VulkanCapabilityProber.GpuFamily.POWERVR -> HostGpuFamily.POWERVR
+            VulkanCapabilityProber.GpuFamily.MALEOON -> HostGpuFamily.OTHER_SOFTWARE
             VulkanCapabilityProber.GpuFamily.UNKNOWN -> HostGpuFamily.OTHER_SOFTWARE
         }
         val ramTier = profile?.ramTier ?: HostRamTier.MID_8GB

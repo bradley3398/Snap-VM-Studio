@@ -90,6 +90,20 @@ object AdrenoToolsDriverManager {
                     }
                 )
             }
+            VulkanCapabilityProber.GpuFamily.ADRENO_710_720 -> {
+                val ok = driverGen == DriverTargetGeneration.UNIFIED_ADRENO ||
+                    driverGen == DriverTargetGeneration.ADRENO_8XX
+                CompatibilityCheck(
+                    isCompatible = ok,
+                    driverGeneration = driverGen,
+                    hostGpuFamily = hostFamily,
+                    reason = if (ok) {
+                        "Verified Mesa 26.1+ / Unified Turnip build for Adreno 710/720 opt-in."
+                    } else {
+                        "Adreno 710/720 defaults to System Vulkan; Turnip requires Mesa 26.1+ / Unified build."
+                    }
+                )
+            }
             VulkanCapabilityProber.GpuFamily.ADRENO_7XX -> {
                 val ok = driverGen == DriverTargetGeneration.ADRENO_7XX ||
                     driverGen == DriverTargetGeneration.UNIFIED_ADRENO ||
@@ -120,7 +134,7 @@ object AdrenoToolsDriverManager {
                     }
                 )
             }
-            else -> CompatibilityCheck(false, driverGen, hostFamily, "Non-Adreno host GPU.")
+            else -> CompatibilityCheck(false, driverGen, hostFamily, "Non-Adreno host GPU (${hostFamily.label}).")
         }
     }
 

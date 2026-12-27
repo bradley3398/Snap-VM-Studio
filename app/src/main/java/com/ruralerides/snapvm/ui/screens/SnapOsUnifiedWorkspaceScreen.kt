@@ -152,10 +152,14 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+import com.ruralerides.snapvm.engine.SnapLinuxGlobalSettingsStore
+import com.ruralerides.snapvm.ui.components.SnapLinuxSettingsPanel
+
 enum class SnapOsHubSection(val label: String) {
     SNAPLINUX("SnapLinux"),
     SNAPSHELL("SnapShell"),
     SNAPSTORE("Linux Store"),
+    LINUX_SETTINGS("Settings"),
     SNAPAI("SnapAI"),
     OVERVIEW("HAL & Perf"),
     STORAGE_SYNC("Storage & Sync"),
@@ -166,8 +170,8 @@ enum class SnapOsHubSection(val label: String) {
  * SnapVM Studio v2.0 — Unified Linux & SnapOS Workspace Screen.
  *
  * Crisp 120Hz Material 3 obsidian layout (`#0B0F14` / `#121821` with `1.dp` hairline borders,
- * `8.dp` rhythm, `48.dp` touch targets) wiring Linux containers, shell, store, local AI,
- * HAL telemetry, storage sync, and workspace themes on `Dispatchers.IO`.
+ * `8.dp` rhythm, `48.dp` touch targets) wiring Linux containers, shell, store, Linux settings,
+ * local AI, HAL telemetry, storage sync, and workspace themes on `Dispatchers.IO`.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -180,6 +184,7 @@ fun SnapOsUnifiedWorkspaceScreen(
     onToggleHudPill: () -> Unit,
     onOpenSpotlight: () -> Unit,
     onRequestBackToMain: () -> Unit,
+    openLinuxSettingsSignal: Int = 0,
     onOpenVmWorkspace: (openIsoCatalog: Boolean) -> Unit = { onRequestBackToMain() },
     onOpenWineWorkspace: () -> Unit = { onRequestBackToMain() }
 ) {
@@ -187,6 +192,11 @@ fun SnapOsUnifiedWorkspaceScreen(
     val scope = rememberCoroutineScope()
 
     var selectedSection by remember { mutableStateOf(SnapOsHubSection.SNAPLINUX) }
+    LaunchedEffect(openLinuxSettingsSignal) {
+        if (openLinuxSettingsSignal > 0) {
+            selectedSection = SnapOsHubSection.LINUX_SETTINGS
+        }
+    }
     var deviceProfile by remember { mutableStateOf<UniversalDeviceProfiler.UniversalDeviceProfile?>(null) }
     var telemetry by remember {
         mutableStateOf(
@@ -535,8 +545,8 @@ fun SnapOsUnifiedWorkspaceScreen(
         return
     }
 
-    BackHandler(enabled = selectedSection != SnapOsHubSection.OVERVIEW) {
-        selectedSection = SnapOsHubSection.OVERVIEW
+    BackHandler(enabled = selectedSection != SnapOsHubSection.SNAPLINUX) {
+        selectedSection = SnapOsHubSection.SNAPLINUX
     }
 
     LaunchedEffect(Unit) {
@@ -1034,53 +1044,33 @@ fun SnapOsUnifiedWorkspaceScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(end = 8.dp),
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { showSnapPlayConsole = true },
+                        onClick = { selectedSection = SnapOsHubSection.LINUX_SETTINGS },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .testTag("open_snapplay_console_btn"),
+                            .testTag("snapos_open_linux_settings_btn"),
                         contentPadding = PaddingValues(horizontal = 10.dp),
-                        border = BorderStroke(1.dp, Color(0xFF22C55E).copy(alpha = 0.7f))
+                        border = BorderStroke(
+                            1.dp,
+                            if (selectedSection == SnapOsHubSection.LINUX_SETTINGS) accent else accent.copy(alpha = 0.65f)
+                        )
                     ) {
-                        Icon(Icons.Default.SportsEsports, contentDescription = "Open SnapPlay Console", tint = Color(0xFF22C55E), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Settings, contentDescription = "Linux Settings", tint = accent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("SnapPlay", color = Color(0xFF22C55E), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
-                    OutlinedButton(
-                        onClick = { suiteInitialTab = SnapSuiteTab.SNAPDECK; showSuiteSheet = true },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("open_suite_sheet_btn"),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        border = BorderStroke(1.dp, accent.copy(alpha = 0.7f))
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = "Open Suite Controls", tint = accent, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Suite", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
-                    OutlinedButton(
-                        onClick = { showCommandPalette = true },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("open_command_palette_btn"),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        border = BorderStroke(1.dp, border)
-                    ) {
-                        Text("Ctrl+K", color = Color(0xFFE2E8F0), fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
+                        Text("Settings", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = onOpenSpotlight,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("snapos_open_spotlight"),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
                         border = BorderStroke(1.dp, accent.copy(alpha = 0.6f))
                     ) {
-                        Icon(Icons.Default.Search, contentDescription = "Open Spotlight", tint = accent, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Search, contentDescription = "Open Spotlight", tint = accent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Search", color = accent, fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
@@ -1119,25 +1109,42 @@ fun SnapOsUnifiedWorkspaceScreen(
                             softWrap = false
                         )
                     }
+                    OutlinedButton(
+                        onClick = { showCommandPalette = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_command_palette_btn"),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        border = BorderStroke(1.dp, border)
+                    ) {
+                        Text("Ctrl+K", color = Color(0xFFE2E8F0), fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
 
         if (isSimpleMode) {
             Spacer(Modifier.height(8.dp))
+            val linuxQuickCards = remember {
+                listOf(
+                    Triple("linux_desktop", "Linux Desktop", "Debian / Ubuntu / Alpine / Arch / Fedora"),
+                    Triple("linux_shell", "SnapShell", "Live ARM64 PRoot terminal"),
+                    Triple("linux_settings", "Linux Settings", "VirGL 3D, X.Org, DNS & PRoot")
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("snapos_simple_mode_cards"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine.SIMPLE_MODE_QUICK_CARDS.forEach { card ->
+                linuxQuickCards.forEach { (id, title, subtitle) ->
                     Surface(
                         onClick = {
-                            when (card.routeKey) {
-                                "linux" -> selectedSection = SnapOsHubSection.SNAPLINUX
-                                "wine" -> onOpenWineWorkspace()
-                                "vms" -> onOpenVmWorkspace(false)
+                            when (id) {
+                                "linux_desktop" -> selectedSection = SnapOsHubSection.SNAPLINUX
+                                "linux_shell" -> selectedSection = SnapOsHubSection.SNAPSHELL
+                                "linux_settings" -> selectedSection = SnapOsHubSection.LINUX_SETTINGS
                             }
                         },
                         color = cardBg,
@@ -1146,14 +1153,14 @@ fun SnapOsUnifiedWorkspaceScreen(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 68.dp)
-                            .testTag("simple_card_${card.id}")
+                            .testTag("simple_card_$id")
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.Center
                         ) {
                             Text(
-                                card.title,
+                                title,
                                 color = Color(0xFFF8FAFC),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1161,7 +1168,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                card.subtitle,
+                                subtitle,
                                 color = Color(0xFF94A3B8),
                                 fontSize = 10.sp,
                                 maxLines = 2,
@@ -1368,6 +1375,20 @@ fun SnapOsUnifiedWorkspaceScreen(
                     }
                 }
 
+                SnapOsHubSection.LINUX_SETTINGS -> {
+                    item {
+                        SnapLinuxSettingsPanel(
+                            installedLinux = installedLinux,
+                            deviceProfile = deviceProfile,
+                            cardBg = cardBg,
+                            border = border,
+                            accent = accent,
+                            secondary = secondary,
+                            onStatusMessage = { statusNotice = it }
+                        )
+                    }
+                }
+
                 SnapOsHubSection.SNAPLINUX -> {
                     if (desktopSession.phase == SnapLinuxDesktopSessionManager.DesktopPhase.RUNNING && !desktopSession.isViewerOpen) {
                         item {
@@ -1414,12 +1435,21 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     enabled = !isProvisioning,
                                     onClick = {
                                         val nextId = SnapLinuxContainerEngine.generateUniqueContainerId(context.filesDir, "debian_desktop", "debian_13")
-                                        newContainerDraftConfig = SnapLinuxContainerConfigStore.createSmartDefaults(
+                                        val globalLinux = SnapLinuxGlobalSettingsStore.load(context)
+                                        val baseCfg = SnapLinuxContainerConfigStore.createSmartDefaults(
                                             containerId = nextId,
                                             name = "Debian 13 Desktop",
                                             distroId = "debian_13",
                                             deviceProfile = deviceProfile
-                                        ).copy(themeId = activeThemeId)
+                                        )
+                                        newContainerDraftConfig = baseCfg.copy(
+                                            screenWidth = globalLinux.defaultScreenWidth,
+                                            screenHeight = globalLinux.defaultScreenHeight,
+                                            dpi = globalLinux.defaultDpi,
+                                            themeId = activeThemeId,
+                                            pulseAudioEnabled = globalLinux.defaultPulseAudioEnabled,
+                                            forceNoSeccomp = !globalLinux.defaultProotSeccomp
+                                        )
                                         showNewContainerSheet = true
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("new_linux_container_btn"),
@@ -1427,7 +1457,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = "New Linux Container", modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("+ New Linux Container", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("New Linux Container", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                                 Button(
                                     enabled = !isProvisioning,
@@ -2929,6 +2959,19 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 ) { Text("GitHub Repo") }
                             }
                         }
+                    }
+                }
+                SnapOsHubSection.LINUX_SETTINGS -> {
+                    item {
+                        com.ruralerides.snapvm.ui.components.SnapLinuxSettingsPanel(
+                            installedLinux = installedLinux,
+                            deviceProfile = deviceProfile,
+                            cardBg = cardBg,
+                            border = border,
+                            accent = accent,
+                            secondary = secondary,
+                            onStatusMessage = { msg -> statusNotice = msg }
+                        )
                     }
                 }
             }

@@ -82,6 +82,7 @@ import com.ruralerides.snapvm.engine.DiskImageParser
 import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.LinuxCloudInitConfig
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
+import com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
 import com.ruralerides.snapvm.engine.RemoteHttpIsoValidator
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
@@ -1529,6 +1530,47 @@ fun EditVmBottomSheet(
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text("Win7 Safe QXL 128MB + SoftGPU", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
                                             }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    vGpu = true
+                                                    enable3dAcceleration = true
+                                                    virgl = false
+                                                    turnipZink = false
+                                                    vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK
+                                                    gpuAccelMode = "AERO_WDDM_3D"
+                                                    displayResolution = "1280x800"
+                                                    tcgTbSizeMb = maxOf(tcgTbSizeMb, 1024)
+                                                },
+                                                colors = snapVmTonalButtonColors(tokens),
+                                                shape = tokens.buttonShape(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("edit_vm_enable_vmvga_aero_dxvk_button")
+                                            ) {
+                                                Icon(Icons.Default.DisplaySettings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Win7/Vista Aero (VMVGA+DXVK)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    vGpu = true
+                                                    enable3dAcceleration = true
+                                                    virgl = false
+                                                    turnipZink = false
+                                                    vgaCard = QemuNextGenGpuAndAeroEngine.CARD_RETRO_3DFX_SOFTGPU
+                                                    gpuAccelMode = "VIRTIO_2D"
+                                                },
+                                                shape = tokens.buttonShape(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("edit_vm_enable_retro_3dfx_button")
+                                            ) {
+                                                Icon(Icons.Default.DisplaySettings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Retro 3D (3dfx / SoftGPU)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
+                                            }
                                             OutlinedButton(
                                                 onClick = {
                                                     vGpu = true
@@ -1549,6 +1591,70 @@ fun EditVmBottomSheet(
                                                 Text("Win98/XP 2D (SVGA-II XPDM)", maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false)
                                             }
                                         }
+                                        if (vgaCard == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK) {
+                                            val vmvgaCap = remember(architecture) {
+                                                QemuNextGenGpuAndAeroEngine.probeQemuNextGenCapabilities(editSheetContext, architecture)
+                                            }
+                                            var aeroIsoStatus by remember(vm.id) { mutableStateOf<String?>(null) }
+                                            Surface(
+                                                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                                                color = if (vmvgaCap.isFullVmvgaAeroReady) {
+                                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                                                },
+                                                border = androidx.compose.foundation.BorderStroke(
+                                                    1.dp,
+                                                    if (vmvgaCap.isFullVmvgaAeroReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("edit_vm_vmvga_status_card")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "VMVGA Aero Status: ${vmvgaCap.vmvgaBadge}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                    )
+                                                    Text(
+                                                        text = "Standalone display INF only (DO NOT install full VMware Tools): Win7/8 = 8.17.03 · Vista = 8.16.01 · Win10/11 = 9.17.11 · XP = 12.01.08. Stock QEMU builds cleanly fall back to vmware-svga.",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                    )
+                                                    FilledTonalButton(
+                                                        onClick = {
+                                                            val res = runCatching {
+                                                                QemuNextGenGpuAndAeroEngine.generateAeroHelperIso(editSheetContext, "vm_${vm.id}")
+                                                            }.getOrNull()
+                                                            if (res != null) {
+                                                                unattendedIsoPath = res.isoFile.absolutePath
+                                                                aeroIsoStatus = "Attached ${res.volumeLabel} (${res.isoFile.name}) — run SETUP_AERO.CMD inside Windows."
+                                                            } else {
+                                                                aeroIsoStatus = "Failed to package AEROTOOLS ISO."
+                                                            }
+                                                        },
+                                                        shape = tokens.buttonShape(),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("edit_vm_generate_aerotools_iso_button")
+                                                    ) {
+                                                        Text("Attach AEROTOOLS Helper ISO (SETUP_AERO.CMD)")
+                                                    }
+                                                    if (!aeroIsoStatus.isNullOrBlank()) {
+                                                        Text(
+                                                            text = aeroIsoStatus.orEmpty(),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                         if (vgaCard in setOf("vmware-svga", "vmware-svga-3d", "win7-aero-svga3d")) {
                                             Surface(
                                                 shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
@@ -1557,7 +1663,7 @@ fun EditVmBottomSheet(
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Text(
-                                                    text = "Hardware Notice: QEMU's vmware-svga only emulates 2D SVGA-II (PCI 15AD:0405, no SVGA_CAP_3D, no SVGA3 15AD:0406). VMware WDDM 3D drivers (vm3d) will fail with Code 43 on Win7/10/11. Tap 'Win7 Real 3D (VirGL viogpu3d)' or 'Win10/11 Real 3D (VirGL GL)' for genuine hardware 3D!",
+                                                    text = "Hardware Notice: Stock QEMU's vmware-svga only emulates 2D SVGA-II (PCI 15AD:0405, no SVGA_CAP_3D). For genuine Windows 7/Vista Aero Glass, select 'Win7/Vista Aero (VMVGA+DXVK)' (Phase 2 VMVGA build) or 'Win7 Real 3D (VirGL viogpu3d)'.",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                                     modifier = Modifier.padding(10.dp)

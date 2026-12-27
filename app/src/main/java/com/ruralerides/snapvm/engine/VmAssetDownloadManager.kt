@@ -168,8 +168,8 @@ enum class VmAssetId(
         fileName = "kolibri.iso",
         title = "KolibriOS Instant GUI",
         subtitle = "Assembly-written graphical OS (~15 MB) with instant boot",
-        defaultUrl = "https://builds.kolibrios.org/ci/0.7.7.0-9280-g11b7b6f6/en_US/kolibrios-0.7.7.0-9280-g11b7b6f6-en_US.iso",
-        fallbackUrl = "https://builds.kolibrios.org/ci/0.7.7.0-9280-g11b7b6f6/en_US/kolibrios-0.7.7.0-9280-g11b7b6f6-en_US.img",
+        defaultUrl = "https://builds.kolibrios.org/en_US/latest-iso.7z",
+        fallbackUrl = "https://builds.kolibrios.org/en_US/latest-img.7z",
         category = VmAssetCategory.GUI_FAST,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -371,7 +371,7 @@ enum class VmAssetId(
         fileName = "FreeBSD-RELEASE-amd64-disc1.iso",
         title = "FreeBSD RELEASE (x64)",
         subtitle = "Unix workstation & server OS for x86_64 VMs (auto-resolves latest RELEASE ISO)",
-        defaultUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.0/FreeBSD-15.0-RELEASE-amd64-disc1.iso",
+        defaultUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.2/FreeBSD-15.2-RELEASE-amd64-disc1.iso",
         fallbackUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/14.5/FreeBSD-14.5-RELEASE-amd64-disc1.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
@@ -475,7 +475,7 @@ enum class VmAssetId(
         fileName = "FreeBSD-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
         title = "FreeBSD CloudInit (ARM64 QCOW2)",
         subtitle = "Pre-installed ARM64 FreeBSD disk image (auto-resolves latest RELEASE)",
-        defaultUrl = "https://download.freebsd.org/releases/VM-IMAGES/15.0-RELEASE/aarch64/Latest/FreeBSD-15.0-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+        defaultUrl = "https://download.freebsd.org/releases/VM-IMAGES/15.2-RELEASE/aarch64/Latest/FreeBSD-15.2-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
         fallbackUrl = "https://download.freebsd.org/releases/VM-IMAGES/14.5-RELEASE/aarch64/Latest/FreeBSD-14.5-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
         category = VmAssetCategory.READY_TO_BOOT_QCOW2,
         targetArch = "aarch64",
@@ -539,7 +539,7 @@ enum class VmAssetId(
         fileName = "kali-linux-installer-arm64.iso",
         title = "Kali Linux Current (ARM64)",
         subtitle = "Native ARM64 offensive security & penetration testing distribution (auto-resolves latest)",
-        defaultUrl = "https://cdimage.kali.org/current/kali-linux-2026.3-installer-arm64.iso",
+        defaultUrl = "https://cdimage.kali.org/current/kali-linux-2026.4-installer-arm64.iso",
         category = VmAssetCategory.SERVER_SECURITY_CLI,
         targetArch = "aarch64",
         hasGuiDesktop = true,
@@ -550,7 +550,7 @@ enum class VmAssetId(
         fileName = "kali-linux-installer-amd64.iso",
         title = "Kali Linux Current (x64)",
         subtitle = "Bootable x86_64 Kali Linux security suite installer (auto-resolves latest)",
-        defaultUrl = "https://cdimage.kali.org/current/kali-linux-2026.3-installer-amd64.iso",
+        defaultUrl = "https://cdimage.kali.org/current/kali-linux-2026.4-installer-amd64.iso",
         category = VmAssetCategory.SERVER_SECURITY_CLI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -1250,8 +1250,19 @@ class VmAssetDownloadManager(
                     val nativeDir = context.applicationInfo?.nativeLibraryDir.orEmpty()
                     val (f1, ok1) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libFEXInterpreter.so")
                     val (f2, ok2) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libfex_emu.so")
+                    val fexcoreDllsReady = File(context.filesDir, "wine_fexcore_dlls").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any {
+                            it.isFile && it.length() > 1024L && (
+                                it.name.equals("libarm64ecfex.dll", ignoreCase = true) ||
+                                    it.name.equals("libwow64fex.dll", ignoreCase = true) ||
+                                    it.name.endsWith(".dll", ignoreCase = true) ||
+                                    it.name.endsWith(".so", ignoreCase = true)
+                                )
+                        }
+                    }
                     (ok1 && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(f1)) ||
-                        (ok2 && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(f2))
+                        (ok2 && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(f2)) ||
+                        fexcoreDllsReady
                 }
                 VmAssetId.BOX86_ARM32_WOW64_BINARY ->
                     File(File(context.filesDir, "engines"), "libbox86.so").let { it.exists() && it.length() > 4096L }
@@ -3018,6 +3029,8 @@ class VmAssetDownloadManager(
             }
             VmAssetId.FEX_EMU_ARM64_BINARY -> {
                 runCatching { File(File(context.filesDir, "engines"), "libFEXInterpreter.so").delete() }
+                runCatching { File(File(context.filesDir, "engines"), "libfex_emu.so").delete() }
+                runCatching { File(context.filesDir, "wine_fexcore_dlls").deleteRecursively() }
             }
             VmAssetId.BOX86_ARM32_WOW64_BINARY -> {
                 runCatching { File(File(context.filesDir, "engines"), "libbox86.so").delete() }

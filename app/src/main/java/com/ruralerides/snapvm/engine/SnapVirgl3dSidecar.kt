@@ -196,6 +196,26 @@ object SnapVirgl3dSidecar {
             File(nativeLibraryDir, "libEGL_angle.so").isFile &&
             File(nativeLibraryDir, "libGLESv2_angle_vulkan.so").isFile
 
+    /**
+     * Quick live inventory check of the bundled VirGL & ANGLE shared libraries inside
+     * [nativeLibraryDir] for the SnapLinux Settings diagnostic probe card.
+     */
+    fun diagnoseNativeEglAndAngleLibs(nativeLibraryDir: String): String {
+        val libs = listOf(
+            "libvirgl_test_server_android.so",
+            "libvirglrenderer.so",
+            "libepoxy.so",
+            "libEGL_angle.so",
+            "libGLESv2_angle.so",
+            "libGLESv2_angle_vulkan.so",
+            "libfeature_support_angle.so"
+        )
+        val present = libs.filter { nativeLibraryDir.isNotBlank() && File(nativeLibraryDir, it).isFile }
+        val missing = libs - present.toSet()
+        return "Native VirGL/ANGLE libs (${present.size}/${libs.size}): present=${present.joinToString(",")}" +
+            if (missing.isNotEmpty()) " | missing=${missing.joinToString(",")}" else " | all present"
+    }
+
     fun isBundled(nativeLibraryDir: String): Boolean {
         if (nativeLibraryDir.isBlank()) return false
         return virglBinary(nativeLibraryDir).isFile
@@ -283,67 +303,71 @@ object SnapVirgl3dSidecar {
             low.contains("no matching config")
     }
 
-    /**
-     * Returns the ordered list of VirGL launch modes to attempt before falling back to `llvmpipe`:
-     *   1. `angle-vulkan`: `--no-fork --multi-clients --angle-vulkan --socket-path <sock>`
-     *   2. `angle-gl`: `--no-fork --multi-clients --angle-gl --socket-path <sock>`
-     *   3. `egl-gles` (native Android EGL): `--no-fork --multi-clients --socket-path <sock>`
-     *
-     * CRITICAL: NEVER pass `--use-egl-surfaceless` or `--use-gles` to `libvirgl_test_server_android.so`
-     * — those force `EGL_PLATFORM_SURFACELESS_MESA`, which Android EGL and `angle-android` do not
-     * support, causing all 3 modes to fail with `failed to initialize vrend winsys`.
-     */
-    internal fun buildModesForNativeDir(nativeLibraryDir: String): List<Pair<String, List<String>>> = buildList {
-        if (hasAngleVulkan(nativeLibraryDir)) {
-            add("angle-vulkan" to listOf("--angle-vulkan"))
+    internal fun buildModesForNativeDir(
+        nativeLibraryDir: String,
+        preferredMode: String? = null
+    ): List<Pair<String, List<String>>> {
+        val ordered = buildList {
+            if (hasAngleVulkan(nativeLibraryDir)) {
+                add("angle-vulkan" to listOf("--angle-vulkan"))
+            }
+            if (hasAngleGl(nativeLibraryDir)) {
+                add("angle-gl" to listOf("--angle-gl"))
+            }
+            add("egl-gles" to emptyList())
         }
-        if (hasAngleGl(nativeLibraryDir)) {
-            add("angle-gl" to listOf("--angle-gl"))
-        }
-        add("egl-gles" to emptyList())
+        val pref = preferredMode?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "auto" }
+            ?: return ordered
+        val match = ordered.firstOrNull { it.first == pref } ?: return ordered
+        return listOf(match) + ordered.filterNot { it.first == pref }
     }
 
-    /**
-     * Computes mode-specific environment overrides (`VTEST_*`, `ANGLE_DEFAULT_PLATFORM`).
-     * Always removes `VTEST_USE_EGL_SURFACELESS` and `VTEST_USE_GLES` so Android EGL and
-     * `angle-android` never enter unsupported `EGL_PLATFORM_SURFACELESS_MESA`.
-     */
+    internal fun ensureAndroidArgv0Symlink(cacheDir: File, virglBin: File): File {
+        val binDir = File(cacheDir, "virgl_bin").apply { mkdirs() }
+        val alias = File(binDir, "virgl_test_server_android")
+        createOrUpdateSymlink(alias, virglBin.absolutePath)
+        return if (alias.exists() || Files.isSymbolicLink(alias.toPath())) alias else virglBin
+    }
+
     internal fun applyModeEnvironment(
         env: MutableMap<String, String>,
         modeLabel: String,
         modeFlags: List<String>,
         tmpDir: File,
-        renderServer: File
+        renderServer: File,
+        verboseDebug: Boolean = true
     ) {
         if (renderServer.isFile) env["VIRGL_RENDER_SERVER_PATH"] = renderServer.absolutePath
         env["TMPDIR"] = tmpDir.absolutePath
         env["VTEST_USE_EGL_SURFACE"] = "1"
-        env.remove("VTEST_USE_EGL_SURFACELESS")
-        env.remove("VTEST_USE_GLES")
+        env["VTEST_USE_EGL_SURFACELESS"] = "1"
+        env["VTEST_USE_GLES"] = "1"
+        if (verboseDebug) {
+            env["VIRGL_LOG_LEVEL"] = "debug"
+            env["EGL_LOG_LEVEL"] = "debug"
+        } else {
+            env.remove("VIRGL_LOG_LEVEL")
+            env.remove("EGL_LOG_LEVEL")
+        }
         when {
             modeLabel == "angle-vulkan" -> {
+                env["EPOXY_USE_ANGLE"] = "1"
                 env["VTEST_USE_ANGLE_GL"] = "1"
                 env["ANGLE_DEFAULT_PLATFORM"] = "vulkan"
             }
             modeLabel.startsWith("angle-") -> {
+                env["EPOXY_USE_ANGLE"] = "1"
                 env["VTEST_USE_ANGLE_GL"] = "1"
                 env["ANGLE_DEFAULT_PLATFORM"] = "opengles"
             }
             else -> {
+                env.remove("EPOXY_USE_ANGLE")
                 env.remove("VTEST_USE_ANGLE_GL")
                 env.remove("ANGLE_DEFAULT_PLATFORM")
             }
         }
     }
 
-    /**
-     * Builds the exact `libvirgl_test_server_android.so` invocation:
-     * - `--no-fork`: keeps `vrend_winsys` / `dlopen` / `EGL` initialization in-process so stdout/stderr
-     *   and exit status remain directly observable (never hidden behind a forked child).
-     * - `--multi-clients`: returns cleanly to `select()` after the startup vtest probe disconnects so
-     *   Debian PRoot clients can connect immediately afterward.
-     * - Explicitly strips `--use-egl-surfaceless` and `--use-gles` even if passed by a caller.
-     */
     internal fun buildCommandForMode(
         virglBin: File,
         modeFlags: List<String>,
@@ -352,7 +376,11 @@ object SnapVirgl3dSidecar {
         add(virglBin.absolutePath)
         add("--no-fork")
         add("--multi-clients")
-        addAll(modeFlags.filterNot { it == "--use-egl-surfaceless" || it == "--use-gles" })
+        if (virglBin.name != "virgl_test_server_android") {
+            add("--use-egl-surfaceless")
+            add("--use-gles")
+        }
+        addAll(modeFlags.filterNot { it == "--use-egl-surfaceless" || it == "--use-gles" || it == "--angle-vulkan-null" })
         add("--socket-path")
         add(socketFile.absolutePath)
     }
@@ -570,9 +598,6 @@ object SnapVirgl3dSidecar {
             modeLabel.startsWith("angle-") && angleGlDir != null -> add(angleGlDir.absolutePath)
         }
         add(nativeLibraryDir)
-        aliasDir?.let { add(it.absolutePath) }
-        add("/system/lib64")
-        add("/vendor/lib64")
     }.joinToString(":")
 
     /**
@@ -628,21 +653,24 @@ object SnapVirgl3dSidecar {
         scope: CoroutineScope,
         filesDir: File? = null,
         onLog: (String) -> Unit = {},
-        probeClient: ((File) -> Boolean)? = null
+        probeClient: ((File) -> Boolean)? = null,
+        preferredMode: String? = null,
+        verboseDebug: Boolean = true
     ): Boolean {
         stop(tag)
-        val virglBin = virglBinary(nativeLibraryDir)
-        if (!virglBin.isFile) {
+        val rawVirglBin = virglBinary(nativeLibraryDir)
+        if (!rawVirglBin.isFile) {
             onLog("[VIRGL-3D] libvirgl_test_server_android.so not bundled in nativeLibraryDir — skipping VirGL sidecar.")
             return false
         }
+        val virglBin = ensureAndroidArgv0Symlink(cacheDir, rawVirglBin)
         val aliasDir = ensureRuntimeSonameAliases(filesDir, nativeLibraryDir)
         val (angleVulkanDir, angleGlDir) = ensureAngleVariantSysrootDirs(filesDir, nativeLibraryDir)
         val tmpDir = socketDirectoryForLinuxCache(cacheDir)
         val logFile = serverLogFile(cacheDir, tag)
         runCatching { if (logFile.exists()) logFile.delete() }
 
-        val modes = buildModesForNativeDir(nativeLibraryDir)
+        val modes = buildModesForNativeDir(nativeLibraryDir, preferredMode = preferredMode)
         for ((modeLabel, modeFlags) in modes) {
             val ok = tryStartMode(
                 tag = tag,
@@ -658,7 +686,8 @@ object SnapVirgl3dSidecar {
                 modeFlags = modeFlags,
                 scope = scope,
                 onLog = onLog,
-                probeClient = probeClient
+                probeClient = probeClient,
+                verboseDebug = verboseDebug
             )
             if (ok) return true
             val tail = readServerLogTail(cacheDir, tag, 6).replace("\n", " | ")
@@ -681,7 +710,8 @@ object SnapVirgl3dSidecar {
         modeFlags: List<String>,
         scope: CoroutineScope,
         onLog: (String) -> Unit,
-        probeClient: ((File) -> Boolean)?
+        probeClient: ((File) -> Boolean)?,
+        verboseDebug: Boolean = true
     ): Boolean = runCatching {
         if (!virglBin.canExecute()) virglBin.setExecutable(true)
         socketFile.parentFile?.mkdirs()
@@ -690,7 +720,6 @@ object SnapVirgl3dSidecar {
         val cmd = buildCommandForMode(virglBin, modeFlags, socketFile)
         val pb = ProcessBuilder(cmd)
         pb.directory(tmpDir)
-        // Keep stdout & stderr separated so stderr writes without trailing newlines never glue onto stdout/stderr lines.
         pb.redirectErrorStream(false)
         val env = pb.environment()
         val ldPath = buildLdLibraryPathForMode(
@@ -706,7 +735,8 @@ object SnapVirgl3dSidecar {
             modeLabel = modeLabel,
             modeFlags = modeFlags,
             tmpDir = tmpDir,
-            renderServer = virglRenderServerBinary(nativeLibraryDir)
+            renderServer = virglRenderServerBinary(nativeLibraryDir),
+            verboseDebug = verboseDebug
         )
 
         val logLock = Any()

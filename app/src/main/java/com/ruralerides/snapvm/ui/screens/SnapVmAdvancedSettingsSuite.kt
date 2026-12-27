@@ -650,6 +650,31 @@ fun SnapVmAdvancedSettingsSuite(
                     )
                 }
             }
+
+            HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
+            val oemChecklist = remember {
+                com.ruralerides.snapvm.ui.components.buildOemBackgroundStabilityChecklist()
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("general_oem_stability_checklist"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "OEM Background-Killer Stability Checklist (${oemChecklist.oemLabel})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary
+                )
+                oemChecklist.steps.forEach { step ->
+                    Text(
+                        text = "• $step",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textSecondary
+                    )
+                }
+            }
         }
     }
 }

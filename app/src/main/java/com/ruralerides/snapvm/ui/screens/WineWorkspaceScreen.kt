@@ -2311,17 +2311,21 @@ private fun WineBinariesTab(
         )
 
         // 4. Optional FEX-Emu / FEXCore ARM64 Package (One-Tap Download + Local Import)
+        val fexPackReady = fexOk || fexcoreDllInstalled
         WineTranslatorDownloadCard(
             title = "Optional FEX-Emu / FEXCore ARM64 Pack (libFEXInterpreter.so / FEXCore DLLs)",
             subtitle = when {
+                fexOk && fexcoreDllInstalled -> "Installed: ${fexFile.name} (${fexFile.length() / 1024} KB) + FEXCore ARM64EC/WoW64 DLLs"
                 fexOk -> "Verified runnable Android Bionic ELF at ${fexFile.name} (${fexFile.length() / 1024} KB)"
+                fexcoreDllInstalled -> "FEXCore ARM64EC/WoW64 DLLs installed and ready in filesDir/wine_fexcore_dlls/"
                 fexFile.exists() && !fexDiag.isNullOrBlank() -> "Incompatible file (${fexFile.length() / 1024} KB): $fexDiag. Tap Remove to clean up."
                 else -> "Download FEXCore ARM64EC/WoW64 pack directly or import a local Android Bionic FEXInterpreter ELF"
             },
             state = managedAssets[VmAssetId.FEX_EMU_ARM64_BINARY],
-            isVerifiedInstalled = fexOk,
+            isVerifiedInstalled = fexPackReady,
             canDelete = File(context.filesDir, "engines/libFEXInterpreter.so").exists() ||
-                File(context.filesDir, "engines/libfex_emu.so").exists(),
+                File(context.filesDir, "engines/libfex_emu.so").exists() ||
+                fexcoreDllInstalled,
             testTagPrefix = "wine_bin_fex",
             onDownload = { onDownloadAsset(VmAssetId.FEX_EMU_ARM64_BINARY) },
             onCancel = { onCancelAssetDownload(VmAssetId.FEX_EMU_ARM64_BINARY) },
@@ -2520,6 +2524,10 @@ private fun WineBinariesTab(
             }
             val auditScope = androidx.compose.runtime.rememberCoroutineScope()
             var wineAuditSummary by remember { mutableStateOf<String?>(null) }
+            var wineAuditReport by remember {
+                mutableStateOf<com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.WineWiringAuditReport?>(null)
+            }
+            var showAuditDetails by remember { mutableStateOf(false) }
             var auditingWine by remember { mutableStateOf(false) }
             OutlinedButton(
                 enabled = !auditingWine,
@@ -2527,13 +2535,21 @@ private fun WineBinariesTab(
                     auditingWine = true
                     auditScope.launch {
                         val rep = withContext(Dispatchers.IO) {
+                            val caps = com.ruralerides.snapvm.engine.VulkanCapabilityProber.probeHostCapabilities(context)
+                            val isA8Or7 = caps.gpuFamily == com.ruralerides.snapvm.engine.VulkanCapabilityProber.GpuFamily.ADRENO_8XX ||
+                                caps.gpuFamily == com.ruralerides.snapvm.engine.VulkanCapabilityProber.GpuFamily.ADRENO_7XX
+                            val isA6 = caps.gpuFamily == com.ruralerides.snapvm.engine.VulkanCapabilityProber.GpuFamily.ADRENO_6XX
                             com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.auditAndRewirePrefix(
                                 filesDir = context.filesDir,
-                                prefixDir = null
+                                prefixDir = null,
+                                isAdreno8xxOr7xx = isA8Or7,
+                                isAdreno6xx = isA6
                             )
                         }
+                        wineAuditReport = rep
                         wineAuditSummary = "${rep.okCount} WIRED • ${rep.warnCount} FALLBACK • ${rep.missingCount} MISSING • ICD: ${rep.resolvedIcdLabel}" +
                             if (rep.removedStagingDirs.isNotEmpty()) " • Cleaned ${rep.removedStagingDirs.size} staging dir(s)" else ""
+                        showAuditDetails = rep.missingCount > 0 || rep.warnCount > 0
                         auditingWine = false
                     }
                 },
@@ -2546,6 +2562,29 @@ private fun WineBinariesTab(
             }
             wineAuditSummary?.let { msg ->
                 Text(msg, style = MaterialTheme.typography.labelSmall, color = tokens.secondaryAccent)
+            }
+            wineAuditReport?.let { rep ->
+                if (rep.missingEntries.isNotEmpty() || rep.fallbackEntries.isNotEmpty()) {
+                    TextButton(
+                        onClick = { showAuditDetails = !showAuditDetails },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = if (showAuditDetails) "Hide slot details" else "Show ${rep.missingCount + rep.warnCount} flagged slot(s)",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    if (showAuditDetails) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            rep.fallbackEntries.forEach { e ->
+                                Text("• FALLBACK: ${e.component} — ${e.detail}", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFB74D))
+                            }
+                            rep.missingEntries.forEach { e ->
+                                Text("• MISSING: ${e.component} — ${e.detail}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
             }
             if (wineBinaryInventory.isEmpty()) {
                 Text(
@@ -2753,13 +2792,12 @@ private fun scanWineOnlyBinaryInventory(filesDir: File, nativeLibraryDir: String
     val bionicSysrootDir = File(filesDir, "bionic_arm64_sysroot")
     val bionicLibDir = File(bionicSysrootDir, "usr/lib")
     if (bionicLibDir.isDirectory) {
-        val soFiles = bionicLibDir.listFiles()?.filter { it.name.contains(".so") }.orEmpty()
-        if (soFiles.isNotEmpty()) {
-            val totalBytes = soFiles.sumOf { it.length() }
+        val libStats = com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.measureSysrootLibraryStorage(bionicLibDir)
+        if (libStats.totalEntries > 0) {
             entries += WineInventoryEntry(
-                name = "Bionic ARM64 X11/Font Sysroot (${soFiles.size} libs)",
+                name = "Bionic ARM64 X11/Font Sysroot (${libStats.totalEntries} libs)",
                 location = "filesDir/bionic_arm64_sysroot/usr/lib/",
-                sizeLabel = formatBinarySize(totalBytes)
+                sizeLabel = libStats.formattedSizeSummary()
             )
         }
         val fontsConf = File(bionicSysrootDir, "etc/fonts/fonts.conf")

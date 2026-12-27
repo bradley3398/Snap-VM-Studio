@@ -120,14 +120,16 @@ object SnapLinuxContainerEngine {
                 "gvfs", "gvfs-backends", "tumbler", "librsvg2-common",
                 "xfce4-notifyd", "xfce4-clipman", "xclip", "zenity",
                 "firefox-esr", "mousepad", "galculator", "ristretto", "rofi", "conky-std",
-                "ffmpeg", "mpv", "pulseaudio-utils", "pavucontrol", "mesa-utils", "vulkan-tools"
+                "ffmpeg", "mpv", "pulseaudio-utils", "pavucontrol",
+                "mesa-utils", "libgl1-mesa-dri", "libegl-mesa0", "libgles2", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools"
             ),
             apkPackages = listOf(
                 "xfce4", "xfce4-terminal", "thunar", "dbus-x11", "font-dejavu", "font-liberation",
                 "adwaita-icon-theme", "xrdb", "xrandr", "curl", "ca-certificates", "bash",
                 "gvfs", "tumbler", "librsvg", "xfce4-notifyd", "xfce4-clipman-plugin",
                 "xclip", "zenity", "firefox", "mousepad", "galculator", "ristretto",
-                "rofi", "conky", "ffmpeg", "mpv", "pulseaudio-utils", "pavucontrol", "mesa-demos", "vulkan-tools"
+                "rofi", "conky", "ffmpeg", "mpv", "pulseaudio-utils", "pavucontrol",
+                "mesa-demos", "mesa-dri-gallium", "mesa-egl", "mesa-gles", "mesa-vulkan-virtio", "mesa-vulkan-freedreno", "mesa-vulkan-swrast", "vulkan-tools"
             ),
             pacmanPackages = listOf(
                 "xfce4", "xfce4-goodies", "xfce4-terminal", "thunar", "dbus", "ttf-dejavu", "ttf-liberation",
@@ -135,13 +137,15 @@ object SnapLinuxContainerEngine {
                 "gvfs", "tumbler", "librsvg",
                 "xfce4-notifyd", "xfce4-clipman-plugin", "xclip", "zenity",
                 "firefox", "mousepad", "galculator", "ristretto", "rofi", "conky",
-                "ffmpeg", "mpv", "libpulse", "pavucontrol", "mesa-utils", "vulkan-tools"
+                "ffmpeg", "mpv", "libpulse", "pavucontrol",
+                "mesa", "mesa-utils", "vulkan-icd-loader", "vulkan-virtio", "vulkan-freedreno", "vulkan-swrast", "vulkan-tools"
             ),
             dnfPackages = listOf(
                 "@xfce-desktop-environment", "xfce4-terminal", "thunar", "dbus-x11", "dejavu-sans-fonts", "liberation-fonts",
                 "gvfs", "tumbler", "librsvg2", "xfce4-notifyd",
                 "xclip", "zenity", "firefox", "mousepad", "galculator", "ristretto", "rofi", "conky",
-                "ffmpeg-free", "mpv", "pulseaudio-utils", "pavucontrol", "glx-utils", "vulkan-tools"
+                "ffmpeg-free", "mpv", "pulseaudio-utils", "pavucontrol",
+                "glx-utils", "mesa-dri-drivers", "mesa-libEGL", "mesa-libGLES", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools"
             )
         ),
         LXQT_2_4(
@@ -153,20 +157,24 @@ object SnapLinuxContainerEngine {
             aptPackages = listOf(
                 "lxqt", "openbox", "qterminal", "pcmanfm-qt", "featherpad", "lximage-qt",
                 "lxqt-archiver", "pavucontrol-qt", "dbus-x11", "fonts-dejavu", "fonts-liberation",
-                "x11-xserver-utils", "xclip", "gvfs", "gvfs-backends", "ffmpeg", "mpv", "pulseaudio-utils", "mesa-utils", "vulkan-tools"
+                "x11-xserver-utils", "xclip", "gvfs", "gvfs-backends", "ffmpeg", "mpv", "pulseaudio-utils",
+                "mesa-utils", "libgl1-mesa-dri", "libegl-mesa0", "libgles2", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools"
             ),
             apkPackages = listOf(
                 "lxqt-session", "lxqt-panel", "lxqt-runner", "lxqt-config", "lxqt-themes",
                 "openbox", "qterminal", "pcmanfm-qt", "featherpad", "lximage-qt",
-                "dbus-x11", "font-dejavu", "font-liberation", "xrdb", "xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "pulseaudio-utils"
+                "dbus-x11", "font-dejavu", "font-liberation", "xrdb", "xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "pulseaudio-utils",
+                "mesa-demos", "mesa-dri-gallium", "mesa-egl", "mesa-gles", "mesa-vulkan-virtio", "mesa-vulkan-freedreno", "mesa-vulkan-swrast", "vulkan-tools"
             ),
             pacmanPackages = listOf(
                 "lxqt", "openbox", "qterminal", "pcmanfm-qt", "featherpad", "lximage-qt",
-                "pavucontrol-qt", "dbus", "ttf-dejavu", "ttf-liberation", "xorg-xrdb", "xorg-xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "libpulse"
+                "pavucontrol-qt", "dbus", "ttf-dejavu", "ttf-liberation", "xorg-xrdb", "xorg-xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "libpulse",
+                "mesa", "mesa-utils", "vulkan-icd-loader", "vulkan-virtio", "vulkan-freedreno", "vulkan-swrast", "vulkan-tools"
             ),
             dnfPackages = listOf(
                 "@lxqt-desktop-environment", "openbox", "qterminal", "pcmanfm-qt", "featherpad",
-                "dbus-x11", "dejavu-sans-fonts", "xclip", "gvfs", "ffmpeg-free", "mpv", "pulseaudio-utils"
+                "dbus-x11", "dejavu-sans-fonts", "xclip", "gvfs", "ffmpeg-free", "mpv", "pulseaudio-utils",
+                "glx-utils", "mesa-dri-drivers", "mesa-libEGL", "mesa-libGLES", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools"
             )
         ),
         MATE_1_28(
@@ -179,20 +187,24 @@ object SnapLinuxContainerEngine {
                 "mate-desktop-environment", "mate-desktop-environment-extras", "mate-terminal",
                 "caja", "pluma", "engrampa", "atril", "eom", "mate-calc", "mate-system-monitor",
                 "dbus-x11", "fonts-dejavu", "fonts-liberation", "x11-xserver-utils", "xclip",
-                "gvfs", "gvfs-backends", "ffmpeg", "mpv", "pulseaudio-utils", "mesa-utils", "vulkan-tools"
+                "gvfs", "gvfs-backends", "ffmpeg", "mpv", "pulseaudio-utils",
+                "mesa-utils", "libgl1-mesa-dri", "libegl-mesa0", "libgles2", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools"
             ),
             apkPackages = listOf(
                 "mate-desktop-environment", "mate-terminal", "caja", "pluma", "engrampa",
                 "atril", "eom", "mate-calc", "mate-system-monitor",
-                "dbus-x11", "font-dejavu", "font-liberation", "xrdb", "xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "pulseaudio-utils"
+                "dbus-x11", "font-dejavu", "font-liberation", "xrdb", "xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "pulseaudio-utils",
+                "mesa-demos", "mesa-dri-gallium", "mesa-egl", "mesa-gles", "mesa-vulkan-virtio", "mesa-vulkan-freedreno", "mesa-vulkan-swrast", "vulkan-tools"
             ),
             pacmanPackages = listOf(
                 "mate", "mate-extra", "mate-terminal", "caja", "pluma", "engrampa", "atril", "eom",
-                "dbus", "ttf-dejavu", "ttf-liberation", "xorg-xrdb", "xorg-xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "libpulse"
+                "dbus", "ttf-dejavu", "ttf-liberation", "xorg-xrdb", "xorg-xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "libpulse",
+                "mesa", "mesa-utils", "vulkan-icd-loader", "vulkan-virtio", "vulkan-freedreno", "vulkan-swrast", "vulkan-tools"
             ),
             dnfPackages = listOf(
                 "@mate-desktop-environment", "mate-terminal", "caja", "pluma", "engrampa", "atril",
-                "dbus-x11", "dejavu-sans-fonts", "xclip", "gvfs", "ffmpeg-free", "mpv", "pulseaudio-utils"
+                "dbus-x11", "dejavu-sans-fonts", "xclip", "gvfs", "ffmpeg-free", "mpv", "pulseaudio-utils",
+                "glx-utils", "mesa-dri-drivers", "mesa-libEGL", "mesa-libGLES", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools"
             )
         ),
         KDE_PLASMA(
@@ -205,19 +217,23 @@ object SnapLinuxContainerEngine {
                 "kde-standard", "kde-plasma-desktop", "konsole", "dolphin", "kate",
                 "ark", "okular", "gwenview", "kcalc", "systemsettings",
                 "dbus-x11", "fonts-dejavu", "fonts-liberation", "x11-xserver-utils", "xclip",
-                "gvfs", "gvfs-backends", "ffmpeg", "mpv", "pulseaudio-utils", "mesa-utils", "vulkan-tools"
+                "gvfs", "gvfs-backends", "ffmpeg", "mpv", "pulseaudio-utils",
+                "mesa-utils", "libgl1-mesa-dri", "libegl-mesa0", "libgles2", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools"
             ),
             apkPackages = listOf(
                 "plasma-desktop", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc",
-                "dbus-x11", "font-dejavu", "font-liberation", "xrdb", "xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "pulseaudio-utils"
+                "dbus-x11", "font-dejavu", "font-liberation", "xrdb", "xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "pulseaudio-utils",
+                "mesa-demos", "mesa-dri-gallium", "mesa-egl", "mesa-gles", "mesa-vulkan-virtio", "mesa-vulkan-freedreno", "mesa-vulkan-swrast", "vulkan-tools"
             ),
             pacmanPackages = listOf(
                 "plasma", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc",
-                "dbus", "ttf-dejavu", "ttf-liberation", "xorg-xrdb", "xorg-xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "libpulse"
+                "dbus", "ttf-dejavu", "ttf-liberation", "xorg-xrdb", "xorg-xrandr", "xclip", "gvfs", "ffmpeg", "mpv", "libpulse",
+                "mesa", "mesa-utils", "vulkan-icd-loader", "vulkan-virtio", "vulkan-freedreno", "vulkan-swrast", "vulkan-tools"
             ),
             dnfPackages = listOf(
                 "@kde-desktop-environment", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc",
-                "dbus-x11", "xclip", "gvfs", "ffmpeg-free", "mpv", "pulseaudio-utils"
+                "dbus-x11", "xclip", "gvfs", "ffmpeg-free", "mpv", "pulseaudio-utils",
+                "glx-utils", "mesa-dri-drivers", "mesa-libEGL", "mesa-libGLES", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools"
             )
         ),
         TILING_WM(
@@ -229,22 +245,26 @@ object SnapLinuxContainerEngine {
             aptPackages = listOf(
                 "openbox", "obconf", "tint2", "i3", "i3status", "i3lock", "suckless-tools",
                 "rofi", "thunar", "mousepad", "ristretto", "xfce4-terminal", "gvfs", "gvfs-backends",
-                "dbus-x11", "fonts-dejavu", "fonts-liberation", "x11-xserver-utils", "xclip", "pulseaudio-utils"
+                "dbus-x11", "fonts-dejavu", "fonts-liberation", "x11-xserver-utils", "xclip", "pulseaudio-utils",
+                "mesa-utils", "libgl1-mesa-dri", "libegl-mesa0", "libgles2", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools"
             ),
             apkPackages = listOf(
                 "openbox", "obconf", "tint2", "i3wm", "i3status", "i3lock", "dmenu",
                 "rofi", "thunar", "mousepad", "ristretto", "xfce4-terminal", "gvfs",
-                "dbus-x11", "font-dejavu", "xrdb", "xrandr", "xclip", "pulseaudio-utils"
+                "dbus-x11", "font-dejavu", "xrdb", "xrandr", "xclip", "pulseaudio-utils",
+                "mesa-demos", "mesa-dri-gallium", "mesa-egl", "mesa-gles", "mesa-vulkan-virtio", "mesa-vulkan-freedreno", "mesa-vulkan-swrast", "vulkan-tools"
             ),
             pacmanPackages = listOf(
                 "openbox", "obconf", "tint2", "i3-wm", "i3status", "i3lock", "dmenu",
                 "rofi", "thunar", "mousepad", "ristretto", "xfce4-terminal", "gvfs",
-                "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr", "xclip", "libpulse"
+                "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr", "xclip", "libpulse",
+                "mesa", "mesa-utils", "vulkan-icd-loader", "vulkan-virtio", "vulkan-freedreno", "vulkan-swrast", "vulkan-tools"
             ),
             dnfPackages = listOf(
                 "openbox", "obconf", "tint2", "i3", "i3status", "i3lock", "dmenu",
                 "rofi", "thunar", "mousepad", "ristretto", "xfce4-terminal", "gvfs",
-                "dbus-x11", "dejavu-sans-fonts", "xclip", "pulseaudio-utils"
+                "dbus-x11", "dejavu-sans-fonts", "xclip", "pulseaudio-utils",
+                "glx-utils", "mesa-dri-drivers", "mesa-libEGL", "mesa-libGLES", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools"
             )
         ),
         TERMINAL_ONLY(
@@ -542,7 +562,6 @@ object SnapLinuxContainerEngine {
             rootfsUrlArm64 = "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.3-base-arm64.tar.gz",
             fallbackUrlsArm64 = listOf(
                 "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.4-base-arm64.tar.gz",
-                "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.2-base-arm64.tar.gz",
                 "lxc://ubuntu/noble",
                 "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64-root.tar.xz",
                 "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-arm64.tar.gz"
@@ -555,9 +574,9 @@ object SnapLinuxContainerEngine {
             displayName = "Arch Linux ARM",
             version = "Rolling",
             pkgManager = PackageManagerKind.PACMAN,
-            rootfsUrlArm64 = "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz",
+            rootfsUrlArm64 = "https://ca.us.mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz",
             fallbackUrlsArm64 = listOf(
-                "https://ca.us.mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz"
+                "lxc://archlinux/current"
             ),
             approxSizeMb = 540,
             description = "Rolling-release ARM64 Linux with pacman and latest upstream toolchains."

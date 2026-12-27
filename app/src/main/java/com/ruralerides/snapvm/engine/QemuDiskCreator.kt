@@ -511,6 +511,29 @@ class QemuDiskCreator(
             return if (sizeGb >= 32) 128 else 64
         }
 
+        /**
+         * Builds optimal QEMU `qcow2` `-o` options with `cluster_size=64k,extended_l2=on,preallocation=metadata`
+         * for lower write amplification and snappier VM disk I/O on Android UFS storage.
+         */
+        fun buildFastQcow2CreateOptions(
+            clusterSizeKb: Int = 64,
+            preallocation: String = "metadata",
+            extendedL2: Boolean = true,
+            lazyRefcounts: Boolean = false,
+            useLuks: Boolean = false
+        ): String {
+            val safeCluster = if (clusterSizeKb in SUPPORTED_QCOW2_CLUSTER_SIZES_KB) clusterSizeKb else 64
+            val safePrealloc = when (preallocation.lowercase()) {
+                "metadata" -> "metadata"
+                "falloc" -> "falloc"
+                else -> "off"
+            }
+            val extL2Part = if (extendedL2) ",extended_l2=on" else ""
+            val lazyVal = if (lazyRefcounts) "on" else "off"
+            val luksOpts = if (useLuks) ",encrypt.format=luks,encrypt.cipher-alg=aes-256,encrypt.key-secret=sec0" else ""
+            return "cluster_size=${safeCluster}K$extL2Part,preallocation=$safePrealloc,lazy_refcounts=$lazyVal$luksOpts"
+        }
+
         fun targetExtensionForFormat(targetFormat: String): String {
             return when (targetFormat.trim().lowercase()) {
                 "img" -> "img"
@@ -597,16 +620,31 @@ class QemuDiskCreator(
         }
     }
 
+    fun createFastRawSparseDisk(
+        rawName: String,
+        virtualSizeGb: Int,
+        targetDirectoryTreeUri: String? = null
+    ): CreatedDiskResult = createVirtualDisk(
+        rawName = rawName,
+        format = "img",
+        virtualSizeGb = virtualSizeGb,
+        clusterSizeKb = 64,
+        preallocation = "off",
+        lazyRefcounts = false,
+        targetDirectoryTreeUri = targetDirectoryTreeUri
+    )
+
     fun createVirtualDisk(
         rawName: String,
-        format: String, // "qcow2", "raw", "vmdk", "vhdx", "vhd", "vdi"
+        format: String, // "qcow2", "raw", "img", "vmdk", "vhdx", "vhd", "vdi"
         virtualSizeGb: Int,
         clusterSizeKb: Int = 64, // 64, 128, 1024
-        preallocation: String = "off", // "off", "metadata", "falloc"
+        preallocation: String = "metadata", // "metadata", "off", "falloc"
         lazyRefcounts: Boolean = false,
         targetDirectoryTreeUri: String? = null,
         encryptedLuks: Boolean = false,
-        luksPassphrase: String? = null
+        luksPassphrase: String? = null,
+        extendedL2: Boolean = true
     ): CreatedDiskResult {
         val safeBase = rawName.trim()
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -669,10 +707,16 @@ class QemuDiskCreator(
                 cmd.add("secret,id=sec0,data=$safeSecret")
             }
             if (qemuFmtLower == "qcow2") {
-                val lazyVal = if (lazyRefcounts) "on" else "off"
-                val luksOpts = if (useLuks) ",encrypt.format=luks,encrypt.cipher-alg=aes-256,encrypt.key-secret=sec0" else ""
                 cmd.add("-o")
-                cmd.add("cluster_size=${validClusterKb}K,preallocation=$validPrealloc,lazy_refcounts=$lazyVal$luksOpts")
+                cmd.add(
+                    buildFastQcow2CreateOptions(
+                        clusterSizeKb = validClusterKb,
+                        preallocation = validPrealloc,
+                        extendedL2 = extendedL2,
+                        lazyRefcounts = lazyRefcounts,
+                        useLuks = useLuks
+                    )
+                )
             } else if (qemuFmtLower == "vmdk") {
                 cmd.add("-o")
                 cmd.add("subformat=monolithicSparse")

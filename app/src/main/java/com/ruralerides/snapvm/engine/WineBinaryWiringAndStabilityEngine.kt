@@ -193,21 +193,86 @@ object WineBinaryWiringAndStabilityEngine {
         return icdFile
     }
 
-    private fun findFirstValidVulkanSo(dir: File): File? {
-        if (!dir.isDirectory) return null
-        val candidates = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".so", ignoreCase = true) }.orEmpty()
-        return candidates.sortedByDescending { it.name.contains("freedreno", true) || it.name.contains("turnip", true) }
-            .firstOrNull { validateElf64Arm64(it) }
+    fun collectWiredFilesRecursive(root: File, maxDepth: Int = 8): List<File> {
+        if (!root.isDirectory) return emptyList()
+        val visitedDirs = HashSet<String>()
+        val results = ArrayList<File>()
+        fun walk(dir: File, depth: Int) {
+            if (depth > maxDepth) return
+            val canonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+            if (!visitedDirs.add(canonical)) return
+            val children = dir.listFiles() ?: return
+            for (child in children) {
+                val path = child.toPath()
+                val isSym = runCatching { Files.isSymbolicLink(path) }.getOrDefault(false)
+                if (isSym) {
+                    if (!Files.isDirectory(path) && child.exists() && child.length() > 0L) {
+                        results.add(child)
+                    }
+                    continue
+                }
+                if (child.isDirectory) {
+                    walk(child, depth + 1)
+                } else if (child.isFile && child.length() > 0L) {
+                    results.add(child)
+                }
+            }
+        }
+        walk(root, 0)
+        return results
     }
 
-    /**
-     * Smart auto-routing for Adreno 8xx/7xx (`wine_turnip_a8xx`), Adreno 6xx (`wine_turnip_vk`),
-     * with automatic ELF64 ARM64 validation and safe fallback to System Vulkan / Mesa Zink.
-     */
+    data class SysrootLibraryStorageStats(
+        val totalEntries: Int,
+        val regularFileCount: Int,
+        val symlinkCount: Int,
+        val actualCopiedBytes: Long,
+        val apparentBytes: Long
+    ) {
+        fun formattedSizeSummary(): String {
+            val mb = actualCopiedBytes.toDouble() / (1024.0 * 1024.0)
+            val sizeStr = if (mb >= 0.1) String.format(Locale.US, "%.1f MB", mb) else "${(actualCopiedBytes / 1024L).coerceAtLeast(1L)} KB"
+            return if (symlinkCount > 0) "$sizeStr ($symlinkCount symlinks)" else sizeStr
+        }
+    }
+
+    fun measureSysrootLibraryStorage(libDir: File): SysrootLibraryStorageStats {
+        if (!libDir.isDirectory) return SysrootLibraryStorageStats(0, 0, 0, 0L, 0L)
+        var total = 0
+        var regular = 0
+        var symlinks = 0
+        var actualBytes = 0L
+        var apparentBytes = 0L
+        for (entry in libDir.listFiles().orEmpty()) {
+            if (!entry.name.contains(".so")) continue
+            val isSym = runCatching { Files.isSymbolicLink(entry.toPath()) }.getOrDefault(false)
+            total++
+            if (isSym) {
+                symlinks++
+                apparentBytes += runCatching { entry.length() }.getOrDefault(0L)
+            } else if (entry.isFile) {
+                regular++
+                val len = runCatching { entry.length() }.getOrDefault(0L)
+                actualBytes += len
+                apparentBytes += len
+            }
+        }
+        return SysrootLibraryStorageStats(total, regular, symlinks, actualBytes, apparentBytes)
+    }
+
+    private fun findFirstValidVulkanSo(dir: File): File? {
+        if (!dir.isDirectory) return null
+        val candidates = collectWiredFilesRecursive(dir)
+            .filter { it.name.endsWith(".so", ignoreCase = true) || it.name.contains(".so.", ignoreCase = true) }
+        return candidates.sortedByDescending {
+            it.name.contains("freedreno", true) || it.name.contains("turnip", true) || it.name.contains("adreno", true)
+        }.firstOrNull { validateElf64Arm64(it) }
+    }
+
     fun resolveOptimalVulkanIcd(
         filesDir: File,
-        isAdreno8xxOr7xx: Boolean,
-        isAdreno6xx: Boolean
+        isAdreno8xxOr7xx: Boolean = false,
+        isAdreno6xx: Boolean = false
     ): ResolvedVulkanIcd {
         val a8Dir = File(filesDir, "wine_turnip_a8xx")
         val stdDir = File(filesDir, "wine_turnip_vk")
@@ -220,12 +285,15 @@ object WineBinaryWiringAndStabilityEngine {
                 Triple(stdDir, "Turnip Vulkan (A6xx)", "turnip_vk_icd.json"),
                 Triple(a8Dir, "Turnip A8xx (Fallback)", "turnip_a8xx_icd.json")
             )
-            else -> emptyList()
+            else -> listOf(
+                Triple(a8Dir, "Turnip A8xx/A7xx", "turnip_a8xx_icd.json"),
+                Triple(stdDir, "Turnip Vulkan (Installed)", "turnip_vk_icd.json")
+            )
         }
         var rejectedCorrupt = false
         for ((index, spec) in order.withIndex()) {
             val (dir, label, icdName) = spec
-            val anySo = dir.listFiles()?.any { it.isFile && it.name.endsWith(".so", true) } == true
+            val anySo = collectWiredFilesRecursive(dir).any { it.name.endsWith(".so", true) }
             val validSo = findFirstValidVulkanSo(dir)
             if (validSo != null) {
                 val json = generateVulkanIcdJson(dir, validSo, icdName)
@@ -380,6 +448,8 @@ object WineBinaryWiringAndStabilityEngine {
         val okCount: Int get() = entries.count { it.status == AuditStatus.OK }
         val warnCount: Int get() = entries.count { it.status == AuditStatus.WARN }
         val missingCount: Int get() = entries.count { it.status == AuditStatus.MISSING }
+        val missingEntries: List<AuditEntry> get() = entries.filter { it.status == AuditStatus.MISSING }
+        val fallbackEntries: List<AuditEntry> get() = entries.filter { it.status == AuditStatus.WARN }
     }
 
     fun auditAndRewirePrefix(
@@ -391,7 +461,6 @@ object WineBinaryWiringAndStabilityEngine {
         val removedStaging = purgeStaleStagingDirectories(filesDir)
         val entries = mutableListOf<AuditEntry>()
 
-        // Ensure dosdevices/c: exists safely when a prefix is provided
         if (prefixDir != null) {
             val driveC = File(prefixDir, "drive_c").apply { mkdirs() }
             val dosDir = File(prefixDir, "dosdevices").apply { mkdirs() }
@@ -406,23 +475,35 @@ object WineBinaryWiringAndStabilityEngine {
             writePerPrefixDxvkConf(prefixDir)
         }
 
-        // Copy core fonts into prefix if missing
+        val fontsDir = File(filesDir, "bionic_arm64_sysroot/etc/fonts")
+        val fontsConf = File(fontsDir, "fonts.conf")
+        if (File(filesDir, "bionic_arm64_sysroot/usr/lib").isDirectory && (!fontsConf.isFile || fontsConf.length() == 0L)) {
+            runCatching {
+                fontsDir.mkdirs()
+                fontsConf.writeText(
+                    """<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><dir>/system/fonts</dir></fontconfig>""",
+                    Charsets.UTF_8
+                )
+            }
+        }
+
         var fontsCopied = 0
         val coreFontsDir = File(filesDir, "wine_core_fonts")
         if (prefixDir != null && coreFontsDir.isDirectory) {
             val targetFonts = File(prefixDir, "drive_c/windows/Fonts").apply { mkdirs() }
-            coreFontsDir.listFiles()?.filter { it.isFile }?.forEach { src ->
-                val dst = File(targetFonts, src.name)
-                if (!dst.exists()) {
-                    runCatching { src.copyTo(dst, overwrite = false); fontsCopied++ }
+            collectWiredFilesRecursive(coreFontsDir)
+                .filter { it.name.endsWith(".ttf", true) || it.name.endsWith(".otf", true) }
+                .forEach { src ->
+                    val dst = File(targetFonts, src.name)
+                    if (!dst.exists()) {
+                        runCatching { src.copyTo(dst, overwrite = false); fontsCopied++ }
+                    }
                 }
-            }
         }
 
-        // Audit every component directory
         ALL_WINE_COMPONENT_DIRS.forEach { (rel, label) ->
             val dir = File(filesDir, rel)
-            val fileCount = dir.listFiles()?.count { it.isFile && it.length() > 0L } ?: 0
+            val fileCount = collectWiredFilesRecursive(dir).size
             when {
                 !dir.isDirectory || fileCount == 0 ->
                     entries += AuditEntry(label, AuditStatus.MISSING, "Not installed ($rel)")

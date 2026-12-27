@@ -1111,7 +1111,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkb-data", "x11-xkb-utils",
                 "hicolor-icon-theme", "adwaita-icon-theme", "librsvg2-common", "libgdk-pixbuf2.0-bin",
                 "fontconfig", "fonts-dejavu-core", "fonts-liberation", "ca-certificates",
-                "x11-xserver-utils", "tigervnc-standalone-server", "procps", "psmisc", "xclip"
+                "x11-xserver-utils", "tigervnc-standalone-server", "procps", "psmisc", "xclip",
+                "mesa-utils", "libgl1-mesa-dri", "libegl-mesa0", "libgles2", "libvulkan1", "mesa-vulkan-drivers", "vulkan-tools"
             )
             val qtXcbGlue = listOf(
                 "breeze-icon-theme", "libxcb-cursor0", "libxcb-icccm4", "libxcb-image0",
@@ -1151,7 +1152,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkeyboard-config",
                 "hicolor-icon-theme", "adwaita-icon-theme", "librsvg", "gdk-pixbuf",
                 "fontconfig", "font-dejavu", "font-liberation", "ca-certificates",
-                "xrdb", "xrandr", "tigervnc", "procps", "psmisc", "xclip", "bash"
+                "xrdb", "xrandr", "tigervnc", "procps", "psmisc", "xclip", "bash",
+                "mesa-demos", "mesa-dri-gallium", "mesa-egl", "mesa-gles", "mesa-vulkan-virtio", "mesa-vulkan-freedreno", "mesa-vulkan-swrast", "vulkan-tools"
             )
             val qtXcbGlue = listOf(
                 "breeze-icons", "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms",
@@ -1190,7 +1192,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "dbus", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkeyboard-config",
                 "hicolor-icon-theme", "adwaita-icon-theme", "librsvg", "gdk-pixbuf2",
                 "fontconfig", "ttf-dejavu", "ttf-liberation", "ca-certificates",
-                "xorg-xrdb", "xorg-xrandr", "tigervnc", "procps-ng", "psmisc", "xclip"
+                "xorg-xrdb", "xorg-xrandr", "tigervnc", "procps-ng", "psmisc", "xclip",
+                "mesa", "mesa-utils", "vulkan-icd-loader", "vulkan-virtio", "vulkan-freedreno", "vulkan-swrast", "vulkan-tools"
             )
             val qtXcbGlue = listOf(
                 "breeze-icons", "xcb-util-cursor", "xcb-util-wm", "xcb-util-image",
@@ -1229,7 +1232,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkeyboard-config",
                 "hicolor-icon-theme", "adwaita-icon-theme", "librsvg2", "gdk-pixbuf2",
                 "fontconfig", "dejavu-sans-fonts", "liberation-fonts", "ca-certificates",
-                "xrdb", "xrandr", "tigervnc-server-minimal", "procps-ng", "psmisc", "xclip"
+                "xrdb", "xrandr", "tigervnc-server-minimal", "procps-ng", "psmisc", "xclip",
+                "glx-utils", "mesa-dri-drivers", "mesa-libEGL", "mesa-libGLES", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools"
             )
             val qtXcbGlue = listOf(
                 "breeze-icon-theme", "xcb-util-cursor", "xcb-util-wm", "xcb-util-image",
@@ -1302,7 +1306,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11",
             "poppler-utils", "xfce4-notifyd", "libnotify",
             "xfce4-clipman-plugin", "rofi", "conky", "mousepad", "galculator", "geany",
-            "mesa-demos", "mesa-dri-gallium", "mesa-gl", "mesa-vulkan-freedreno", "mesa-vulkan-swrast", "vulkan-tools", "pulseaudio-utils", "alsa-plugins-pulse", "pavucontrol",
+            "mesa-demos", "mesa-dri-gallium", "mesa-gl", "mesa-egl", "mesa-gles", "mesa-vulkan-virtio", "mesa-vulkan-freedreno", "mesa-vulkan-swrast", "vulkan-tools", "pulseaudio-utils", "alsa-plugins-pulse", "pavucontrol",
             "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh", "iproute2", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget",
@@ -1318,7 +1322,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "libxkbcommon-x11",
             "ffmpegthumbnailer", "poppler", "gnome-keyring",
             "xfce4-notifyd", "libnotify", "xfce4-clipman-plugin", "rofi", "conky",
-            "flameshot", "mousepad", "galculator", "geany", "mesa", "mesa-utils", "vulkan-icd-loader", "vulkan-freedreno", "vulkan-swrast", "vulkan-tools",
+            "flameshot", "mousepad", "galculator", "geany", "mesa", "mesa-utils", "vulkan-icd-loader", "vulkan-virtio", "vulkan-freedreno", "vulkan-swrast", "vulkan-tools",
             "libpulse", "alsa-plugins", "pavucontrol", "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh", "iproute2", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget", "python", "zenity", "wmctrl", "xdotool"
@@ -1333,7 +1337,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "libxkbcommon-x11",
             "poppler-utils", "gnome-keyring", "xfce4-notifyd",
             "libnotify", "rofi", "conky", "flameshot", "mousepad", "galculator", "geany",
-            "glx-utils", "mesa-dri-drivers", "mesa-libGL", "mesa-libEGL", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "alsa-plugins-pulseaudio", "pavucontrol",
+            "glx-utils", "mesa-dri-drivers", "mesa-libGL", "mesa-libEGL", "mesa-libGLES", "vulkan-loader", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "alsa-plugins-pulseaudio", "pavucontrol",
             "ffmpeg", "unzip", "zip", "p7zip", "xz", "zstd", "bzip2", "rsync",
             "tar", "file", "less", "nano", "vim", "tmux", "openssh-clients", "iproute", "pciutils", "usbutils",
             "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget", "python3", "zenity", "wmctrl", "xdotool"

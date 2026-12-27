@@ -439,8 +439,8 @@ class PolishHardeningPassUnitTest {
                 assertFalse("Mode $modeName must NEVER pass --use-gles", flags.contains("--use-gles"))
             }
 
-            // Verify per-mode VTEST_* and ANGLE_DEFAULT_PLATFORM env isolation (never VTEST_USE_EGL_SURFACELESS/VTEST_USE_GLES)
-            val angleGlEnv = mutableMapOf("VTEST_USE_EGL_SURFACELESS" to "1", "VTEST_USE_GLES" to "1")
+            // Verify per-mode VTEST_* and ANGLE_DEFAULT_PLATFORM env isolation (binary-verified Android EGL+GLES+surfaceless + debug logs)
+            val angleGlEnv = mutableMapOf<String, String>()
             com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.applyModeEnvironment(
                 env = angleGlEnv,
                 modeLabel = "angle-gl",
@@ -450,10 +450,12 @@ class PolishHardeningPassUnitTest {
             )
             assertEquals("opengles", angleGlEnv["ANGLE_DEFAULT_PLATFORM"])
             assertEquals("1", angleGlEnv["VTEST_USE_ANGLE_GL"])
-            assertFalse("VTEST_USE_EGL_SURFACELESS must be stripped", angleGlEnv.containsKey("VTEST_USE_EGL_SURFACELESS"))
-            assertFalse("VTEST_USE_GLES must be stripped", angleGlEnv.containsKey("VTEST_USE_GLES"))
+            assertEquals("1", angleGlEnv["VTEST_USE_EGL_SURFACELESS"])
+            assertEquals("1", angleGlEnv["VTEST_USE_GLES"])
+            assertEquals("debug", angleGlEnv["VIRGL_LOG_LEVEL"])
+            assertEquals("debug", angleGlEnv["EGL_LOG_LEVEL"])
 
-            val angleVkEnv = mutableMapOf("VTEST_USE_EGL_SURFACELESS" to "1", "VTEST_USE_GLES" to "1")
+            val angleVkEnv = mutableMapOf<String, String>()
             com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.applyModeEnvironment(
                 env = angleVkEnv,
                 modeLabel = "angle-vulkan",
@@ -462,10 +464,10 @@ class PolishHardeningPassUnitTest {
                 renderServer = File(workDir, "missing_render_server")
             )
             assertEquals("vulkan", angleVkEnv["ANGLE_DEFAULT_PLATFORM"])
-            assertFalse(angleVkEnv.containsKey("VTEST_USE_EGL_SURFACELESS"))
-            assertFalse(angleVkEnv.containsKey("VTEST_USE_GLES"))
+            assertEquals("1", angleVkEnv["VTEST_USE_EGL_SURFACELESS"])
+            assertEquals("1", angleVkEnv["VTEST_USE_GLES"])
 
-            val glesDefaultEnv = mutableMapOf("VTEST_USE_EGL_SURFACELESS" to "1", "VTEST_USE_GLES" to "1", "VTEST_USE_ANGLE_GL" to "1", "ANGLE_DEFAULT_PLATFORM" to "opengles")
+            val glesDefaultEnv = mutableMapOf("VTEST_USE_ANGLE_GL" to "1", "ANGLE_DEFAULT_PLATFORM" to "opengles")
             com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.applyModeEnvironment(
                 env = glesDefaultEnv,
                 modeLabel = "egl-gles",
@@ -473,8 +475,8 @@ class PolishHardeningPassUnitTest {
                 tmpDir = workDir,
                 renderServer = File(workDir, "missing_render_server")
             )
-            assertFalse(glesDefaultEnv.containsKey("VTEST_USE_EGL_SURFACELESS"))
-            assertFalse(glesDefaultEnv.containsKey("VTEST_USE_GLES"))
+            assertEquals("1", glesDefaultEnv["VTEST_USE_EGL_SURFACELESS"])
+            assertEquals("1", glesDefaultEnv["VTEST_USE_GLES"])
             assertFalse(glesDefaultEnv.containsKey("VTEST_USE_ANGLE_GL"))
             assertFalse(glesDefaultEnv.containsKey("ANGLE_DEFAULT_PLATFORM"))
 
@@ -1462,7 +1464,7 @@ class PolishHardeningPassUnitTest {
             )
             assertFalse("Early-exiting binary must fail start()", earlyOk)
             val earlyLogText = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.readServerLogTail(workDir, "early_exit_test", 30)
-            assertTrue("Log must contain argv", earlyLogText.contains("argv=${earlyBin.absolutePath}"))
+            assertTrue("Log must launch via virgl_test_server_android argv[0] symlink", earlyLogText.contains("virgl_test_server_android"))
             assertTrue("Log must contain exitCode=42", earlyLogText.contains("exitCode=42"))
             assertTrue("Log must capture stderr diagnostic", earlyLogText.contains("dlopen failed: synthetic missing angle"))
 
@@ -1534,8 +1536,10 @@ class PolishHardeningPassUnitTest {
     fun testAllInOneHardeningPassRegressions() {
         val workDir = Files.createTempDirectory("snapvm_all_in_one_harden_").toFile()
         try {
-            // 1. VirGL CLI never receives --use-egl-surfaceless / --use-gles and appends /vendor/lib64
+            // 1. VirGL CLI activates Android mode via basename(argv[0])=="virgl_test_server_android" (or adds --use-egl-surfaceless --use-gles on fallback)
+            //    and keeps LD_LIBRARY_PATH free of /system/lib64, /vendor/lib64, and bionic_arm64_sysroot/usr/lib (Android linker namespace safety).
             val fakeBin = File(workDir, "libvirgl_test_server_android.so")
+            val aliasedBin = File(workDir, "virgl_test_server_android")
             val fakeSock = File(workDir, "virgl.sock")
             val nativeDir = File(workDir, "native_lib").apply { mkdirs() }
             File(nativeDir, "libEGL_angle.so").writeBytes(elfHeader(183) + ByteArray(4096))
@@ -1550,13 +1554,20 @@ class PolishHardeningPassUnitTest {
                 ),
                 modes
             )
-            val sanitizedCmd = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildCommandForMode(
-                virglBin = fakeBin,
-                modeFlags = listOf("--angle-vulkan", "--use-egl-surfaceless", "--use-gles"),
+            val aliasedCmd = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildCommandForMode(
+                virglBin = aliasedBin,
+                modeFlags = listOf("--angle-vulkan"),
                 socketFile = fakeSock
             )
-            assertFalse("Must strip --use-egl-surfaceless", sanitizedCmd.contains("--use-egl-surfaceless"))
-            assertFalse("Must strip --use-gles", sanitizedCmd.contains("--use-gles"))
+            assertEquals(aliasedBin.absolutePath, aliasedCmd.first())
+            assertTrue("Aliased command must include --angle-vulkan", aliasedCmd.contains("--angle-vulkan"))
+            val directFallbackCmd = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildCommandForMode(
+                virglBin = fakeBin,
+                modeFlags = listOf("--angle-vulkan"),
+                socketFile = fakeSock
+            )
+            assertTrue("Direct fallback command must pass --use-egl-surfaceless", directFallbackCmd.contains("--use-egl-surfaceless"))
+            assertTrue("Direct fallback command must pass --use-gles", directFallbackCmd.contains("--use-gles"))
             val (vkDir, glDir) = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.ensureAngleVariantSysrootDirs(workDir, nativeDir.absolutePath)
             val ldPath = com.ruralerides.snapvm.engine.SnapVirgl3dSidecar.buildLdLibraryPathForMode(
                 modeLabel = "angle-vulkan",
@@ -1565,7 +1576,11 @@ class PolishHardeningPassUnitTest {
                 angleVulkanDir = vkDir,
                 angleGlDir = glDir
             )
-            assertTrue("LD_LIBRARY_PATH must end with /system/lib64:/vendor/lib64 ($ldPath)", ldPath.endsWith("/system/lib64:/vendor/lib64"))
+            assertFalse("LD_LIBRARY_PATH must NOT pollute with /system/lib64 ($ldPath)", ldPath.contains("/system/lib64"))
+            assertFalse("LD_LIBRARY_PATH must NOT pollute with /vendor/lib64 ($ldPath)", ldPath.contains("/vendor/lib64"))
+            assertFalse("LD_LIBRARY_PATH must NOT pollute with bionic_arm64_sysroot/usr/lib ($ldPath)", ldPath.contains("bionic_arm64_sysroot/usr/lib"))
+            assertTrue("LD_LIBRARY_PATH must contain angle-vulkan dir ($ldPath)", ldPath.contains(requireNotNull(vkDir).absolutePath))
+            assertTrue("LD_LIBRARY_PATH must contain nativeLibraryDir ($ldPath)", ldPath.contains(nativeDir.absolutePath))
 
             // 2. Debian 13 virpipe exports LIBGL_DRI3_DISABLE=1, auto-disables XFCE xfwm4 compositing,
             //    captures glxinfo stderr & optional eglinfo/es2_info, and never sets panfrost_icd on Mali
@@ -1618,7 +1633,8 @@ class PolishHardeningPassUnitTest {
                 filesystemUnixSocketPath = sockFile.absolutePath
             )
             assertEquals("Unix X11 DISPLAY must be bare filesystem socket path (no :0)", sockFile.absolutePath, unixEnv["DISPLAY"])
-            assertEquals("Verified ARM64 libandroid-sysvshm.so must be preloaded for Unix MIT-SHM", shmSo.absolutePath, unixEnv["LD_PRELOAD"])
+            assertEquals("x86_64 Wine must isolate ARM64 libandroid-sysvshm.so from LD_PRELOAD", "x86_64_box64_isolated", unixEnv["SNAPVM_SYSVSHM_GATE"])
+            assertTrue("x86_64 Wine must not leak ARM64 libandroid-sysvshm.so into LD_PRELOAD", unixEnv["LD_PRELOAD"].isNullOrBlank())
 
             val backingShmFile = File(workDir, "ashmem_mock.bin").apply { writeBytes(ByteArray(4096) { 0x5A }) }
             val raf = java.io.RandomAccessFile(backingShmFile, "r")

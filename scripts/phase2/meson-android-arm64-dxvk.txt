@@ -1,0 +1,27 @@
+# Meson cross-compilation file for Android ARM64 (aarch64-linux-android, API 29+, 16 KB page-aligned)
+# Used by scripts/phase2/build_dxvk_native_android.sh in GitHub Actions to build
+# libdxvk_d3d9.so and libdxvk_d3d11.so for SnapVM Studio's QEMU VMVGA + dxvk-native bridge.
+
+[constants]
+ndk_toolchain = '@ANDROID_NDK_HOME@/toolchains/llvm/prebuilt/linux-x86_64/bin'
+android_api = '@ANDROID_API@'
+
+[binaries]
+c = ndk_toolchain / 'aarch64-linux-android' + android_api + '-clang'
+cpp = ndk_toolchain / 'aarch64-linux-android' + android_api + '-clang++'
+ar = ndk_toolchain / 'llvm-ar'
+strip = ndk_toolchain / 'llvm-strip'
+pkg-config = 'pkg-config'
+glslangValidator = 'glslangValidator'
+
+[built-in options]
+c_args = ['-O2', '-fPIC', '-D__ANDROID__']
+cpp_args = ['-O2', '-fPIC', '-D__ANDROID__', '-DDXVK_NATIVE_ANDROID=1']
+c_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', '-Wl,-rpath,$ORIGIN', '-static-libstdc++']
+cpp_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', '-Wl,-rpath,$ORIGIN', '-static-libstdc++']
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'

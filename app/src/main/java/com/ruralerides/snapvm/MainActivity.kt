@@ -1160,6 +1160,7 @@ fun SnapVmStudioApp(
     var snapOsThemeId by remember { mutableStateOf(com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN) }
     var snapOsPowerProfile by remember { mutableStateOf(com.ruralerides.snapvm.engine.SnapPerfPowerEngine.PowerProfile.BALANCED_DAILY) }
     var showSnapOsV2Hub by remember { mutableStateOf(false) }
+    var linuxSettingsOpenTick by remember { mutableStateOf(0) }
     var setupInitialSectionOverride by remember { mutableStateOf(0) }
     var showSnapOsSpotlight by remember { mutableStateOf(false) }
     var showSnapOsHudPill by remember { mutableStateOf(false) }
@@ -1552,7 +1553,13 @@ fun SnapVmStudioApp(
                         },
                         bannerMessage = bannerMessage,
                         onDismissBanner = { vmViewModel.clearBanner() },
-                        onOpenSettings = { vmViewModel.openSettingsDirectly() },
+                        onOpenSettings = {
+                            if (showSnapOsV2Hub) {
+                                linuxSettingsOpenTick++
+                            } else {
+                                vmViewModel.openSettingsDirectly()
+                            }
+                        },
                         onOpenCommandPalette = { showCommandPalette = true },
                         onJumpToLiveDisplay = jumpToLive,
                         appUpdateState = appUpdateState,
@@ -1608,6 +1615,7 @@ fun SnapVmStudioApp(
                             onToggleHudPill = { showSnapOsHudPill = !showSnapOsHudPill },
                             onOpenSpotlight = { showSnapOsSpotlight = true },
                             onRequestBackToMain = { showSnapOsV2Hub = false },
+                            openLinuxSettingsSignal = linuxSettingsOpenTick,
                             onOpenVmWorkspace = { openIsoCatalog ->
                                 showSnapOsV2Hub = false
                                 vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES)

@@ -66,6 +66,8 @@ object Qemu112CapabilityEngine {
         val supportsKvm: Boolean get() = "kvm" in accelerators
         val supportsVirtioBlkFua: Boolean get() = version?.isAtLeast11_2 == true
         val supportsUiInfoHints: Boolean get() = version?.isAtLeast11_0 == true
+        val supportsVmvga: Boolean get() = "vmvga" in devices
+        val supports3dfx: Boolean get() = "3dfx" in devices || "voodoo" in devices
     }
 
     fun parseVersionOutput(output: String): ParsedQemuVersion? {

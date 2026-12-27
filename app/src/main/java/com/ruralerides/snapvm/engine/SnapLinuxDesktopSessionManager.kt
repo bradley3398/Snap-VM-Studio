@@ -822,7 +822,7 @@ object SnapLinuxDesktopSessionManager {
                 append("        fi\n")
                 append("    else\n")
                 append("        if [ \"\$_SNAP_VIRGL_DISC\" -eq 1 ]; then\n")
-                append("            echo \"[SNAPVM-GPU-GUEST] VirGL vtest client disconnected (Debian 13 virpipe/resource_create_front) — reverting cleanly to llvmpipe (glx_err='\${_SNAP_GLX_ERR:-none}' egl_rend='\${_SNAP_EGL_REND:-none}')\"\n")
+                append("            echo \"[SNAPVM-GPU-GUEST] VirGL vtest client disconnected (virpipe/resource_create_front) — reverting cleanly to llvmpipe (glx_err='\${_SNAP_GLX_ERR:-none}' egl_rend='\${_SNAP_EGL_REND:-none}')\"\n")
                 append("            tail -n 6 /tmp/snapvm-virgl-server.log 2>/dev/null | sed 's/^/[SNAPVM-VIRGL-LOG] /' || true\n")
                 append("            echo \"LLVMpipe (VirGL disconnect fallback)\" > /tmp/snapvm-gpu-status\n")
                 append("        else\n")

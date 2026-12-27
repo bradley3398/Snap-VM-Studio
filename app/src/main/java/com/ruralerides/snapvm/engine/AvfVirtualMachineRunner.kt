@@ -1452,6 +1452,22 @@ object AvfVirtualMachineRunner {
         }
     }
 
+    fun evaluateBalloonLmkGuard(
+        hostAvailableRamMb: Long,
+        hostTotalRamMb: Long,
+        currentGuestRamMb: Int,
+        trimMemoryLevel: Int = 0
+    ): QemuNextGenGpuAndAeroEngine.AvfBalloonLmkDecision =
+        QemuNextGenGpuAndAeroEngine.evaluateAvfBalloonLmkGuard(
+            hostAvailableRamMb = hostAvailableRamMb,
+            hostTotalRamMb = hostTotalRamMb,
+            currentGuestRamMb = currentGuestRamMb,
+            trimMemoryLevel = trimMemoryLevel
+        )
+
+    fun defaultHyprwinBridgeSpec(): QemuNextGenGpuAndAeroEngine.HyprwinShmBridgeSpec =
+        QemuNextGenGpuAndAeroEngine.HyprwinShmBridgeSpec()
+
     private fun escapeJsonString(raw: String): String =
         raw.replace("\\", "\\\\").replace("\"", "\\\"")
 }

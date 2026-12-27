@@ -44,6 +44,10 @@ data class QemuCapabilities(
             "egl-headless" in supportedDisplayBackends && hasDrmRenderNode
     val supportsRutabagaGpu: Boolean
         get() = "virtio-gpu-rutabaga" in supportedDevices && hasDrmRenderNode
+    val supportsVmvga: Boolean
+        get() = "vmvga" in supportedDevices
+    val supports3dfx: Boolean
+        get() = "3dfx" in supportedDevices || "voodoo" in supportedDevices
     val isFullNonHeadlessBuild: Boolean get() = supportsNativeSdl
 }
 
@@ -778,6 +782,8 @@ object QemuCommandBuilder {
         "virtio-gpu-gl-venus" to "VirtIO-GPU Vulkan Venus 3D (ARM64/x64 hostmem=2G + blob)",
         "virtio-gpu-rutabaga" to "VirtIO-GPU Rutabaga GFXStream Vulkan (Cross-Domain)",
         "win7-aero-virgl" to "Win7 Real 3D GPU — VirtIO-VGA VirGL 3D (viogpu3d WDDM — No Code 43)",
+        "vmvga-aero-dxvk" to "VMware SVGA3D (VMVGA + DXVK — Windows 7/Vista Aero)",
+        "retro-3dfx-softgpu" to "Retro 3D (3dfx Voodoo / SoftGPU VMDisp9x — Win95/98/ME/2K/XP)",
         "qxl-vga" to "QXL 128MB (Win7 XDDM 2D / Win8-11 WDDM-DOD + Mesa3D — No Code 43)",
         "qxl" to "QXL Secondary Display (Multi-Monitor / Paravirtual)",
         "intel-hd-graphics" to "Intel HD Graphics (Bochs-DRM / WDDM 128MB — Win7/10/11)",
@@ -882,6 +888,18 @@ object QemuCommandBuilder {
                 vgaCard = vgaCard,
                 romFileName = "vgabios-virtio.bin",
                 driverStackLabel = "Win7 Real Hardware 3D: VirtIO-VGA VirGL 3D (viogpu3d WDDM + Mesa3D + RDP)",
+                supportsHardware3d = true
+            )
+            "vmvga-aero-dxvk" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-vmware.bin",
+                driverStackLabel = "VMware SVGA3D (qemu-vmvga + dxvk-native — Win7 8.17.03 / Vista 8.16.01 standalone INF)",
+                supportsHardware3d = true
+            )
+            "retro-3dfx-softgpu" -> GpuFirmwareDriverProfile(
+                vgaCard = vgaCard,
+                romFileName = "vgabios-vmware.bin",
+                driverStackLabel = "Retro 3D: qemu-3dfx Voodoo / SoftGPU VMDisp9x (Win95/98/ME/2K/XP)",
                 supportsHardware3d = true
             )
             "vmware-svga" -> GpuFirmwareDriverProfile(
@@ -1076,7 +1094,8 @@ object QemuCommandBuilder {
                 "virtio-gpu-rutabaga", "ramfb", "bochs-display", "intel-gvt-vgpu"
             )
             ARCH_I386 -> setOf(
-                "std", "qxl-vga", "qxl", "win7-aero-svga3d", "win7-aero-virgl",
+                "std", "qxl-vga", "qxl", "vmvga-aero-dxvk", "retro-3dfx-softgpu",
+                "win7-aero-svga3d", "win7-aero-virgl",
                 "vmware-svga-3d", "vmware-svga", "cirrus-vga",
                 "ati-vga", "ati-rage128", "ati-rv100", "virtio-vga",
                 "bochs-display", "secondary-vga", "intel-hd-graphics"
@@ -1084,7 +1103,8 @@ object QemuCommandBuilder {
             else -> setOf(
                 "virtio-vga", "virtio-vga-gl", "virtio-vga-venus",
                 "virtio-gpu-pci", "virtio-gpu-gl-pci", "virtio-gpu-gl-venus",
-                "virtio-gpu-rutabaga", "qxl-vga", "qxl", "intel-hd-graphics",
+                "virtio-gpu-rutabaga", "vmvga-aero-dxvk", "retro-3dfx-softgpu",
+                "qxl-vga", "qxl", "intel-hd-graphics",
                 "intel-gvt-vgpu", "win7-aero-svga3d", "win7-aero-virgl",
                 "vmware-svga-3d", "vmware-svga", "bochs-display", "secondary-vga",
                 "std", "cirrus-vga", "ati-vga", "ati-rage128", "ati-rv100"
@@ -2625,8 +2645,10 @@ object QemuCommandBuilder {
             )
         val isMaxPerfMinimal = vm.performancePreset.equals("MAX_PERF_MINIMAL", ignoreCase = true)
 
+        val isVmvgaAeroRequested = vm.vgaCard == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK
         val autoDynamicTb = computeDynamicTcgTbSizeMb(availableHostRamMb ?: 6144)
         val requestedTbMb = when {
+            isVmvgaAeroRequested -> vm.tcgTbSizeMb.coerceAtLeast(if (effectiveMaxTb >= 1024) 1024 else 768)
             vm.tcgTbSizeMb <= 0 -> autoDynamicTb
             (isWindowsArm64 || (isX86Family && vm.osFamily.equals("Windows", ignoreCase = true))) && vm.nativeSpeedMode ->
                 vm.tcgTbSizeMb.coerceAtLeast(if (effectiveMaxTb >= 1024) 1024 else 768)
@@ -2692,6 +2714,7 @@ object QemuCommandBuilder {
             }
         )
         val isDedicatedNonVirglWin7Gpu = vm.vgaCard in setOf(
+            "vmvga-aero-dxvk", "retro-3dfx-softgpu",
             "win7-aero-svga3d", "vmware-svga-3d", "vmware-svga", "qxl-vga", "qxl", "intel-hd-graphics"
         )
         val usesHardwareGlInQemu = effectiveSupportsEglGl && !isDedicatedNonVirglWin7Gpu &&
@@ -2911,7 +2934,7 @@ object QemuCommandBuilder {
             isWindowsArm64 && !useKvm && resolvedBaseCpu == "max" -> "pauth-impdef=on,sve=off,sme=off,lpa2=off,pmu=off"
             isArm64 && !useKvm && resolvedBaseCpu == "max" && vm.nativeSpeedMode && !cleanExtraCpuFlags.contains("pauth") ->
                 "pauth=off,sve=off,sme=off,lpa2=off,pmu=off"
-            isArm64 && !useKvm && resolvedBaseCpu in setOf("cortex-a76", "cortex-a72", "cortex-a57") &&
+            isArm64 && !useKvm && resolvedBaseCpu in setOf("cortex-a76", "neoverse-n1", "cortex-a72", "cortex-a57") &&
                 vm.nativeSpeedMode && !cleanExtraCpuFlags.contains("pmu") ->
                 "pmu=off"
             else -> ""
@@ -2972,7 +2995,7 @@ object QemuCommandBuilder {
             !safeExtraCpuFlags.contains("hv-time") &&
             !safeExtraCpuFlags.contains("hv_time")
         ) {
-            "hv-relaxed,hv-spinlocks=0x1fff,hv-vapic,hv-time,hv-vpindex,hv-synic,hv-stimer,hv-frequencies,hv-tlbflush,hv-ipi,hv-vendor-id=SnapVM"
+            "hv-relaxed,hv-spinlocks=0x1fff,hv-vapic,hv-time,hv-vpindex,hv-synic,hv-stimer,hv-reset,hv-frequencies,hv-tlbflush,hv-ipi,hv-vendor-id=SnapVM"
         } else {
             ""
         }
@@ -3012,11 +3035,22 @@ object QemuCommandBuilder {
         val useLegacyPcMachine = (vm.architecture == ARCH_I386) ||
             (vm.architecture == ARCH_X86_64 && (preStorageCtrl == "ide" || forceLegacyPcForXpOrAcpi))
 
+        val vmvgaResolution = if (isVmvgaAeroRequested && isX86Family) {
+            QemuNextGenGpuAndAeroEngine.resolveVmvgaAeroPreset(
+                vm = vm,
+                capabilities = qemuCapabilities,
+                nativeLibraryDir = nativeLibraryDir,
+                isLegacyXpOr9x = isPreVistaWindows || isLegacyXpCompat
+            )
+        } else {
+            null
+        }
         when {
             vm.architecture == ARCH_X86_64 && !useLegacyPcMachine -> {
                 val q35Opts = StringBuilder("q35")
                 if (vm.noHpetOnX86) q35Opts.append(",hpet=off")
                 if (isAcpiDisabled) q35Opts.append(",acpi=off")
+                if (vmvgaResolution?.useRealVmvgaDevice == true) q35Opts.append(",vmport=on")
                 if (usesMemfdBacking) q35Opts.append(",memory-backend=mem0")
                 args.add("-machine")
                 args.add(q35Opts.toString())
@@ -3035,6 +3069,7 @@ object QemuCommandBuilder {
                 val pcOpts = StringBuilder("pc")
                 if (vm.noHpetOnX86) pcOpts.append(",hpet=off")
                 if (isAcpiDisabled) pcOpts.append(",acpi=off")
+                if (vmvgaResolution?.useRealVmvgaDevice == true) pcOpts.append(",vmport=on")
                 if (usesMemfdBacking) pcOpts.append(",memory-backend=mem0")
                 args.add("-machine")
                 args.add(pcOpts.toString())
@@ -3747,6 +3782,7 @@ object QemuCommandBuilder {
                 isWindowsArm64 && requestedVga != "bochs-display" -> "ramfb"
                 isArm64 && requestedVga in setOf(
                     "std", "cirrus-vga", "vmware-svga", "win7-aero-svga3d", "win7-aero-virgl",
+                    "vmvga-aero-dxvk", "retro-3dfx-softgpu",
                     "qxl-vga", "qxl", "virtio-vga", "virtio-vga-gl", "virtio-vga-venus",
                     "ati-vga", "ati-rage128", "ati-rv100", "secondary-vga"
                 ) -> "virtio-gpu-pci"
@@ -3802,6 +3838,28 @@ object QemuCommandBuilder {
                     } else {
                         args.add("virtio-gpu-pci,edid=on,max_outputs=1,xres=$xres,yres=$yres")
                     }
+                }
+                "vmvga-aero-dxvk" -> {
+                    val res = vmvgaResolution ?: QemuNextGenGpuAndAeroEngine.resolveVmvgaAeroPreset(
+                        vm = vm,
+                        capabilities = qemuCapabilities,
+                        nativeLibraryDir = nativeLibraryDir,
+                        isLegacyXpOr9x = isPreVistaWindows || isLegacyXpCompat
+                    )
+                    if (res.emittedDeviceArg == "std") {
+                        args.add("-vga")
+                        args.add("std")
+                    } else {
+                        args.add("-device")
+                        args.add(res.emittedDeviceArg)
+                    }
+                }
+                "retro-3dfx-softgpu" -> {
+                    val (retroArgs, _) = QemuNextGenGpuAndAeroEngine.resolveRetro3dDeviceArgs(
+                        capabilities = qemuCapabilities,
+                        isWin95 = vmHintLower.contains("win95") || vmHintLower.contains("windows 95")
+                    )
+                    args.addAll(retroArgs)
                 }
                 "vmware-svga", "vmware-svga-3d", "win7-aero-svga3d" -> {
                     args.add("-device")

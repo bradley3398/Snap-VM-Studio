@@ -10,7 +10,8 @@ data class WindowsUnattendedConfig(
     val architecture: String = QemuCommandBuilder.ARCH_AARCH64,
     val bypassMicrosoftAccountOobe: Boolean = true,
     val bypassTpmRamSecureBoot: Boolean = true,
-    val autoLoadVirtioDrivers: Boolean = true
+    val autoLoadVirtioDrivers: Boolean = true,
+    val includeSnappinessTune: Boolean = false
 )
 
 data class GeneratedUnattendedResult(
@@ -198,10 +199,16 @@ $oobeRunSyncBlock
         val safeTag = vmTag.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "win_vm" }
         val outIso = File(unattendDir, "unattend_${safeTag}.iso")
         val xml = buildAutounattendXml(config)
+        val rawFiles = linkedMapOf<String, ByteArray>(
+            "autounattend.xml" to xml.toByteArray(StandardCharsets.UTF_8)
+        )
+        if (config.includeSnappinessTune) {
+            rawFiles["SNAPPY_TUNE.CMD"] = QemuNextGenGpuAndAeroEngine
+                .generateWindowsSnappinessTuneCmd()
+                .toByteArray(StandardCharsets.UTF_8)
+        }
         val res = IsoImagePackager.packageRawFilesToIso(
-            rawFiles = mapOf(
-                "autounattend.xml" to xml.toByteArray(StandardCharsets.UTF_8)
-            ),
+            rawFiles = rawFiles,
             outputIsoFile = outIso,
             volumeLabel = "OEMDRV"
         )

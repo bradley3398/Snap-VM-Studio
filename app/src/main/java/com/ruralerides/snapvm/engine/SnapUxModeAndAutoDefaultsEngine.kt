@@ -122,11 +122,13 @@ object SnapUxModeAndAutoDefaultsEngine {
 
         val gpuDriverShort = when (gpuFamily) {
             VulkanCapabilityProber.GpuFamily.ADRENO_8XX -> "Adreno 8xx Turnip/OEM"
+            VulkanCapabilityProber.GpuFamily.ADRENO_710_720 -> "Adreno 710/720 System Vulkan"
             VulkanCapabilityProber.GpuFamily.ADRENO_7XX -> "Adreno Turnip 25.x"
             VulkanCapabilityProber.GpuFamily.ADRENO_6XX -> "Adreno Turnip Safe"
             VulkanCapabilityProber.GpuFamily.MALI_IMMORTALIS -> "Mali System Vulkan"
             VulkanCapabilityProber.GpuFamily.XCLIPSE_RDNA -> "Xclipse RDNA Vulkan"
             VulkanCapabilityProber.GpuFamily.POWERVR -> "PowerVR Vulkan Safe"
+            VulkanCapabilityProber.GpuFamily.MALEOON -> "Maleoon Vulkan Safe"
             VulkanCapabilityProber.GpuFamily.UNKNOWN -> "Universal Vulkan/GL"
         }
 

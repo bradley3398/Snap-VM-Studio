@@ -358,15 +358,15 @@ object WineSyncAndTopologyEngine {
 
         val fastCores = (performance + prime).sorted()
         val recommended = when {
-            // All-big-core 8+ core flagship (e.g. Snapdragon 8 Elite 2P+6Perf, Dimensity 9400):
-            // Give Wine/Box64/FEX/QEMU all Prime + Performance cores, reserving 1 lowest-indexed
-            // non-Prime core for Android UI, X11 compositing, and audio bridge so UI stays silky smooth.
-            sorted.size >= 8 && fastCores.size == sorted.size -> {
+            // All-big-core 7+ core flagship (e.g. Snapdragon 8 Elite 2P+6Perf, Tensor G6 7-core,
+            // Tensor G3 9-core, Dimensity 9400): give Wine/Box64/FEX/QEMU N-1 cores prioritizing
+            // prime/big cores, reserving 1 lowest-indexed non-Prime core for Android UI/X11/audio.
+            sorted.size >= 7 && fastCores.size == sorted.size -> {
                 val reservedCore = performance.minOrNull() ?: fastCores.first()
                 fastCores.filter { it != reservedCore }
             }
-            // 2P+6E / 2P+4E (2-big + 4/6-little) Mali tablets: pinning to only 2 big cores
-            // starves Wine/Box64/FEX worker threads; allocate N-1 cores, reserving core 0 for UI/X11/audio.
+            // Heterogeneous 6/7/8/9/10-core SoCs where fastCores < 4 (e.g. 2P+4E, 1P+2M+4E Tensor G6):
+            // pinning to <= 3 cores starves Wine/Box64/FEX; allocate N-1 cores, reserving core 0.
             sorted.size >= 6 && fastCores.size < 4 -> {
                 val reservedCore = sorted.first().cpuIndex
                 sorted.map { it.cpuIndex }.filter { it != reservedCore }
@@ -405,6 +405,23 @@ object WineSyncAndTopologyEngine {
         } else {
             env.remove("WINE_CPU_TOPOLOGY")
         }
+    }
+
+    /**
+     * Emits a concise, live-probed `[SNAPVM-DEVICE]` telemetry log line reporting the exact
+     * kernel page size (`Os.sysconf(OsConstants._SC_PAGESIZE)` -> 4096 vs 16384), CPU core layout,
+     * and classified mobile GPU family.
+     */
+    fun buildDeviceTelemetryLogLine(
+        topology: CpuTopologyResult,
+        gpuFamily: VulkanCapabilityProber.GpuFamily,
+        gpuRenderer: String,
+        pageSizeBytesOverride: Long? = null
+    ): String {
+        val pageSize = pageSizeBytesOverride ?: WineEngineFutureGuard.probeHostPageSizeBytes()
+        val pageLabel = "${pageSize / 1024}KB"
+        return "[SNAPVM-DEVICE] pageSize=$pageSize ($pageLabel) | cores=${topology.allCores.size} " +
+            "| topology=${topology.wineCpuTopology} | gpuFamily=${gpuFamily.name} | renderer=${gpuRenderer.ifBlank { "unknown" }}"
     }
 
     fun readSysfsCpuMaxFreqs(): Map<Int, Long> {

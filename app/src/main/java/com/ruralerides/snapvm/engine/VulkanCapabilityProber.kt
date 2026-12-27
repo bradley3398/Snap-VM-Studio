@@ -15,11 +15,13 @@ object VulkanCapabilityProber {
 
     enum class GpuFamily(val label: String, val isAdreno: Boolean, val needsSoftwareBcn: Boolean) {
         ADRENO_8XX("Qualcomm Adreno 8xx (8 Elite)", true, false),
+        ADRENO_710_720("Qualcomm Adreno 710/720", true, false),
         ADRENO_7XX("Qualcomm Adreno 7xx", true, false),
         ADRENO_6XX("Qualcomm Adreno 6xx", true, false),
         MALI_IMMORTALIS("ARM Mali / Immortalis", false, true),
         XCLIPSE_RDNA("Samsung Xclipse RDNA", false, true),
         POWERVR("Imagination PowerVR", false, true),
+        MALEOON("Huawei Maleoon", false, true),
         UNKNOWN("Generic Mobile GPU", false, false)
     }
 
@@ -117,8 +119,17 @@ object VulkanCapabilityProber {
                     low.contains("v26") ||
                     low.contains("sysmem")
             }
+            GpuFamily.ADRENO_710_720 -> {
+                // Adreno 710/720 defaults to System Vulkan; Turnip requires Mesa 26.1+ / unified opt-in.
+                low.contains("26.1") ||
+                    low.contains("26.2") ||
+                    low.contains("v26") ||
+                    low.contains("unified") ||
+                    low.contains("a710") ||
+                    low.contains("a720")
+            }
             GpuFamily.ADRENO_7XX, GpuFamily.ADRENO_6XX -> true
-            GpuFamily.MALI_IMMORTALIS, GpuFamily.XCLIPSE_RDNA, GpuFamily.POWERVR -> !low.contains("turnip")
+            GpuFamily.MALI_IMMORTALIS, GpuFamily.XCLIPSE_RDNA, GpuFamily.POWERVR, GpuFamily.MALEOON -> !low.contains("turnip")
             GpuFamily.UNKNOWN -> true
         }
     }
@@ -128,6 +139,7 @@ object VulkanCapabilityProber {
     const val VENDOR_ID_SAMSUNG = 0x144D
     const val VENDOR_ID_AMD = 0x1002
     const val VENDOR_ID_IMAGINATION = 0x1010
+    const val VENDOR_ID_HUAWEI = 0x19E5
 
     data class NativeVulkanProbeSnapshot(
         val available: Boolean,
@@ -138,10 +150,15 @@ object VulkanCapabilityProber {
         val extensions: Set<String>
     )
 
-    private val ADRENO_8XX_REGEX = Regex("""\badreno\s*(?:\(tm\))?\s*(?:8\d\d|8xx)\b""")
+    private val ADRENO_8XX_REGEX = Regex("""\badreno\s*(?:\(tm\))?\s*(?:8[1-5]\d|8\d\d|8xx)\b""")
+    private val ADRENO_710_720_REGEX = Regex("""\badreno\s*(?:\(tm\))?\s*(?:710|720)\b""")
     private val ADRENO_7XX_REGEX = Regex("""\badreno\s*(?:\(tm\))?\s*(?:7\d\d|7xx)\b""")
-    private val ADRENO_8XX_PLATFORM_REGEX = Regex("""\b(sm8750|qcs8750|sun|pakala)\b""")
+    private val ADRENO_8XX_PLATFORM_REGEX = Regex("""\b(sm8750|sm8850|qcs8750|sun|pakala)\b""")
+    private val ADRENO_710_720_PLATFORM_REGEX = Regex("""\b(sm7435|sm6450)\b""")
     private val ADRENO_7XX_PLATFORM_REGEX = Regex("""\b(sm8650|sm8550|sm8450|kalama|pineapple)\b""")
+    private val POWERVR_REGEX = Regex("""\b(powervr|imagination|rogue|bxs|bxm|dxt-48-1536|dxt-\d+|tensor\s*g[56])\b""")
+    private val MALEOON_REGEX = Regex("""\b(maleoon|kirin\s*90[012]\d)\b""")
+    private val XCLIPSE_RT_GUARD_REGEX = Regex("""\bxclipse\s*(?:950|960)\b""")
 
     fun parseNativeVulkanProbeJson(json: String?): NativeVulkanProbeSnapshot? {
         if (json.isNullOrBlank()) return null
@@ -186,6 +203,7 @@ object VulkanCapabilityProber {
             VENDOR_ID_ARM -> GpuFamily.MALI_IMMORTALIS
             VENDOR_ID_SAMSUNG, VENDOR_ID_AMD -> GpuFamily.XCLIPSE_RDNA
             VENDOR_ID_IMAGINATION -> GpuFamily.POWERVR
+            VENDOR_ID_HUAWEI -> GpuFamily.MALEOON
             else -> {
                 if (byName != GpuFamily.UNKNOWN) byName
                 else if (hasKgsl3d0) GpuFamily.ADRENO_7XX
@@ -198,13 +216,18 @@ object VulkanCapabilityProber {
         val low = rendererOrHardware.lowercase(Locale.ROOT)
         return when {
             // Check Adreno 8xx / Snapdragon 8 Elite FIRST so Build.HARDWARE="qcom" NEVER
-            // shadows SM8750 / QCS8750 / sun / pakala / Adreno (TM) 830!
+            // shadows SM8750 / SM8850 / QCS8750 / sun / pakala / Adreno (TM) 830!
             ADRENO_8XX_REGEX.containsMatchIn(low) ||
                 low.contains("sm8750") ||
+                low.contains("sm8850") ||
                 low.contains("qcs8750") ||
                 low.contains("8 elite") ||
                 ADRENO_8XX_PLATFORM_REGEX.containsMatchIn(low) ->
                 GpuFamily.ADRENO_8XX
+
+            ADRENO_710_720_REGEX.containsMatchIn(low) ||
+                ADRENO_710_720_PLATFORM_REGEX.containsMatchIn(low) ->
+                GpuFamily.ADRENO_710_720
 
             ADRENO_7XX_REGEX.containsMatchIn(low) ||
                 ADRENO_7XX_PLATFORM_REGEX.containsMatchIn(low) ->
@@ -216,8 +239,10 @@ object VulkanCapabilityProber {
                 GpuFamily.MALI_IMMORTALIS
             low.contains("xclipse") || low.contains("rdna") ->
                 GpuFamily.XCLIPSE_RDNA
-            low.contains("powervr") || low.contains("rogue") || low.contains("bxs") ->
+            POWERVR_REGEX.containsMatchIn(low) ->
                 GpuFamily.POWERVR
+            MALEOON_REGEX.containsMatchIn(low) ->
+                GpuFamily.MALEOON
             low.contains("qcom") ->
                 GpuFamily.ADRENO_7XX
             else -> GpuFamily.UNKNOWN
@@ -332,29 +357,44 @@ object VulkanCapabilityProber {
     fun computeBcnWrapperPolicy(
         gpuFamily: GpuFamily,
         enableMaliSpecConstantFix: Boolean = true,
-        depthFormatReduction: DepthFormatReduction = DepthFormatReduction.OFF
+        depthFormatReduction: DepthFormatReduction = DepthFormatReduction.OFF,
+        useMesaRadvXclipse: Boolean = false
     ): BcnWrapperPolicy {
-        return if (gpuFamily.isAdreno) {
-            BcnWrapperPolicy(
+        return when {
+            gpuFamily.isAdreno -> BcnWrapperPolicy(
                 disableBcnEnvValue = "all",
                 enableSpecConstantWorkaround = false,
                 depthFormatReduction = depthFormatReduction,
-                summary = "Adreno hardware BCn active (DISABLE_BCN=all)"
+                summary = "${gpuFamily.label} hardware BCn active (DISABLE_BCN=all)"
             )
-        } else if (gpuFamily.needsSoftwareBcn) {
-            val specFix = enableMaliSpecConstantFix && gpuFamily == GpuFamily.MALI_IMMORTALIS
-            BcnWrapperPolicy(
-                disableBcnEnvValue = null,
-                enableSpecConstantWorkaround = specFix,
-                depthFormatReduction = depthFormatReduction,
-                summary = buildString {
-                    append("${gpuFamily.label}: software BCn transcoding enabled")
-                    if (specFix) append(" + Mali spec-constant fix")
-                    if (depthFormatReduction != DepthFormatReduction.OFF) append(" + depth=${depthFormatReduction.id}")
+            gpuFamily == GpuFamily.XCLIPSE_RDNA -> {
+                val disableBcn = if (useMesaRadvXclipse) "all" else "bc1,bc2,bc3"
+                val detail = if (useMesaRadvXclipse) {
+                    "Samsung Xclipse Mesa RADV: native BCn (DISABLE_BCN=all)"
+                } else {
+                    "Samsung Xclipse stock Vulkan: BC1-BC3 native, BC4-BC7 virtualized (DISABLE_BCN=bc1,bc2,bc3)"
                 }
-            )
-        } else {
-            BcnWrapperPolicy(
+                BcnWrapperPolicy(
+                    disableBcnEnvValue = disableBcn,
+                    enableSpecConstantWorkaround = false,
+                    depthFormatReduction = depthFormatReduction,
+                    summary = detail
+                )
+            }
+            gpuFamily.needsSoftwareBcn -> {
+                val specFix = enableMaliSpecConstantFix && gpuFamily == GpuFamily.MALI_IMMORTALIS
+                BcnWrapperPolicy(
+                    disableBcnEnvValue = null,
+                    enableSpecConstantWorkaround = specFix,
+                    depthFormatReduction = depthFormatReduction,
+                    summary = buildString {
+                        append("${gpuFamily.label}: software BCn transcoding enabled")
+                        if (specFix) append(" + Mali spec-constant fix")
+                        if (depthFormatReduction != DepthFormatReduction.OFF) append(" + depth=${depthFormatReduction.id}")
+                    }
+                )
+            }
+            else -> BcnWrapperPolicy(
                 disableBcnEnvValue = null,
                 enableSpecConstantWorkaround = false,
                 depthFormatReduction = depthFormatReduction,
@@ -378,6 +418,86 @@ object VulkanCapabilityProber {
             env["WRAPPER_REDUCE_DEPTH_FORMAT"] = policy.depthFormatReduction.id
         } else {
             env.remove("WRAPPER_REDUCE_DEPTH_FORMAT")
+        }
+    }
+
+    /**
+     * Applies universal per-GPU Vulkan/DXVK/VKD3D quirk guards across all 7 mobile GPU families:
+     * - Adreno 730-750 (`ADRENO_7XX`): optional `tu_enable_ssbo_emulation` toggle for high-SSBO D3D11/12 titles.
+     * - Adreno 710/720 (`ADRENO_710_720`): System Vulkan default, opt-in Mesa 26.1+ Turnip flag.
+     * - Mali/Immortalis: hide `VK_EXT_extended_dynamic_state*` pre-DXVK-2 and prefer DXVK `1.10.3`/`2.4.1`.
+     * - Samsung Xclipse RDNA: stock Vulkan `DISABLE_BCN=bc1,bc2,bc3` vs Mesa RADV `DISABLE_BCN=all` +
+     *   forced Ray Tracing OFF (`RADV_PERFTEST=nort`, `DXVK_ENABLE_RAY_TRACING=0`) on Xclipse 950/960.
+     * - Imagination PowerVR (`DXT-48-1536`/Tensor G5/G6/GE8320/BXM): wrapper BCn virtualization/CPU fallback flag.
+     * - Huawei Maleoon (`910/920/920A/935`) & ANY Vulkan `< 1.3` GPU: auto-cap DXVK to `1.10.3`/WineD3D and
+     *   disable VKD3D-Proton (`d3d12,d3d12core=b`, `SNAPVM_VKD3D_DISABLED=1`).
+     */
+    fun applyUniversalGpuQuirksEnv(
+        caps: VulkanCapabilities,
+        env: MutableMap<String, String>,
+        enableAdreno7xxSsboEmulation: Boolean = false,
+        useMesaRadvXclipse: Boolean = false,
+        enableAdreno710TurnipOptIn: Boolean = false,
+        hideMaliExtendedDynamicState: Boolean = true
+    ) {
+        env["SNAPVM_GPU_FAMILY"] = caps.gpuFamily.name
+        val bcnPolicy = computeBcnWrapperPolicy(
+            gpuFamily = caps.gpuFamily,
+            useMesaRadvXclipse = useMesaRadvXclipse
+        )
+        applyBcnWrapperEnvironment(bcnPolicy, env)
+
+        when (caps.gpuFamily) {
+            GpuFamily.ADRENO_7XX -> {
+                if (enableAdreno7xxSsboEmulation) {
+                    env["TU_ENABLE_SSBO_EMULATION"] = "true"
+                    env["tu_enable_ssbo_emulation"] = "true"
+                } else {
+                    env.remove("TU_ENABLE_SSBO_EMULATION")
+                    env.remove("tu_enable_ssbo_emulation")
+                }
+            }
+            GpuFamily.ADRENO_710_720 -> {
+                env["SNAPVM_ADRENO_710_720_MODE"] = if (enableAdreno710TurnipOptIn) "turnip_26_1_opt_in" else "system_vulkan"
+            }
+            GpuFamily.MALI_IMMORTALIS -> {
+                if (hideMaliExtendedDynamicState) {
+                    env["WRAPPER_HIDE_EXTENSIONS"] =
+                        "VK_EXT_extended_dynamic_state,VK_EXT_extended_dynamic_state2,VK_EXT_extended_dynamic_state3"
+                }
+                env.putIfAbsent("SNAPVM_PREFERRED_DXVK", "1.10.3,2.4.1")
+            }
+            GpuFamily.XCLIPSE_RDNA -> {
+                val rendererLow = caps.gpuRendererName.lowercase(Locale.ROOT)
+                val isXclipse950Or960 = XCLIPSE_RT_GUARD_REGEX.containsMatchIn(rendererLow)
+                if (useMesaRadvXclipse || isXclipse950Or960) {
+                    env["RADV_PERFTEST"] = "nort"
+                    env["DXVK_ENABLE_RAY_TRACING"] = "0"
+                    env["VKD3D_CONFIG"] = "no_dxr"
+                }
+            }
+            GpuFamily.POWERVR -> {
+                env["SNAPVM_POWERVR_BCN_MODE"] = "wrapper_virtualized_or_cpu_fallback"
+            }
+            GpuFamily.MALEOON -> {
+                env["SNAPVM_DXVK_MAX_VERSION"] = "1.10.3"
+                env["SNAPVM_VKD3D_DISABLED"] = "1"
+                env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                    env["WINEDLLOVERRIDES"],
+                    "d3d12,d3d12core=b"
+                )
+            }
+            else -> Unit
+        }
+
+        // Auto-cap DXVK to 1.10.3/WineD3D and disable VKD3D-Proton on ANY Vulkan < 1.3 GPU.
+        if (!caps.isVulkan13OrHigher) {
+            env["SNAPVM_DXVK_MAX_VERSION"] = "1.10.3"
+            env["SNAPVM_VKD3D_DISABLED"] = "1"
+            env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                env["WINEDLLOVERRIDES"],
+                "d3d12,d3d12core=b"
+            )
         }
     }
 
@@ -415,11 +535,12 @@ object VulkanCapabilityProber {
 
         val d3d8To11 = when {
             requestedWrapper == WineDxWrapperOption.DXVK_SAREK -> D3dTranslatorRoute.DXVK_SAREK
+            caps.gpuFamily == GpuFamily.MALEOON || !caps.isVulkan13OrHigher -> D3dTranslatorRoute.DXVK_SAREK
             caps.isVulkan13OrHigher && box64ModernOrFex -> D3dTranslatorRoute.DXVK_MODERN
             else -> D3dTranslatorRoute.DXVK_SAREK
         }
 
-        val d3d12 = if (caps.supportsVkd3dProton) {
+        val d3d12 = if (caps.supportsVkd3dProton && caps.gpuFamily != GpuFamily.MALEOON) {
             D3dTranslatorRoute.VKD3D_PROTON
         } else {
             D3dTranslatorRoute.WINED3D_OPENGL
