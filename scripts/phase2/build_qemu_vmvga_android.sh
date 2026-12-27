@@ -273,6 +273,49 @@ static void android_disable_tags(void) {}
         if out != src:
             vl_c.write_text(out, encoding="utf-8")
             print("Patched system/vl.c with Android 12+ heap pointer-tagging workaround.")
+
+# 7) include/qemu/osdep.h: pull in <sys/sysmacros.h> for major()/minor() and guard iovec on Android
+osdep_h = root / "include/qemu/osdep.h"
+if osdep_h.is_file():
+    src = osdep_h.read_text(encoding="utf-8")
+    out = src
+    if "<sys/sysmacros.h>" not in out and "#include <sys/types.h>" in out:
+        out = out.replace(
+            "#include <sys/types.h>",
+            "#ifdef __ANDROID__\n#include <sys/sysmacros.h>\n#endif\n#include <sys/types.h>",
+            1,
+        )
+    iovec_block = "struct iovec {\n    void *iov_base;\n    size_t iov_len;\n};"
+    if iovec_block in out and "#ifndef __ANDROID__\nstruct iovec {" not in out:
+        out = out.replace(
+            iovec_block,
+            "#ifndef __ANDROID__\n" + iovec_block + "\n#endif",
+            1,
+        )
+    if out != src:
+        osdep_h.write_text(out, encoding="utf-8")
+        print("Patched include/qemu/osdep.h for Android sysmacros & iovec.")
+
+# 8) util/mmap-alloc.c: avoid <linux/mman.h> header conflict with Bionic sys/mman.h
+mmap_c = root / "util/mmap-alloc.c"
+if mmap_c.is_file():
+    src = mmap_c.read_text(encoding="utf-8")
+    old = "#ifdef CONFIG_LINUX\n#include <linux/mman.h>"
+    new = "#if defined(CONFIG_LINUX) && !defined(__ANDROID__)\n#include <linux/mman.h>"
+    if old in src:
+        mmap_c.write_text(src.replace(old, new, 1), encoding="utf-8")
+        print("Patched util/mmap-alloc.c to guard <linux/mman.h> on Android.")
+
+# 9) hw/arm/fsl-imx8mm.c & fsl-imx8mp.c: Clang 18 (NDK r27c) rejects local `static const struct`
+#    tables initialized from non-constant `const hwaddr[]` elements.
+for imx_rel in ("hw/arm/fsl-imx8mm.c", "hw/arm/fsl-imx8mp.c"):
+    imx_c = root / imx_rel
+    if imx_c.is_file():
+        src = imx_c.read_text(encoding="utf-8")
+        out = src.replace("        static const struct {", "        const struct {")
+        if out != src:
+            imx_c.write_text(out, encoding="utf-8")
+            print(f"Patched {imx_rel} local static const struct tables for Clang 18.")
 PY
 
 # 2. Optional deterministic ordered patch dir (808x/VMM + QEMU-GTKKit convention:
@@ -475,6 +518,16 @@ fi
   --disable-tools \
   --disable-stack-protector \
   --disable-linux-io-uring \
+  --disable-vhost-user \
+  --disable-vhost-kernel \
+  --disable-vhost-net \
+  --disable-vhost-vdpa \
+  --disable-vhost-crypto \
+  --disable-vhost-user-blk-server \
+  --disable-libvduse \
+  --disable-vduse-blk-export \
+  --disable-vfio-user-server \
+  --disable-multiprocess \
   --disable-xen \
   --disable-kvm \
   "${VIRGL_FLAG}"

@@ -616,6 +616,11 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(qemuText.contains("syscall(__NR_memfd_create"))
         assertTrue(qemuText.contains("glob.h"))
         assertTrue(qemuText.contains("android_disable_tags"))
+        assertTrue(qemuText.contains("--disable-vhost-user"))
+        assertTrue(qemuText.contains("--disable-libvduse"))
+        assertTrue(qemuText.contains("sys/sysmacros.h"))
+        assertTrue(qemuText.contains("util/mmap-alloc.c"))
+        assertTrue(qemuText.contains("fsl-imx8mm.c"))
 
         // Verify engine upstream constants & truthful DXVK/stock-QEMU probe snapshot
         assertEquals(
