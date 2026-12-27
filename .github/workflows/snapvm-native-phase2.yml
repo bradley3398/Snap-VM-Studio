@@ -68,7 +68,7 @@ jobs:
           mkdir -p "${OUT_DIR}"
           CLANGXX="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang++"
           COMMON_FLAGS=(
-            -std=c++20 -O2 -fPIC -shared
+            -std=c++20 -O2 -march=armv8-a -mbranch-protection=standard -fPIC -shared
             -Wl,-z,max-page-size=16384
             -Wl,-z,common-page-size=16384
             -Wl,--build-id=sha1
@@ -197,7 +197,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build-phase2/work-qemu-vmvga/sysroot
-          key: qemu-arm64-sysroot-v1-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-ffi3.4.7-glib2.82.4-pixman0.46.4-slirp4.9.1
+          key: qemu-arm64-sysroot-v2-armv8a-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-ffi3.4.7-glib2.82.4-pixman0.46.4-slirp4.9.1
 
       - name: Build QEMU v11.1.1 + full qemus/qemu-vmvga overlay + 10ms VirGL fence poll patch
         env:
@@ -312,3 +312,71 @@ jobs:
         with:
           name: snapvm-phase2-snapdrivers-iso
           path: build-phase2/SnapDrivers.iso
+
+  # ---------------------------------------------------------------------------
+  # Job 5: Auto-Publish All Phase 2 Artifacts to the `Vmvga` GitHub Release
+  # ---------------------------------------------------------------------------
+  publish-release:
+    name: Publish Phase 2 Binaries & SnapDrivers.iso to Vmvga Release
+    needs:
+      - ndk-jni-16kb
+      - dxvk-native-android-arm64
+      - qemu-vmvga-venus-android
+      - snapdrivers-iso
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_qemu_vmvga && inputs.build_snapdrivers_iso }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download NDK JNI 16 KB artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: snapvm-phase2-jni-16kb-arm64
+          path: release-stage/jni-16kb
+
+      - name: Download dxvk-native ARM64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: snapvm-phase2-dxvk-native-arm64
+          path: release-stage/dxvk-native
+
+      - name: Download QEMU VMVGA ARM64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: snapvm-phase2-qemu-vmvga-arm64
+          path: release-stage/qemu-vmvga
+
+      - name: Download SnapDrivers.iso artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: snapvm-phase2-snapdrivers-iso
+          path: release-stage/snapdrivers
+
+      - name: Collect and publish artifacts to Vmvga GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          UPLOAD_DIR="${GITHUB_WORKSPACE}/release-upload"
+          mkdir -p "${UPLOAD_DIR}"
+          find release-stage -type f \( -name '*.so' -o -name '*.iso' \) -exec cp -vf {} "${UPLOAD_DIR}/" \;
+          # Ensure both canonical side-by-side name (libqemu-system-x86_64-vmvga.so) and
+          # legacy asset name (libqemu-system-x86_64.so) are available if needed.
+          if [[ -f "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" && ! -f "${UPLOAD_DIR}/libqemu-system-x86_64.so" ]]; then
+            cp -vf "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" "${UPLOAD_DIR}/libqemu-system-x86_64.so"
+          fi
+          ls -lh "${UPLOAD_DIR}"
+          shopt -s nullglob
+          ASSETS=("${UPLOAD_DIR}"/*)
+          if [[ ${#ASSETS[@]} -eq 0 ]]; then
+            echo "ERROR: No Phase 2 release assets found to upload." >&2
+            exit 1
+          fi
+          if ! gh release view Vmvga >/dev/null 2>&1; then
+            gh release create Vmvga \
+              --title "SnapVM Studio Phase 2 VMVGA + DXVK-Native (Android ARM64)" \
+              --notes "Automated Phase 2 16 KB-aligned Android ARM64 build (QEMU VMVGA with VK_KHR_android_surface + AImageReader + static libandroid-setjmp.a, dxvk-native, NDK JNI libs, and open-source SnapDrivers.iso)."
+          fi
+          gh release upload Vmvga "${ASSETS[@]}" --clobber
+          echo "Published ${#ASSETS[@]} Phase 2 asset(s) to GitHub Release tag Vmvga."

@@ -69,6 +69,62 @@ if [[ ! -d "${WORK_DIR}/dxvk" ]]; then
   git clone --depth 1 --branch "${DXVK_TAG}" --recurse-submodules "${DXVK_REPO}" "${WORK_DIR}/dxvk"
 fi
 
+# Patch DXVK SDL2 WSI on Android so it resolves exported SDL_* WSI entry points directly
+# from the host QEMU executable (dlopen(nullptr, RTLD_NOW), linked with -Wl,--export-dynamic)
+# instead of requiring an in-memory memfd synthetic ELF trampoline (which violates Android 17
+# W^X / BTI/PAC linker policies). Falls back to libSDL2-2.0.so.0 if not exported by host.
+WSI_SDL2_CPP="${WORK_DIR}/dxvk/src/wsi/sdl2/wsi_platform_sdl2.cpp"
+if [[ -f "${WSI_SDL2_CPP}" ]]; then
+  python3 - "${WSI_SDL2_CPP}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+if "SNAPVM_ANDROID_HOST_WSI_PATCH" not in src:
+    patched = src
+    if "#include <dlfcn.h>" not in patched:
+        patched = patched.replace(
+            '#include <SDL_vulkan.h>',
+            '#include <SDL_vulkan.h>\n#if defined(__ANDROID__)\n#include <dlfcn.h>\n#endif',
+            1,
+        )
+    old_load = '''    libsdl = LoadLibraryA( // FIXME: Get soname as string from meson
+#if defined(_WIN32)
+        "SDL2.dll"
+#elif defined(__APPLE__)
+        "libSDL2-2.0.0.dylib"
+#else
+        "libSDL2-2.0.so.0"
+#endif
+      );'''
+    new_load = '''    /* SNAPVM_ANDROID_HOST_WSI_PATCH */
+#if defined(__ANDROID__)
+    libsdl = reinterpret_cast<HMODULE>(dlopen(nullptr, RTLD_NOW));
+    if (libsdl != nullptr && dlsym(libsdl, "SDL_Vulkan_CreateSurface") == nullptr) {
+      dlclose(libsdl);
+      libsdl = nullptr;
+    }
+    if (libsdl == nullptr) {
+      libsdl = LoadLibraryA("libSDL2-2.0.so.0");
+    }
+#else
+    libsdl = LoadLibraryA( // FIXME: Get soname as string from meson
+#if defined(_WIN32)
+        "SDL2.dll"
+#elif defined(__APPLE__)
+        "libSDL2-2.0.0.dylib"
+#else
+        "libSDL2-2.0.so.0"
+#endif
+      );
+#endif'''
+    if old_load not in patched:
+        raise SystemExit(f"ERROR: Could not locate LoadLibraryA block in {p}")
+    patched = patched.replace(old_load, new_load, 1)
+    p.write_text(patched, encoding="utf-8")
+    print("Patched src/wsi/sdl2/wsi_platform_sdl2.cpp for Android host-process WSI resolution (zero memfd ELF).")
+PY
+fi
+
 MESON_OPTS_FILE="${WORK_DIR}/dxvk/meson_options.txt"
 WSI_ARGS=()
 if [[ -f "${MESON_OPTS_FILE}" ]] && grep -q "'native_sdl2'" "${MESON_OPTS_FILE}"; then

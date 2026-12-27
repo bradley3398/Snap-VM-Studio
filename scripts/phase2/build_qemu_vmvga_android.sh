@@ -70,30 +70,104 @@ else
   exit 1
 fi
 
-# 1b. Android linker / jniLibs compatibility: patch hardcoded versioned SONAMEs in
-#     vmware_vga_dxvk.c and vmware_vga_dxvk_wsi.c so dlopen() resolves Android's
-#     unversioned libvulkan.so and jniLibs libdxvk_*.so files, and align the runtime
-#     headless WSI memfd ELF PT_LOAD segment to 16 KB (Android 15/16 16 KB page safety).
+# 1b. Android linker, Vulkan WSI & 16 KB compatibility patches for qemus/qemu-vmvga:
+#     - vmware_vga_dxvk.c:
+#         * Use unversioned Android SONAMEs (libdxvk_d3d9.so, libdxvk_d3d11.so, libvulkan.so).
+#         * Accept VK_KHR_android_surface (stock Android Adreno/Mali/Xclipse Vulkan) OR
+#           VK_EXT_headless_surface instead of hard-requiring VK_EXT_headless_surface.
+#     - vmware_vga_dxvk_wsi.c:
+#         * Eliminate the runtime memfd synthetic ELF / SHN_ABS trampoline on Android (incompatible
+#           with Android 17 W^X & ARM64 BTI/PAC). Instead, export the 16 real NDK-compiled SDL_*
+#           WSI functions directly with default visibility (-Wl,--export-dynamic).
+#         * Implement an offscreen Android VK_KHR_android_surface backend via NDK libmediandk.so
+#           (AImageReader_newWithUsage / AImageReader_new + AImageReader_getWindow + AImageReader_delete)
+#           providing a real offscreen ANativeWindow* to vkCreateAndroidSurfaceKHR, with fallback to
+#           vkCreateHeadlessSurfaceEXT if present.
 DXVK_C="${WORK_DIR}/qemu/hw/display/vmware_vga_dxvk.c"
 if [[ -f "${DXVK_C}" ]]; then
   python3 - "${DXVK_C}" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 src = p.read_text(encoding="utf-8")
+patched = src
 replacements = [
     ('#define VMSVGA3D_DXVK_D3D9_SONAME "libdxvk_d3d9.so.0"', '#define VMSVGA3D_DXVK_D3D9_SONAME "libdxvk_d3d9.so"'),
     ('#define VMSVGA3D_DXVK_D3D11_SONAME "libdxvk_d3d11.so.0"', '#define VMSVGA3D_DXVK_D3D11_SONAME "libdxvk_d3d11.so"'),
     ('#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so.1"', '#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so"'),
+    ('#define VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE "VK_EXT_headless_surface"',
+     '#define VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE "VK_EXT_headless_surface"\n#define VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE "VK_KHR_android_surface"'),
 ]
-patched = src
 applied = 0
 for old, new in replacements:
-    if old in patched:
+    if old in patched and (new not in patched):
         patched = patched.replace(old, new, 1)
         applied += 1
-if patched != src:
-    p.write_text(patched, encoding="utf-8")
-print(f"Patched {applied}/3 Android unversioned dlopen SONAME macro(s) in vmware_vga_dxvk.c.")
+
+old_probe = '''    static const char *const required_instance_extensions[] = {
+        VMSVGA3D_DXVK_VK_KHR_SURFACE,
+        VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE,
+    };'''
+new_probe = '''    const char *required_instance_extensions[2] = {
+        VMSVGA3D_DXVK_VK_KHR_SURFACE,
+#ifdef __ANDROID__
+        VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE,
+#else
+        VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE,
+#endif
+    };'''
+if old_probe in patched:
+    patched = patched.replace(old_probe, new_probe, 1)
+    applied += 1
+
+old_check = '''    for (i = 0; i < G_N_ELEMENTS(required_instance_extensions); i++) {
+        if (!vmsvga3d_dxvk_has_extension(instance_extensions,
+                                         instance_extension_count,
+                                         required_instance_extensions[i])) {
+            error_setg(errp, "Vulkan instance extension %s is unavailable",
+                       required_instance_extensions[i]);
+            goto out;
+        }
+    }'''
+new_check = '''    if (!vmsvga3d_dxvk_has_extension(instance_extensions,
+                                     instance_extension_count,
+                                     VMSVGA3D_DXVK_VK_KHR_SURFACE)) {
+        error_setg(errp, "Vulkan instance extension %s is unavailable",
+                   VMSVGA3D_DXVK_VK_KHR_SURFACE);
+        goto out;
+    }
+#ifdef __ANDROID__
+    if (vmsvga3d_dxvk_has_extension(instance_extensions,
+                                    instance_extension_count,
+                                    VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE)) {
+        required_instance_extensions[1] = VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE;
+    } else if (vmsvga3d_dxvk_has_extension(instance_extensions,
+                                           instance_extension_count,
+                                           VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE)) {
+        required_instance_extensions[1] = VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE;
+    } else {
+        error_setg(errp, "Vulkan instance extension %s (or %s) is unavailable",
+                   VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE,
+                   VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE);
+        goto out;
+    }
+#else
+    if (!vmsvga3d_dxvk_has_extension(instance_extensions,
+                                     instance_extension_count,
+                                     VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE)) {
+        error_setg(errp, "Vulkan instance extension %s is unavailable",
+                   VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE);
+        goto out;
+    }
+#endif
+    create_info.enabled_extension_names = (const char *const *)required_instance_extensions;'''
+if old_check in patched:
+    patched = patched.replace(old_check, new_check, 1)
+    applied += 1
+
+if applied < 5:
+    raise SystemExit(f"ERROR: Expected >=5 Android Vulkan patches in vmware_vga_dxvk.c, only applied {applied}")
+p.write_text(patched, encoding="utf-8")
+print(f"Patched {applied} Android SONAME & VK_KHR_android_surface items in vmware_vga_dxvk.c.")
 PY
 fi
 
@@ -103,19 +177,384 @@ if [[ -f "${DXVK_WSI_C}" ]]; then
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 src = p.read_text(encoding="utf-8")
+patched = src
+applied = 0
+
 replacements = [
     ('#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so.1"', '#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so"'),
     ('phdr[0].p_align = 4096;', 'phdr[0].p_align = 16384;'),
+    (
+        '''struct vmsvga3d_dxvk_wsi_s {
+    uint32_t magic;
+    uint32_t width;
+    uint32_t height;
+};''',
+        '''struct vmsvga3d_dxvk_wsi_s {
+    uint32_t magic;
+    uint32_t width;
+    uint32_t height;
+#ifdef __ANDROID__
+    void *android_image_reader;
+    void *android_native_window;
+#endif
+};'''
+    ),
+    (
+        '#define VMSVGA3D_DXVK_VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT \\\n  1000256000u',
+        '''#define VMSVGA3D_DXVK_VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT \\
+  1000256000u
+#define VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE "VK_KHR_android_surface"
+#define VMSVGA3D_DXVK_VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR \\
+  1000008000u'''
+    ),
 ]
-patched = src
-applied = 0
 for old, new in replacements:
-    if old in patched:
+    if old in patched and (new not in patched):
         patched = patched.replace(old, new, 1)
         applied += 1
-if patched != src:
-    p.write_text(patched, encoding="utf-8")
-print(f"Patched {applied}/2 Android SONAME/16KB WSI shim item(s) in vmware_vga_dxvk_wsi.c.")
+
+# Add Android AImageReader (libmediandk.so) + VK_KHR_android_surface helper types and functions
+old_wsi_globals = 'static const char *vmsvga3d_dxvk_wsi_error = "";'
+new_wsi_globals = '''static const char *vmsvga3d_dxvk_wsi_error = "";
+
+#ifdef __ANDROID__
+typedef struct vmsvga3d_dxvk_vk_android_surface_create_info_s {
+    uint32_t sType;
+    const void *pNext;
+    uint32_t flags;
+    void *window;
+} VMSVGA3DDxvkVkAndroidSurfaceCreateInfo;
+
+typedef struct vmsvga3d_dxvk_vk_ext_prop_s {
+    char extensionName[256];
+    uint32_t specVersion;
+} VMSVGA3DDxvkVkExtProp;
+
+typedef VMSVGA3DDxvkVkResult (*VMSVGA3DDxvkVkEnumInstanceExtProps)(
+    const char *layer_name, uint32_t *count, VMSVGA3DDxvkVkExtProp *props);
+typedef VMSVGA3DDxvkVkResult (*VMSVGA3DDxvkVkCreateAndroidSurface)(
+    VMSVGA3DDxvkVkInstance instance,
+    const VMSVGA3DDxvkVkAndroidSurfaceCreateInfo *create_info,
+    const void *allocator, VMSVGA3DDxvkVkSurface *surface);
+
+typedef int32_t (*VMSVGA3DAImageReaderNew)(
+    int32_t width, int32_t height, int32_t format, int32_t maxImages, void **reader);
+typedef int32_t (*VMSVGA3DAImageReaderNewWithUsage)(
+    int32_t width, int32_t height, int32_t format, uint64_t usage, int32_t maxImages, void **reader);
+typedef int32_t (*VMSVGA3DAImageReaderGetWindow)(void *reader, void **window);
+typedef void (*VMSVGA3DAImageReaderDelete)(void *reader);
+
+static void *vmsvga3d_dxvk_mediandk;
+static VMSVGA3DAImageReaderNew vmsvga3d_aireader_new;
+static VMSVGA3DAImageReaderNewWithUsage vmsvga3d_aireader_new_with_usage;
+static VMSVGA3DAImageReaderGetWindow vmsvga3d_aireader_get_window;
+static VMSVGA3DAImageReaderDelete vmsvga3d_aireader_delete;
+static int vmsvga3d_dxvk_android_surface_mode = -1; /* -1=unprobed, 1=android_surface, 0=headless */
+
+static bool vmsvga3d_dxvk_load_mediandk(void)
+{
+    if (vmsvga3d_aireader_get_window != NULL &&
+        (vmsvga3d_aireader_new != NULL || vmsvga3d_aireader_new_with_usage != NULL) &&
+        vmsvga3d_aireader_delete != NULL) {
+        return true;
+    }
+    if (vmsvga3d_dxvk_mediandk == NULL) {
+        vmsvga3d_dxvk_mediandk = dlopen("libmediandk.so", RTLD_NOW | RTLD_LOCAL);
+    }
+    if (vmsvga3d_dxvk_mediandk == NULL) {
+        return false;
+    }
+    vmsvga3d_aireader_new = (VMSVGA3DAImageReaderNew)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_new");
+    vmsvga3d_aireader_new_with_usage = (VMSVGA3DAImageReaderNewWithUsage)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_newWithUsage");
+    vmsvga3d_aireader_get_window = (VMSVGA3DAImageReaderGetWindow)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_getWindow");
+    vmsvga3d_aireader_delete = (VMSVGA3DAImageReaderDelete)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_delete");
+    return vmsvga3d_aireader_get_window != NULL &&
+           (vmsvga3d_aireader_new != NULL || vmsvga3d_aireader_new_with_usage != NULL) &&
+           vmsvga3d_aireader_delete != NULL;
+}
+
+static bool vmsvga3d_dxvk_ensure_android_window(VMSVGA3DDxvkWsi *wsi)
+{
+    int32_t w, h, rc;
+    if (wsi->android_native_window != NULL) {
+        return true;
+    }
+    if (!vmsvga3d_dxvk_load_mediandk()) {
+        return false;
+    }
+    w = wsi->width > 0 ? (int32_t)wsi->width : VMSVGA3D_DXVK_DEFAULT_WIDTH;
+    h = wsi->height > 0 ? (int32_t)wsi->height : VMSVGA3D_DXVK_DEFAULT_HEIGHT;
+    /* AIMAGE_FORMAT_RGBA_8888 = 1; AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE (0x100) | GPU_FRAMEBUFFER (0x200) */
+    if (vmsvga3d_aireader_new_with_usage != NULL) {
+        rc = vmsvga3d_aireader_new_with_usage(w, h, 1, 0x300ULL, 4, &wsi->android_image_reader);
+    } else {
+        rc = -1;
+    }
+    if (rc != 0 || wsi->android_image_reader == NULL) {
+        wsi->android_image_reader = NULL;
+        if (vmsvga3d_aireader_new != NULL) {
+            rc = vmsvga3d_aireader_new(w, h, 1, 4, &wsi->android_image_reader);
+        }
+    }
+    if (rc != 0 || wsi->android_image_reader == NULL) {
+        wsi->android_image_reader = NULL;
+        return false;
+    }
+    rc = vmsvga3d_aireader_get_window(wsi->android_image_reader, &wsi->android_native_window);
+    if (rc != 0 || wsi->android_native_window == NULL) {
+        vmsvga3d_aireader_delete(wsi->android_image_reader);
+        wsi->android_image_reader = NULL;
+        wsi->android_native_window = NULL;
+        return false;
+    }
+    return true;
+}
+
+static bool vmsvga3d_dxvk_prefer_android_surface(void)
+{
+    VMSVGA3DDxvkVkEnumInstanceExtProps enum_props = NULL;
+    VMSVGA3DDxvkVkVoidFunction enum_ptr;
+    uint32_t count = 0;
+    VMSVGA3DDxvkVkExtProp *props = NULL;
+    bool has_android = false;
+    bool has_headless = false;
+    uint32_t i;
+
+    if (vmsvga3d_dxvk_android_surface_mode >= 0) {
+        return vmsvga3d_dxvk_android_surface_mode == 1;
+    }
+    if (vmsvga3d_dxvk_vk_get_proc_addr == NULL) {
+        vmsvga3d_dxvk_sdl_vulkan_load_library(NULL);
+    }
+    if (vmsvga3d_dxvk_vk_get_proc_addr != NULL) {
+        enum_ptr = vmsvga3d_dxvk_vk_get_proc_addr(NULL, "vkEnumerateInstanceExtensionProperties");
+        memcpy(&enum_props, &enum_ptr, sizeof(enum_props));
+    }
+    if (enum_props != NULL && enum_props(NULL, &count, NULL) == 0 && count > 0) {
+        props = g_try_new0(VMSVGA3DDxvkVkExtProp, count);
+        if (props != NULL && enum_props(NULL, &count, props) == 0) {
+            for (i = 0; i < count; i++) {
+                if (strcmp(props[i].extensionName, VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE) == 0) {
+                    has_android = true;
+                } else if (strcmp(props[i].extensionName, VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE) == 0) {
+                    has_headless = true;
+                }
+            }
+        }
+        g_free(props);
+    }
+    vmsvga3d_dxvk_android_surface_mode = (has_android || !has_headless) ? 1 : 0;
+    return vmsvga3d_dxvk_android_surface_mode == 1;
+}
+#endif'''
+if old_wsi_globals in patched:
+    # Forward-declare vmsvga3d_dxvk_sdl_vulkan_load_library for vmsvga3d_dxvk_prefer_android_surface
+    new_wsi_globals = 'static int vmsvga3d_dxvk_sdl_vulkan_load_library(const char *path);\n' + new_wsi_globals
+    patched = patched.replace(old_wsi_globals, new_wsi_globals, 1)
+    applied += 1
+
+old_get_exts = '''static int vmsvga3d_dxvk_sdl_vulkan_get_instance_extensions(
+    void *window, unsigned int *count, const char **names)
+{
+    static const char *extensions[] = {
+        VMSVGA3D_DXVK_VK_KHR_SURFACE,
+        VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE,
+    };'''
+new_get_exts = '''static int vmsvga3d_dxvk_sdl_vulkan_get_instance_extensions(
+    void *window, unsigned int *count, const char **names)
+{
+#ifdef __ANDROID__
+    const char *extensions[2] = {
+        VMSVGA3D_DXVK_VK_KHR_SURFACE,
+        vmsvga3d_dxvk_prefer_android_surface()
+            ? VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE
+            : VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE,
+    };
+#else
+    static const char *extensions[] = {
+        VMSVGA3D_DXVK_VK_KHR_SURFACE,
+        VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE,
+    };
+#endif'''
+if old_get_exts in patched:
+    patched = patched.replace(old_get_exts, new_get_exts, 1)
+    applied += 1
+
+old_create_surf = '''    create_surface_ptr = vmsvga3d_dxvk_vk_get_proc_addr(
+        instance, "vkCreateHeadlessSurfaceEXT");
+
+    memcpy(&create_surface, &create_surface_ptr, sizeof(create_surface));
+    if (create_surface == NULL) {
+        vmsvga3d_dxvk_wsi_set_error("Vulkan device has no VK_EXT_headless_surface");
+        return 0;
+    }
+
+    result = create_surface(instance, &create_info, NULL, surface);
+    if (result != 0) {
+        vmsvga3d_dxvk_wsi_set_error("vkCreateHeadlessSurfaceEXT failed");
+        return 0;
+    }'''
+new_create_surf = '''#ifdef __ANDROID__
+    if (vmsvga3d_dxvk_prefer_android_surface()) {
+        VMSVGA3DDxvkVkCreateAndroidSurface create_android_surface = NULL;
+        VMSVGA3DDxvkVkVoidFunction android_ptr = vmsvga3d_dxvk_vk_get_proc_addr(
+            instance, "vkCreateAndroidSurfaceKHR");
+        memcpy(&create_android_surface, &android_ptr, sizeof(create_android_surface));
+        if (create_android_surface != NULL) {
+            VMSVGA3DDxvkWsi *wsi = (VMSVGA3DDxvkWsi *)window;
+            if (!vmsvga3d_dxvk_ensure_android_window(wsi)) {
+                vmsvga3d_dxvk_wsi_set_error("failed to create offscreen Android AImageReader ANativeWindow");
+                return 0;
+            }
+            VMSVGA3DDxvkVkAndroidSurfaceCreateInfo android_info = {
+                .sType = VMSVGA3D_DXVK_VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+                .pNext = NULL,
+                .flags = 0,
+                .window = wsi->android_native_window,
+            };
+            result = create_android_surface(instance, &android_info, NULL, surface);
+            if (result != 0) {
+                vmsvga3d_dxvk_wsi_set_error("vkCreateAndroidSurfaceKHR failed");
+                return 0;
+            }
+            return 1;
+        }
+    }
+#endif
+    create_surface_ptr = vmsvga3d_dxvk_vk_get_proc_addr(
+        instance, "vkCreateHeadlessSurfaceEXT");
+
+    memcpy(&create_surface, &create_surface_ptr, sizeof(create_surface));
+    if (create_surface == NULL) {
+        vmsvga3d_dxvk_wsi_set_error("Vulkan device has neither VK_KHR_android_surface nor VK_EXT_headless_surface");
+        return 0;
+    }
+
+    result = create_surface(instance, &create_info, NULL, surface);
+    if (result != 0) {
+        vmsvga3d_dxvk_wsi_set_error("vkCreateHeadlessSurfaceEXT failed");
+        return 0;
+    }'''
+if old_create_surf in patched:
+    patched = patched.replace(old_create_surf, new_create_surf, 1)
+    applied += 1
+
+# Bypass in-memory memfd synthetic ELF shim on Android (uses real exported NDK symbols instead)
+old_load_shim = '''static bool vmsvga3d_dxvk_wsi_load_shim(Error **errp)
+{'''
+new_load_shim = '''static bool vmsvga3d_dxvk_wsi_load_shim(Error **errp)
+{
+#ifdef __ANDROID__
+    (void)errp;
+    /* Real NDK-compiled SDL_* symbols are exported directly from libqemu-system-x86_64-vmvga.so
+     * via -Wl,--export-dynamic; zero memfd synthetic ELF trampoline needed on Android 17. */
+    return true;
+#endif'''
+if old_load_shim in patched:
+    patched = patched.replace(old_load_shim, new_load_shim, 1)
+    applied += 1
+
+# Clean up AImageReader on destroy
+old_destroy = '''#if defined(CONFIG_LINUX) && defined(__ELF__) && VMSVGA3D_DXVK_WSI_ELF_SUPPORTED
+    wsi->magic = 0;
+
+    g_free(wsi);'''
+new_destroy = '''#if defined(CONFIG_LINUX) && defined(__ELF__) && VMSVGA3D_DXVK_WSI_ELF_SUPPORTED
+    wsi->magic = 0;
+#ifdef __ANDROID__
+    if (wsi->android_image_reader != NULL && vmsvga3d_aireader_delete != NULL) {
+        vmsvga3d_aireader_delete(wsi->android_image_reader);
+        wsi->android_image_reader = NULL;
+        wsi->android_native_window = NULL;
+    }
+#endif
+    g_free(wsi);'''
+if old_destroy in patched:
+    patched = patched.replace(old_destroy, new_destroy, 1)
+    applied += 1
+
+# Export the 16 real NDK-compiled SDL_* WSI entry points directly from QEMU on Android
+android_exports = '''
+#if defined(__ANDROID__) && defined(CONFIG_LINUX) && defined(__ELF__) && VMSVGA3D_DXVK_WSI_ELF_SUPPORTED
+#define SNAPVM_WSI_EXPORT __attribute__((visibility("default"), used))
+SNAPVM_WSI_EXPORT VMSVGA3DDxvkSdlDisplayMode *SDL_GetClosestDisplayMode(
+    int display_index, const VMSVGA3DDxvkSdlDisplayMode *wanted,
+    VMSVGA3DDxvkSdlDisplayMode *closest)
+{
+    return vmsvga3d_dxvk_sdl_get_closest_display_mode(display_index, wanted, closest);
+}
+SNAPVM_WSI_EXPORT int SDL_GetCurrentDisplayMode(int display_index, VMSVGA3DDxvkSdlDisplayMode *mode)
+{
+    return vmsvga3d_dxvk_sdl_get_current_display_mode(display_index, mode);
+}
+SNAPVM_WSI_EXPORT int SDL_GetDesktopDisplayMode(int display_index, VMSVGA3DDxvkSdlDisplayMode *mode)
+{
+    return vmsvga3d_dxvk_sdl_get_desktop_display_mode(display_index, mode);
+}
+SNAPVM_WSI_EXPORT int SDL_GetDisplayBounds(int display_index, VMSVGA3DDxvkSdlRect *rect)
+{
+    return vmsvga3d_dxvk_sdl_get_display_bounds(display_index, rect);
+}
+SNAPVM_WSI_EXPORT int SDL_GetDisplayMode(int display_index, int mode_index, VMSVGA3DDxvkSdlDisplayMode *mode)
+{
+    return vmsvga3d_dxvk_sdl_get_display_mode(display_index, mode_index, mode);
+}
+SNAPVM_WSI_EXPORT const char *SDL_GetError(void)
+{
+    return vmsvga3d_dxvk_sdl_get_error();
+}
+SNAPVM_WSI_EXPORT int SDL_GetNumVideoDisplays(void)
+{
+    return vmsvga3d_dxvk_sdl_get_num_video_displays();
+}
+SNAPVM_WSI_EXPORT int SDL_GetWindowDisplayIndex(void *window)
+{
+    return vmsvga3d_dxvk_sdl_get_window_display_index(window);
+}
+SNAPVM_WSI_EXPORT int SDL_SetWindowDisplayMode(void *window, const VMSVGA3DDxvkSdlDisplayMode *mode)
+{
+    return vmsvga3d_dxvk_sdl_set_window_display_mode(window, mode);
+}
+SNAPVM_WSI_EXPORT int SDL_SetWindowFullscreen(void *window, uint32_t flags)
+{
+    return vmsvga3d_dxvk_sdl_set_window_fullscreen(window, flags);
+}
+SNAPVM_WSI_EXPORT uint32_t SDL_GetWindowFlags(void *window)
+{
+    return vmsvga3d_dxvk_sdl_get_window_flags(window);
+}
+SNAPVM_WSI_EXPORT void SDL_GetWindowSize(void *window, int *width, int *height)
+{
+    vmsvga3d_dxvk_sdl_get_window_size(window, width, height);
+}
+SNAPVM_WSI_EXPORT void SDL_SetWindowSize(void *window, int width, int height)
+{
+    vmsvga3d_dxvk_sdl_set_window_size(window, width, height);
+}
+SNAPVM_WSI_EXPORT int SDL_Vulkan_CreateSurface(
+    void *window, VMSVGA3DDxvkVkInstance instance, VMSVGA3DDxvkVkSurface *surface)
+{
+    return vmsvga3d_dxvk_sdl_vulkan_create_surface(window, instance, surface);
+}
+SNAPVM_WSI_EXPORT int SDL_Vulkan_GetInstanceExtensions(
+    void *window, unsigned int *count, const char **names)
+{
+    return vmsvga3d_dxvk_sdl_vulkan_get_instance_extensions(window, count, names);
+}
+SNAPVM_WSI_EXPORT int SDL_Vulkan_LoadLibrary(const char *path)
+{
+    return vmsvga3d_dxvk_sdl_vulkan_load_library(path);
+}
+#endif
+'''
+if "SNAPVM_WSI_EXPORT" not in patched:
+    patched = patched + android_exports
+    applied += 1
+
+if applied < 9:
+    raise SystemExit(f"ERROR: Expected >=9 Android WSI patches in vmware_vga_dxvk_wsi.c, only applied {applied}")
+p.write_text(patched, encoding="utf-8")
+print(f"Patched {applied} Android AImageReader VK_KHR_android_surface & direct-export WSI items in vmware_vga_dxvk_wsi.c.")
 PY
 fi
 
@@ -224,7 +663,8 @@ if p9_h.is_file():
         p9_h.write_text(src.replace(anchor, guard + anchor, 1), encoding="utf-8")
         print("Patched fsdev/9p-marshal.h to undef Bionic st_*time_nsec macros.")
 
-# 6) system/vl.c: disable Android 12+ MTE/TBI heap tagging before TCG init
+# 6) system/vl.c: disable Android 12+ MTE/TBI heap tagging before TCG init AND install a
+#    lightweight SIGILL/SIGSEGV/SIGBUS diagnostic handler printing faulting PC + .so symbol.
 vl_c = root / "system/vl.c"
 if vl_c.is_file():
     src = vl_c.read_text(encoding="utf-8")
@@ -232,10 +672,56 @@ if vl_c.is_file():
         helper = """#ifdef __ANDROID__
 #include <dlfcn.h>
 #include <malloc.h>
+#include <signal.h>
+#include <ucontext.h>
+#include <unistd.h>
 #include <android/api-level.h>
 #ifndef M_BIONIC_SET_HEAP_TAGGING_LEVEL
 #define M_BIONIC_SET_HEAP_TAGGING_LEVEL (-204)
 #endif
+static void snapvm_fatal_signal_handler(int sig, siginfo_t *info, void *uctx)
+{
+    uintptr_t pc = 0;
+#if defined(__aarch64__)
+    if (uctx != NULL) {
+        ucontext_t *uc = (ucontext_t *)uctx;
+        pc = (uintptr_t)uc->uc_mcontext.pc;
+    }
+#endif
+    Dl_info dli;
+    memset(&dli, 0, sizeof(dli));
+    if (pc != 0 && dladdr((void *)pc, &dli) != 0) {
+        uintptr_t base = (uintptr_t)dli.dli_fbase;
+        dprintf(STDERR_FILENO,
+                "[SNAPVM-CRASH] signal=%d si_code=%d si_addr=%p pc=0x%lx lib=%s+0x%lx sym=%s\\n",
+                sig,
+                info ? info->si_code : 0,
+                info ? info->si_addr : NULL,
+                (unsigned long)pc,
+                dli.dli_fname ? dli.dli_fname : "<unknown>",
+                (unsigned long)(pc - base),
+                dli.dli_sname ? dli.dli_sname : "<unknown>");
+    } else {
+        dprintf(STDERR_FILENO,
+                "[SNAPVM-CRASH] signal=%d si_code=%d si_addr=%p pc=0x%lx\\n",
+                sig,
+                info ? info->si_code : 0,
+                info ? info->si_addr : NULL,
+                (unsigned long)pc);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+static void snapvm_install_crash_logger(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = snapvm_fatal_signal_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGSEGV, &sa, NULL);
+}
 static void android_disable_tags(void)
 {
     void *lib_handle = dlopen("libc.so", RTLD_LAZY);
@@ -257,6 +743,7 @@ static void android_disable_tags(void)
     dlclose(lib_handle);
 }
 #else
+static void snapvm_install_crash_logger(void) {}
 static void android_disable_tags(void) {}
 #endif
 
@@ -267,12 +754,12 @@ static void android_disable_tags(void) {}
         if "qemu_add_opts(&qemu_drive_opts);" in out:
             out = out.replace(
                 "qemu_add_opts(&qemu_drive_opts);",
-                "android_disable_tags();\n    qemu_add_opts(&qemu_drive_opts);",
+                "android_disable_tags();\n    snapvm_install_crash_logger();\n    qemu_add_opts(&qemu_drive_opts);",
                 1,
             )
         if out != src:
             vl_c.write_text(out, encoding="utf-8")
-            print("Patched system/vl.c with Android 12+ heap pointer-tagging workaround.")
+            print("Patched system/vl.c with Android 12+ heap pointer-tagging workaround & fatal signal logger.")
 
 # 7) include/qemu/osdep.h: pull in <sys/sysmacros.h> for major()/minor() and guard iovec on Android
 osdep_h = root / "include/qemu/osdep.h"
@@ -363,13 +850,25 @@ export NM="${TOOLCHAIN}/llvm-nm"
 export OBJCOPY="${TOOLCHAIN}/llvm-objcopy"
 export READELF="${TOOLCHAIN}/llvm-readelf"
 export LD="${TOOLCHAIN}/ld.lld"
-export CFLAGS="-O2 -fPIC"
-export CXXFLAGS="-O2 -fPIC"
+export CFLAGS="-O2 -march=armv8-a -mbranch-protection=standard -fPIC"
+export CXXFLAGS="-O2 -march=armv8-a -mbranch-protection=standard -fPIC"
 export LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384 -Wl,-rpath,\$ORIGIN"
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SYSROOT="${WORK_DIR}/sysroot"
 DEPS_DIR="${WORK_DIR}/deps"
 mkdir -p "${SYSROOT}/bin" "${SYSROOT}/lib/pkgconfig" "${DEPS_DIR}"
+
+# Build static AOSP/Termux libandroid-setjmp.a (workarounds Termux #12261: Bionic libc.so
+# sigsetjmp/siglongjmp PAC/cookie SIGILL exit code 132 in QEMU TCG on Android 12-17 ARM64).
+SETJMP_SRC_DIR="${SCRIPT_DIR}/setjmp-aarch64"
+if [[ ! -f "${SETJMP_SRC_DIR}/setjmp.S" ]]; then
+  echo "ERROR: Missing ${SETJMP_SRC_DIR}/setjmp.S required to prevent Android 12-17 SIGILL (132)." >&2
+  exit 1
+fi
+echo "=== Building static libandroid-setjmp.a (Android ARM64 TCG SIGILL fix) ==="
+"${CC}" ${CFLAGS} -I"${SETJMP_SRC_DIR}" -c "${SETJMP_SRC_DIR}/setjmp.S" -o "${DEPS_DIR}/setjmp.o"
+"${AR}" rcs "${SYSROOT}/lib/libandroid-setjmp.a" "${DEPS_DIR}/setjmp.o"
 
 # Generate a shared Meson cross file for Android ARM64 sysroot deps
 DEPS_CROSS="${WORK_DIR}/meson-android-arm64-deps.txt"
@@ -383,8 +882,8 @@ ranlib = '${RANLIB}'
 pkg-config = 'pkg-config'
 
 [built-in options]
-c_args = ['-O2', '-fPIC', '-D__ANDROID__']
-cpp_args = ['-O2', '-fPIC', '-D__ANDROID__']
+c_args = ['-O2', '-march=armv8-a', '-mbranch-protection=standard', '-fPIC', '-D__ANDROID__']
+cpp_args = ['-O2', '-march=armv8-a', '-mbranch-protection=standard', '-fPIC', '-D__ANDROID__']
 c_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', '-Wl,-rpath,\$ORIGIN']
 cpp_link_args = ['-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', '-Wl,-rpath,\$ORIGIN']
 
@@ -499,14 +998,16 @@ if [[ "${ENABLE_VIRGLRENDERER:-false}" == "true" ]]; then
 fi
 
 # Note: QEMU configure has no --enable-vulkan flag; vmware_vga_dxvk.c dlopen()s libvulkan.so at runtime.
+# Link static libandroid-setjmp.a (whole-archive) BEFORE libc so TCG sigsetjmp/siglongjmp NEVER
+# hits Android Bionic libc.so PAC/cookie SIGILL (132), and export SDL_* WSI symbols via --export-dynamic.
 "${WORK_DIR}/qemu/configure" \
   --cross-prefix=aarch64-linux-android- \
   --host-cc=gcc \
   --cc="${CC}" \
   --cxx="${CXX}" \
   --target-list=x86_64-softmmu,aarch64-softmmu \
-  --extra-cflags="-O2 -fPIC -I${SYSROOT}/include -D__ANDROID__" \
-  --extra-ldflags="${LDFLAGS} -L${SYSROOT}/lib -llog -pie" \
+  --extra-cflags="-O2 -march=armv8-a -mbranch-protection=standard -fPIC -I${SYSROOT}/include -D__ANDROID__" \
+  --extra-ldflags="${LDFLAGS} -L${SYSROOT}/lib -Wl,--whole-archive -l:libandroid-setjmp.a -Wl,--no-whole-archive -Wl,--export-dynamic -llog -pie" \
   --enable-tcg \
   --enable-vnc \
   --enable-slirp \
@@ -538,30 +1039,55 @@ ninja -j"$(nproc)" qemu-system-x86_64 qemu-system-aarch64
 
 "${STRIP}" --strip-unneeded "${BUILD_DIR}/qemu-system-x86_64" || true
 "${STRIP}" --strip-unneeded "${BUILD_DIR}/qemu-system-aarch64" || true
-cp -f "${BUILD_DIR}/qemu-system-x86_64" "${OUTPUT_DIR}/libqemu-system-x86_64.so"
+cp -f "${BUILD_DIR}/qemu-system-x86_64" "${OUTPUT_DIR}/libqemu-system-x86_64-vmvga.so"
 cp -f "${BUILD_DIR}/qemu-system-aarch64" "${OUTPUT_DIR}/libqemu-system-aarch64.so"
 
-# Verify 16 KB ELF PT_LOAD alignment and vmvga device registration inside built QEMU binaries
-python3 - "${OUTPUT_DIR}/libqemu-system-x86_64.so" "${OUTPUT_DIR}/libqemu-system-aarch64.so" <<'PY'
+# Verify 16 KB ELF PT_LOAD alignment, vmvga + VK_KHR_android_surface + AImageReader payload,
+# exported SDL_* WSI symbols, and ZERO undefined Bionic sigsetjmp/siglongjmp imports.
+python3 - "${OUTPUT_DIR}/libqemu-system-x86_64-vmvga.so" "${OUTPUT_DIR}/libqemu-system-aarch64.so" <<'PY'
 import struct, sys
+
+def read_dynsym(data):
+    e_shoff = struct.unpack_from("<Q", data, 40)[0]
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+    shstr_off = struct.unpack_from("<Q", data, e_shoff + e_shstrndx * e_shentsize + 24)[0]
+    sections = {}
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_addralign, sh_entsize = struct.unpack_from("<IIQQQQIIQQ", data, off)
+        end = data.index(b"\x00", shstr_off + sh_name)
+        sections[data[shstr_off + sh_name:end].decode()] = (sh_offset, sh_size, sh_link, sh_entsize)
+    dynsym_off, dynsym_sz, link, entsz = sections[".dynsym"]
+    str_off = struct.unpack_from("<Q", data, e_shoff + link * e_shentsize + 24)[0]
+    syms = {}
+    for i in range(dynsym_sz // entsz):
+        st_name, st_info, st_other, st_shndx, st_value, st_size = struct.unpack_from("<IBBHQQ", data, dynsym_off + i * entsz)
+        end = data.index(b"\x00", str_off + st_name)
+        syms[data[str_off + st_name:end].decode()] = st_shndx
+    return syms
+
 for p in sys.argv[1:]:
     with open(p, "rb") as f:
         data = f.read()
-        hdr = data[:64]
-        assert hdr[:4] == b"\x7fELF" and hdr[4] == 2, f"{p}: not ELF64"
-        e_phoff = struct.unpack_from("<Q", hdr, 32)[0]
-        e_phentsize, e_phnum = struct.unpack_from("<HH", hdr, 54)
-        for i in range(e_phnum):
-            ph = data[e_phoff + i * e_phentsize : e_phoff + (i + 1) * e_phentsize]
-            p_type = struct.unpack_from("<I", ph, 0)[0]
-            p_align = struct.unpack_from("<Q", ph, 48)[0]
-            if p_type == 1:
-                assert p_align >= 0x4000, f"{p}: PT_LOAD[{i}] align 0x{p_align:x} < 0x4000"
-        if p.endswith("libqemu-system-x86_64.so"):
-            assert b"vmvga" in data and b"libdxvk_d3d11.so" in data, (
-                f"{p}: missing vmvga / libdxvk_d3d11.so payload"
-            )
-    print(f"OK 16KB aligned: {p}")
+    hdr = data[:64]
+    assert hdr[:4] == b"\x7fELF" and hdr[4] == 2, f"{p}: not ELF64"
+    e_phoff = struct.unpack_from("<Q", hdr, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", hdr, 54)
+    for i in range(e_phnum):
+        ph = data[e_phoff + i * e_phentsize : e_phoff + (i + 1) * e_phentsize]
+        p_type = struct.unpack_from("<I", ph, 0)[0]
+        p_align = struct.unpack_from("<Q", ph, 48)[0]
+        if p_type == 1:
+            assert p_align >= 0x4000, f"{p}: PT_LOAD[{i}] align 0x{p_align:x} < 0x4000"
+    syms = read_dynsym(data)
+    for banned in ("sigsetjmp", "siglongjmp", "setjmp", "longjmp"):
+        assert syms.get(banned, -1) != 0, f"{p}: undefined Bionic {banned} import will trigger SIGILL (132) on Android 12-17!"
+    if p.endswith("libqemu-system-x86_64-vmvga.so"):
+        for marker in (b"vmvga\x00", b"libdxvk_d3d11.so", b"VK_KHR_android_surface", b"AImageReader_getWindow", b"SNAPVM-CRASH"):
+            assert marker in data, f"{p}: missing expected marker {marker!r}"
+        for wsi_sym in ("SDL_Vulkan_CreateSurface", "SDL_Vulkan_GetInstanceExtensions", "SDL_Vulkan_LoadLibrary", "SDL_GetWindowSize"):
+            assert syms.get(wsi_sym, 0) > 0, f"{p}: missing exported WSI symbol {wsi_sym}"
+    print(f"OK 16KB aligned + static setjmp + Android WSI verified: {p}")
 PY
 
 cat <<'EOF'

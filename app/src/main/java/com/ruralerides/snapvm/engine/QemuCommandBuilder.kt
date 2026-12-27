@@ -2537,6 +2537,19 @@ object QemuCommandBuilder {
         return binaryFileNameForArch(vm.architecture)
     }
 
+    /**
+     * Downgrades experimental 3D/VMVGA/VirGL GPU presets to a safe 2D display card during
+     * automatic stability fallback. Downgrading `vmvga-aero-dxvk` -> `virtio-vga` BEFORE
+     * `binaryFileNameForVm(...)` ensures fallback relaunches stock `libqemu-system-x86_64.so`
+     * + `-device virtio-vga` instead of relaunching `libqemu-system-x86_64-vmvga.so`.
+     */
+    fun applyStabilityFallbackVga(vgaCard: String): String = when (vgaCard) {
+        QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+        "virtio-vga-gl", "virtio-vga-venus", "win7-aero-virgl" -> "virtio-vga"
+        "virtio-gpu-gl-pci", "virtio-gpu-gl-venus", "virtio-gpu-rutabaga" -> "virtio-gpu-pci"
+        else -> vgaCard
+    }
+
     val STANDARD_DISPLAY_RESOLUTIONS = listOf(
         "640x360",
         "800x600",
@@ -4145,11 +4158,12 @@ object QemuCommandBuilder {
                 (!qemuCapabilities.probeSucceeded || qemuCapabilities.supportsPulseAudio)
             val spiceAudioSupportedForBinary = spiceSupportedForBinary && backendUpper == DISPLAY_SPICE
             val resolvedAudioBackend = when {
+                // Phase 2 VMVGA binary is built with --audio-drv-list= (silent/none-only); never inject
+                // -audiodev wav (which fails AC97 capture with "Can not open 'ac97.pi'") or pa/spice.
+                usesVmvgaSideBySideBinary -> "none"
                 rawBackend == "spice" && spiceAudioSupportedForBinary -> "spice"
                 rawBackend == "pa" && pulseSupportedForBinary -> "pa"
                 (rawBackend == "android_live" || rawBackend == "wav") && !audioStreamWavPath.isNullOrBlank() -> "wav"
-                usesVmvgaSideBySideBinary && !audioStreamWavPath.isNullOrBlank() -> "wav"
-                usesVmvgaSideBySideBinary -> "none"
                 rawBackend in SUPPORTED_QEMU_AUDIO_BACKENDS &&
                     rawBackend != "android_live" &&
                     rawBackend != "wav" &&

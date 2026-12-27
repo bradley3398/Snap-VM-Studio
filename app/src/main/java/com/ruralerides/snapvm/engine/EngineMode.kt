@@ -216,13 +216,19 @@ object EngineModeRouter {
 
     /**
      * Builds a sanitized, strictly QEMU-only process environment map.
-     * Any Wine, Box64, FEXCore, X11 DISPLAY, PulseAudio, or Vulkan ICD entries are stripped.
+     * Any Wine, Box64, FEXCore, X11 DISPLAY, PulseAudio, or Vulkan ICD entries in [extraEnv]
+     * are stripped so Wine/SnapLinux/VirGL state never leaks into QEMU.
+     *
+     * Optional [vmvgaTurnipIcdJsonPath] is ONLY wired when launching `vmvga-aero-dxvk` with
+     * Turnip/Freedreno ICD fallback (or explicit custom Turnip opt-in), pointing strictly to a
+     * verified staged `freedreno_icd.json` without touching VirGL or SnapLinux isolation.
      */
     fun buildCleanQemuEnvironment(
         nativeLibraryDir: String,
         cacheDir: File,
         filesDir: File,
-        extraEnv: Map<String, String> = emptyMap()
+        extraEnv: Map<String, String> = emptyMap(),
+        vmvgaTurnipIcdJsonPath: String? = null
     ): MutableMap<String, String> {
         val clean = linkedMapOf<String, String>()
         for ((k, v) in extraEnv) {
@@ -238,6 +244,15 @@ object EngineModeRouter {
             .distinct()
             .joinToString(":")
         clean["TERM"] = "xterm-256color"
+        if (!vmvgaTurnipIcdJsonPath.isNullOrBlank()) {
+            val lowerIcd = vmvgaTurnipIcdJsonPath.lowercase()
+            val icdFile = File(vmvgaTurnipIcdJsonPath)
+            val hasForbiddenToken = FORBIDDEN_QEMU_PATH_TOKENS.any { lowerIcd.contains(it) }
+            if (!hasForbiddenToken && icdFile.isFile) {
+                clean["VK_ICD_FILENAMES"] = icdFile.absolutePath
+                clean["VK_DRIVER_FILES"] = icdFile.absolutePath
+            }
+        }
         return clean
     }
 

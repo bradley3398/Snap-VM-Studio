@@ -515,7 +515,8 @@ class QemuProcessManager(
         disableAudioFallback: Boolean = false,
         overrideRamLimitMb: Int? = null,
         recoveryAttemptCount: Int = 0,
-        safeSeaBiosMinimalFallback: Boolean = false
+        safeSeaBiosMinimalFallback: Boolean = false,
+        useVmvgaTurnipIcdFallback: Boolean = false
     ) {
         scope.launch(Dispatchers.IO) {
             if (EngineModeRouter.isWineContainer(vm)) {
@@ -912,14 +913,28 @@ class QemuProcessManager(
             AndroidAudioStreamBridge.cleanupStaleWavFiles(vmRuntimeDir)
             cleanupStaleRuntimeTempFiles(vmRuntimeDir, activeVmId = vm.id)
             if (audioWavFile.exists()) audioWavFile.delete()
+            // Resolve fallback VGA downgrade BEFORE selecting the QEMU binary so that when
+            // `vmvga-aero-dxvk` triggers stability fallback (`disableGlAndSdlFallback = true`),
+            // launch switches cleanly back to stock Termux `libqemu-system-x86_64.so` + `virtio-vga`
+            // instead of relaunching `libqemu-system-x86_64-vmvga.so` + `-device vmvga`.
+            val preBinaryVgaCard = when {
+                safeSeaBiosMinimalFallback -> "std"
+                disableGlAndSdlFallback -> QemuCommandBuilder.applyStabilityFallbackVga(vm.vgaCard)
+                else -> vm.vgaCard
+            }
+            val targetSelectionVm = if (preBinaryVgaCard != vm.vgaCard) {
+                vm.copy(vgaCard = preBinaryVgaCard)
+            } else {
+                vm
+            }
             // Probe the exact launch binary BEFORE resolving SPICE/PulseAudio flags:
-            // - `vmvga-aero-dxvk` on x86_64 -> side-by-side `libqemu-system-x86_64-vmvga.so` (no pa/spice)
+            // - `vmvga-aero-dxvk` on x86_64 -> side-by-side `libqemu-system-x86_64-vmvga.so` (silent none audio, no pa/spice)
             // - all other x86_64 presets -> stock Termux `libqemu-system-x86_64.so` (spice + pa)
             // - ARM64 presets -> VirGL-enabled `libqemu-system-aarch64.so` (virglrenderer + spice + pa)
             val targetBinaryName = QemuCommandBuilder.binaryFileNameForVm(
-                vm = vm,
+                vm = targetSelectionVm,
                 nativeLibraryDir = preFlight.nativeLibraryDir,
-                isLegacyXpOr9x = QemuCommandBuilder.isLegacyXpOrPreVistaWindows(vm, primaryPathForEngine, driverTarget?.pathForQemu)
+                isLegacyXpOr9x = QemuCommandBuilder.isLegacyXpOrPreVistaWindows(targetSelectionVm, primaryPathForEngine, driverTarget?.pathForQemu)
             )
             val usesVmvgaSideBySideBinary = targetBinaryName == QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY
             val targetBinFile = File(preFlight.nativeLibraryDir, targetBinaryName)
@@ -948,9 +963,16 @@ class QemuProcessManager(
             if (usesPulseAudio) {
                 runCatching { com.ruralerides.snapvm.core.audio.SnapAudioRuntimeHost.ensureStarted(context) }
             }
-            val wantsLiveWavAudio = hasSoundCard && !rawAudioBackend.equals("none", ignoreCase = true) && !usesSpiceAudio && !usesPulseAudio
+            // Phase 2 VMVGA binary is built with --audio-drv-list=; keep live launch aligned with
+            // 10. CLI preview (-audiodev none,id=snd0) and never force -audiodev wav (ac97.pi error).
+            val wantsLiveWavAudio = !usesVmvgaSideBySideBinary &&
+                hasSoundCard &&
+                !rawAudioBackend.equals("none", ignoreCase = true) &&
+                !usesSpiceAudio &&
+                !usesPulseAudio
             val baseEffectiveVm = when {
                 disableAudioFallback -> vm.copy(audioDevice = "none", audioBackend = "none")
+                usesVmvgaSideBySideBinary -> vm.copy(audioBackend = "none")
                 !hasSoundCard || rawAudioBackend == "none" -> vm
                 usesSpiceAudio -> vm.copy(audioBackend = "spice")
                 usesPulseAudio -> vm.copy(audioBackend = "pa")
@@ -986,11 +1008,7 @@ class QemuProcessManager(
                 baseEffectiveVm.displayBackend
             }
             val baseAdjustedVm = if (disableGlAndSdlFallback) {
-                val safeVga = when (baseEffectiveVm.vgaCard) {
-                    "virtio-vga-gl", "virtio-vga-venus", "win7-aero-virgl" -> "virtio-vga"
-                    "virtio-gpu-gl-pci", "virtio-gpu-gl-venus", "virtio-gpu-rutabaga" -> "virtio-gpu-pci"
-                    else -> baseEffectiveVm.vgaCard
-                }
+                val safeVga = QemuCommandBuilder.applyStabilityFallbackVga(baseEffectiveVm.vgaCard)
                 val safeStorage = if (baseEffectiveVm.storageController == "ufs") "virtio-blk" else baseEffectiveVm.storageController
                 baseEffectiveVm.copy(
                     displayBackend = safeBaseDisplay,
@@ -1392,6 +1410,21 @@ class QemuProcessManager(
                 if (virglRenderServerFile.exists() && !virglRenderServerFile.canExecute()) {
                     virglRenderServerFile.setExecutable(true)
                 }
+                val vmvgaTurnipIcdFile = if (
+                    usesVmvgaSideBySideBinary &&
+                    !disableGlAndSdlFallback &&
+                    (useVmvgaTurnipIcdFallback ||
+                        effectiveVm.useCustomTurnipDriver ||
+                        effectiveVm.vulkanIcdMode.equals("ADRENO_TURNIP", ignoreCase = true) ||
+                        effectiveVm.vulkanIcdMode.equals("TURNIP_ADRENO", ignoreCase = true))
+                ) {
+                    resolveVmvgaTurnipIcdJson(
+                        filesDir = context.filesDir,
+                        nativeLibraryDir = preFlight.nativeLibraryDir
+                    )
+                } else {
+                    null
+                }
                 val cleanQemuEnv = EngineModeRouter.buildCleanQemuEnvironment(
                     nativeLibraryDir = preFlight.nativeLibraryDir,
                     cacheDir = context.cacheDir,
@@ -1405,8 +1438,20 @@ class QemuProcessManager(
                         if (virglRenderServerFile.exists()) {
                             put("VIRGL_RENDER_SERVER_PATH", virglRenderServerFile.absolutePath)
                         }
-                    }
+                    },
+                    vmvgaTurnipIcdJsonPath = vmvgaTurnipIcdFile?.absolutePath
                 )
+                if (vmvgaTurnipIcdFile != null && cleanQemuEnv["VK_ICD_FILENAMES"] != null) {
+                    val loaderDir = stageVmvgaTurnipVulkanLoaderDir(vmSessionDir, preFlight.nativeLibraryDir)
+                    if (loaderDir != null) {
+                        cleanQemuEnv["LD_LIBRARY_PATH"] = "${loaderDir.absolutePath}:${cleanQemuEnv["LD_LIBRARY_PATH"]}"
+                    }
+                    appendLog(
+                        "SYSTEM",
+                        "[VMVGA-VULKAN] Turnip/Freedreno ICD active for DXVK: VK_ICD_FILENAMES=${cleanQemuEnv["VK_ICD_FILENAMES"]}" +
+                            if (loaderDir != null) " (Khronos loader=${loaderDir.name})" else ""
+                    )
+                }
                 val env = pb.environment()
                 env.clear()
                 env.putAll(cleanQemuEnv)
@@ -1876,7 +1921,24 @@ class QemuProcessManager(
                         cleanupAfterExit()
                         return@launch
                     }
-                    appendLog("SYSTEM", "[QEMU-EXIT] ${engine.engineId} process exited with code $exitCode")
+                    val fatalSignalName = signalNameForExitCode(exitCode)
+                    val exitSuffix = if (fatalSignalName != null) " ($fatalSignalName)" else ""
+                    appendLog("SYSTEM", "[QEMU-EXIT] ${engine.engineId} process exited with code $exitCode$exitSuffix")
+                    var fatalSignalLogcatSummary = ""
+                    if (fatalSignalName != null && !userRequestedStop) {
+                        val crashLines = captureFatalSignalLogcatLines(binaryFile.name)
+                        if (crashLines.isNotEmpty()) {
+                            crashLines.forEach { line ->
+                                appendLog("STDERR", "[CRASH-LOGCAT] $line")
+                            }
+                            fatalSignalLogcatSummary = crashLines.firstOrNull {
+                                it.contains("pc ", ignoreCase = true) ||
+                                    it.contains("signal ", ignoreCase = true) ||
+                                    it.contains("SNAPVM-CRASH", ignoreCase = true) ||
+                                    it.contains("#00", ignoreCase = true)
+                            } ?: crashLines.first()
+                        }
+                    }
                     val elapsedMs = System.currentTimeMillis() - processLaunchedAtMs
                     if (exitCode != 0 &&
                         (_processState.value == QemuProcessState.RUNNING || _processState.value == QemuProcessState.PAUSED)
@@ -1980,29 +2042,85 @@ class QemuProcessManager(
                             fullStderrLow.contains("virgl") ||
                             fullStderrLow.contains("opengl") ||
                             fullStderrLow.contains("virtio-gpu-gl") ||
-                            fullStderrLow.contains("virtio-vga-gl")
-                        val isDisplayOrExperimentalFlagFailure = (hasExplicitGlError || launchedWithSdlOrEgl || effectiveVm.useCustomTurnipDriver || effectiveVm.nativeContextGpuEnabled || effectiveVm.storageController == "ufs") &&
-                            elapsedMs < 10_000L && (
-                            hasExplicitGlError ||
-                                lowTail.contains("sdl") ||
-                                lowTail.contains("display") ||
-                                lowTail.contains("venus") ||
-                                lowTail.contains("vulkan") ||
-                                lowTail.contains("turnip") ||
-                                lowTail.contains("native-context") ||
-                                lowTail.contains("blob") ||
-                                lowTail.contains("ufs") ||
-                                lowTail.contains("x11") ||
-                                lowTail.contains("dri") ||
-                                lowTail.contains("drm") ||
-                                lowTail.contains("video device") ||
-                                lowTail.isBlank()
+                            fullStderrLow.contains("virtio-vga-gl") ||
+                            fullStderrLow.contains("vmvga") ||
+                            fullStderrLow.contains("dxvk")
+                        val isVmvgaSideBySideCrash = (usesVmvgaSideBySideBinary ||
+                            effectiveVm.vgaCard == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK) &&
+                            exitCode != 0 &&
+                            elapsedMs < 15_000L
+                        val isDisplayOrExperimentalFlagFailure = isVmvgaSideBySideCrash || (
+                            (hasExplicitGlError || launchedWithSdlOrEgl || effectiveVm.useCustomTurnipDriver || effectiveVm.nativeContextGpuEnabled || effectiveVm.storageController == "ufs") &&
+                                elapsedMs < 10_000L && (
+                                hasExplicitGlError ||
+                                    lowTail.contains("sdl") ||
+                                    lowTail.contains("display") ||
+                                    lowTail.contains("venus") ||
+                                    lowTail.contains("vulkan") ||
+                                    lowTail.contains("turnip") ||
+                                    lowTail.contains("native-context") ||
+                                    lowTail.contains("blob") ||
+                                    lowTail.contains("ufs") ||
+                                    lowTail.contains("x11") ||
+                                    lowTail.contains("dri") ||
+                                    lowTail.contains("drm") ||
+                                    lowTail.contains("video device") ||
+                                    lowTail.isBlank()
+                                )
                             )
+                        // Before downgrading VMVGA all the way to stock 2D VirtIO-VGA, if Qualcomm's
+                        // system libvulkan.so failed DXVK extension checks and a staged Turnip/Freedreno
+                        // ICD JSON is available, retry VMVGA once with isolated VK_ICD_FILENAMES.
+                        val isVmvgaVulkanExtensionFailure = usesVmvgaSideBySideBinary &&
+                            !useVmvgaTurnipIcdFallback &&
+                            !disableGlAndSdlFallback &&
+                            recoveryAttemptCount < 2 &&
+                            VirtualizationEngineType.isQemuBackedRuntime(engine.engineId) && (
+                            fullStderrLow.contains("vk_ext_headless_surface") ||
+                                fullStderrLow.contains("vk_khr_android_surface") ||
+                                fullStderrLow.contains("vulkan instance extension") ||
+                                fullStderrLow.contains("dxvk initialization failed") ||
+                                fullStderrLow.contains("vkcreateinstance")
+                            )
+                        if (isVmvgaVulkanExtensionFailure) {
+                            val turnipIcd = resolveVmvgaTurnipIcdJson(
+                                filesDir = context.filesDir,
+                                nativeLibraryDir = preFlight.nativeLibraryDir
+                            )
+                            if (turnipIcd != null) {
+                                appendLog(
+                                    "SYSTEM",
+                                    "[VMVGA-VULKAN] System Vulkan failed DXVK extension check — retrying VMVGA once with staged Turnip/Freedreno ICD (${turnipIcd.name})..."
+                                )
+                                _lastError.value = null
+                                cleanupAfterExit(preserveActiveStateForRecovery = true)
+                                launchVmInternal(
+                                    vm = vm,
+                                    disableGlAndSdlFallback = false,
+                                    bypassWarmBoot = bypassWarmBoot,
+                                    sandboxSnapshotMode = sandboxSnapshotMode,
+                                    luksPassphrase = luksPassphrase,
+                                    lanVncBindAll = lanVncBindAll,
+                                    disableAudioFallback = disableAudioFallback,
+                                    overrideRamLimitMb = overrideRamLimitMb,
+                                    recoveryAttemptCount = recoveryAttemptCount + 1,
+                                    useVmvgaTurnipIcdFallback = true
+                                )
+                                return@launch
+                            }
+                        }
                         if (!disableGlAndSdlFallback && recoveryAttemptCount < 2 && isDisplayOrExperimentalFlagFailure && VirtualizationEngineType.isQemuBackedRuntime(engine.engineId)) {
-                            val reason = stderrTail.ifBlank { "Experimental GPU/Vulkan/UFS initialization failed (exit=$exitCode)" }
+                            val signalHint = if (fatalSignalName != null) " ($fatalSignalName, exit=$exitCode)" else " (exit=$exitCode)"
+                            val reason = stderrTail.ifBlank {
+                                if (isVmvgaSideBySideCrash) {
+                                    "VMVGA/DXVK process failed$signalHint"
+                                } else {
+                                    "Experimental GPU/Vulkan/UFS initialization failed$signalHint"
+                                }
+                            }
                             appendLog(
                                 "EGL_ERR",
-                                "[STABILITY] Auto-fallback triggered: $reason -> switching automatically to Safe Standard/VirtIO-2D Display & System Vulkan..."
+                                "[STABILITY] Auto-fallback triggered: $reason -> switching automatically to stock QEMU Safe VirtIO-2D Display & System Vulkan..."
                             )
                             _lastError.value = "Auto-fallback ($reason) — running in Safe Display/Storage mode"
                             cleanupAfterExit(preserveActiveStateForRecovery = true)
@@ -2174,12 +2292,16 @@ class QemuProcessManager(
                         } else {
                             ""
                         }
+                        val signalDetailSuffix = buildString {
+                            if (fatalSignalName != null) append(" [$fatalSignalName]")
+                            if (fatalSignalLogcatSummary.isNotBlank()) append(" | $fatalSignalLogcatSummary")
+                        }
                         _lastError.value = if (stderrTail.isNotBlank()) {
-                            "[QEMU-CRASH] ${engine.engineId} exited ($exitCode): $stderrTail$missingHint"
+                            "[QEMU-CRASH] ${engine.engineId} exited ($exitCode)$signalDetailSuffix: $stderrTail$missingHint"
                         } else if (preFlight.missingTermuxSharedLibs.isNotEmpty()) {
-                            "[QEMU-CRASH] ${engine.engineId} exited ($exitCode). Missing Termux shared .so libs in nativeLibraryDir: ${preFlight.missingTermuxSharedLibs.take(5).joinToString(", ")}"
+                            "[QEMU-CRASH] ${engine.engineId} exited ($exitCode)$signalDetailSuffix. Missing Termux shared .so libs in nativeLibraryDir: ${preFlight.missingTermuxSharedLibs.take(5).joinToString(", ")}"
                         } else {
-                            "[QEMU-CRASH] ${engine.engineId} terminated with exit code $exitCode (check stderr console)"
+                            "[QEMU-CRASH] ${engine.engineId} terminated with exit code $exitCode$signalDetailSuffix (check stderr console)"
                         }
                         _processState.value = QemuProcessState.ERROR
                     } else if (exitCode == 0 && elapsedMs >= VmBootWatchdog.CLEAN_BOOT_THRESHOLD_MS) {
@@ -3626,6 +3748,129 @@ class QemuProcessManager(
                 }
             }
             return trimmedCount
+        }
+
+        /**
+         * Maps POSIX signal exit codes (`128 + sig`) to human-readable signal names
+         * (e.g., 132 -> SIGILL, 134 -> SIGABRT, 135 -> SIGBUS, 139 -> SIGSEGV).
+         */
+        fun signalNameForExitCode(exitCode: Int): String? = when (exitCode) {
+            132 -> "SIGILL"
+            133 -> "SIGTRAP"
+            134 -> "SIGABRT"
+            135 -> "SIGBUS"
+            136 -> "SIGFPE"
+            137 -> "SIGKILL"
+            139 -> "SIGSEGV"
+            141 -> "SIGPIPE"
+            143 -> "SIGTERM"
+            else -> if (exitCode in 129..192) "SIG(${exitCode - 128})" else null
+        }
+
+        /**
+         * Captures recent Android tombstoned/DEBUG/libc crash lines (faulting PC, `.so` library,
+         * and symbol) after a fatal native signal exit so users see the exact crash site in VM logs.
+         */
+        fun captureFatalSignalLogcatLines(binaryNameHint: String = ""): List<String> {
+            return runCatching {
+                val proc = ProcessBuilder("logcat", "-d", "-t", "40", "-s", "DEBUG:*", "libc:*")
+                    .redirectErrorStream(true)
+                    .start()
+                val raw = proc.inputStream.bufferedReader().use { it.readText() }
+                if (!proc.waitFor(2_000L, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    proc.destroyForcibly()
+                }
+                val hintLower = binaryNameHint.lowercase()
+                raw.lineSequence()
+                    .map { it.trim() }
+                    .filter { line ->
+                        line.isNotBlank() && (
+                            line.contains("signal ", ignoreCase = true) ||
+                                line.contains("pc ", ignoreCase = true) ||
+                                line.contains("backtrace:", ignoreCase = true) ||
+                                line.contains("#00", ignoreCase = true) ||
+                                line.contains("#01", ignoreCase = true) ||
+                                line.contains("#02", ignoreCase = true) ||
+                                line.contains("Fatal signal", ignoreCase = true) ||
+                                line.contains("SNAPVM-CRASH", ignoreCase = true) ||
+                                line.contains("libqemu", ignoreCase = true) ||
+                                line.contains("libdxvk", ignoreCase = true) ||
+                                (hintLower.isNotBlank() && line.lowercase().contains(hintLower))
+                            )
+                    }
+                    .take(12)
+                    .toList()
+            }.getOrDefault(emptyList())
+        }
+
+        /**
+         * Resolves a staged Turnip/Freedreno Vulkan ICD manifest (`freedreno_icd.json` or
+         * `freedreno_icd.aarch64.json`) strictly for `vmvga-aero-dxvk` DXVK fallback without
+         * touching VirGL or SnapLinux container ICD configurations.
+         */
+        fun resolveVmvgaTurnipIcdJson(
+            filesDir: File,
+            nativeLibraryDir: String,
+            activeTurnipDriverId: String = ""
+        ): File? {
+            if (activeTurnipDriverId.isNotBlank()) {
+                val selected = TurnipDriverManager.findDriverById(filesDir, activeTurnipDriverId)
+                val selectedIcd = selected?.icdJsonPath?.let { File(it) }
+                if (selectedIcd != null && selectedIcd.isFile) {
+                    return selectedIcd
+                }
+            }
+            val installedCustom = TurnipDriverManager.listCustomDrivers(filesDir)
+                .map { File(it.icdJsonPath) }
+                .firstOrNull { it.isFile }
+            if (installedCustom != null) {
+                return installedCustom
+            }
+            val candidateFiles = listOf(
+                File(filesDir, "vmvga_vk_icd/freedreno_icd.json"),
+                File(filesDir, "vulkan_drivers/freedreno_icd.json"),
+                File(filesDir, "vulkan_drivers/freedreno_icd.aarch64.json"),
+                File(nativeLibraryDir, "freedreno_icd.json"),
+                File(nativeLibraryDir, "freedreno_icd.aarch64.json")
+            )
+            candidateFiles.firstOrNull { it.isFile }?.let { return it }
+
+            val bundledFreedrenoSo = File(nativeLibraryDir, "libvulkan_freedreno.so")
+            if (bundledFreedrenoSo.isFile) {
+                val icdDir = File(filesDir, "vmvga_vk_icd").apply { mkdirs() }
+                val icdFile = File(icdDir, TurnipDriverManager.ICD_FILE_NAME)
+                val json = """
+                    {
+                      "file_format_version": "1.0.0",
+                      "ICD": {
+                        "library_path": "${bundledFreedrenoSo.absolutePath}",
+                        "api_version": "1.3.0"
+                      }
+                    }
+                """.trimIndent()
+                runCatching { icdFile.writeText(json, Charsets.UTF_8) }
+                if (icdFile.isFile) return icdFile
+            }
+            return null
+        }
+
+        /**
+         * Stages an isolated per-session directory containing `libvulkan.so -> libvulkan_loader_generic.so`
+         * so `dlopen("libvulkan.so")` in `libqemu-system-x86_64-vmvga.so` loads the Khronos Vulkan loader
+         * (which honors `VK_ICD_FILENAMES`) ONLY during VMVGA Turnip fallback without affecting any other VM.
+         */
+        fun stageVmvgaTurnipVulkanLoaderDir(vmSessionDir: File, nativeLibraryDir: String): File? {
+            val genericLoader = File(nativeLibraryDir, "libvulkan_loader_generic.so")
+            if (!genericLoader.isFile) return null
+            val loaderDir = File(vmSessionDir, "vmvga_vk_loader").apply { mkdirs() }
+            val linkFile = File(loaderDir, "libvulkan.so")
+            return runCatching {
+                if (linkFile.exists() || java.nio.file.Files.isSymbolicLink(linkFile.toPath())) {
+                    linkFile.delete()
+                }
+                java.nio.file.Files.createSymbolicLink(linkFile.toPath(), genericLoader.toPath())
+                loaderDir
+            }.getOrNull()
         }
     }
 }
