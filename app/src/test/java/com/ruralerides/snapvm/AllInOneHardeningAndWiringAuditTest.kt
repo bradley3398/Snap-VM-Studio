@@ -2213,6 +2213,21 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue("snapvm_qge.c must export snapqge_auto_init", qgeCText.contains("snapqge_auto_init"))
         assertTrue("snapvm_qge.c must send GPU AHB handles over Unix socket", qgeCText.contains("AHardwareBuffer_sendHandleToUnixSocket"))
         assertTrue("snapvm_qge.c must send 2D double-buffered memfd over SCM_RIGHTS", qgeCText.contains("SCM_RIGHTS") && qgeCText.contains("__NR_memfd_create"))
+        assertFalse("snapvm_qge.c must NOT include non-existent ui/cursor.h", qgeCText.contains("ui/cursor.h"))
+        assertFalse("snapvm_qge.c must NOT call removed QEMU <11 APIs",
+            qgeCText.contains("register_displaychangelistener") ||
+                qgeCText.contains("update_displaychangelistener") ||
+                qgeCText.contains("graphic_hw_update") ||
+                qgeCText.contains("init_keyboard_layout") ||
+                qgeCText.contains("qemu_input_event_send_key_qcode")
+        )
+        assertTrue("snapvm_qge.c must use QEMU 11.2.0 listener & input APIs",
+            qgeCText.contains("qemu_console_register_listener") &&
+                qgeCText.contains("qemu_console_listener_set_refresh") &&
+                qgeCText.contains("qemu_console_hw_update") &&
+                qgeCText.contains("kbd_layout_new") &&
+                qgeCText.contains("qemu_input_event_send_key_linux")
+        )
 
         val cppHost = File(repoRoot, "app/src/main/cpp/snap_display_host.cpp").readText()
         assertTrue("snap_display_host.cpp must receive AHB handles over Unix socket", cppHost.contains("AHardwareBuffer_recvHandleFromUnixSocket"))

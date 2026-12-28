@@ -809,7 +809,7 @@ if vl_c.is_file():
 #ifndef M_BIONIC_SET_HEAP_TAGGING_LEVEL
 #define M_BIONIC_SET_HEAP_TAGGING_LEVEL (-204)
 #endif
-__attribute__((visibility("default"))) volatile const char *snapvm_crash_breadcrumb = NULL;
+__attribute__((visibility("default"))) const char *volatile snapvm_crash_breadcrumb = NULL;
 static void snapvm_fatal_signal_handler(int sig, siginfo_t *info, void *uctx)
 {
     uintptr_t pc = 0;
@@ -1327,7 +1327,7 @@ if console_c.is_file():
         if hdr_anchor in out:
             out = out.replace(
                 hdr_anchor,
-                hdr_anchor + '\n#ifdef __ANDROID__\nextern volatile const char *snapvm_crash_breadcrumb;\n#endif',
+                hdr_anchor + '\n#ifdef __ANDROID__\nextern const char *volatile snapvm_crash_breadcrumb;\n#endif',
                 1,
             )
     if "SNAPVM_DPY_SWITCH_LOG" not in out:
@@ -1417,7 +1417,7 @@ if vnc_c.is_file():
         if hdr_anchor in out:
             out = out.replace(
                 hdr_anchor,
-                hdr_anchor + '\n#ifdef __ANDROID__\nextern volatile const char *snapvm_crash_breadcrumb;\n#endif',
+                hdr_anchor + '\n#ifdef __ANDROID__\nextern const char *volatile snapvm_crash_breadcrumb;\n#endif',
                 1,
             )
     if "#define VNC_REFRESH_INTERVAL_BASE GUI_REFRESH_INTERVAL_DEFAULT" in out:

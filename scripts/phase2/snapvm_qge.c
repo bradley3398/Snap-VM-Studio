@@ -19,11 +19,18 @@
 #include "qemu/thread.h"
 #include "qemu/error-report.h"
 #include "ui/console.h"
+#include "ui/surface.h"
 #include "ui/input.h"
-#include "ui/keymaps.h"
-#include "ui/cursor.h"
+#include "standard-headers/linux/input-event-codes.h"
+
+__attribute__((visibility("default")))
+void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height);
+__attribute__((visibility("default")))
+void snapqge_auto_init(void);
 
 #ifdef __ANDROID__
+#include "keymaps.h"
+#include "vnc_keysym.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -41,6 +48,11 @@
 #include <arm_neon.h>
 #endif
 
+#ifndef __NR_memfd_create
+#if defined(__aarch64__)
+#define __NR_memfd_create 279
+#endif
+#endif
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001U
 #endif
@@ -59,7 +71,7 @@
 #define SNAPQGE_AHB_FLAG_HANDLE_ATTACHED 1u
 #define SNAPQGE_AHB_CACHE_SLOTS          8
 
-typedef struct __attribute__((packed)) SnapQgePacket {
+typedef struct SnapQgePacket {
     uint32_t magic;
     uint32_t type;
     uint32_t flags;
@@ -73,6 +85,7 @@ typedef struct __attribute__((packed)) SnapQgePacket {
     int32_t  g; /* dirtyW | 0        | 0      | 0          */
     int32_t  h; /* dirtyH | 0        | 0      | 0          */
 } SnapQgePacket;
+_Static_assert(sizeof(SnapQgePacket) == 48, "SnapQgePacket must be 48 bytes");
 
 typedef int (*SnapAhbSendHandleFn)(const void *buffer, int socket_fd);
 
@@ -185,10 +198,12 @@ static bool snapqge_send_all_locked(const void *buf, size_t len, int attach_fd)
             msg.msg_control = u.buf;
             msg.msg_controllen = sizeof(u.buf);
             struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-            cmsg->cmsg_level = SOL_SOCKET;
-            cmsg->cmsg_type = SCM_RIGHTS;
-            cmsg->cmsg_len = CMSG_LEN(sizeof(int));
-            memcpy(CMSG_DATA(cmsg), &attach_fd, sizeof(int));
+            if (cmsg != NULL) {
+                cmsg->cmsg_level = SOL_SOCKET;
+                cmsg->cmsg_type = SCM_RIGHTS;
+                cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+                memcpy(CMSG_DATA(cmsg), &attach_fd, sizeof(int));
+            }
         }
 
         ssize_t n = sendmsg(g_qge_fd, &msg, MSG_NOSIGNAL);
@@ -201,7 +216,7 @@ static bool snapqge_send_all_locked(const void *buf, size_t len, int attach_fd)
                 if (sent == 0 && !fd_pending) {
                     return false;
                 }
-                usleep(200);
+                g_usleep(200);
                 continue;
             }
             fprintf(stderr, "[SNAPVM-QGE] socket write error errno=%d, disconnecting\n", errno);
@@ -230,7 +245,8 @@ static bool snapqge_ensure_shm_locked(int w, int h)
 
     snapqge_release_shm_locked();
     const size_t slot_bytes = (size_t)stride * (size_t)h;
-    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    const long pg = sysconf(_SC_PAGESIZE);
+    const size_t page = (pg > 0) ? (size_t)pg : 4096u;
     const size_t aligned_slot = (slot_bytes + page - 1u) & ~(page - 1u);
     const size_t total = aligned_slot * 2u;
 
@@ -278,12 +294,12 @@ static bool snapqge_ensure_shm_locked(int w, int h)
 static void snapqge_handle_key_bql(uint32_t sym, bool down)
 {
     if (g_qge_kbd_layout == NULL) {
-        g_qge_kbd_layout = init_keyboard_layout(name2keysym, "en-us", NULL);
+        g_qge_kbd_layout = kbd_layout_new(name2keysym, "en-us", NULL);
         if (g_qge_kbd_layout == NULL) {
             return;
         }
     }
-    int code = keysym2scancode(g_qge_kbd_layout, sym & 0xFFFFu, NULL, down);
+    int code = keysym2scancode(g_qge_kbd_layout, (int)(sym & 0xFFFFu), NULL, down);
     int keycode = code & SCANCODE_KEYMASK;
     if (!keycode) {
         return;
@@ -296,25 +312,25 @@ static void snapqge_handle_key_bql(uint32_t sym, bool down)
     bool need_shift = (code & SCANCODE_SHIFT) != 0;
     if (down) {
         if (need_shift != g_qge_shift_held) {
-            qemu_input_event_send_key_qcode(g_qge_con, Q_KEY_CODE_SHIFT, need_shift);
+            qemu_input_event_send_key_linux(g_qge_con, KEY_LEFTSHIFT, need_shift);
         }
         if (code & SCANCODE_ALTGR) {
-            qemu_input_event_send_key_qcode(g_qge_con, Q_KEY_CODE_ALT_R, true);
+            qemu_input_event_send_key_linux(g_qge_con, KEY_RIGHTALT, true);
         }
         if (code & SCANCODE_CTRL) {
-            qemu_input_event_send_key_qcode(g_qge_con, Q_KEY_CODE_CTRL, true);
+            qemu_input_event_send_key_linux(g_qge_con, KEY_LEFTCTRL, true);
         }
     }
     qemu_input_event_send_key_number(g_qge_con, keycode, down);
     if (!down) {
         if (code & SCANCODE_CTRL) {
-            qemu_input_event_send_key_qcode(g_qge_con, Q_KEY_CODE_CTRL, false);
+            qemu_input_event_send_key_linux(g_qge_con, KEY_LEFTCTRL, false);
         }
         if (code & SCANCODE_ALTGR) {
-            qemu_input_event_send_key_qcode(g_qge_con, Q_KEY_CODE_ALT_R, false);
+            qemu_input_event_send_key_linux(g_qge_con, KEY_RIGHTALT, false);
         }
         if (need_shift != g_qge_shift_held) {
-            qemu_input_event_send_key_qcode(g_qge_con, Q_KEY_CODE_SHIFT, g_qge_shift_held);
+            qemu_input_event_send_key_linux(g_qge_con, KEY_LEFTSHIFT, g_qge_shift_held);
         }
     }
 }
@@ -398,7 +414,7 @@ static void snapqge_on_host_readable(void *opaque)
             if (hz > 144) hz = 144;
             int ms = (1000 + hz / 2) / hz;
             if (ms < 6) ms = 6;
-            update_displaychangelistener(&g_qge_dcl, (uint64_t)ms);
+            qemu_console_listener_set_refresh(&g_qge_dcl, (uint64_t)ms);
             fprintf(stderr, "[SNAPVM-QGE] refresh rate -> %dHz (%dms)\n", hz, ms);
             break;
         }
@@ -423,7 +439,7 @@ static bool snapqge_try_connect_locked(void)
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, g_qge_sock_path, sizeof(addr.sun_path) - 1);
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_qge_sock_path);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
         return false;
@@ -513,7 +529,7 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
 
     /* Blend hardware cursor onto RGBA frame when active */
     QEMUCursor *c = g_qge_cursor;
-    if (c != NULL && g_qge_cursor_on && c->data != NULL) {
+    if (c != NULL && g_qge_cursor_on && c->width > 0 && c->height > 0) {
         int cx0 = g_qge_cursor_x - c->hot_x;
         int cy0 = g_qge_cursor_y - c->hot_y;
         for (int r = 0; r < c->height; r++) {
@@ -599,7 +615,7 @@ static void snapqge_dpy_switch(DisplayChangeListener *dcl, DisplaySurface *new_s
 static void snapqge_dpy_refresh(DisplayChangeListener *dcl)
 {
     if (dcl != NULL && dcl->con != NULL) {
-        graphic_hw_update(dcl->con);
+        qemu_console_hw_update(dcl->con);
     }
     qemu_mutex_lock(&g_qge_lock);
     if (g_qge_dirty && g_qge_surface != NULL && g_qge_surface->image != NULL) {
@@ -739,8 +755,7 @@ void snapqge_auto_init(void)
         return;
     }
     qemu_mutex_init(&g_qge_lock);
-    strncpy(g_qge_sock_path, sock, sizeof(g_qge_sock_path) - 1);
-    g_qge_sock_path[sizeof(g_qge_sock_path) - 1] = '\0';
+    snprintf(g_qge_sock_path, sizeof(g_qge_sock_path), "%s", sock);
     g_qge_enabled = true;
     g_qge_initialized = true;
 
@@ -757,17 +772,17 @@ void snapqge_auto_init(void)
 
     g_qge_con = qemu_console_lookup_default();
     memset(&g_qge_dcl, 0, sizeof(g_qge_dcl));
-    g_qge_dcl.ops = &g_qge_ops;
-    g_qge_dcl.con = g_qge_con;
-    register_displaychangelistener(&g_qge_dcl);
-    update_displaychangelistener(&g_qge_dcl, (uint64_t)ms);
+    qemu_console_register_listener(g_qge_con, &g_qge_dcl, &g_qge_ops);
+    qemu_console_listener_set_refresh(&g_qge_dcl, (uint64_t)ms);
     fprintf(stderr, "[SNAPVM-QGE] initialized zero-copy display bridge sock=%s refresh=%dHz (%dms)\n",
             g_qge_sock_path, hz, ms);
 }
 #else
+__attribute__((visibility("default")))
 void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height)
 {
     (void)ahb_ptr; (void)width; (void)height;
 }
+__attribute__((visibility("default")))
 void snapqge_auto_init(void) {}
 #endif
