@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -55,6 +56,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,6 +90,8 @@ import com.ruralerides.snapvm.engine.RemoteHttpIsoValidator
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmStartupChime
 import com.ruralerides.snapvm.engine.WindowsUnattendedConfig
+import com.ruralerides.snapvm.ui.components.DisplayBackendHelpDialog
+import com.ruralerides.snapvm.ui.components.VramSizeSelectorRow
 import com.ruralerides.snapvm.ui.components.LinuxCloudInitWizardDialog
 import com.ruralerides.snapvm.ui.components.QemuPhase4HypervisorPanel
 import com.ruralerides.snapvm.ui.components.WindowsUnattendedWizardDialog
@@ -163,9 +167,11 @@ fun EditVmBottomSheet(
     var engineType by remember(vm.id) { mutableStateOf(vm.engineType) }
     var architecture by remember(vm.id) { mutableStateOf(vm.architecture) }
     var displayBackend by remember(vm.id) { mutableStateOf(vm.displayBackend) }
+    var showDisplayHelpDialog by remember(vm.id) { mutableStateOf(false) }
     var gpuAccelMode by remember(vm.id) { mutableStateOf(vm.gpuAccelMode) }
     var vulkanIcdMode by remember(vm.id) { mutableStateOf(vm.vulkanIcdMode) }
     var displayResolution by remember(vm.id) { mutableStateOf(vm.displayResolution) }
+    var vramMb by remember(vm.id) { mutableIntStateOf(vm.vramMb) }
     var virgl by remember(vm.id) { mutableStateOf(vm.virglOpenGlEs) }
     var turnipZink by remember(vm.id) { mutableStateOf(vm.turnipZinkEnabled) }
     var cores by remember(vm.id) { mutableFloatStateOf(vm.cpuCores.toFloat().coerceIn(1f, maxCores.toFloat())) }
@@ -302,6 +308,7 @@ fun EditVmBottomSheet(
         audioBackend = if (vm.audioBackend.lowercase() in QemuCommandBuilder.SUPPORTED_QEMU_AUDIO_BACKENDS) vm.audioBackend else "android_live"
         audioDevice = vm.audioDevice
         vgaCard = vm.vgaCard
+        vramMb = vm.vramMb
         enable3dAcceleration = vm.enable3dAcceleration
         nicModel = vm.nicModel
         storageController = vm.storageController
@@ -446,6 +453,7 @@ fun EditVmBottomSheet(
         audioBackend = audioBackend,
         audioDevice = audioDevice,
         vgaCard = vgaCard,
+        vramMb = vramMb,
         enable3dAcceleration = enable3dAcceleration,
         nicModel = nicModel,
         storageController = storageController,
@@ -1695,17 +1703,63 @@ fun EditVmBottomSheet(
                                                     modifier = Modifier.padding(10.dp),
                                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
-                                                    Text(
-                                                        text = "VMVGA Aero Status: ${vmvgaCap.vmvgaBadge}",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "VMVGA Aero Status: ${vmvgaCap.vmvgaBadge}",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        IconButton(
+                                                            onClick = { showDisplayHelpDialog = true },
+                                                            modifier = Modifier
+                                                                .minimumInteractiveComponentSize()
+                                                                .testTag("edit_vm_vmvga_help_button")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                                                                contentDescription = "VMVGA and display guide",
+                                                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                                            )
+                                                        }
+                                                    }
+                                                    val liveVmvgaVram = QemuNextGenGpuAndAeroEngine.resolveEffectiveVramMb(
+                                                        vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+                                                        requestedVramMb = vramMb,
+                                                        isAero3dActive = true
                                                     )
                                                     Text(
-                                                        text = "Standalone display INF only (DO NOT install full VMware Tools): Win7/8 = 8.17.03 · Vista = 8.16.01 · Win10/11 = 9.17.11 · XP = 12.01.08. Emits -device vmvga and vmport=on in 10. CLI (requires Phase 2 qemu-vmvga + dxvk-native binaries at boot).",
+                                                        text = "Standalone display INF only (DO NOT install full VMware Tools): Win7/8 = 8.17.03 · Vista = 8.16.01 · Win10/11 = 9.17.11 · XP = 12.01.08. Emits -global vmvga.vgamem_mb=$liveVmvgaVram, -global vmvga.vgpu=9/10/11, -device vmvga, and vmport=on.",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSecondaryContainer
                                                     )
+                                                    FlowRow(
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        QemuNextGenGpuAndAeroEngine.VMVGA_VGPU_OPTIONS.forEach { (modeId, modeLabel) ->
+                                                            val sel = gpuAccelMode == modeId ||
+                                                                (modeId == QemuNextGenGpuAndAeroEngine.VMVGA_VGPU_MODE_AUTO &&
+                                                                    !QemuNextGenGpuAndAeroEngine.isExplicitVgpuOverride(gpuAccelMode))
+                                                            FilterChip(
+                                                                selected = sel,
+                                                                onClick = {
+                                                                    gpuAccelMode = modeId
+                                                                    vGpu = true
+                                                                    enable3dAcceleration = true
+                                                                },
+                                                                label = { Text(modeLabel, style = MaterialTheme.typography.labelSmall) },
+                                                                colors = snapVmFilterChipColors(tokens),
+                                                                border = snapVmFilterChipBorder(tokens, sel),
+                                                                shape = tokens.buttonShape(),
+                                                                modifier = Modifier.testTag("edit_vm_vgpu_chip_$modeId")
+                                                            )
+                                                        }
+                                                    }
                                                     FilledTonalButton(
                                                         onClick = {
                                                             val res = runCatching {
@@ -1803,6 +1857,16 @@ fun EditVmBottomSheet(
                                             }
                                         }
 
+                                        VramSizeSelectorRow(
+                                            vgaCard = vgaCard,
+                                            selectedVramMb = vramMb,
+                                            isAero3dActive = enable3dAcceleration ||
+                                                gpuAccelMode == "AERO_WDDM_3D" ||
+                                                QemuNextGenGpuAndAeroEngine.isExplicitVgpuOverride(gpuAccelMode),
+                                            tagPrefix = "edit_vm",
+                                            onSelectVramMb = { vramMb = it }
+                                        )
+
                                         Text("Virtual GPU Pipeline:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             QemuCommandBuilder.GPU_ACCEL_MODES.forEach { (gpuId, lbl) ->
@@ -1854,15 +1918,40 @@ fun EditVmBottomSheet(
                                             }
                                         }
 
-                                        Text(
-                                            text = if (preFlight.capabilities.supportsNativeSdl) {
-                                                "Display Backend (Full QEMU SDL2 + GL Unlocked):"
-                                            } else {
-                                                "Display Backend (Headless QEMU — SDL auto-hidden):"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = tokens.textSecondary
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (preFlight.capabilities.supportsNativeSdl) {
+                                                    "Display Backend (Full QEMU SDL2 + GL Unlocked):"
+                                                } else {
+                                                    "Display Backend (Headless QEMU — SDL auto-hidden):"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textSecondary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            IconButton(
+                                                onClick = { showDisplayHelpDialog = true },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("edit_vm_display_help_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                                                    contentDescription = "Display and 3D guide",
+                                                    tint = tokens.primaryAccent
+                                                )
+                                            }
+                                        }
+                                        if (showDisplayHelpDialog) {
+                                            DisplayBackendHelpDialog(
+                                                activeDisplayBackend = displayBackend,
+                                                activeVgaCard = vgaCard,
+                                                onDismiss = { showDisplayHelpDialog = false }
+                                            )
+                                        }
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             QemuCommandBuilder.availableDisplayBackendOptions(preFlight.capabilities.supportsNativeSdl).forEach { (backend, label) ->
                                                 val selected = displayBackend.equals(backend, ignoreCase = true)

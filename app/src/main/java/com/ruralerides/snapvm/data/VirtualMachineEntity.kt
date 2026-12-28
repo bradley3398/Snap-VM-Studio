@@ -69,6 +69,7 @@ data class VirtualMachineEntity(
     val hyperVEnlightenments: Boolean = true, // hv_relaxed,hv_spinlocks,hv_vapic,hv_time for Windows x86_64
     // Virtual Hardware Devices (Graphics + 3D Accel, Sound, Network, HID, Storage I/O, USB, CPU, TPM)
     val vgaCard: String = "virtio-gpu-pci", // "virtio-gpu-pci", "virtio-vga", "vmware-svga", "qxl-vga", "bochs-display", "std", "cirrus-vga", "ati-vga", "ramfb"
+    val vramMb: Int = 0, // 0 = Auto (device default), or 16/32/64/128/256/512 MB power-of-two VRAM
     val enable3dAcceleration: Boolean = true, // Launches bundled VirGL-EGL/GL4ES 3D server & Turnip/Zink pipeline
     val nicModel: String = "virtio-net-pci", // "virtio-net-pci", "e1000e", "e1000", "rtl8139", "vmxnet3", "ne2k_pci"
     val storageController: String = "virtio-blk", // "virtio-blk", "virtio-scsi", "nvme", "ahci", "ide", "usb-storage"

@@ -1692,5 +1692,266 @@ class AllInOneHardeningAndWiringAuditTest {
             "build_qemu_vmvga_android.sh must not emit out-of-scope dcl inside vnc_desktop_resize",
             qemuText.contains("vnc_desktop_resize(vs);")
         )
+        // Regression guard: AImageReader fallback must register a drain listener to prevent BufferQueue deadlock
+        assertTrue(
+            "build_qemu_vmvga_android.sh must install AImageReader drain listener",
+            qemuText.contains("vmsvga3d_dxvk_drain_listener") && qemuText.contains("AImageReader_setImageListener")
+        )
+    }
+
+    @Test
+    fun testQubeVmParityPasteHelpVgpuAndThreadSafeLogger() {
+        // 1. Samsung Keyboard clipboard normalization
+        val normalized = com.ruralerides.snapvm.ui.components.normalizeGuestKeyboardPasteText(
+            "Hello\r\n\u201Cworld\u201D \u2014 it\u2019s\u00A0OK\u0000!"
+        )
+        assertEquals("Hello\n\"world\" - it's OK!", normalized)
+
+        // 2. IME sentinel replacement diff (normal append, 1-char replacement, multi-char paste)
+        assertEquals("abc", com.ruralerides.snapvm.ui.components.computeImeInsertedText(" ", " abc"))
+        assertEquals("a", com.ruralerides.snapvm.ui.components.computeImeInsertedText(" ", "a"))
+        assertEquals("hello world", com.ruralerides.snapvm.ui.components.computeImeInsertedText(" ", "hello world"))
+        assertEquals("", com.ruralerides.snapvm.ui.components.computeImeInsertedText(" ", " "))
+
+        // 3. VMVGA VGPU generation flags matching QubeVM (9.0c / 10 / 11 / Auto)
+        val vmvgaCaps = QemuCapabilities(
+            supportedDisplayBackends = setOf("none", "vnc"),
+            supportedAudioBackends = setOf("none", "aaudio"),
+            supportedAccelerators = setOf("tcg"),
+            supportedDevices = setOf("vmvga", "intel-hda", "hda-duplex", "piix3-usb-uhci", "usb-tablet", "usb-kbd"),
+            probedBinaryName = QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY,
+            probeSucceeded = true
+        )
+        val win7Vm = VirtualMachineEntity(
+            id = 901,
+            name = "Windows 7 SP1",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            primaryImageUri = "file:///tmp/win7_sp1_x64.qcow2",
+            primaryImageName = "win7_sp1_x64.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32L * 1024L * 1024L * 1024L,
+            ramLimitMb = 2048,
+            cpuCores = 2,
+            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+            gpuAccelMode = QemuNextGenGpuAndAeroEngine.VMVGA_VGPU_MODE_AUTO,
+            displayBackend = QemuCommandBuilder.DISPLAY_VNC,
+            enable3dAcceleration = true
+        )
+        val win7Cmd = QemuCommandBuilder.buildCommand(
+            vm = win7Vm,
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            qemuCapabilities = vmvgaCaps
+        )
+        assertTrue("Win7 VMVGA must emit vmvga.vgamem_mb=128", win7Cmd.contains("vmvga.vgamem_mb=128"))
+        assertTrue("Win7 Auto VMVGA must emit vmvga.vgpu=9", win7Cmd.contains("vmvga.vgpu=9"))
+        assertTrue("Win7 Auto VMVGA must emit -device vmvga", win7Cmd.contains("vmvga"))
+
+        val win10Cmd = QemuCommandBuilder.buildCommand(
+            vm = win7Vm.copy(name = "Windows 10 Pro", primaryImageName = "win10.qcow2"),
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win10.qcow2",
+            qemuCapabilities = vmvgaCaps
+        )
+        assertTrue("Win10 Auto VMVGA must emit vmvga.vgpu=10", win10Cmd.contains("vmvga.vgpu=10"))
+
+        val explicitVgpu11Cmd = QemuCommandBuilder.buildCommand(
+            vm = win7Vm.copy(
+                name = "Debian 13",
+                osFamily = "Linux",
+                primaryImageName = "debian.qcow2",
+                gpuAccelMode = QemuNextGenGpuAndAeroEngine.VMVGA_VGPU_MODE_11
+            ),
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/debian.qcow2",
+            qemuCapabilities = vmvgaCaps
+        )
+        assertTrue("Explicit AERO_VGPU11 must emit vmvga.vgpu=11", explicitVgpu11Cmd.contains("vmvga.vgpu=11"))
+
+        val linuxAutoCmd = QemuCommandBuilder.buildCommand(
+            vm = win7Vm.copy(name = "Debian 13", osFamily = "Linux", primaryImageName = "debian.qcow2"),
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/debian.qcow2",
+            qemuCapabilities = vmvgaCaps
+        )
+        assertFalse(
+            "Linux Auto VMVGA must leave vgpu unset for vmwgfx auto mode",
+            linuxAutoCmd.any { it.startsWith("vmvga.vgpu=") }
+        )
+
+        val safeCmd = QemuCommandBuilder.applyMinimalSafeSeaBiosProfile(
+            win7Cmd,
+            QemuCommandBuilder.ARCH_X86_64
+        )
+        assertFalse("Safe SeaBIOS fallback must strip vmvga.vgamem_mb", safeCmd.any { it.startsWith("vmvga.") })
+
+        // 4. Thread-safe session logger with NUL byte sanitization
+        val tmpDir = Files.createTempDirectory("snapvm_logger_test").toFile()
+        try {
+            val threads = (1..8).map { tid ->
+                Thread {
+                    repeat(15) { i ->
+                        com.ruralerides.snapvm.engine.QemuVmBundleManager.appendSessionLogLine(
+                            tmpDir,
+                            42,
+                            "thread-$tid line-$i\u0000clean\r\nend"
+                        )
+                    }
+                }
+            }
+            threads.forEach { it.start() }
+            threads.forEach { it.join() }
+            val content = com.ruralerides.snapvm.engine.QemuVmBundleManager.readRecentSessionLog(tmpDir, 42, maxChars = 64_000)
+            assertFalse("Session log must strip NUL bytes", content.contains('\u0000'))
+            assertFalse("Session log must normalize CR", content.contains('\r'))
+            assertEquals(120, content.lines().count { it.contains("thread-") })
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testVramSizingAndVmportI8042Guard() {
+        // 1. Power-of-two normalization
+        assertEquals(0, QemuNextGenGpuAndAeroEngine.normalizeVramMb(0))
+        assertEquals(0, QemuNextGenGpuAndAeroEngine.normalizeVramMb(-16))
+        assertEquals(16, QemuNextGenGpuAndAeroEngine.normalizeVramMb(20))
+        assertEquals(128, QemuNextGenGpuAndAeroEngine.normalizeVramMb(100))
+        assertEquals(256, QemuNextGenGpuAndAeroEngine.normalizeVramMb(256))
+        assertEquals(512, QemuNextGenGpuAndAeroEngine.normalizeVramMb(512))
+        assertEquals(512, QemuNextGenGpuAndAeroEngine.normalizeVramMb(1000))
+
+        val caps = QemuCapabilities(
+            supportedDisplayBackends = setOf("none", "vnc"),
+            supportedAudioBackends = setOf("none", "aaudio"),
+            supportedAccelerators = setOf("tcg"),
+            supportedDevices = setOf(
+                "vmvga", "vmware-svga", "qxl-vga", "qxl", "VGA",
+                "intel-hda", "hda-duplex", "piix3-usb-uhci", "usb-tablet", "usb-kbd"
+            ),
+            probedBinaryName = QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY,
+            probeSucceeded = true
+        )
+        val baseVm = VirtualMachineEntity(
+            id = 902,
+            name = "Windows 7 SP1",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            primaryImageUri = "file:///tmp/win7_sp1_x64.qcow2",
+            primaryImageName = "win7_sp1_x64.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32L * 1024L * 1024L * 1024L,
+            ramLimitMb = 2048,
+            cpuCores = 2,
+            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+            displayBackend = QemuCommandBuilder.DISPLAY_VNC,
+            enable3dAcceleration = true,
+            vramMb = 0
+        )
+
+        // 2. VMVGA Auto (128 MB) vs explicit 256 MB
+        val vmvgaAuto = QemuCommandBuilder.buildCommand(
+            vm = baseVm,
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            qemuCapabilities = caps
+        )
+        assertTrue("VMVGA Auto must emit 128 MB: $vmvgaAuto", vmvgaAuto.contains("vmvga.vgamem_mb=128"))
+
+        val vmvga256 = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(vramMb = 256),
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            qemuCapabilities = caps
+        )
+        assertTrue("VMVGA 256 MB must emit 256: $vmvga256", vmvga256.contains("vmvga.vgamem_mb=256"))
+
+        // 3. vmware-svga explicit 256 MB
+        val svga256 = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(vgaCard = "vmware-svga", vramMb = 256),
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            qemuCapabilities = caps
+        )
+        assertTrue("vmware-svga 256 MB must emit vgamem_mb=256: $svga256", svga256.any { it.contains("vmware-svga,vgamem_mb=256") })
+
+        // 4. qxl-vga preserves defaults on Auto (0) and scales on explicit 256 MB
+        val qxlAuto = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(vgaCard = "qxl-vga", enable3dAcceleration = false, vGpuEnabled = true, vramMb = 0),
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            qemuCapabilities = caps
+        )
+        assertTrue(
+            "qxl-vga Auto 2D must keep default 64/64/64: $qxlAuto",
+            qxlAuto.contains("qxl-vga,ram_size_mb=64,vram_size_mb=64,vgamem_mb=64")
+        )
+        val qxl256 = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(vgaCard = "qxl-vga", enable3dAcceleration = false, vGpuEnabled = true, vramMb = 256),
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            qemuCapabilities = caps
+        )
+        assertTrue(
+            "qxl-vga 256 MB must emit vgamem_mb=256,ram_size_mb=512,vram_size_mb=256: $qxl256",
+            qxl256.contains("qxl-vga,vgamem_mb=256,ram_size_mb=512,vram_size_mb=256")
+        )
+
+        // 5. std keeps bare -vga std on Auto and emits -global VGA.vgamem_mb=64 on explicit 64 MB
+        val stdAuto = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(vgaCard = "std", enable3dAcceleration = false, vGpuEnabled = false, vramMb = 0),
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            qemuCapabilities = caps
+        )
+        assertTrue("std Auto must emit -vga std", stdAuto.joinToString(" ").contains("-vga std"))
+        assertFalse("std Auto must not emit VGA.vgamem_mb", stdAuto.any { it.startsWith("VGA.vgamem_mb=") })
+
+        val std64 = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(vgaCard = "std", enable3dAcceleration = false, vGpuEnabled = false, vramMb = 64),
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            qemuCapabilities = caps
+        )
+        assertTrue("std 64 MB must emit -global VGA.vgamem_mb=64: $std64", std64.joinToString(" ").contains("-global VGA.vgamem_mb=64"))
+
+        // 6. hw/i386/vmport.c requires i8042 enabled: i8042=off must suppress vmport=on
+        val noI8042 = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(customCliFlags = "-machine i8042=off"),
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            qemuCapabilities = caps
+        )
+        assertFalse(
+            "i8042=off must omit vmport=on to prevent QEMU vmport fatal error: $noI8042",
+            noI8042.any { it.contains("vmport=on") }
+        )
+
+        // 7. Safe SeaBIOS profile strips vmvga.*, qxl-vga.*, and VGA.vgamem_mb=
+        val mixedArgs = listOf(
+            "qemu-system-x86_64",
+            "-global", "vmvga.vgamem_mb=256",
+            "-global", "qxl-vga.ram_size_mb=512",
+            "-global", "VGA.vgamem_mb=64",
+            "-vga", "none",
+            "-device", "vmvga"
+        )
+        val stripped = QemuCommandBuilder.applyMinimalSafeSeaBiosProfile(mixedArgs, QemuCommandBuilder.ARCH_X86_64)
+        assertFalse("Must strip vmvga.*", stripped.any { it.startsWith("vmvga.") })
+        assertFalse("Must strip qxl-vga.*", stripped.any { it.startsWith("qxl-vga.") })
+        assertFalse("Must strip VGA.vgamem_mb=", stripped.any { it.startsWith("VGA.vgamem_mb=") })
     }
 }

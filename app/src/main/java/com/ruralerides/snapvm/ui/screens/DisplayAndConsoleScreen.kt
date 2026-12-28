@@ -62,6 +62,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -118,6 +119,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import com.ruralerides.snapvm.ui.components.DisplayBackendHelpDialog
+import com.ruralerides.snapvm.ui.components.computeImeInsertedText
+import com.ruralerides.snapvm.ui.components.normalizeGuestKeyboardPasteText
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -781,6 +785,7 @@ private fun DisplayConsoleBody(
     var showAudioMixerDialog by remember { mutableStateOf(false) }
     var showShaderPickerDialog by remember { mutableStateOf(false) }
     var showControlCenterDialog by remember { mutableStateOf(false) }
+    var showDisplayHelpDialog by remember { mutableStateOf(false) }
     var showCalibrationDialog by remember { mutableStateOf(false) }
     var showQuickComboBar by remember { mutableStateOf(false) }
     var showPerfHud by remember(showPerfHudDefault) { mutableStateOf(showPerfHudDefault) }
@@ -1011,6 +1016,7 @@ private fun DisplayConsoleBody(
                     onCaptureScreenshotPng(shot)
                 },
                 onOpenSnappyClick = { showSnappyDialog = true },
+                onOpenDisplayHelpClick = { showDisplayHelpDialog = true },
                 softKeyboardActive = softKeyboardActive,
                 showProKeyboardToolbar = showProKeyboardToolbar,
                 onToggleSoftKeyboard = toggleVmSoftKeyboard,
@@ -1387,6 +1393,13 @@ private fun DisplayConsoleBody(
         showQuickComboBar = showQuickComboBar,
         onToggleQuickComboBar = { showQuickComboBar = !showQuickComboBar }
     )
+    if (showDisplayHelpDialog) {
+        DisplayBackendHelpDialog(
+            activeDisplayBackend = activeVm?.displayBackend.orEmpty(),
+            activeVgaCard = activeVm?.vgaCard.orEmpty(),
+            onDismiss = { showDisplayHelpDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -1688,6 +1701,7 @@ private fun DisplayConsoleHeaderAndStatusCard(
     onDismissErrorCountChange: (Int) -> Unit,
     onCaptureScreenshotClick: () -> Unit,
     onOpenSnappyClick: () -> Unit,
+    onOpenDisplayHelpClick: () -> Unit,
     softKeyboardActive: Boolean,
     showProKeyboardToolbar: Boolean,
     onToggleSoftKeyboard: () -> Unit,
@@ -1854,6 +1868,18 @@ private fun DisplayConsoleHeaderAndStatusCard(
                                 imageVector = Icons.Default.AutoAwesome,
                                 contentDescription = "Ask Snappy AI Co-Pilot",
                                 tint = Color(0xFF2DD4BF)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenDisplayHelpClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("viewer_display_help_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                                contentDescription = "Display and 3D guide",
+                                tint = tokens.textSecondary
                             )
                         }
                         IconButton(
@@ -3795,33 +3821,41 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
         onValueChange = { updated ->
             val prevText = liveImeFieldValue.text
             val newText = updated.text
-            when {
-                newText.length < prevText.length -> {
-                    onSendVncKeyWithModifiers(0xFF08, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                }
-                newText.length > prevText.length -> {
-                    val added = if (newText.startsWith(prevText)) {
-                        newText.substring(prevText.length)
-                    } else {
-                        newText.trimStart(' ')
-                    }
-                    added.forEach { ch ->
+            val insertedRaw = computeImeInsertedText(prevText, newText)
+            if (insertedRaw.isNotEmpty()) {
+                val normalized = normalizeGuestKeyboardPasteText(insertedRaw)
+                if (stickyCtrl || stickyAlt || stickySuper) {
+                    normalized.forEach { ch ->
                         if (ch == '\n') {
                             onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        } else if (stickyCtrl || stickyAlt || stickySuper) {
+                        } else {
                             val sym = KeySymMap.unicodeToKeysym(ch.code)
                             onSendVncKeyWithModifiers(sym, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        } else {
-                            onSendVncText(ch.toString())
                         }
                     }
+                } else {
+                    // Send contiguous plain-text runs in a single ordered batch so Samsung Keyboard
+                    // clipboard pastes don't drop characters or spam single-char VNC packets.
+                    val lines = normalized.split('\n')
+                    lines.forEachIndexed { idx, segment ->
+                        if (segment.isNotEmpty()) {
+                            onSendVncText(segment)
+                        }
+                        if (idx < lines.lastIndex) {
+                            onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                        }
+                    }
+                }
+            } else if (newText.length < prevText.length) {
+                repeat(prevText.length - newText.length) {
+                    onSendVncKeyWithModifiers(0xFF08, stickyCtrl, stickyAlt, stickyShift, stickySuper)
                 }
             }
             liveImeFieldValue = TextFieldValue(" ", TextRange(1))
         },
         keyboardOptions = KeyboardOptions(
             autoCorrectEnabled = false,
-            keyboardType = KeyboardType.Ascii,
+            keyboardType = KeyboardType.Text,
             imeAction = ImeAction.Send
         ),
         keyboardActions = KeyboardActions(

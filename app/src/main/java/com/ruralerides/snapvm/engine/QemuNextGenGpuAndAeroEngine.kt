@@ -22,6 +22,81 @@ object QemuNextGenGpuAndAeroEngine {
     const val CARD_RETRO_3DFX_SOFTGPU = "retro-3dfx-softgpu"
     const val VMVGA_QEMU_X86_64_BINARY = "libqemu-system-x86_64-vmvga.so"
 
+    const val VMVGA_VGPU_MODE_AUTO = "AERO_WDDM_3D"
+    const val VMVGA_VGPU_MODE_9 = "AERO_VGPU9"
+    const val VMVGA_VGPU_MODE_10 = "AERO_VGPU10"
+    const val VMVGA_VGPU_MODE_11 = "AERO_VGPU11"
+
+    /** Matches QubeVM's `vmvga`, `vmvga (9.0c)`, `vmvga (10)`, `vmvga (11)` VGPU presets. */
+    val VMVGA_VGPU_OPTIONS: List<Pair<String, String>> = listOf(
+        VMVGA_VGPU_MODE_AUTO to "Auto",
+        VMVGA_VGPU_MODE_9 to "vmvga (9.0c)",
+        VMVGA_VGPU_MODE_10 to "vmvga (10)",
+        VMVGA_VGPU_MODE_11 to "vmvga (11)"
+    )
+
+    fun isExplicitVgpuOverride(gpuAccelMode: String): Boolean =
+        gpuAccelMode == VMVGA_VGPU_MODE_9 ||
+            gpuAccelMode == VMVGA_VGPU_MODE_10 ||
+            gpuAccelMode == VMVGA_VGPU_MODE_11
+
+    fun resolveVgpuGeneration(vm: VirtualMachineEntity): Int = when (vm.gpuAccelMode) {
+        VMVGA_VGPU_MODE_9 -> 9
+        VMVGA_VGPU_MODE_10 -> 10
+        VMVGA_VGPU_MODE_11 -> 11
+        else -> {
+            val hintLower = "${vm.name} ${vm.primaryImageName}".lowercase()
+            val isWin10Or11 = hintLower.contains("win10") || hintLower.contains("windows 10") ||
+                hintLower.contains("win11") || hintLower.contains("windows 11")
+            if (isWin10Or11) 10 else 9
+        }
+    }
+
+    /** Valid power-of-two VRAM (`vgamem_mb`) sizes matching QEMU, libvirt, and QubeVM conventions. */
+    val VRAM_SIZE_OPTIONS: List<Pair<Int, String>> = listOf(
+        0 to "Auto",
+        16 to "16 MB",
+        32 to "32 MB",
+        64 to "64 MB",
+        128 to "128 MB",
+        256 to "256 MB",
+        512 to "512 MB"
+    )
+
+    private val VALID_POWER_OF_TWO_VRAM_MB = listOf(16, 32, 64, 128, 256, 512)
+
+    fun normalizeVramMb(requestedMb: Int): Int {
+        if (requestedMb <= 0) return 0
+        return VALID_POWER_OF_TWO_VRAM_MB.minByOrNull { kotlin.math.abs(it - requestedMb) } ?: 128
+    }
+
+    fun vramSizeAppliesToCard(vgaCard: String): Boolean = vgaCard in setOf(
+        CARD_VMVGA_AERO_DXVK,
+        "vmware-svga",
+        "vmware-svga-3d",
+        "win7-aero-svga3d",
+        "qxl-vga",
+        "qxl",
+        "intel-hd-graphics",
+        "intel-gvt-vgpu",
+        "std"
+    )
+
+    fun resolveEffectiveVramMb(
+        vgaCard: String,
+        requestedVramMb: Int,
+        isAero3dActive: Boolean
+    ): Int {
+        val normalized = normalizeVramMb(requestedVramMb)
+        if (normalized > 0) return normalized
+        return when (vgaCard) {
+            CARD_VMVGA_AERO_DXVK, "vmware-svga-3d", "win7-aero-svga3d" -> 128
+            "vmware-svga", "intel-hd-graphics" -> if (isAero3dActive) 128 else 64
+            "qxl-vga", "qxl", "intel-gvt-vgpu" -> 64
+            else -> 16
+        }
+    }
+
     const val VMVGA_BADGE_REQUIRES_PHASE2 = "Requires Phase 2 VMVGA QEMU build"
     const val VMVGA_BADGE_READY = "VMVGA + DXVK-Native Ready"
     const val VMVGA_BADGE_DXVK_MISSING = "VMVGA Ready (Install DXVK-Native for Vulkan)"
@@ -543,10 +618,7 @@ object QemuNextGenGpuAndAeroEngine {
         activeTurnipIcdJson: String? = null,
         isLegacyXpOr9x: Boolean = false
     ): VmvgaAeroResolution {
-        val hintLower = "${vm.name} ${vm.primaryImageName}".lowercase()
-        val isWin10Or11 = hintLower.contains("win10") || hintLower.contains("windows 10") ||
-            hintLower.contains("win11") || hintLower.contains("windows 11")
-        val vgpuGen = if (isWin10Or11) 10 else 9
+        val vgpuGen = resolveVgpuGeneration(vm)
         val (hasD9, hasD11, dxvkDir) = locateDxvkNativeLibs(nativeLibraryDir, filesDir)
         val supportsVmvga = capabilities.supportsVmvga
         val badge = resolveVmvgaBadge(supportsVmvga, hasD9 || hasD11)

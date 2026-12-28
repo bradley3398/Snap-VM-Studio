@@ -3247,12 +3247,13 @@ object QemuCommandBuilder {
         } else {
             null
         }
+        val allowVmport = !vm.customCliFlags.contains("i8042=off", ignoreCase = true)
         when {
             vm.architecture == ARCH_X86_64 && !useLegacyPcMachine -> {
                 val q35Opts = StringBuilder("q35")
                 if (vm.noHpetOnX86) q35Opts.append(",hpet=off")
                 if (isAcpiDisabled) q35Opts.append(",acpi=off")
-                if (vmvgaResolution != null && vmvgaResolution.emittedMachineSuffix.isNotEmpty()) q35Opts.append(vmvgaResolution.emittedMachineSuffix)
+                if (allowVmport && vmvgaResolution != null && vmvgaResolution.emittedMachineSuffix.isNotEmpty()) q35Opts.append(vmvgaResolution.emittedMachineSuffix)
                 if (usesMemfdBacking) q35Opts.append(",memory-backend=mem0")
                 args.add("-machine")
                 args.add(q35Opts.toString())
@@ -3271,7 +3272,7 @@ object QemuCommandBuilder {
                 val pcOpts = StringBuilder("pc")
                 if (vm.noHpetOnX86) pcOpts.append(",hpet=off")
                 if (isAcpiDisabled) pcOpts.append(",acpi=off")
-                if (vmvgaResolution != null && vmvgaResolution.emittedMachineSuffix.isNotEmpty()) pcOpts.append(vmvgaResolution.emittedMachineSuffix)
+                if (allowVmport && vmvgaResolution != null && vmvgaResolution.emittedMachineSuffix.isNotEmpty()) pcOpts.append(vmvgaResolution.emittedMachineSuffix)
                 if (usesMemfdBacking) pcOpts.append(",memory-backend=mem0")
                 args.add("-machine")
                 args.add(pcOpts.toString())
@@ -3961,7 +3962,11 @@ object QemuCommandBuilder {
         } else {
             rawRequestedVga
         }
-        val isAero3dActive = !isLegacyXpCompat && (vm.enable3dAcceleration || vm.gpuAccelMode == "AERO_WDDM_3D")
+        val isAero3dActive = !isLegacyXpCompat && (
+            vm.enable3dAcceleration ||
+                vm.gpuAccelMode == "AERO_WDDM_3D" ||
+                QemuNextGenGpuAndAeroEngine.isExplicitVgpuOverride(vm.gpuAccelMode)
+            )
         val isVirgl3dProfile = !isLegacyXpCompat && !isDedicatedNonVirglWin7Gpu && canEmitGlDisplay && (
             (isWindowsArm64 && vm.virglOpenGlEs) || isExplicitVirglCard ||
                 (effectiveSupportsEglGl && (effectiveGpuMode == "VIRGL_HOST_BLOBS" || effectiveGpuMode == "VULKAN_VENUS"))
@@ -4078,8 +4083,9 @@ object QemuCommandBuilder {
                 "intel-hd-graphics" -> {
                     args.add("-device")
                     if (isX86Family && !SnapRealFirmwareEngine.isUefiMode(vm.bootloaderMode, vm.architecture)) {
-                        // Legacy BIOS (Win7/Vista/XP): VGA-compatible PCI display with 64-128MB VRAM + EDID
-                        args.add("VGA,vgamem_mb=${if (isAero3dActive) 128 else 64},edid=on,xres=$xres,yres=$yres")
+                        // Legacy BIOS (Win7/Vista/XP): VGA-compatible PCI display with configurable VRAM (Auto = 64/128MB) + EDID
+                        val effVram = QemuNextGenGpuAndAeroEngine.resolveEffectiveVramMb("intel-hd-graphics", vm.vramMb, isAero3dActive)
+                        args.add("VGA,vgamem_mb=$effVram,edid=on,xres=$xres,yres=$yres")
                     } else if (isX86Family) {
                         args.add("bochs-display,edid=on,xres=$xres,yres=$yres")
                     } else {
@@ -4091,7 +4097,10 @@ object QemuCommandBuilder {
                     if (isX86Family && usesHardwareGlInQemu) {
                         args.add("virtio-vga-gl,id=gpu0,xres=$xres,yres=$yres")
                     } else if (isX86Family) {
-                        args.add("qxl-vga,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128")
+                        val qxlVgamem = QemuNextGenGpuAndAeroEngine.resolveEffectiveVramMb("qxl-vga", vm.vramMb, true)
+                        val qxlBarMb = if (vm.vramMb > 0) (qxlVgamem * 2).coerceAtMost(512) else 128
+                        val qxlVramMb = if (vm.vramMb > 0) qxlVgamem else 128
+                        args.add("qxl-vga,vgamem_mb=$qxlVgamem,ram_size_mb=$qxlBarMb,vram_size_mb=$qxlVramMb")
                     } else if (usesHardwareGlInQemu) {
                         args.add("virtio-gpu-gl-pci,id=gpu0,xres=$xres,yres=$yres")
                     } else {
@@ -4112,8 +4121,22 @@ object QemuCommandBuilder {
                         args.add("-vga")
                         args.add("std")
                     } else {
+                        val vmvgaVram = QemuNextGenGpuAndAeroEngine.resolveEffectiveVramMb(
+                            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+                            requestedVramMb = vm.vramMb,
+                            isAero3dActive = true
+                        )
                         args.add("-global")
-                        args.add("vmvga.vgamem_mb=128")
+                        args.add("vmvga.vgamem_mb=$vmvgaVram")
+                        val isWindowsVmvgaGuest = vm.osFamily.equals("Windows", ignoreCase = true) ||
+                            vmHintLower.contains("win") ||
+                            vm.primaryImageName.lowercase().contains("win")
+                        if (res.vgpuGeneration in setOf(9, 10, 11) &&
+                            (isWindowsVmvgaGuest || QemuNextGenGpuAndAeroEngine.isExplicitVgpuOverride(vm.gpuAccelMode))
+                        ) {
+                            args.add("-global")
+                            args.add("vmvga.vgpu=${res.vgpuGeneration}")
+                        }
                         args.add("-device")
                         args.add(res.emittedDeviceArg)
                     }
@@ -4127,28 +4150,40 @@ object QemuCommandBuilder {
                 }
                 "vmware-svga", "vmware-svga-3d", "win7-aero-svga3d" -> {
                     args.add("-device")
-                    val vram = if (safeCard == "vmware-svga-3d" || safeCard == "win7-aero-svga3d" || isAero3dActive) "128" else "64"
+                    val vram = QemuNextGenGpuAndAeroEngine.resolveEffectiveVramMb(
+                        vgaCard = safeCard,
+                        requestedVramMb = vm.vramMb,
+                        isAero3dActive = isAero3dActive
+                    )
                     args.add("vmware-svga,vgamem_mb=$vram")
                 }
                 "qxl-vga" -> {
+                    val normVram = QemuNextGenGpuAndAeroEngine.normalizeVramMb(vm.vramMb)
+                    val qxlGlobal = if (normVram > 0) normVram else 64
+                    val qxlRamMb = if (normVram > 0) (normVram * 2).coerceAtMost(512) else if (isAero3dActive) 128 else 64
+                    val qxlVramMb = if (normVram > 0) normVram else if (isAero3dActive) 128 else 64
                     args.add("-global")
-                    args.add("qxl-vga.ram_size_mb=64")
+                    args.add("qxl-vga.ram_size_mb=$qxlGlobal")
                     args.add("-global")
-                    args.add("qxl-vga.vram_size_mb=64")
+                    args.add("qxl-vga.vram_size_mb=$qxlGlobal")
                     args.add("-global")
-                    args.add("qxl-vga.vgamem_mb=64")
+                    args.add("qxl-vga.vgamem_mb=$qxlGlobal")
                     args.add("-device")
                     args.add(
-                        if (isAero3dActive) {
-                            "qxl-vga,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128"
+                        if (isAero3dActive || normVram > 0) {
+                            "qxl-vga,vgamem_mb=$qxlGlobal,ram_size_mb=$qxlRamMb,vram_size_mb=$qxlVramMb"
                         } else {
                             "qxl-vga,ram_size_mb=64,vram_size_mb=64,vgamem_mb=64"
                         }
                     )
                 }
                 "qxl" -> {
+                    val normVram = QemuNextGenGpuAndAeroEngine.normalizeVramMb(vm.vramMb)
+                    val qxlVgamem = if (normVram > 0) normVram else 64
+                    val qxlRamMb = if (normVram > 0) (normVram * 2).coerceAtMost(512) else 128
+                    val qxlVramMb = if (normVram > 0) normVram else 128
                     args.add("-device")
-                    args.add("qxl,vgamem_mb=64,ram_size_mb=128,vram_size_mb=128")
+                    args.add("qxl,vgamem_mb=$qxlVgamem,ram_size_mb=$qxlRamMb,vram_size_mb=$qxlVramMb")
                 }
                 "cirrus-vga" -> {
                     args.add("-device")
@@ -4167,6 +4202,11 @@ object QemuCommandBuilder {
                     args.add("ati-vga,model=rv100")
                 }
                 "std" -> {
+                    val normVram = QemuNextGenGpuAndAeroEngine.normalizeVramMb(vm.vramMb)
+                    if (normVram > 0) {
+                        args.add("-global")
+                        args.add("VGA.vgamem_mb=$normVram")
+                    }
                     args.add("-vga")
                     args.add("std")
                 }
@@ -4180,6 +4220,11 @@ object QemuCommandBuilder {
                 args.add("-device")
                 args.add("ramfb")
             } else {
+                val normVram = QemuNextGenGpuAndAeroEngine.normalizeVramMb(vm.vramMb)
+                if (normVram > 0) {
+                    args.add("-global")
+                    args.add("VGA.vgamem_mb=$normVram")
+                }
                 args.add("-vga")
                 args.add("std")
             }
@@ -5042,7 +5087,11 @@ object QemuCommandBuilder {
                     out.add("PIIX4_PM.disable_s3=1")
                     idx += 2
                 }
-                tok == "-global" && idx + 1 < commandArgs.size && commandArgs[idx + 1].startsWith("vmvga.") -> {
+                tok == "-global" && idx + 1 < commandArgs.size && (
+                    commandArgs[idx + 1].startsWith("vmvga.") ||
+                        commandArgs[idx + 1].startsWith("qxl-vga.") ||
+                        commandArgs[idx + 1].startsWith("VGA.vgamem_mb=")
+                    ) -> {
                     idx += 2
                 }
                 tok == "-vga" && idx + 1 < commandArgs.size -> {

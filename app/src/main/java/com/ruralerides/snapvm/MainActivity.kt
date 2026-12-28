@@ -1849,6 +1849,7 @@ fun SnapVmStudioApp(
                                         hyperVEnlightenments = req.hyperVEnlightenments,
                                         cpuExtraFlags = req.cpuExtraFlags,
                                         vgaCard = req.vgaCard,
+                                        vramMb = req.vramMb,
                                         enable3dAcceleration = req.enable3dAcceleration,
                                         nicModel = req.nicModel,
                                         storageController = req.storageController,

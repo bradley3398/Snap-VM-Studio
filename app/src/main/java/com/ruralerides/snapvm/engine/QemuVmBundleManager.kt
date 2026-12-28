@@ -301,20 +301,26 @@ object QemuVmBundleManager {
         return removed
     }
 
+    private val sessionLogLock = Any()
+
     /**
      * Appends a timestamped line to `vms/vm_<id>/logs/qemu-session.log` with automatic 2 MB rotation.
+     * Thread-safe across concurrent stdout/stderr/QMP/VNC loggers and sanitized against raw NUL bytes.
      */
     fun appendSessionLogLine(filesDir: File, vmId: Int, line: String) {
-        runCatching {
-            val layout = ensureBundleDirectories(filesDir, vmId)
-            val logFile = layout.sessionLogFile
-            if (logFile.isFile && logFile.length() >= MAX_SESSION_LOG_BYTES) {
-                val prev = File(layout.logsDir, "$SESSION_LOG_FILE_NAME.prev")
-                prev.delete()
-                logFile.renameTo(prev)
+        synchronized(sessionLogLock) {
+            runCatching {
+                val layout = ensureBundleDirectories(filesDir, vmId)
+                val logFile = layout.sessionLogFile
+                if (logFile.isFile && logFile.length() >= MAX_SESSION_LOG_BYTES) {
+                    val prev = File(layout.logsDir, "$SESSION_LOG_FILE_NAME.prev")
+                    prev.delete()
+                    logFile.renameTo(prev)
+                }
+                val cleanLine = line.replace('\u0000', ' ').replace("\r\n", "\n").replace('\r', '\n')
+                val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+                logFile.appendText("[$ts] $cleanLine\n", Charsets.UTF_8)
             }
-            val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
-            logFile.appendText("[$ts] $line\n", Charsets.UTF_8)
         }
     }
 

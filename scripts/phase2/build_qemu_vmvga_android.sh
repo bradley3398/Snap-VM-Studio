@@ -235,13 +235,40 @@ typedef int32_t (*VMSVGA3DAImageReaderNewWithUsage)(
     int32_t width, int32_t height, int32_t format, uint64_t usage, int32_t maxImages, void **reader);
 typedef int32_t (*VMSVGA3DAImageReaderGetWindow)(void *reader, void **window);
 typedef void (*VMSVGA3DAImageReaderDelete)(void *reader);
+typedef int32_t (*VMSVGA3DAImageReaderAcquireLatest)(void *reader, void **image);
+typedef void (*VMSVGA3DAImageDelete)(void *image);
+typedef struct vmsvga3d_aireader_listener_s {
+    void *context;
+    void (*onImageAvailable)(void *context, void *reader);
+} VMSVGA3DAImageReaderListener;
+typedef int32_t (*VMSVGA3DAImageReaderSetListener)(void *reader, VMSVGA3DAImageReaderListener *listener);
 
 static void *vmsvga3d_dxvk_mediandk;
 static VMSVGA3DAImageReaderNew vmsvga3d_aireader_new;
 static VMSVGA3DAImageReaderNewWithUsage vmsvga3d_aireader_new_with_usage;
 static VMSVGA3DAImageReaderGetWindow vmsvga3d_aireader_get_window;
 static VMSVGA3DAImageReaderDelete vmsvga3d_aireader_delete;
+static VMSVGA3DAImageReaderAcquireLatest vmsvga3d_aireader_acquire_latest;
+static VMSVGA3DAImageDelete vmsvga3d_aimage_delete;
+static VMSVGA3DAImageReaderSetListener vmsvga3d_aireader_set_listener;
 static int vmsvga3d_dxvk_android_surface_mode = -1; /* -1=unprobed, 1=android_surface, 0=headless */
+
+static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
+{
+    void *img = NULL;
+    (void)context;
+    if (reader == NULL || vmsvga3d_aireader_acquire_latest == NULL || vmsvga3d_aimage_delete == NULL) {
+        return;
+    }
+    if (vmsvga3d_aireader_acquire_latest(reader, &img) == 0 && img != NULL) {
+        vmsvga3d_aimage_delete(img);
+    }
+}
+
+static VMSVGA3DAImageReaderListener vmsvga3d_dxvk_drain_listener = {
+    NULL,
+    vmsvga3d_dxvk_drain_aireader_cb,
+};
 
 static bool vmsvga3d_dxvk_load_mediandk(void)
 {
@@ -260,6 +287,9 @@ static bool vmsvga3d_dxvk_load_mediandk(void)
     vmsvga3d_aireader_new_with_usage = (VMSVGA3DAImageReaderNewWithUsage)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_newWithUsage");
     vmsvga3d_aireader_get_window = (VMSVGA3DAImageReaderGetWindow)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_getWindow");
     vmsvga3d_aireader_delete = (VMSVGA3DAImageReaderDelete)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_delete");
+    vmsvga3d_aireader_acquire_latest = (VMSVGA3DAImageReaderAcquireLatest)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_acquireLatestImage");
+    vmsvga3d_aimage_delete = (VMSVGA3DAImageDelete)dlsym(vmsvga3d_dxvk_mediandk, "AImage_delete");
+    vmsvga3d_aireader_set_listener = (VMSVGA3DAImageReaderSetListener)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_setImageListener");
     return vmsvga3d_aireader_get_window != NULL &&
            (vmsvga3d_aireader_new != NULL || vmsvga3d_aireader_new_with_usage != NULL) &&
            vmsvga3d_aireader_delete != NULL;
@@ -267,6 +297,9 @@ static bool vmsvga3d_dxvk_load_mediandk(void)
 
 static void vmsvga3d_dxvk_release_android_window(VMSVGA3DDxvkWsi *wsi)
 {
+    if (wsi->android_image_reader != NULL && vmsvga3d_aireader_set_listener != NULL) {
+        vmsvga3d_aireader_set_listener(wsi->android_image_reader, NULL);
+    }
     if (wsi->android_image_reader != NULL && vmsvga3d_aireader_delete != NULL) {
         vmsvga3d_aireader_delete(wsi->android_image_reader);
     }
@@ -311,8 +344,14 @@ static bool vmsvga3d_dxvk_ensure_android_window(VMSVGA3DDxvkWsi *wsi)
         wsi->android_image_reader = NULL;
         return false;
     }
+    if (vmsvga3d_aireader_set_listener != NULL) {
+        vmsvga3d_aireader_set_listener(wsi->android_image_reader, &vmsvga3d_dxvk_drain_listener);
+    }
     rc = vmsvga3d_aireader_get_window(wsi->android_image_reader, &wsi->android_native_window);
     if (rc != 0 || wsi->android_native_window == NULL) {
+        if (vmsvga3d_aireader_set_listener != NULL) {
+            vmsvga3d_aireader_set_listener(wsi->android_image_reader, NULL);
+        }
         vmsvga3d_aireader_delete(wsi->android_image_reader);
         wsi->android_image_reader = NULL;
         wsi->android_native_window = NULL;
@@ -321,7 +360,7 @@ static bool vmsvga3d_dxvk_ensure_android_window(VMSVGA3DDxvkWsi *wsi)
     wsi->android_window_width = (uint32_t)w;
     wsi->android_window_height = (uint32_t)h;
     fprintf(stderr,
-            "[SNAPVM-VMVGA-WSI] ready AImageReader/ANativeWindow %dx%d format=RGBA_8888\\n",
+            "[SNAPVM-VMVGA-WSI] ready AImageReader/ANativeWindow %dx%d format=RGBA_8888 (drain=on)\\n",
             w, h);
     return true;
 }
