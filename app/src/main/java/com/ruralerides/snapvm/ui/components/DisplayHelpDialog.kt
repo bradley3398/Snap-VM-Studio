@@ -177,16 +177,16 @@ fun DisplayBackendHelpDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     DisplayGuideRow(
-                        title = "Direct Hardware Surface (QGE-Style Viewer)",
-                        body = "The built-in viewer draws guest frames directly onto an Android hardware SurfaceView, bypassing Compose layout work for low latency and smooth 60-120 Hz updates."
+                        title = "QGE Native (Zero-Copy AHB/memfd)",
+                        body = "Crash-isolated QubeVM-style native display engine. QEMU runs in its own child process and streams 3D DXVK frames via AHardwareBuffer (ASurfaceTransaction_setBuffer) and 2D/SeaBIOS frames via double-buffered memfd over a local AF_UNIX socket, paced to your VM Refresh Rate (30-120 Hz) with automatic fallback to VNC on stock binaries."
                     )
                     DisplayGuideRow(
-                        title = "VNC (Recommended Default)",
-                        body = "Best choice for Windows 7/Vista Aero (VMVGA + DXVK), Linux desktops, and ARM64 VMs. Uses compressed ZRLE/Tight over local IPC with automatic desktop resize and Samsung Keyboard clipboard paste."
+                        title = "VNC (Universal Fallback & Default)",
+                        body = "Best universal fallback for Windows 7/Vista Aero (VMVGA + DXVK), Linux desktops, and ARM64 VMs. Uses 62.5 Hz refresh cadence over local IPC with automatic desktop resize and Samsung Keyboard clipboard paste."
                     )
                     DisplayGuideRow(
                         title = "SPICE (Stock x86_64)",
-                        body = "Adds integrated SPICE audio/clipboard on stock x86_64 builds. VMVGA Aero VMs automatically switch to VNC because the QEMU 11.2.0 VMVGA build uses native AAudio."
+                        body = "Adds integrated SPICE audio/clipboard on stock x86_64 builds. VMVGA Aero VMs automatically switch to VNC/QGE because the QEMU 11.2.0 VMVGA build uses native AAudio."
                     )
                     DisplayGuideRow(
                         title = "RDP / Headless",

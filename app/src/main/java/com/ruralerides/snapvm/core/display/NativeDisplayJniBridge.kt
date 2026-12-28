@@ -179,4 +179,39 @@ object NativeDisplayJniBridge {
 
     @JvmStatic
     external fun nativeIsAhbZeroCopyReady(handle: Long): Boolean
+
+    @JvmStatic
+    external fun nativeQgeStartServer(handle: Long, socketPath: String): Boolean
+
+    @JvmStatic
+    external fun nativeQgeStopServer(handle: Long)
+
+    @JvmStatic
+    external fun nativeQgePresentPending(
+        handle: Long,
+        dstLeft: Int,
+        dstTop: Int,
+        dstRight: Int,
+        dstBottom: Int
+    ): Int
+
+    @JvmStatic
+    external fun nativeQgePollState(handle: Long, outFiveInts: IntArray): Boolean
+
+    @JvmStatic
+    external fun nativeQgeSendPointer(
+        handle: Long,
+        x: Int,
+        y: Int,
+        fbW: Int,
+        fbH: Int,
+        buttonMask: Int,
+        isRelative: Boolean
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeQgeSendKey(handle: Long, keysym: Int, down: Boolean): Boolean
+
+    @JvmStatic
+    external fun nativeQgeSetRefreshRate(handle: Long, hz: Int): Boolean
 }

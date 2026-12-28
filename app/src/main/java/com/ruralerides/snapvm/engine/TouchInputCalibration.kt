@@ -146,6 +146,26 @@ object TouchInputCalibration {
     }
 
     /**
+     * Unified letterbox touch-to-framebuffer mapper shared by both SnapQGE zero-copy
+     * native displays and VNC framebuffers across dynamic guest resizes (`640x480` -> `1280x720`).
+     */
+    fun mapLetterboxTouchToFramebuffer(
+        touchX: Float,
+        touchY: Float,
+        viewWidth: Float,
+        viewHeight: Float,
+        fbWidth: Int,
+        fbHeight: Int
+    ): Pair<Int, Int> = mapLetterboxTouchToVnc(
+        touchX = touchX,
+        touchY = touchY,
+        viewWidth = viewWidth,
+        viewHeight = viewHeight,
+        fbWidth = fbWidth,
+        fbHeight = fbHeight
+    )
+
+    /**
      * Maps an Android touch coordinate inside the display container to exact clamped
      * guest framebuffer pixel coordinates `(0..fbWidth-1, 0..fbHeight-1)` while applying
      * viewport scaling, pinch-zoom/pan, and user-calibrated X/Y offsets.

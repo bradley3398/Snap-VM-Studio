@@ -7,12 +7,14 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
+import android.view.Choreographer
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import com.ruralerides.snapvm.engine.HardwarePointerCaptureController
+import com.ruralerides.snapvm.engine.SnapQgeDisplayClient
 import com.ruralerides.snapvm.engine.TouchInputCalibration
 import com.ruralerides.snapvm.engine.VncClient
 import com.ruralerides.snapvm.engine.WinlatorXServer
@@ -123,12 +125,74 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     private var attachedClient: VncClient? = null
     private var attachedXServer: WinlatorXServer? = null
     private var attachedH264Bridge: com.ruralerides.snapvm.engine.HardwareH264DisplayBridge? = null
+    @Volatile
+    private var attachedQgeClient: SnapQgeDisplayClient? = null
+    @Volatile
+    private var qgeChoreographerRunning: Boolean = false
+    @Volatile
+    private var lastQgePresentNs: Long = 0L
     private val renderScheduled = AtomicBoolean(false)
     @Volatile
     private var renderReleased = false
     private val executorLock = Any()
     @Volatile
     private var renderExecutor: ExecutorService = createRenderExecutor()
+
+    private val qgeFrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!qgeChoreographerRunning || renderReleased) return
+            val qge = attachedQgeClient
+            if (qge == null) {
+                qgeChoreographerRunning = false
+                return
+            }
+            val minIntervalNs = (1_000_000_000L / targetRefreshHz.coerceIn(30, 144).toLong())
+            if (surfaceReady && qge.isConnected && (frameTimeNanos - lastQgePresentNs) >= (minIntervalNs * 85L / 100L)) {
+                val (fbW, fbH) = qge.currentFramebufferSize()
+                val cw = layoutWidth.takeIf { it > 0 }?.toFloat() ?: width.takeIf { it > 0 }?.toFloat() ?: fbW.toFloat()
+                val ch = layoutHeight.takeIf { it > 0 }?.toFloat() ?: height.takeIf { it > 0 }?.toFloat() ?: fbH.toFloat()
+                val vp = TouchInputCalibration.computeDisplayViewportRect(
+                    canvasWidth = cw,
+                    canvasHeight = ch,
+                    fbWidth = fbW,
+                    fbHeight = fbH,
+                    scalingMode = scalingMode,
+                    zoomScale = zoomScale,
+                    panX = panOffsetX,
+                    panY = panOffsetY
+                )
+                val presented = qge.presentPendingFrame(
+                    vp.left.roundToInt(),
+                    vp.top.roundToInt(),
+                    vp.right.roundToInt().coerceAtLeast(vp.left.roundToInt() + 1),
+                    vp.bottom.roundToInt().coerceAtLeast(vp.top.roundToInt() + 1)
+                )
+                if (presented > 0) {
+                    lastQgePresentNs = frameTimeNanos
+                }
+            }
+            if (qgeChoreographerRunning && !renderReleased) {
+                runCatching { Choreographer.getInstance().postFrameCallback(this) }
+            }
+        }
+    }
+
+    private fun startQgeChoreographer() {
+        if (qgeChoreographerRunning || renderReleased) return
+        qgeChoreographerRunning = true
+        post {
+            if (qgeChoreographerRunning && !renderReleased) {
+                runCatching { Choreographer.getInstance().postFrameCallback(qgeFrameCallback) }
+            }
+        }
+    }
+
+    private fun stopQgeChoreographer() {
+        qgeChoreographerRunning = false
+        post {
+            runCatching { Choreographer.getInstance().removeFrameCallback(qgeFrameCallback) }
+        }
+    }
 
     private fun createRenderExecutor(): ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "SnapVM-SurfaceRender").apply { isDaemon = true }
@@ -271,6 +335,34 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         h264HardwareDecodeActive = false
     }
 
+    fun attachQgeClient(client: SnapQgeDisplayClient?) {
+        if (attachedQgeClient === client) return
+        attachedQgeClient?.bindSurface(null, 1, 1)
+        attachedQgeClient = client
+        if (client != null) {
+            if (surfaceReady) {
+                val activeSurface = holder.surface?.takeIf { it.isValid }
+                val (fbW, fbH) = client.currentFramebufferSize()
+                client.bindSurface(activeSurface, fbW, fbH)
+            }
+            client.setRefreshRate(targetRefreshHz)
+            startQgeChoreographer()
+        } else {
+            stopQgeChoreographer()
+            if (surfaceReady && !h264HardwareDecodeActive) {
+                requestRender()
+            }
+        }
+    }
+
+    fun detachQgeClient() {
+        stopQgeChoreographer()
+        attachedQgeClient?.bindSurface(null, 1, 1)
+        attachedQgeClient = null
+    }
+
+    fun isQgeZeroCopyActive(): Boolean = attachedQgeClient?.isConnected == true
+
     fun isH264HardwareDecodeActive(): Boolean = h264HardwareDecodeActive
 
     fun currentH264BridgeMode(): com.ruralerides.snapvm.engine.H264BridgeMode =
@@ -323,6 +415,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         if (!changed) return
         targetRefreshHz = clamped
         arrSyncEnabled = arrEnabled
+        attachedQgeClient?.setRefreshRate(clamped)
         if (surfaceReady) {
             applySurfaceFrameRate()
         }
@@ -393,9 +486,14 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             height = layoutHeight.takeIf { it > 0 } ?: 720,
             onDecodeStateChanged = h264StateCallback
         )
+        attachedQgeClient?.let { qge ->
+            val (fbW, fbH) = qge.currentFramebufferSize()
+            qge.bindSurface(holder.surface?.takeIf { it.isValid }, fbW, fbH)
+            startQgeChoreographer()
+        }
         attachedClient?.latestNativeBitmap()?.let { latestBitmap = it }
         attachedXServer?.latestNativeBitmap()?.let { latestBitmap = it }
-        if (!h264HardwareDecodeActive) {
+        if (!h264HardwareDecodeActive && !isQgeZeroCopyActive()) {
             requestRender()
         }
     }
@@ -406,7 +504,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             runCatching {
                 android.util.Log.i(
                     "SNAPVM-DISPLAY",
-                    "surfaceChanged ${lastSurfaceW}x${lastSurfaceH} -> ${width}x${height} format=$format h264=$h264HardwareDecodeActive"
+                    "surfaceChanged ${lastSurfaceW}x${lastSurfaceH} -> ${width}x${height} format=$format h264=$h264HardwareDecodeActive qge=${isQgeZeroCopyActive()}"
                 )
             }
             lastSurfaceW = width
@@ -420,8 +518,13 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 height = height,
                 onDecodeStateChanged = h264StateCallback
             )
+            attachedQgeClient?.let { qge ->
+                val (fbW, fbH) = qge.currentFramebufferSize()
+                qge.bindSurface(holder.surface?.takeIf { it.isValid }, fbW, fbH)
+                startQgeChoreographer()
+            }
         }
-        if (!h264HardwareDecodeActive) {
+        if (!h264HardwareDecodeActive && !isQgeZeroCopyActive()) {
             requestRender()
         }
     }
@@ -429,9 +532,11 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         // Android SurfaceHolder contract requires all drawing threads to exit lockCanvas/unlockCanvasAndPost
         // before surfaceDestroyed() returns; acquiring drawLock prevents native libgui/hwui crashes.
+        stopQgeChoreographer()
         synchronized(drawLock) {
             surfaceReady = false
         }
+        attachedQgeClient?.bindSurface(null, 1, 1)
         attachedH264Bridge?.bindSurface(null)
     }
 
@@ -454,10 +559,12 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     fun releaseRenderer() {
         renderReleased = true
         captureController.releaseCapture()
+        stopQgeChoreographer()
         synchronized(drawLock) {
             surfaceReady = false
         }
         renderScheduled.set(false)
+        detachQgeClient()
         detachH264Bridge()
         detachClient()
         detachXServer()
@@ -467,7 +574,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     fun requestRender() {
-        if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
+        if (renderReleased || !surfaceReady || h264HardwareDecodeActive || isQgeZeroCopyActive()) return
         if (renderScheduled.compareAndSet(false, true)) {
             runCatching {
                 ensureRenderExecutor().execute {

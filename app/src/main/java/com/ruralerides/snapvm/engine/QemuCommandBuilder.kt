@@ -187,6 +187,7 @@ object QemuCommandBuilder {
     const val ARCH_X86_64 = "x86_64"
     const val ARCH_I386 = "i386"
 
+    const val DISPLAY_QGE = "QGE"
     const val DISPLAY_SDL2 = "SDL2"
     const val DISPLAY_SDL_NATIVE = "SDL_NATIVE"
     const val DISPLAY_SPICE = "SPICE"
@@ -194,11 +195,12 @@ object QemuCommandBuilder {
     const val DISPLAY_RDP = "RDP"
 
     val DISPLAY_BACKEND_OPTIONS = listOf(
+        DISPLAY_QGE to "QGE Native (Zero-Copy AHB/memfd)",
+        DISPLAY_VNC to "VNC Standard (In-App / External VNC)",
+        DISPLAY_SPICE to "SPICE 60Hz + Live Preview (QXL/aSPICE)",
         DISPLAY_SDL2 to "Native SurfaceView (Triple-Buffered VNC 60/120Hz)",
         DISPLAY_SDL_NATIVE to "QEMU SDL + GL (Termux-X11 DISPLAY=:0 VirGL 3D)",
-        DISPLAY_SPICE to "SPICE 60Hz + Live Preview (QXL/aSPICE)",
-        DISPLAY_RDP to "RDP 60 FPS + Win7 Aero (Port 3389)",
-        DISPLAY_VNC to "VNC Standard (In-App / External VNC)"
+        DISPLAY_RDP to "RDP 60 FPS + Win7 Aero (Port 3389)"
     )
 
     fun availableDisplayBackendOptions(supportsNativeSdl: Boolean): List<Pair<String, String>> {
@@ -3512,14 +3514,13 @@ object QemuCommandBuilder {
             "win11", "win 11", "windows 11", "server 2016", "server 2019",
             "server 2022", "server 2025"
         ).any { vmHintLower.contains(it) }
-        val isLegacyWindowsX86 = isX86Family && vm.osFamily.contains("Windows", ignoreCase = true) &&
-            !isModernWin8To11 &&
-            (isPreVistaWindows || isLegacyXpCompat || listOf("win7", "win 7", "windows 7", "windows7", "vista", "server 2008", "2008", "standard vga", "vga")
-                .any { vmHintLower.contains(it) } ||
-                vm.primaryImageName.lowercase().let { it.contains("win7") || it.contains("windows7") || it.contains("vista") || it.contains("xp") } ||
-                vm.vgaCard.lowercase().contains("std") || vm.vgaCard.lowercase().contains("cirrus") ||
-                vm.vgaCard.lowercase().contains("vmware") || vm.vgaCard.equals("win7-aero-virgl", ignoreCase = true) ||
-                vm.vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true))
+        val isLegacyWindowsX86 = isLegacyWindows7OrOlderX86(vm) ||
+            (isX86Family && vm.osFamily.contains("Windows", ignoreCase = true) && !isModernWin8To11 && (
+                isPreVistaWindows || isLegacyXpCompat ||
+                    vm.vgaCard.lowercase().contains("std") || vm.vgaCard.lowercase().contains("cirrus") ||
+                    vm.vgaCard.lowercase().contains("vmware") || vm.vgaCard.equals("win7-aero-virgl", ignoreCase = true) ||
+                    vm.vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true)
+                ))
         val effectiveUsbController = when {
             isMaxPerfMinimal -> "none"
             isWindowsArm64 && vm.usbController == "none" && vm.fastRdpMode -> "none"
@@ -4274,7 +4275,7 @@ object QemuCommandBuilder {
             }
             val vncOptions = when {
                 lanVncBindAll -> "$vncTarget,password=on,share=force-shared"
-                backendUpper == DISPLAY_SDL2 || backendUpper == DISPLAY_SDL_NATIVE ->
+                backendUpper == DISPLAY_QGE || backendUpper == DISPLAY_SDL2 || backendUpper == DISPLAY_SDL_NATIVE ->
                     "$vncTarget,share=force-shared,non-adaptive=on"
                 backendUpper == DISPLAY_SPICE || backendUpper == DISPLAY_RDP ->
                     "$vncTarget,share=force-shared"
@@ -5053,12 +5054,55 @@ object QemuCommandBuilder {
     }
 
     /**
+     * Identifies x86/x86_64 Windows 7, Vista, Server 2008, XP, or earlier guests that lack inbox
+     * USB 3.0 xHCI drivers (`qemu-xhci`) and require `piix3-usb-uhci` (`bus=uhci.0`).
+     */
+    fun isLegacyWindows7OrOlderX86(vm: VirtualMachineEntity): Boolean {
+        if (vm.architecture !in setOf(ARCH_X86_64, ARCH_I386)) return false
+        if (!vm.osFamily.contains("Windows", ignoreCase = true)) return false
+        val hint = "${vm.name} ${vm.primaryImageName} ${vm.driverIsoName.orEmpty()}".lowercase()
+        val isModernWin8To11 = listOf(
+            "win8", "win 8", "windows 8", "win10", "win 10", "windows 10",
+            "win11", "win 11", "windows 11", "server 2016", "server 2019",
+            "server 2022", "server 2025"
+        ).any { hint.contains(it) }
+        if (isModernWin8To11) return false
+        if (isLegacyXpOrPreVistaWindows(vm)) return true
+        return listOf(
+            "win7", "win 7", "win_7", "windows 7", "windows7", "windows_7",
+            "7 pro", "7 ultimate", "7 home", "7 enterprise", "7 sp1",
+            "vista", "server 2008", "2008", "standard vga", "aero"
+        ).any { hint.contains(it) } ||
+            vm.vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true) ||
+            vm.vgaCard.equals("win7-aero-virgl", ignoreCase = true) ||
+            vm.vgaCard.equals("win7-aero-svga3d", ignoreCase = true) ||
+            vm.usbController.equals("piix3-usb-uhci", ignoreCase = true)
+    }
+
+    /**
      * Rewrites an x86_64/i386 command into the minimal Safe SeaBIOS profile
      * (`-machine pc`, `-cpu qemu64/qemu32`, `-vga std`, omitting `-bios`, `splash=`, `iothread`, and `AC97`)
      * used for the 1-shot `[QEMU-SIGBUS-PROBE]` recovery launch.
      */
-    fun applyMinimalSafeSeaBiosProfile(commandArgs: List<String>, architecture: String): List<String> {
+    fun applyMinimalSafeSeaBiosProfile(
+        commandArgs: List<String>,
+        architecture: String,
+        preserveLegacyWindowsUhci: Boolean = false
+    ): List<String> {
         val safeCpu = if (architecture == ARCH_I386) "qemu32" else "qemu64"
+        val argsDetectLegacyWin = preserveLegacyWindowsUhci || commandArgs.any { token ->
+            val low = token.lowercase()
+            low.contains("product=windows 7") ||
+                low.contains("product=win7") ||
+                low.contains("product=win 7") ||
+                low.contains("product=windows vista") ||
+                low.contains("product=vista") ||
+                low.contains("product=windows xp") ||
+                low.contains("product=windows server 2008") ||
+                low.contains("win7") ||
+                low.contains("windows 7") ||
+                low.contains("vista")
+        }
         val out = mutableListOf<String>()
         var idx = 0
         var sawMachine = false
@@ -5085,6 +5129,11 @@ object QemuCommandBuilder {
                 tok == "-global" && idx + 1 < commandArgs.size && commandArgs[idx + 1].startsWith("ICH9-LPC.disable_s3") -> {
                     out.add("-global")
                     out.add("PIIX4_PM.disable_s3=1")
+                    idx += 2
+                }
+                tok == "-global" && idx + 1 < commandArgs.size && commandArgs[idx + 1].startsWith("ICH9-LPC.disable_s4") -> {
+                    out.add("-global")
+                    out.add("PIIX4_PM.disable_s4=1")
                     idx += 2
                 }
                 tok == "-global" && idx + 1 < commandArgs.size && (
@@ -5133,11 +5182,21 @@ object QemuCommandBuilder {
                         devLow.startsWith("vga,")
                     ) {
                         idx += 2
+                    } else if (argsDetectLegacyWin && (devLow == "qemu-xhci" || devLow.startsWith("qemu-xhci,"))) {
+                        out.add("-device")
+                        out.add("piix3-usb-uhci,id=uhci")
+                        idx += 2
                     } else {
                         val cleanedDev = dev
                             .split(",")
                             .filterNot { it.startsWith("iothread=", ignoreCase = true) }
-                            .joinToString(",")
+                            .joinToString(",") { part ->
+                                if (argsDetectLegacyWin && part.equals("bus=xhci.0", ignoreCase = true)) {
+                                    "bus=uhci.0"
+                                } else {
+                                    part
+                                }
+                            }
                         out.add("-device")
                         out.add(cleanedDev)
                         idx += 2

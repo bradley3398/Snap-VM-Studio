@@ -820,7 +820,7 @@ class AllInOneHardeningAndWiringAuditTest {
         assertEquals("vmvga", resolved.emittedDeviceArg)
         assertEquals(",vmport=on", resolved.emittedMachineSuffix)
         assertEquals(QemuNextGenGpuAndAeroEngine.VMVGA_BADGE_READY, resolved.badge)
-        assertEquals("info", resolved.vulkanEnvOverrides["DXVK_LOG_LEVEL"])
+        assertEquals("warn", resolved.vulkanEnvOverrides["DXVK_LOG_LEVEL"])
         assertFalse("VMVGA preset must NOT force VK_ICD_FILENAMES by default", resolved.vulkanEnvOverrides.containsKey("VK_ICD_FILENAMES"))
 
         val vmvgaCmd = QemuCommandBuilder.buildCommand(
@@ -1953,5 +1953,276 @@ class AllInOneHardeningAndWiringAuditTest {
         assertFalse("Must strip vmvga.*", stripped.any { it.startsWith("vmvga.") })
         assertFalse("Must strip qxl-vga.*", stripped.any { it.startsWith("qxl-vga.") })
         assertFalse("Must strip VGA.vgamem_mb=", stripped.any { it.startsWith("VGA.vgamem_mb=") })
+    }
+
+    @Test
+    fun testVncSigsegvPatchSafetyDxvkWarnAndSafeSeaBiosFixes() {
+        val repoRoot = generateSequence(File(".").canonicalFile) { it.parentFile }
+            .first { File(it, "scripts/phase2/build_qemu_vmvga_android.sh").isFile }
+        val qemuBuildText = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+
+        // 1. VNC early-boot NULL-pointer SIGSEGV regression guards
+        assertFalse(
+            "vnc_dpy_switch must NEVER call vnc_dpy_update before vd->ds = surface",
+            qemuBuildText.contains("vnc_dpy_update(dcl, 0, 0")
+        )
+        assertTrue(
+            "vnc_dpy_switch must guard surface != NULL && surface->image != NULL and vd->ds != NULL && vd->ds->image != NULL",
+            qemuBuildText.contains("surface != NULL && surface->image != NULL") &&
+                qemuBuildText.contains("vd->ds != NULL && vd->ds->image != NULL")
+        )
+        assertTrue(
+            "QEMU 11.2.0 ui/console.c patch must anchor on qemu_console_set_surface and qemu_console_update_full",
+            qemuBuildText.contains("qemu_console_set_surface") &&
+                qemuBuildText.contains("qemu_console_update_full") &&
+                qemuBuildText.contains("qemu_console_gl_scanout_disable")
+        )
+        assertTrue(
+            "Crash signal handler must export snapvm_crash_breadcrumb and LR symbol context",
+            qemuBuildText.contains("snapvm_crash_breadcrumb") &&
+                qemuBuildText.contains("hook=%s")
+        )
+        assertTrue(
+            "vmware_vga_dxvk_wsi.c must guard wsi == NULL before dereference",
+            qemuBuildText.contains("if (wsi == NULL)")
+        )
+
+        // 2. Default DXVK_LOG_LEVEL=warn when unset; explicit override still honored
+        val tmpRoot = java.nio.file.Files.createTempDirectory("snapvm_dxvk_warn_test").toFile()
+        try {
+            val jniDir = File(tmpRoot, "jni").apply { mkdirs() }
+            val cacheDir = File(tmpRoot, "cache").apply { mkdirs() }
+            val sessionDir = File(tmpRoot, "session").apply { mkdirs() }
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+
+            val defaultAttempt = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = jniDir.absolutePath,
+                cacheDir = cacheDir,
+                vmSessionDir = sessionDir,
+                filesDir = filesDir,
+                extraEnv = emptyMap()
+            )
+            assertEquals("warn", defaultAttempt.cleanEnv["DXVK_LOG_LEVEL"])
+
+            val overrideAttempt = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = jniDir.absolutePath,
+                cacheDir = cacheDir,
+                vmSessionDir = sessionDir,
+                filesDir = filesDir,
+                extraEnv = mapOf("DXVK_LOG_LEVEL" to "info")
+            )
+            assertEquals("info", overrideAttempt.cleanEnv["DXVK_LOG_LEVEL"])
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+
+        // 3. DXVK info: lines & SnapVM display telemetry must be classified benign; real crashes/errors must NOT
+        assertTrue(
+            "Routine DXVK info capability dump must be benign",
+            QemuProcessManager.isBenignStderrWarning("info:  DXVK: Graphics pipeline libraries not supported")
+        )
+        assertTrue(
+            "Routine DXVK info vulkan device dump must be benign",
+            QemuProcessManager.isBenignStderrWarning("info:  Vulkan: Found vkGetInstanceProcAddr in winevulkan.dll")
+        )
+        assertTrue(
+            "SnapVM VNC server telemetry must be benign",
+            QemuProcessManager.isBenignStderrWarning("[SNAPVM-VNC-SRV] vnc_dpy_switch 640x480 stride=2560 format=0x20020888")
+        )
+        assertTrue(
+            "SnapVM DPY telemetry must be benign",
+            QemuProcessManager.isBenignStderrWarning("[SNAPVM-DPY] qemu_console_gl_scanout_disable -> restored 2D surface")
+        )
+        assertFalse(
+            "SIGSEGV crash line must NEVER be classified benign",
+            QemuProcessManager.isBenignStderrWarning("[SNAPVM-CRASH] signal=11 si_code=1 si_addr=0x0 pc=0x5e42850520")
+        )
+        assertFalse(
+            "Real DXVK err: line must NEVER be classified benign",
+            QemuProcessManager.isBenignStderrWarning("err:   D3D11Device: Failed to create Vulkan device")
+        )
+
+        // 4. Safe SeaBIOS fallback must convert BOTH ICH9-LPC.disable_s3 and disable_s4 -> PIIX4_PM
+        //    and preserve piix3-usb-uhci (bus=uhci.0) for Windows 7 / Vista guests
+        val win7Q35Args = listOf(
+            "/data/app/libqemu-system-x86_64-vmvga.so",
+            "-machine", "q35,accel=tcg,vmport=on",
+            "-global", "ICH9-LPC.disable_s3=1",
+            "-global", "ICH9-LPC.disable_s4=1",
+            "-device", "qemu-xhci,id=xhci",
+            "-device", "usb-tablet,bus=xhci.0",
+            "-device", "usb-kbd,bus=xhci.0",
+            "-drive", "file=/storage/win7_sp1_x64.qcow2,if=ide,index=0,media=disk"
+        )
+        val safeWin7Args = QemuCommandBuilder.applyMinimalSafeSeaBiosProfile(
+            commandArgs = win7Q35Args,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            preserveLegacyWindowsUhci = true
+        )
+        assertTrue("Safe SeaBIOS must switch q35 -> pc", safeWin7Args.contains("pc") || safeWin7Args.contains("pc,accel=tcg"))
+        assertTrue("Safe SeaBIOS must emit PIIX4_PM.disable_s3=1", safeWin7Args.contains("PIIX4_PM.disable_s3=1"))
+        assertTrue("Safe SeaBIOS must emit PIIX4_PM.disable_s4=1", safeWin7Args.contains("PIIX4_PM.disable_s4=1"))
+        assertFalse("Safe SeaBIOS must NOT leave ICH9-LPC.disable_s4=1 on -machine pc", safeWin7Args.any { it.contains("ICH9-LPC") })
+        assertTrue("Win7 Safe SeaBIOS must use piix3-usb-uhci,id=uhci", safeWin7Args.contains("piix3-usb-uhci,id=uhci"))
+        assertTrue("Win7 Safe SeaBIOS must route usb-tablet to bus=uhci.0", safeWin7Args.contains("usb-tablet,bus=uhci.0"))
+        assertTrue("Win7 Safe SeaBIOS must route usb-kbd to bus=uhci.0", safeWin7Args.contains("usb-kbd,bus=uhci.0"))
+        assertFalse("Win7 Safe SeaBIOS must NOT revert to qemu-xhci", safeWin7Args.any { it.contains("qemu-xhci") || it.contains("bus=xhci.0") })
+
+        // Win10 / Linux Safe SeaBIOS fallback keeps qemu-xhci while still fixing ICH9-LPC.disable_s4 -> PIIX4_PM.disable_s4
+        val win10Q35Args = listOf(
+            "/data/app/libqemu-system-x86_64.so",
+            "-machine", "q35,accel=tcg",
+            "-global", "ICH9-LPC.disable_s3=1",
+            "-global", "ICH9-LPC.disable_s4=1",
+            "-device", "qemu-xhci,id=xhci",
+            "-device", "usb-tablet,bus=xhci.0",
+            "-drive", "file=/storage/win10_x64.qcow2,if=virtio,media=disk"
+        )
+        val safeWin10Args = QemuCommandBuilder.applyMinimalSafeSeaBiosProfile(
+            commandArgs = win10Q35Args,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            preserveLegacyWindowsUhci = false
+        )
+        assertTrue("Win10 Safe SeaBIOS must emit PIIX4_PM.disable_s4=1", safeWin10Args.contains("PIIX4_PM.disable_s4=1"))
+        assertTrue("Win10 Safe SeaBIOS must keep qemu-xhci,id=xhci", safeWin10Args.contains("qemu-xhci,id=xhci"))
+        assertTrue("Win10 Safe SeaBIOS must keep bus=xhci.0", safeWin10Args.contains("usb-tablet,bus=xhci.0"))
+
+        // 5. Verify QemuProcessManager preserves Attempt #1 command line and exit code in crash reports
+        val pmText = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuProcessManager.kt").readText()
+        assertTrue(
+            "QemuProcessManager must retain initialAttemptCommandLine and initialAttemptExitCode for crash reports",
+            pmText.contains("initialAttemptCommandLine") &&
+                pmText.contains("initialAttemptExitCode") &&
+                pmText.contains("Initial Attempt #1 Command Line (Pre-Fallback)")
+        )
+    }
+
+    @Test
+    fun testSnapQgeZeroCopyWiringFallbackAndResizeMapping() {
+        val repoRoot = generateSequence(File(".").canonicalFile) { it.parentFile }
+            .first { File(it, "scripts/phase2/build_qemu_vmvga_android.sh").isFile }
+
+        // 1. QGE Native option is exposed alongside VNC & SPICE in Display Backend selector
+        val opts = QemuCommandBuilder.availableDisplayBackendOptions(supportsNativeSdl = false)
+        assertTrue(
+            "availableDisplayBackendOptions must expose DISPLAY_QGE",
+            opts.any { it.first == QemuCommandBuilder.DISPLAY_QGE && it.second.contains("QGE") }
+        )
+        assertTrue(
+            "availableDisplayBackendOptions must keep VNC fallback",
+            opts.any { it.first == QemuCommandBuilder.DISPLAY_VNC }
+        )
+
+        // 2. QemuCommandBuilder with DISPLAY_QGE keeps silent standby VNC for clean automatic fallback
+        val qgeVm = VirtualMachineEntity(
+            id = 910,
+            name = "Windows 7 Aero QGE",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "/tmp/win7_aero.qcow2",
+            primaryImageName = "win7_aero.qcow2",
+            primaryImageFormat = "qcow2",
+            primaryImageSizeBytes = 32L * 1024L * 1024L * 1024L,
+            displayBackend = QemuCommandBuilder.DISPLAY_QGE,
+            displayPort = 5900,
+            vgaCard = "vmvga-aero-dxvk",
+            vramMb = 128,
+            targetGuestRefreshRateHz = 90,
+            bootloaderMode = "SEABIOS",
+            enable3dAcceleration = true
+        )
+        val builtArgs = QemuCommandBuilder.buildCommand(
+            vm = qgeVm,
+            nativeLibraryDir = "/tmp/jni_vmvga",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_aero.qcow2",
+            qmpSocketPath = "/tmp/qmp.sock",
+            qemuShareDirPath = "/tmp/bios",
+            availableHostRamMb = 12288
+        )
+        assertTrue(
+            "QGE mode must keep standby -vnc flag so fallback works without relaunching QEMU",
+            builtArgs.contains("-vnc")
+        )
+        assertTrue(
+            "QGE mode must use -display none (SnapQGE registers its own DCL over SNAPVM_QGE_SOCK)",
+            builtArgs.windowed(2).any { it[0] == "-display" && it[1] == "none" }
+        )
+
+        // 3. SnapQgeDisplayClient refresh-rate normalization & automatic VNC fallback when .so is unavailable
+        assertEquals(30, com.ruralerides.snapvm.engine.SnapQgeDisplayClient.normalizeRefreshRateHz(24))
+        assertEquals(60, com.ruralerides.snapvm.engine.SnapQgeDisplayClient.normalizeRefreshRateHz(60))
+        assertEquals(90, com.ruralerides.snapvm.engine.SnapQgeDisplayClient.normalizeRefreshRateHz(90))
+        assertEquals(120, com.ruralerides.snapvm.engine.SnapQgeDisplayClient.normalizeRefreshRateHz(144))
+        assertEquals(listOf(30, 60, 90, 120), com.ruralerides.snapvm.engine.SnapQgeDisplayClient.SUPPORTED_REFRESH_RATES_HZ)
+
+        var fallbackReason: String? = null
+        val client = com.ruralerides.snapvm.engine.SnapQgeDisplayClient(
+            socketPath = "/tmp/snapvm_qge_unit_test.sock",
+            initialRefreshHz = 90,
+            onFallbackToVnc = { reason -> fallbackReason = reason }
+        )
+        val started = client.start()
+        assertFalse("In JVM unit tests without libsnapvm_core.so, start() must return false", started)
+        assertNotNull("Missing native library must trigger automatic VNC fallback callback", fallbackReason)
+        assertTrue("State must record fallbackTriggered=true", client.state.value.fallbackTriggered)
+        client.stop()
+
+        // 4. Letterbox touch mapping across dynamic guest resize (640x480 4:3 -> 1280x720 16:9 on 2400x1080 host)
+        // 640x480 in 2400x1080 -> height fits 1080, width = 1440, left pillbox = (2400-1440)/2 = 480
+        val center640 = com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToFramebuffer(
+            touchX = 1200f, touchY = 540f,
+            viewWidth = 2400f, viewHeight = 1080f,
+            fbWidth = 640, fbHeight = 480
+        )
+        assertTrue("640x480 center X must map near 320 (got ${center640.first})", kotlin.math.abs(center640.first - 320) <= 1)
+        assertTrue("640x480 center Y must map near 240 (got ${center640.second})", kotlin.math.abs(center640.second - 240) <= 1)
+
+        val topLeft640 = com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToFramebuffer(
+            touchX = 480f, touchY = 0f,
+            viewWidth = 2400f, viewHeight = 1080f,
+            fbWidth = 640, fbHeight = 480
+        )
+        assertEquals("640x480 active left edge must map to 0", 0, topLeft640.first)
+        assertEquals("640x480 active top edge must map to 0", 0, topLeft640.second)
+
+        // Dynamic resize -> 1280x720 in 2400x1080 -> height fits 1080, width = 1920, left pillbox = 240
+        val center1280 = com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToFramebuffer(
+            touchX = 1200f, touchY = 540f,
+            viewWidth = 2400f, viewHeight = 1080f,
+            fbWidth = 1280, fbHeight = 720
+        )
+        assertTrue("1280x720 center X must map near 640 (got ${center1280.first})", kotlin.math.abs(center1280.first - 640) <= 1)
+        assertTrue("1280x720 center Y must map near 360 (got ${center1280.second})", kotlin.math.abs(center1280.second - 360) <= 1)
+
+        val topLeft1280 = com.ruralerides.snapvm.engine.TouchInputCalibration.mapLetterboxTouchToFramebuffer(
+            touchX = 240f, touchY = 0f,
+            viewWidth = 2400f, viewHeight = 1080f,
+            fbWidth = 1280, fbHeight = 720
+        )
+        assertEquals("1280x720 active left edge must map to 0", 0, topLeft1280.first)
+        assertEquals("1280x720 active top edge must map to 0", 0, topLeft1280.second)
+
+        // 5. Verify SnapQGE QEMU C bridge, Android C++ zero-copy host, and build script wiring
+        val qgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c")
+        assertTrue("scripts/phase2/snapvm_qge.c must exist", qgeC.isFile)
+        val qgeCText = qgeC.readText()
+        assertTrue("snapvm_qge.c must export snapqge_submit_ahb", qgeCText.contains("snapqge_submit_ahb"))
+        assertTrue("snapvm_qge.c must export snapqge_auto_init", qgeCText.contains("snapqge_auto_init"))
+        assertTrue("snapvm_qge.c must send GPU AHB handles over Unix socket", qgeCText.contains("AHardwareBuffer_sendHandleToUnixSocket"))
+        assertTrue("snapvm_qge.c must send 2D double-buffered memfd over SCM_RIGHTS", qgeCText.contains("SCM_RIGHTS") && qgeCText.contains("__NR_memfd_create"))
+
+        val cppHost = File(repoRoot, "app/src/main/cpp/snap_display_host.cpp").readText()
+        assertTrue("snap_display_host.cpp must receive AHB handles over Unix socket", cppHost.contains("AHardwareBuffer_recvHandleFromUnixSocket"))
+        assertTrue("snap_display_host.cpp must support API 29+ zero-copy ASurfaceTransaction_setBuffer", cppHost.contains("ASurfaceTransaction_setBuffer"))
+        assertTrue("snap_display_host.cpp must expose nativeQgeStartServer JNI", cppHost.contains("nativeQgeStartServer"))
+
+        val buildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        assertTrue("build_qemu_vmvga_android.sh must wire ui/snapqge.c", buildSh.contains("ui/snapqge.c"))
+        assertTrue("build_qemu_vmvga_android.sh must wire QubeVM 60Hz VNC_REFRESH_INTERVAL_BASE 16", buildSh.contains("VNC_REFRESH_INTERVAL_BASE 16"))
+        assertTrue("build_qemu_vmvga_android.sh must call snapqge_auto_init in system/vl.c", buildSh.contains("snapqge_auto_init"))
+        assertTrue("build_qemu_vmvga_android.sh must forward AImage AHardwareBuffer to snapqge_submit_ahb", buildSh.contains("snapqge_submit_ahb"))
     }
 }

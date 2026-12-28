@@ -167,6 +167,17 @@ fun EditVmBottomSheet(
     var engineType by remember(vm.id) { mutableStateOf(vm.engineType) }
     var architecture by remember(vm.id) { mutableStateOf(vm.architecture) }
     var displayBackend by remember(vm.id) { mutableStateOf(vm.displayBackend) }
+    var targetGuestRefreshRateHz by remember(vm.id) {
+        mutableIntStateOf(com.ruralerides.snapvm.engine.SnapQgeDisplayClient.normalizeRefreshRateHz(vm.targetGuestRefreshRateHz))
+    }
+    val pointerSpeedCtx = androidx.compose.ui.platform.LocalContext.current
+    var pointerSpeedPref by remember(vm.id) {
+        mutableFloatStateOf(
+            pointerSpeedCtx.getSharedPreferences("snapvm_studio_prefs", android.content.Context.MODE_PRIVATE)
+                .getFloat("default_pointer_speed", 1.4f)
+                .coerceIn(0.4f, 3.0f)
+        )
+    }
     var showDisplayHelpDialog by remember(vm.id) { mutableStateOf(false) }
     var gpuAccelMode by remember(vm.id) { mutableStateOf(vm.gpuAccelMode) }
     var vulkanIcdMode by remember(vm.id) { mutableStateOf(vm.vulkanIcdMode) }
@@ -435,6 +446,7 @@ fun EditVmBottomSheet(
         engineType = engineType,
         architecture = architecture,
         displayBackend = displayBackend,
+        targetGuestRefreshRateHz = targetGuestRefreshRateHz,
         gpuAccelMode = gpuAccelMode,
         vulkanIcdMode = vulkanIcdMode,
         displayResolution = displayResolution,
@@ -1961,7 +1973,52 @@ fun EditVmBottomSheet(
                                                     label = { Text(label, style = MaterialTheme.typography.labelSmall) },
                                                     colors = snapVmFilterChipColors(tokens),
                                                     border = snapVmFilterChipBorder(tokens, selected),
-                                                    shape = tokens.buttonShape()
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("edit_display_backend_$backend")
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            "VM Refresh Rate (${targetGuestRefreshRateHz} Hz — QGE & Display Pacing):",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            com.ruralerides.snapvm.engine.SnapQgeDisplayClient.SUPPORTED_REFRESH_RATES_HZ.forEach { hz ->
+                                                val sel = targetGuestRefreshRateHz == hz
+                                                FilterChip(
+                                                    selected = sel,
+                                                    onClick = { targetGuestRefreshRateHz = hz },
+                                                    label = { Text("${hz} Hz", style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, sel),
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("edit_vm_refresh_${hz}hz")
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            "Pointer Speed (${String.format(java.util.Locale.US, "%.1fx", pointerSpeedPref)}):",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            listOf(0.8f, 1.0f, 1.4f, 2.0f, 2.5f).forEach { spd ->
+                                                val sel = kotlin.math.abs(pointerSpeedPref - spd) < 0.08f
+                                                FilterChip(
+                                                    selected = sel,
+                                                    onClick = {
+                                                        pointerSpeedPref = spd
+                                                        editSheetContext.getSharedPreferences("snapvm_studio_prefs", android.content.Context.MODE_PRIVATE)
+                                                            .edit()
+                                                            .putFloat("default_pointer_speed", spd)
+                                                            .apply()
+                                                    },
+                                                    label = { Text("${String.format(java.util.Locale.US, "%.1fx", spd)}", style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, sel),
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("edit_pointer_speed_${(spd * 10).toInt()}")
                                                 )
                                             }
                                         }

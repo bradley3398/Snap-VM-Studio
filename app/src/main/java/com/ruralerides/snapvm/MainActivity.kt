@@ -1808,6 +1808,7 @@ fun SnapVmStudioApp(
                                         useKvm = req.useKvm,
                                         displayBackend = req.displayBackend,
                                         displayPort = req.displayPort,
+                                        targetGuestRefreshRateHz = req.targetGuestRefreshRateHz,
                                         virglOpenGlEs = req.virglOpenGlEs,
                                         turnipZinkEnabled = req.turnipZinkEnabled,
                                         vGpuEnabled = req.vGpuEnabled,

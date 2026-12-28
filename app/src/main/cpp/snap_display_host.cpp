@@ -8,9 +8,14 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <poll.h>
+#include <errno.h>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <string>
+#include <thread>
 #include <vector>
 #include <algorithm>
 #include "snap_spsc_ipc.h"
@@ -75,13 +80,107 @@ struct AhbApi {
 
 AhbApi gAhbApi;
 
+// Dynamic API 29+ ASurfaceControl / ASurfaceTransaction symbols for zero-copy GPU AHardwareBuffer presentation
+struct SnapASurfaceControl;
+struct SnapASurfaceTransaction;
+using FnAscCreateFromWindow = SnapASurfaceControl* (*)(ANativeWindow*, const char*);
+using FnAscRelease = void (*)(SnapASurfaceControl*);
+using FnAstCreate = SnapASurfaceTransaction* (*)();
+using FnAstDelete = void (*)(SnapASurfaceTransaction*);
+using FnAstSetBuffer = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, SnapAHardwareBuffer*, int);
+using FnAstSetVisibility = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int8_t);
+using FnAstSetGeometry = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, const ARect&, const ARect&, int32_t);
+using FnAstApply = void (*)(SnapASurfaceTransaction*);
+
+struct SurfaceControlApi {
+    FnAscCreateFromWindow createFromWindow = nullptr;
+    FnAscRelease releaseControl = nullptr;
+    FnAstCreate createTx = nullptr;
+    FnAstDelete deleteTx = nullptr;
+    FnAstSetBuffer setBuffer = nullptr;
+    FnAstSetVisibility setVisibility = nullptr;
+    FnAstSetGeometry setGeometry = nullptr;
+    FnAstApply applyTx = nullptr;
+    bool ready = false;
+
+    void initOnce() {
+        static std::once_flag flag;
+        std::call_once(flag, [this]() {
+            void* handle = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+            if (!handle) return;
+            createFromWindow = reinterpret_cast<FnAscCreateFromWindow>(dlsym(handle, "ASurfaceControl_createFromWindow"));
+            releaseControl = reinterpret_cast<FnAscRelease>(dlsym(handle, "ASurfaceControl_release"));
+            createTx = reinterpret_cast<FnAstCreate>(dlsym(handle, "ASurfaceTransaction_create"));
+            deleteTx = reinterpret_cast<FnAstDelete>(dlsym(handle, "ASurfaceTransaction_delete"));
+            setBuffer = reinterpret_cast<FnAstSetBuffer>(dlsym(handle, "ASurfaceTransaction_setBuffer"));
+            setVisibility = reinterpret_cast<FnAstSetVisibility>(dlsym(handle, "ASurfaceTransaction_setVisibility"));
+            setGeometry = reinterpret_cast<FnAstSetGeometry>(dlsym(handle, "ASurfaceTransaction_setGeometry"));
+            applyTx = reinterpret_cast<FnAstApply>(dlsym(handle, "ASurfaceTransaction_apply"));
+            ready = (createFromWindow && releaseControl && createTx && deleteTx &&
+                     setBuffer && setVisibility && setGeometry && applyTx);
+        });
+    }
+};
+
+SurfaceControlApi gScApi;
+
+constexpr uint32_t SNAPQGE_MAGIC = 0x53514745u;
+constexpr uint32_t SNAPQGE_MSG_SHM_INIT = 1u;
+constexpr uint32_t SNAPQGE_MSG_SHM_FRAME = 2u;
+constexpr uint32_t SNAPQGE_MSG_AHB_FRAME = 3u;
+constexpr uint32_t SNAPQGE_MSG_INPUT_POINTER = 10u;
+constexpr uint32_t SNAPQGE_MSG_INPUT_KEY = 11u;
+constexpr uint32_t SNAPQGE_MSG_SET_REFRESH = 12u;
+constexpr uint32_t SNAPQGE_AHB_FLAG_HANDLE_ATTACHED = 1u;
+constexpr int SNAPQGE_AHB_SLOTS = 8;
+
+struct __attribute__((packed)) SnapQgePacket {
+    uint32_t magic;
+    uint32_t type;
+    uint32_t flags;
+    uint32_t seq;
+    int32_t a;
+    int32_t b;
+    int32_t c;
+    int32_t d;
+    int32_t e;
+    int32_t f;
+    int32_t g;
+    int32_t h;
+};
+
 struct NativeDisplayContext {
     std::mutex lock;
     ANativeWindow* window = nullptr;
+    SnapASurfaceControl* surfaceControl = nullptr;
     SnapAHardwareBuffer* stagingAhb = nullptr;
     int width = 1280;
     int height = 720;
     bool needsFullFlush = false;
+
+    // SnapQGE crash-isolated Unix socket receiver (2D memfd + 3D AHardwareBuffer)
+    std::mutex qgeSendLock;
+    std::thread qgeThread;
+    std::atomic<bool> qgeRunning{false};
+    std::atomic<bool> qgeConnected{false};
+    int qgeListenFd = -1;
+    int qgeClientFd = -1;
+    std::string qgeSockPath;
+    int qgeShmFd = -1;
+    uint8_t* qgeShmPtr = nullptr;
+    size_t qgeShmTotalBytes = 0;
+    size_t qgeShmSlotBytes = 0;
+    int qgeShmW = 0;
+    int qgeShmH = 0;
+    int qgeShmStride = 0;
+    int qgeLatestSlot = 0;
+    SnapAHardwareBuffer* qgeAhbSlots[SNAPQGE_AHB_SLOTS] = {};
+    int qgeLatestAhbSlot = -1;
+    bool qgeLatestIsAhb = false;
+    int qgeFbW = 0;
+    int qgeFbH = 0;
+    uint32_t qgeFrameSeq = 0;
+    uint32_t qgePresentedSeq = 0;
 
     // Shared memfd SPSC rings mapped once (zero per-frame payload copies)
     snapvm::ipc::DamageRing* damageRing = nullptr;
@@ -117,6 +216,305 @@ struct NativeDisplayContext {
             gAhbApi.release(stagingAhb);
             stagingAhb = nullptr;
         }
+    }
+
+    void releaseSurfaceControlLocked() {
+        if (surfaceControl && gScApi.releaseControl) {
+            gScApi.releaseControl(surfaceControl);
+            surfaceControl = nullptr;
+        }
+    }
+
+    void releaseQgeBuffersLocked() {
+        if (qgeShmPtr && qgeShmTotalBytes > 0) {
+            munmap(qgeShmPtr, qgeShmTotalBytes);
+        }
+        if (qgeShmFd >= 0) {
+            close(qgeShmFd);
+        }
+        qgeShmPtr = nullptr;
+        qgeShmTotalBytes = 0;
+        qgeShmSlotBytes = 0;
+        qgeShmFd = -1;
+        qgeShmW = 0;
+        qgeShmH = 0;
+        qgeShmStride = 0;
+        qgeLatestSlot = 0;
+        for (int i = 0; i < SNAPQGE_AHB_SLOTS; ++i) {
+            if (qgeAhbSlots[i] && gAhbApi.release) {
+                gAhbApi.release(qgeAhbSlots[i]);
+            }
+            qgeAhbSlots[i] = nullptr;
+        }
+        qgeLatestAhbSlot = -1;
+        qgeLatestIsAhb = false;
+    }
+
+    bool sendQgePacket(const SnapQgePacket& pkt) {
+        std::lock_guard<std::mutex> guard(qgeSendLock);
+        const int fd = qgeClientFd;
+        if (fd < 0 || !qgeConnected.load()) return false;
+        const auto* ptr = reinterpret_cast<const uint8_t*>(&pkt);
+        size_t sent = 0;
+        while (sent < sizeof(pkt)) {
+            const ssize_t n = send(fd, ptr + sent, sizeof(pkt) - sent, MSG_NOSIGNAL);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            if (n == 0) return false;
+            sent += static_cast<size_t>(n);
+        }
+        return true;
+    }
+
+    static bool recvPacketWithOptionalFd(int fd, SnapQgePacket& outPkt, int& outReceivedFd) {
+        outReceivedFd = -1;
+        auto* dst = reinterpret_cast<uint8_t*>(&outPkt);
+        size_t got = 0;
+        while (got < sizeof(SnapQgePacket)) {
+            struct msghdr msg{};
+            struct iovec iov{};
+            union {
+                char buf[CMSG_SPACE(sizeof(int))];
+                struct cmsghdr align;
+            } u{};
+            iov.iov_base = dst + got;
+            iov.iov_len = sizeof(SnapQgePacket) - got;
+            msg.msg_iov = &iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = u.buf;
+            msg.msg_controllen = sizeof(u.buf);
+
+            const ssize_t n = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                if (outReceivedFd >= 0) { close(outReceivedFd); outReceivedFd = -1; }
+                return false;
+            }
+            if (n == 0) {
+                if (outReceivedFd >= 0) { close(outReceivedFd); outReceivedFd = -1; }
+                return false;
+            }
+            for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg); cmsg != nullptr; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+                if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS &&
+                    cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
+                    int rfd = -1;
+                    std::memcpy(&rfd, CMSG_DATA(cmsg), sizeof(int));
+                    if (outReceivedFd >= 0) close(outReceivedFd);
+                    outReceivedFd = rfd;
+                }
+            }
+            got += static_cast<size_t>(n);
+        }
+        return true;
+    }
+
+    void qgeServerLoop() {
+        gAhbApi.initOnce();
+        gScApi.initOnce();
+        while (qgeRunning.load()) {
+            const int lfd = qgeListenFd;
+            if (lfd < 0) break;
+            struct pollfd pfd{lfd, POLLIN, 0};
+            const int pr = poll(&pfd, 1, 150);
+            if (pr <= 0) continue;
+            int cfd = accept(lfd, nullptr, nullptr);
+            if (cfd < 0) continue;
+            {
+                std::lock_guard<std::mutex> sg(qgeSendLock);
+                qgeClientFd = cfd;
+                qgeConnected.store(true);
+            }
+            LOGI("[SNAPVM-QGE] host accepted QEMU display client fd=%d", cfd);
+
+            while (qgeRunning.load()) {
+                SnapQgePacket pkt{};
+                int rfd = -1;
+                if (!recvPacketWithOptionalFd(cfd, pkt, rfd)) {
+                    break;
+                }
+                if (pkt.magic != SNAPQGE_MAGIC) {
+                    if (rfd >= 0) close(rfd);
+                    continue;
+                }
+                if (pkt.type == SNAPQGE_MSG_SHM_INIT && rfd >= 0) {
+                    const int w = pkt.a;
+                    const int h = pkt.b;
+                    const int stride = pkt.c;
+                    const size_t slotBytes = static_cast<size_t>(std::max(0, pkt.d));
+                    const size_t totalBytes = slotBytes * 2u;
+                    if (w > 0 && h > 0 && w <= 8192 && h <= 8192 && stride >= w * 4 &&
+                        totalBytes > 0 && totalBytes <= (512ULL * 1024ULL * 1024ULL) &&
+                        snapvm::ipc::validateFdMinSize(rfd, totalBytes)) {
+                        void* mapped = mmap(nullptr, totalBytes, PROT_READ, MAP_SHARED, rfd, 0);
+                        if (mapped != MAP_FAILED) {
+                            std::lock_guard<std::mutex> g(lock);
+                            if (qgeShmPtr && qgeShmTotalBytes > 0) munmap(qgeShmPtr, qgeShmTotalBytes);
+                            if (qgeShmFd >= 0) close(qgeShmFd);
+                            qgeShmFd = rfd;
+                            qgeShmPtr = reinterpret_cast<uint8_t*>(mapped);
+                            qgeShmTotalBytes = totalBytes;
+                            qgeShmSlotBytes = slotBytes;
+                            qgeShmW = w;
+                            qgeShmH = h;
+                            qgeShmStride = stride;
+                            qgeFbW = w;
+                            qgeFbH = h;
+                            qgeLatestIsAhb = false;
+                            LOGI("[SNAPVM-QGE] host mapped 2x memfd %dx%d stride=%d", w, h, stride);
+                            rfd = -1;
+                        }
+                    }
+                    if (rfd >= 0) close(rfd);
+                } else if (pkt.type == SNAPQGE_MSG_SHM_FRAME) {
+                    if (rfd >= 0) close(rfd);
+                    std::lock_guard<std::mutex> g(lock);
+                    if (qgeShmPtr && pkt.a == qgeShmW && pkt.b == qgeShmH && (pkt.d == 0 || pkt.d == 1)) {
+                        qgeLatestSlot = pkt.d;
+                        qgeFbW = pkt.a;
+                        qgeFbH = pkt.b;
+                        qgeLatestIsAhb = false;
+                        qgeFrameSeq = pkt.seq;
+                    }
+                } else if (pkt.type == SNAPQGE_MSG_AHB_FRAME) {
+                    if (rfd >= 0) close(rfd);
+                    const int slot = pkt.d;
+                    if (slot >= 0 && slot < SNAPQGE_AHB_SLOTS) {
+                        SnapAHardwareBuffer* incoming = nullptr;
+                        const bool hasHandle = (pkt.flags & SNAPQGE_AHB_FLAG_HANDLE_ATTACHED) != 0u;
+                        if (hasHandle) {
+                            if (gAhbApi.recvHandleFromUnixSocket &&
+                                gAhbApi.recvHandleFromUnixSocket(cfd, &incoming) != 0) {
+                                incoming = nullptr;
+                            }
+                        }
+                        std::lock_guard<std::mutex> g(lock);
+                        if (hasHandle && incoming != nullptr) {
+                            if (qgeAhbSlots[slot] && gAhbApi.release) {
+                                gAhbApi.release(qgeAhbSlots[slot]);
+                            }
+                            qgeAhbSlots[slot] = incoming;
+                        }
+                        if (qgeAhbSlots[slot] != nullptr && pkt.a > 0 && pkt.b > 0) {
+                            qgeLatestAhbSlot = slot;
+                            qgeFbW = pkt.a;
+                            qgeFbH = pkt.b;
+                            qgeLatestIsAhb = true;
+                            qgeFrameSeq = pkt.seq;
+                        }
+                    }
+                } else if (rfd >= 0) {
+                    close(rfd);
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> sg(qgeSendLock);
+                qgeConnected.store(false);
+                if (qgeClientFd >= 0) {
+                    close(qgeClientFd);
+                    qgeClientFd = -1;
+                }
+            }
+            LOGI("[SNAPVM-QGE] QEMU display client disconnected");
+        }
+    }
+
+    void stopQgeServer() {
+        qgeRunning.store(false);
+        qgeConnected.store(false);
+        {
+            std::lock_guard<std::mutex> sg(qgeSendLock);
+            if (qgeClientFd >= 0) {
+                shutdown(qgeClientFd, SHUT_RDWR);
+                close(qgeClientFd);
+                qgeClientFd = -1;
+            }
+        }
+        if (qgeListenFd >= 0) {
+            shutdown(qgeListenFd, SHUT_RDWR);
+            close(qgeListenFd);
+            qgeListenFd = -1;
+        }
+        if (qgeThread.joinable()) {
+            qgeThread.join();
+        }
+        if (!qgeSockPath.empty()) {
+            unlink(qgeSockPath.c_str());
+            qgeSockPath.clear();
+        }
+        std::lock_guard<std::mutex> g(lock);
+        releaseSurfaceControlLocked();
+        releaseQgeBuffersLocked();
+        qgeFbW = 0;
+        qgeFbH = 0;
+        qgeFrameSeq = 0;
+        qgePresentedSeq = 0;
+    }
+
+    int presentPendingQgeLocked(int dstLeft, int dstTop, int dstRight, int dstBottom) {
+        if (!window || qgeFrameSeq == 0 || qgeFrameSeq == qgePresentedSeq) {
+            return 0;
+        }
+        if (qgeLatestIsAhb && qgeLatestAhbSlot >= 0 && qgeLatestAhbSlot < SNAPQGE_AHB_SLOTS &&
+            qgeAhbSlots[qgeLatestAhbSlot] != nullptr) {
+            SnapAHardwareBuffer* ahb = qgeAhbSlots[qgeLatestAhbSlot];
+            gScApi.initOnce();
+            if (gScApi.ready) {
+                if (!surfaceControl) {
+                    surfaceControl = gScApi.createFromWindow(window, "SnapQGE");
+                }
+                if (surfaceControl) {
+                    SnapASurfaceTransaction* tx = gScApi.createTx();
+                    if (tx) {
+                        ARect srcR{0, 0, qgeFbW, qgeFbH};
+                        ARect dstR{
+                            dstLeft, dstTop,
+                            std::max(dstLeft + 1, dstRight),
+                            std::max(dstTop + 1, dstBottom)
+                        };
+                        gScApi.setVisibility(tx, surfaceControl, 1);
+                        gScApi.setBuffer(tx, surfaceControl, ahb, -1);
+                        gScApi.setGeometry(tx, surfaceControl, srcR, dstR, 0);
+                        gScApi.applyTx(tx);
+                        gScApi.deleteTx(tx);
+                        qgePresentedSeq = qgeFrameSeq;
+                        return static_cast<int>(qgePresentedSeq);
+                    }
+                }
+            }
+            // Fallback for API < 29: lock AHardwareBuffer and blit into ANativeWindow
+            if (gAhbApi.ready) {
+                SnapAHardwareBufferDesc desc{};
+                gAhbApi.describe(ahb, &desc);
+                void* bits = nullptr;
+                if (gAhbApi.lock(ahb, (3ULL << 0), -1, nullptr, &bits) == 0 && bits != nullptr) {
+                    presentRgbaLocked(
+                        reinterpret_cast<const uint8_t*>(bits),
+                        static_cast<int>(desc.width),
+                        static_cast<int>(desc.height),
+                        static_cast<int>(desc.stride) * 4
+                    );
+                    gAhbApi.unlock(ahb, nullptr);
+                    qgePresentedSeq = qgeFrameSeq;
+                    return static_cast<int>(qgePresentedSeq);
+                }
+            }
+            return 0;
+        }
+        // 2D / SeaBIOS / VGA / WDDM cpu-shadow memfd zero-copy path
+        if (surfaceControl) {
+            releaseSurfaceControlLocked();
+        }
+        if (qgeShmPtr != nullptr && qgeShmW > 0 && qgeShmH > 0) {
+            const uint8_t* slotPtr = qgeShmPtr + (static_cast<size_t>(qgeLatestSlot) * qgeShmSlotBytes);
+            if (presentRgbaLocked(slotPtr, qgeShmW, qgeShmH, qgeShmStride)) {
+                qgePresentedSeq = qgeFrameSeq;
+                return static_cast<int>(qgePresentedSeq);
+            }
+        }
+        return 0;
     }
 
     void ensureAhbLocked(int w, int h) {
@@ -453,10 +851,12 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeDestroyHos
 ) {
     auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
     if (!ctx) return;
+    ctx->stopQgeServer();
     {
         std::lock_guard<std::mutex> guard(ctx->lock);
         ctx->releaseRingsLocked();
         ctx->releaseAhbLocked();
+        ctx->releaseSurfaceControlLocked();
         if (ctx->window) {
             ANativeWindow_release(ctx->window);
             ctx->window = nullptr;
@@ -472,6 +872,7 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeBindSurfac
     auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
     if (!ctx) return JNI_FALSE;
     std::lock_guard<std::mutex> guard(ctx->lock);
+    ctx->releaseSurfaceControlLocked();
     if (ctx->window) {
         ANativeWindow_release(ctx->window);
         ctx->window = nullptr;
@@ -485,6 +886,7 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeBindSurfac
     ctx->width = std::max(1, static_cast<int>(width));
     ctx->height = std::max(1, static_cast<int>(height));
     ctx->needsFullFlush = true;
+    ctx->qgePresentedSeq = 0; // force immediate re-present on newly bound Surface
     ANativeWindow_setBuffersGeometry(ctx->window, ctx->width, ctx->height, WINDOW_FORMAT_RGBA_8888);
     ctx->ensureAhbLocked(ctx->width, ctx->height);
     LOGI("Bound surface %dx%d format=RGBA_8888", ctx->width, ctx->height);
@@ -838,6 +1240,133 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeIsAhbZeroC
     if (!ctx) return JNI_FALSE;
     std::lock_guard<std::mutex> guard(ctx->lock);
     return (ctx->stagingAhb != nullptr && ctx->window != nullptr) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeStartServer(
+    JNIEnv* env, jclass, jlong handle, jstring socketPath
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx || !socketPath) return JNI_FALSE;
+    const char* cpath = env->GetStringUTFChars(socketPath, nullptr);
+    if (!cpath || cpath[0] == '\0') {
+        if (cpath) env->ReleaseStringUTFChars(socketPath, cpath);
+        return JNI_FALSE;
+    }
+    std::string pathStr(cpath);
+    env->ReleaseStringUTFChars(socketPath, cpath);
+
+    ctx->stopQgeServer();
+    unlink(pathStr.c_str());
+
+    int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (lfd < 0) return JNI_FALSE;
+    struct sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    if (pathStr.size() >= sizeof(addr.sun_path)) {
+        close(lfd);
+        return JNI_FALSE;
+    }
+    std::strncpy(addr.sun_path, pathStr.c_str(), sizeof(addr.sun_path) - 1);
+    if (bind(lfd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0 ||
+        listen(lfd, 2) != 0) {
+        LOGE("[SNAPVM-QGE] bind/listen failed on %s errno=%d", pathStr.c_str(), errno);
+        close(lfd);
+        return JNI_FALSE;
+    }
+    ctx->qgeListenFd = lfd;
+    ctx->qgeSockPath = pathStr;
+    ctx->qgeRunning.store(true);
+    ctx->qgeThread = std::thread([ctx]() { ctx->qgeServerLoop(); });
+    LOGI("[SNAPVM-QGE] listening on %s", pathStr.c_str());
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeStopServer(
+    JNIEnv*, jclass, jlong handle
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return;
+    ctx->stopQgeServer();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgePresentPending(
+    JNIEnv*, jclass, jlong handle, jint dstLeft, jint dstTop, jint dstRight, jint dstBottom
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return 0;
+    std::lock_guard<std::mutex> guard(ctx->lock);
+    return static_cast<jint>(ctx->presentPendingQgeLocked(dstLeft, dstTop, dstRight, dstBottom));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgePollState(
+    JNIEnv* env, jclass, jlong handle, jintArray outFiveInts
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx || !outFiveInts || env->GetArrayLength(outFiveInts) < 5) return JNI_FALSE;
+    jint vals[5];
+    {
+        std::lock_guard<std::mutex> guard(ctx->lock);
+        vals[0] = ctx->qgeConnected.load() ? 1 : 0;
+        vals[1] = ctx->qgeFbW;
+        vals[2] = ctx->qgeFbH;
+        vals[3] = static_cast<jint>(ctx->qgeFrameSeq);
+        vals[4] = ctx->qgeLatestIsAhb ? 1 : 0;
+    }
+    env->SetIntArrayRegion(outFiveInts, 0, 5, vals);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSendPointer(
+    JNIEnv*, jclass, jlong handle, jint x, jint y, jint fbW, jint fbH, jint buttonMask, jboolean isRelative
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return JNI_FALSE;
+    SnapQgePacket pkt{};
+    pkt.magic = SNAPQGE_MAGIC;
+    pkt.type = SNAPQGE_MSG_INPUT_POINTER;
+    pkt.a = x;
+    pkt.b = y;
+    pkt.c = fbW;
+    pkt.d = fbH;
+    pkt.e = buttonMask;
+    pkt.f = (isRelative == JNI_TRUE) ? 1 : 0;
+    return ctx->sendQgePacket(pkt) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSendKey(
+    JNIEnv*, jclass, jlong handle, jint keysym, jboolean down
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return JNI_FALSE;
+    SnapQgePacket pkt{};
+    pkt.magic = SNAPQGE_MAGIC;
+    pkt.type = SNAPQGE_MSG_INPUT_KEY;
+    pkt.a = keysym;
+    pkt.b = (down == JNI_TRUE) ? 1 : 0;
+    return ctx->sendQgePacket(pkt) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetRefreshRate(
+    JNIEnv*, jclass, jlong handle, jint hz
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return JNI_FALSE;
+    SnapQgePacket pkt{};
+    pkt.magic = SNAPQGE_MAGIC;
+    pkt.type = SNAPQGE_MSG_SET_REFRESH;
+    pkt.a = std::clamp<int>(hz, 15, 144);
+    return ctx->sendQgePacket(pkt) ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"

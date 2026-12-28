@@ -6025,6 +6025,9 @@ internal fun IsolatedVmDisplayCanvas(
     val h264Bridge by remember(appCtx) {
         com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(appCtx).activeH264DisplayBridge
     }.collectAsStateWithLifecycle()
+    val activeQgeClient by remember(appCtx) {
+        com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(appCtx).activeQgeDisplayClient
+    }.collectAsStateWithLifecycle()
     val activeWineXServer by remember(appCtx) {
         com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(appCtx).activeXServerFlow
     }.collectAsStateWithLifecycle()
@@ -6046,13 +6049,16 @@ internal fun IsolatedVmDisplayCanvas(
                         val wineSrv = activeWineXServer
                         val wineVnc = activeWineVncClient
                         if (wineSrv != null) {
+                            attachQgeClient(null)
                             attachXServer(wineSrv)
                         } else if (wineVnc != null) {
+                            attachQgeClient(null)
                             attachClient(wineVnc)
                             attachH264Bridge(null)
                         } else {
                             attachClient(vncClient)
                             attachH264Bridge(h264Bridge)
+                            attachQgeClient(activeQgeClient)
                         }
                         updateTargetRefreshRate(vncTargetFps, arrSyncEnabled)
                         updateRenderScale(renderScale)
@@ -6062,14 +6068,17 @@ internal fun IsolatedVmDisplayCanvas(
                     val wineSrv = activeWineXServer
                     val wineVnc = activeWineVncClient
                     if (wineSrv != null) {
+                        view.attachQgeClient(null)
                         view.attachXServer(wineSrv)
                         view.attachH264Bridge(null)
                     } else if (wineVnc != null) {
+                        view.attachQgeClient(null)
                         view.attachClient(wineVnc)
                         view.attachH264Bridge(null)
                     } else {
                         view.attachClient(vncClient)
                         view.attachH264Bridge(h264Bridge)
+                        view.attachQgeClient(activeQgeClient)
                     }
                     view.updateTargetRefreshRate(vncTargetFps, arrSyncEnabled)
                     view.updateRenderScale(renderScale)

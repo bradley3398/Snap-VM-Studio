@@ -98,6 +98,15 @@ class QemuProcessManager(
     private val _activeCommandLine = MutableStateFlow("")
     val activeCommandLine: StateFlow<String> = _activeCommandLine.asStateFlow()
 
+    @Volatile
+    private var initialAttemptCommandLine: String = ""
+
+    @Volatile
+    private var initialAttemptExitCode: Int? = null
+
+    @Volatile
+    private var initialAttemptCrashSignalLine: String? = null
+
     private val _activeQmpSocketPath = MutableStateFlow<String?>(null)
     val activeQmpSocketPath: StateFlow<String?> = _activeQmpSocketPath.asStateFlow()
 
@@ -191,6 +200,10 @@ class QemuProcessManager(
     private var activeAvfSession: AvfVirtualMachineSession? = null
     private val _activeH264DisplayBridge = MutableStateFlow<HardwareH264DisplayBridge?>(null)
     val activeH264DisplayBridge: StateFlow<HardwareH264DisplayBridge?> = _activeH264DisplayBridge.asStateFlow()
+    private val _activeQgeDisplayClient = MutableStateFlow<SnapQgeDisplayClient?>(null)
+    val activeQgeDisplayClient: StateFlow<SnapQgeDisplayClient?> = _activeQgeDisplayClient.asStateFlow()
+    private val _qgeFallbackEvent = MutableStateFlow<String?>(null)
+    val qgeFallbackEvent: StateFlow<String?> = _qgeFallbackEvent.asStateFlow()
     private var activeVirglTag: String? = null
     private var activeVirglSocketFile: File? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
@@ -1047,13 +1060,22 @@ class QemuProcessManager(
             } else {
                 baseEffectiveVm.displayBackend
             }
+            val preserveLegacyWindowsUhci = QemuCommandBuilder.isLegacyWindows7OrOlderX86(vm)
             val baseAdjustedVm = if (disableGlAndSdlFallback) {
                 val safeVga = QemuCommandBuilder.applyStabilityFallbackVga(baseEffectiveVm.vgaCard)
                 val safeStorage = if (baseEffectiveVm.storageController == "ufs") "virtio-blk" else baseEffectiveVm.storageController
+                val safeUsb = if (preserveLegacyWindowsUhci &&
+                    (baseEffectiveVm.usbController == "qemu-xhci" || baseEffectiveVm.usbController.isBlank())
+                ) {
+                    "piix3-usb-uhci"
+                } else {
+                    baseEffectiveVm.usbController
+                }
                 baseEffectiveVm.copy(
                     displayBackend = safeBaseDisplay,
                     vgaCard = safeVga,
                     storageController = safeStorage,
+                    usbController = safeUsb,
                     ufsWriteBoosterEnabled = false,
                     virglOpenGlEs = false,
                     enable3dAcceleration = false,
@@ -1073,6 +1095,13 @@ class QemuProcessManager(
                     else -> "qemu64"
                 }
                 val omitAc97 = baseAdjustedVm.audioDevice.equals("AC97", ignoreCase = true)
+                val safeUsb = if (preserveLegacyWindowsUhci &&
+                    (baseAdjustedVm.usbController == "qemu-xhci" || baseAdjustedVm.usbController.isBlank())
+                ) {
+                    "piix3-usb-uhci"
+                } else {
+                    baseAdjustedVm.usbController
+                }
                 baseAdjustedVm.copy(
                     bootloaderMode = if (baseAdjustedVm.architecture == QemuCommandBuilder.ARCH_AARCH64) {
                         baseAdjustedVm.bootloaderMode
@@ -1085,6 +1114,7 @@ class QemuProcessManager(
                     cpuModel = safeCpu,
                     cpuExtraFlags = "",
                     vgaCard = "std",
+                    usbController = safeUsb,
                     enable3dAcceleration = false,
                     virglOpenGlEs = false,
                     audioDevice = if (omitAc97) "none" else baseAdjustedVm.audioDevice,
@@ -1250,7 +1280,8 @@ class QemuProcessManager(
                 plan = plan.copy(
                     commandArgs = QemuCommandBuilder.applyMinimalSafeSeaBiosProfile(
                         commandArgs = plan.commandArgs,
-                        architecture = effectiveVm.architecture
+                        architecture = effectiveVm.architecture,
+                        preserveLegacyWindowsUhci = preserveLegacyWindowsUhci
                     )
                 )
             }
@@ -1292,6 +1323,9 @@ class QemuProcessManager(
             _activeCommandLine.value = cmdString
             if (recoveryAttemptCount == 0) {
                 _lastExitCode.value = null
+                initialAttemptCommandLine = cmdString
+                initialAttemptExitCode = null
+                initialAttemptCrashSignalLine = null
             }
             appendLog("CMD", "[${engine.engineId}] $cmdString")
             plan.generatedConfigFile?.let { cfg ->
@@ -1451,6 +1485,36 @@ class QemuProcessManager(
                 if (virglRenderServerFile.exists() && !virglRenderServerFile.canExecute()) {
                     virglRenderServerFile.setExecutable(true)
                 }
+                // Start crash-isolated SnapQGE zero-copy display bridge when DISPLAY_QGE is selected
+                // (never on Safe SeaBIOS minimal fallback, which uses stock VNC).
+                _activeQgeDisplayClient.value?.let { oldQge ->
+                    _activeQgeDisplayClient.value = null
+                    runCatching { oldQge.stop() }
+                }
+                _qgeFallbackEvent.value = null
+                var activeQgeSocketPathForEnv: String? = null
+                val wantsSnapQge = !safeSeaBiosMinimalFallback &&
+                    effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true)
+                if (wantsSnapQge) {
+                    val qgeDir = File(context.filesDir, "qge").apply { mkdirs() }
+                    val qgeSockFile = File(qgeDir, "qge_vm_${effectiveVmForPlan.id}.sock")
+                    val (resW, resH) = QemuCommandBuilder.parseResolution(effectiveVmForPlan.displayResolution)
+                    val qgeHz = SnapQgeDisplayClient.normalizeRefreshRateHz(effectiveVmForPlan.targetGuestRefreshRateHz)
+                    val qgeClient = SnapQgeDisplayClient(
+                        socketPath = qgeSockFile.absolutePath,
+                        initialRefreshHz = qgeHz,
+                        onStatusLog = { msg -> appendLog("SYSTEM", msg) },
+                        onFallbackToVnc = { reason ->
+                            _activeQgeDisplayClient.value = null
+                            _qgeFallbackEvent.value = reason
+                        }
+                    )
+                    if (qgeClient.start(resW, resH)) {
+                        _activeQgeDisplayClient.value = qgeClient
+                        activeQgeSocketPathForEnv = qgeSockFile.absolutePath
+                    }
+                }
+
                 val baseExtraEnv = buildMap {
                     plan.environmentVars.forEach { (k, v) ->
                         if (EngineModeRouter.isAllowedQemuEnvEntry(k, v)) {
@@ -1459,6 +1523,13 @@ class QemuProcessManager(
                     }
                     if (virglRenderServerFile.exists()) {
                         put("VIRGL_RENDER_SERVER_PATH", virglRenderServerFile.absolutePath)
+                    }
+                    if (!activeQgeSocketPathForEnv.isNullOrBlank()) {
+                        put("SNAPVM_QGE_SOCK", activeQgeSocketPathForEnv)
+                        put(
+                            "SNAPVM_QGE_REFRESH_HZ",
+                            SnapQgeDisplayClient.normalizeRefreshRateHz(effectiveVmForPlan.targetGuestRefreshRateHz).toString()
+                        )
                     }
                 }
                 val cleanQemuEnv = if (usesVmvgaSideBySideBinary) {
@@ -1910,17 +1981,25 @@ class QemuProcessManager(
                                             low.contains("unable")
                                         )
                                     val isBenignWarning = isBenignStderrWarning(text)
+                                    if (text.contains("[SNAPVM-CRASH]") && initialAttemptCrashSignalLine == null) {
+                                        initialAttemptCrashSignalLine = text
+                                    }
                                     when {
+                                        isBenignWarning -> {
+                                            val tag = when {
+                                                low.contains("spice") || low.contains("vd_interface") -> "[SPICE]"
+                                                text.trimStart().startsWith("info:", ignoreCase = true) -> "[DXVK]"
+                                                text.startsWith("[SNAPVM-") -> ""
+                                                else -> "[TCG]"
+                                            }
+                                            appendLog("SYSTEM", if (tag.isEmpty()) text else "$tag $text")
+                                        }
                                         isGlError -> {
                                             appendLog("EGL_ERR", text)
                                             _lastError.value = "EGL/VirGL 3D Error: $text"
                                         }
                                         isGlOrEglLine -> {
                                             appendLog("VIRGL", text)
-                                        }
-                                        isBenignWarning -> {
-                                            val tag = if (low.contains("spice") || low.contains("vd_interface")) "[SPICE]" else "[TCG]"
-                                            appendLog("SYSTEM", "$tag $text")
                                         }
                                         else -> {
                                             appendLog("STDERR", text)
@@ -1953,6 +2032,9 @@ class QemuProcessManager(
                         stderrJob.join()
                     }
                     _lastExitCode.value = exitCode
+                    if (recoveryAttemptCount == 0) {
+                        initialAttemptExitCode = exitCode
+                    }
                     if (userRequestedStop && (exitCode == 0 || exitCode == 137 || exitCode == 143 || exitCode == -1)) {
                         appendLog("SYSTEM", "[QEMU-EXIT] ${engine.engineId} stopped cleanly by user request (code $exitCode)")
                         _lastError.value = null
@@ -3109,6 +3191,27 @@ class QemuProcessManager(
         sb.appendLine("Installed .so files (${pre.installedNativeSoFiles.size}): ${pre.installedNativeSoFiles.joinToString(", ")}")
         sb.appendLine("Missing Termux .so libs (${pre.missingTermuxSharedLibs.size}): ${pre.missingTermuxSharedLibs.joinToString(", ")}")
         sb.appendLine("Active Engine: ${_activeEngineId.value} | State: ${_processState.value} (PID: ${_activePid.value ?: "none"})")
+        if (initialAttemptCommandLine.isNotBlank() && initialAttemptCommandLine != _activeCommandLine.value) {
+            val initCode = initialAttemptExitCode
+            val initSig = initCode?.let { signalNameForExitCode(it) }
+            val initExitDesc = if (initCode != null) {
+                "$initCode" + (if (initSig != null) " ($initSig)" else "")
+            } else {
+                "none"
+            }
+            sb.appendLine("Initial Attempt #1 Command Line (Pre-Fallback): $initialAttemptCommandLine")
+            sb.appendLine("Initial Attempt #1 Exit Code: $initExitDesc")
+            if (!initialAttemptCrashSignalLine.isNullOrBlank()) {
+                sb.appendLine("Initial Attempt #1 Crash Signal: $initialAttemptCrashSignalLine")
+            }
+        } else if (initialAttemptExitCode != null) {
+            val initCode = initialAttemptExitCode!!
+            val initSig = signalNameForExitCode(initCode)
+            sb.appendLine("Initial Attempt #1 Exit Code: $initCode" + (if (initSig != null) " ($initSig)" else ""))
+            if (!initialAttemptCrashSignalLine.isNullOrBlank()) {
+                sb.appendLine("Initial Attempt #1 Crash Signal: $initialAttemptCrashSignalLine")
+            }
+        }
         sb.appendLine("Active Command Line: ${_activeCommandLine.value}")
         sb.appendLine("Last Error: ${_lastError.value ?: "none"}")
         sb.appendLine("--- Console Output (stdout / stderr / QMP) ---")
@@ -3137,6 +3240,10 @@ class QemuProcessManager(
         _activeH264DisplayBridge.value?.let { bridge ->
             _activeH264DisplayBridge.value = null
             runCatching { bridge.stop() }
+        }
+        _activeQgeDisplayClient.value?.let { qge ->
+            _activeQgeDisplayClient.value = null
+            runCatching { qge.stop() }
         }
         activeAvfSession?.let { session ->
             activeAvfSession = null
@@ -3607,13 +3714,19 @@ class QemuProcessManager(
                 val overflow = consoleLogRing.size - 400
                 val dropped = ArrayList<ConsoleLogLine>(overflow)
                 repeat(overflow) { dropped.add(consoleLogRing.removeFirst()) }
-                val pinnedPreflight = dropped.filter { it.stream == "PREFLIGHT" }
-                if (pinnedPreflight.isNotEmpty()) {
-                    // Re-insert pinned PREFLIGHT lines at head while trimming oldest non-pinned lines
-                    val keepTailCount = (400 - pinnedPreflight.size).coerceAtLeast(350)
+                val pinnedEntries = dropped.filter { line ->
+                    line.stream == "PREFLIGHT" ||
+                        line.stream == "CMD" ||
+                        line.text.contains("[SNAPVM-CRASH]") ||
+                        line.text.startsWith("[QEMU-EXIT]") ||
+                        line.text.startsWith("[QEMU-SIGBUS-PROBE]")
+                }
+                if (pinnedEntries.isNotEmpty()) {
+                    // Re-insert pinned PREFLIGHT / CMD / CRASH lines at head while trimming oldest non-pinned lines
+                    val keepTailCount = (400 - pinnedEntries.size).coerceAtLeast(320)
                     while (consoleLogRing.size > keepTailCount) consoleLogRing.removeFirst()
-                    for (i in pinnedPreflight.lastIndex downTo 0) {
-                        consoleLogRing.addFirst(pinnedPreflight[i])
+                    for (i in pinnedEntries.lastIndex downTo 0) {
+                        consoleLogRing.addFirst(pinnedEntries[i])
                     }
                     while (consoleLogRing.size > 400) consoleLogRing.removeFirst()
                 }
@@ -3712,6 +3825,10 @@ class QemuProcessManager(
             _activeH264DisplayBridge.value = null
             runCatching { bridge.stop() }
         }
+        _activeQgeDisplayClient.value?.let { qge ->
+            _activeQgeDisplayClient.value = null
+            runCatching { qge.stop() }
+        }
         activeAvfSession?.let { session ->
             appendLog("SYSTEM", "Force stopping ${session.engineId} (${session.mode})...")
             activeAvfSession = null
@@ -3784,8 +3901,15 @@ class QemuProcessManager(
          * triggering false-positive red Runtime Error alerts.
          */
         fun isBenignStderrWarning(text: String): Boolean {
-            val low = text.lowercase()
-            return low.contains("warning: tcg doesn't support requested feature") ||
+            val trimmed = text.trimStart()
+            val low = trimmed.lowercase()
+            return low.startsWith("info:") ||
+                trimmed.startsWith("[SNAPVM-VNC-SRV]") ||
+                trimmed.startsWith("[SNAPVM-DPY]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-WSI]") ||
+                trimmed.startsWith("[SNAPVM-QGE]") ||
+                low.contains("warning: tcg doesn't support requested feature") ||
                 low.contains("vd_interface_removing unsupported") ||
                 low.contains("spice_server_remove_interface") ||
                 low.contains("warning: spice:") ||
@@ -4003,7 +4127,7 @@ class QemuProcessManager(
          *   so `dlopen("libvulkan.so")` hits Android's `/system/lib64/libvulkan.so` first.
          * - **Attempt 2 (`useVmvgaTurnipIcdFallback == true`):** ONLY engages Turnip/Freedreno ICD
          *   + `vmvga_vk_loader` if the resolved ICD library passes [verifyTurnipIcdSupportsSurface].
-         * - Always sets `DXVK_LOG_LEVEL=info` (unless explicitly overridden) strictly for VMVGA
+         * - Always sets `DXVK_LOG_LEVEL=warn` (unless explicitly overridden) strictly for VMVGA
          *   while non-VMVGA QEMU VMs keep `EngineModeRouter` stripping `DXVK_*`.
          */
         fun buildVmvgaAttemptEnvironment(
@@ -4025,7 +4149,7 @@ class QemuProcessManager(
             val requestedDxvkLogLevel = extraEnv["DXVK_LOG_LEVEL"]
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() && it.matches(Regex("[a-zA-Z0-9_-]+")) }
-                ?: "info"
+                ?: "warn"
             val applyVmvgaDxvkEnv: (MutableMap<String, String>) -> Unit = { envMap ->
                 envMap["DXVK_LOG_LEVEL"] = requestedDxvkLogLevel
                 listOf("DXVK_STATE_CACHE_PATH", "DXVK_SHADER_CACHE_PATH").forEach { key ->

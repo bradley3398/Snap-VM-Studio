@@ -2455,6 +2455,20 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
+        // SnapQGE Auto-Fallback Watchdog: if zero-copy QGE cannot connect (e.g. stock binary),
+        // seamlessly bring up VNC without leaving a blank screen.
+        viewModelScope.launch(vmInitExceptionHandler) {
+            processManager.qgeFallbackEvent.collect { reason ->
+                if (!reason.isNullOrBlank()) {
+                    val procState = processManager.processState.value
+                    if (procState == QemuProcessState.RUNNING || procState == QemuProcessState.STARTING) {
+                        ensureVncConnectedIfVmRunning()
+                        _statusBanner.value = "SnapQGE fallback -> VNC active"
+                    }
+                }
+            }
+        }
+
         // Zero-Drop Auto-Reconnecting VNC Watchdog: recovers cleanly from transient Android socket glitches while QEMU is booting or running.
         viewModelScope.launch(vmInitExceptionHandler) {
             val retryDelaysMs = listOf(450L, 900L, 1500L, 2500L, 3500L)
@@ -3555,9 +3569,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             _preThrottleTargetFps = clamped
             val capped = ThermalThrottleGovernor.computeThrottledTargetFps(clamped, _thermalThrottledFps.value)
             vncClient.setTargetFps(capped)
+            processManager.activeQgeDisplayClient.value?.setRefreshRate(capped)
             _statusBanner.value = "Saved $clamped FPS (currently capped at $capped FPS by Thermal Throttle)"
         } else {
             vncClient.setTargetFps(clamped)
+            processManager.activeQgeDisplayClient.value?.setRefreshRate(clamped)
             _statusBanner.value = "Display performance target set to $clamped FPS"
         }
     }
@@ -4252,6 +4268,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         useKvm: Boolean,
         displayBackend: String,
         displayPort: Int,
+        targetGuestRefreshRateHz: Int = 60,
         virglOpenGlEs: Boolean,
         turnipZinkEnabled: Boolean = true,
         vGpuEnabled: Boolean,
@@ -4366,6 +4383,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 useKvmIfAvailable = useKvm,
                 displayBackend = displayBackend,
                 displayPort = displayPort,
+                targetGuestRefreshRateHz = com.ruralerides.snapvm.engine.SnapQgeDisplayClient.normalizeRefreshRateHz(targetGuestRefreshRateHz),
                 virglOpenGlEs = vgaCard !in setOf(
                     "qxl-vga", "qxl", "vmvga-aero-dxvk", "vmware-svga",
                     "vmware-svga-3d", "win7-aero-svga3d", "retro-3dfx-softgpu",
@@ -4859,7 +4877,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 waitedMs += 80L
             }
             val state = processManager.processState.value
-            if (state != QemuProcessState.ERROR &&
+            val qgeActive = launchTarget.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
+                processManager.activeQgeDisplayClient.value != null &&
+                processManager.qgeFallbackEvent.value.isNullOrBlank()
+            if (!qgeActive &&
+                state != QemuProcessState.ERROR &&
                 state != QemuProcessState.STOPPED
             ) {
                 val unixSockPath = processManager.activeVncSocketPath.value
@@ -6902,6 +6924,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun ensureVncConnectedIfVmRunning() {
+        val qgeClient = processManager.activeQgeDisplayClient.value
+        if (qgeClient != null && qgeClient.isConnected) {
+            return
+        }
         val state = processManager.processState.value
         val vm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }
         val isHeadlessNoVnc = vm != null &&
@@ -6940,26 +6966,48 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             wineProcessManager.sendWinePointerEvent(buttonMask, x, y)
             return
         }
+        val qgeClient = processManager.activeQgeDisplayClient.value
+        if (qgeClient != null && qgeClient.isConnected) {
+            qgeClient.sendPointerEvent(buttonMask, x, y)
+            return
+        }
         vncClient.sendPointerEvent(buttonMask, x, y)
     }
 
-    fun currentVncFramebufferSize(): Pair<Int, Int> = vncClient.currentFramebufferSize()
+    fun currentVncFramebufferSize(): Pair<Int, Int> {
+        val qgeClient = processManager.activeQgeDisplayClient.value
+        if (qgeClient != null && qgeClient.isConnected) {
+            return qgeClient.currentFramebufferSize()
+        }
+        return vncClient.currentFramebufferSize()
+    }
 
     fun sendVncScroll(verticalSteps: Int, horizontalSteps: Int, x: Int, y: Int) {
+        val activeQge = processManager.activeQgeDisplayClient.value?.takeIf { it.isConnected }
         val vCount = kotlin.math.abs(verticalSteps).coerceAtMost(8)
         if (vCount > 0) {
             val mask = if (verticalSteps > 0) 8 else 16 // VNC button 4 (Up) / 5 (Down)
             repeat(vCount) {
-                vncClient.sendPointerEvent(mask, x, y)
-                vncClient.sendPointerEvent(0, x, y)
+                if (activeQge != null) {
+                    activeQge.sendPointerEvent(mask, x, y)
+                    activeQge.sendPointerEvent(0, x, y)
+                } else {
+                    vncClient.sendPointerEvent(mask, x, y)
+                    vncClient.sendPointerEvent(0, x, y)
+                }
             }
         }
         val hCount = kotlin.math.abs(horizontalSteps).coerceAtMost(8)
         if (hCount > 0) {
             val mask = if (horizontalSteps > 0) 32 else 64 // VNC button 6 (Left) / 7 (Right)
             repeat(hCount) {
-                vncClient.sendPointerEvent(mask, x, y)
-                vncClient.sendPointerEvent(0, x, y)
+                if (activeQge != null) {
+                    activeQge.sendPointerEvent(mask, x, y)
+                    activeQge.sendPointerEvent(0, x, y)
+                } else {
+                    vncClient.sendPointerEvent(mask, x, y)
+                    vncClient.sendPointerEvent(0, x, y)
+                }
             }
         }
     }
@@ -6978,6 +7026,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 wineButtonMask and buttonBit.inv()
             }
             wineProcessManager.sendWinePointerButtonState(buttonBit, pressed)
+            return
+        }
+        val qgeClient = processManager.activeQgeDisplayClient.value
+        if (qgeClient != null && qgeClient.isConnected) {
+            qgeClient.setPointerButtonState(buttonBit, pressed)
             return
         }
         vncClient.setPointerButtonState(buttonBit, pressed)
@@ -7027,6 +7080,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             wineProcessManager.sendWineKeyEvent(keysym, down)
             return
         }
+        val qgeClient = processManager.activeQgeDisplayClient.value
+        if (qgeClient != null && qgeClient.isConnected) {
+            qgeClient.sendKeyEvent(keysym, down)
+            return
+        }
         vncClient.sendKeyEvent(keysym, down)
     }
 
@@ -7048,6 +7106,23 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 if (shift) wineProcessManager.sendWineKeyEvent(0xFFE1, false)
                 if (alt) wineProcessManager.sendWineKeyEvent(0xFFE9, false)
                 if (ctrl) wineProcessManager.sendWineKeyEvent(0xFFE3, false)
+            }
+            return
+        }
+        val qgeClient = processManager.activeQgeDisplayClient.value
+        if (qgeClient != null && qgeClient.isConnected) {
+            viewModelScope.launch(Dispatchers.IO) {
+                if (ctrl) qgeClient.sendKeyEvent(0xFFE3, true)
+                if (alt) qgeClient.sendKeyEvent(0xFFE9, true)
+                if (shift) qgeClient.sendKeyEvent(0xFFE1, true)
+                if (superWin) qgeClient.sendKeyEvent(0xFFEB, true)
+                qgeClient.sendKeyEvent(keysym, true)
+                delay(90L)
+                qgeClient.sendKeyEvent(keysym, false)
+                if (superWin) qgeClient.sendKeyEvent(0xFFEB, false)
+                if (shift) qgeClient.sendKeyEvent(0xFFE1, false)
+                if (alt) qgeClient.sendKeyEvent(0xFFE9, false)
+                if (ctrl) qgeClient.sendKeyEvent(0xFFE3, false)
             }
             return
         }

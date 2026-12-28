@@ -237,11 +237,15 @@ typedef int32_t (*VMSVGA3DAImageReaderGetWindow)(void *reader, void **window);
 typedef void (*VMSVGA3DAImageReaderDelete)(void *reader);
 typedef int32_t (*VMSVGA3DAImageReaderAcquireLatest)(void *reader, void **image);
 typedef void (*VMSVGA3DAImageDelete)(void *image);
+typedef int32_t (*VMSVGA3DAImageGetHardwareBuffer)(const void *image, void **buffer);
+typedef int32_t (*VMSVGA3DAImageGetDim)(const void *image, int32_t *dim);
 typedef struct vmsvga3d_aireader_listener_s {
     void *context;
     void (*onImageAvailable)(void *context, void *reader);
 } VMSVGA3DAImageReaderListener;
 typedef int32_t (*VMSVGA3DAImageReaderSetListener)(void *reader, VMSVGA3DAImageReaderListener *listener);
+
+extern void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height) __attribute__((weak));
 
 static void *vmsvga3d_dxvk_mediandk;
 static VMSVGA3DAImageReaderNew vmsvga3d_aireader_new;
@@ -250,6 +254,9 @@ static VMSVGA3DAImageReaderGetWindow vmsvga3d_aireader_get_window;
 static VMSVGA3DAImageReaderDelete vmsvga3d_aireader_delete;
 static VMSVGA3DAImageReaderAcquireLatest vmsvga3d_aireader_acquire_latest;
 static VMSVGA3DAImageDelete vmsvga3d_aimage_delete;
+static VMSVGA3DAImageGetHardwareBuffer vmsvga3d_aimage_get_ahb;
+static VMSVGA3DAImageGetDim vmsvga3d_aimage_get_width;
+static VMSVGA3DAImageGetDim vmsvga3d_aimage_get_height;
 static VMSVGA3DAImageReaderSetListener vmsvga3d_aireader_set_listener;
 static int vmsvga3d_dxvk_android_surface_mode = -1; /* -1=unprobed, 1=android_surface, 0=headless */
 
@@ -261,6 +268,22 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
         return;
     }
     if (vmsvga3d_aireader_acquire_latest(reader, &img) == 0 && img != NULL) {
+        if (snapqge_submit_ahb != NULL && vmsvga3d_aimage_get_ahb != NULL) {
+            void *ahb = NULL;
+            int32_t iw = 0;
+            int32_t ih = 0;
+            if (vmsvga3d_aimage_get_ahb(img, &ahb) == 0 && ahb != NULL) {
+                if (vmsvga3d_aimage_get_width != NULL) {
+                    vmsvga3d_aimage_get_width(img, &iw);
+                }
+                if (vmsvga3d_aimage_get_height != NULL) {
+                    vmsvga3d_aimage_get_height(img, &ih);
+                }
+                if (iw > 0 && ih > 0) {
+                    snapqge_submit_ahb(ahb, (uint32_t)iw, (uint32_t)ih);
+                }
+            }
+        }
         vmsvga3d_aimage_delete(img);
     }
 }
@@ -289,6 +312,9 @@ static bool vmsvga3d_dxvk_load_mediandk(void)
     vmsvga3d_aireader_delete = (VMSVGA3DAImageReaderDelete)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_delete");
     vmsvga3d_aireader_acquire_latest = (VMSVGA3DAImageReaderAcquireLatest)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_acquireLatestImage");
     vmsvga3d_aimage_delete = (VMSVGA3DAImageDelete)dlsym(vmsvga3d_dxvk_mediandk, "AImage_delete");
+    vmsvga3d_aimage_get_ahb = (VMSVGA3DAImageGetHardwareBuffer)dlsym(vmsvga3d_dxvk_mediandk, "AImage_getHardwareBuffer");
+    vmsvga3d_aimage_get_width = (VMSVGA3DAImageGetDim)dlsym(vmsvga3d_dxvk_mediandk, "AImage_getWidth");
+    vmsvga3d_aimage_get_height = (VMSVGA3DAImageGetDim)dlsym(vmsvga3d_dxvk_mediandk, "AImage_getHeight");
     vmsvga3d_aireader_set_listener = (VMSVGA3DAImageReaderSetListener)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_setImageListener");
     return vmsvga3d_aireader_get_window != NULL &&
            (vmsvga3d_aireader_new != NULL || vmsvga3d_aireader_new_with_usage != NULL) &&
@@ -297,6 +323,9 @@ static bool vmsvga3d_dxvk_load_mediandk(void)
 
 static void vmsvga3d_dxvk_release_android_window(VMSVGA3DDxvkWsi *wsi)
 {
+    if (wsi == NULL) {
+        return;
+    }
     if (wsi->android_image_reader != NULL && vmsvga3d_aireader_set_listener != NULL) {
         vmsvga3d_aireader_set_listener(wsi->android_image_reader, NULL);
     }
@@ -312,6 +341,9 @@ static void vmsvga3d_dxvk_release_android_window(VMSVGA3DDxvkWsi *wsi)
 static bool vmsvga3d_dxvk_ensure_android_window(VMSVGA3DDxvkWsi *wsi)
 {
     int32_t w, h, rc;
+    if (wsi == NULL) {
+        return false;
+    }
     w = wsi->width > 0 ? (int32_t)wsi->width : VMSVGA3D_DXVK_DEFAULT_WIDTH;
     h = wsi->height > 0 ? (int32_t)wsi->height : VMSVGA3D_DXVK_DEFAULT_HEIGHT;
     if (wsi->android_native_window != NULL &&
@@ -524,14 +556,29 @@ if old_destroy in patched:
     patched = patched.replace(old_destroy, new_destroy, 1)
     applied += 1
 
+# Guard dlclose(NULL) in vmsvga3d_dxvk_wsi_create OOM cleanup path on Android
+old_oom_dlclose = '''        if (--vmsvga3d_dxvk_wsi_users == 0) {
+            dlclose(vmsvga3d_dxvk_wsi_shim);
+            vmsvga3d_dxvk_wsi_shim = NULL;
+        }'''
+new_oom_dlclose = '''        if (--vmsvga3d_dxvk_wsi_users == 0 && vmsvga3d_dxvk_wsi_shim != NULL) {
+            dlclose(vmsvga3d_dxvk_wsi_shim);
+            vmsvga3d_dxvk_wsi_shim = NULL;
+        }'''
+if old_oom_dlclose in patched:
+    patched = patched.replace(old_oom_dlclose, new_oom_dlclose, 1)
+    applied += 1
+
 # Keep Android AImageReader/ANativeWindow extent synced on every resize from DXVK/VMVGA
-old_set_size = '''    wsi->width = (uint32_t)width;
+old_set_size_upstream = '''    wsi->width = width != 0 ? width : VMSVGA3D_DXVK_DEFAULT_WIDTH;
+    wsi->height = height != 0 ? height : VMSVGA3D_DXVK_DEFAULT_HEIGHT;'''
+old_set_size_legacy = '''    wsi->width = (uint32_t)width;
     wsi->height = (uint32_t)height;'''
 new_set_size = '''    {
         uint32_t old_w = wsi->width;
         uint32_t old_h = wsi->height;
-        wsi->width = (uint32_t)width;
-        wsi->height = (uint32_t)height;
+        wsi->width = width != 0 ? width : VMSVGA3D_DXVK_DEFAULT_WIDTH;
+        wsi->height = height != 0 ? height : VMSVGA3D_DXVK_DEFAULT_HEIGHT;
 #ifdef __ANDROID__
         if (old_w != wsi->width || old_h != wsi->height) {
             fprintf(stderr, "[SNAPVM-VMVGA-WSI] window resize %ux%u -> %ux%u\\n",
@@ -545,9 +592,13 @@ new_set_size = '''    {
         (void)old_h;
 #endif
     }'''
-if old_set_size in patched and "[SNAPVM-VMVGA-WSI] window resize" not in patched:
-    patched = patched.replace(old_set_size, new_set_size, 1)
-    applied += 1
+if "[SNAPVM-VMVGA-WSI] window resize" not in patched:
+    if old_set_size_upstream in patched:
+        patched = patched.replace(old_set_size_upstream, new_set_size, 1)
+        applied += 1
+    elif old_set_size_legacy in patched:
+        patched = patched.replace(old_set_size_legacy, new_set_size, 1)
+        applied += 1
 
 # Export the 16 real NDK-compiled SDL_* WSI entry points directly from QEMU on Android
 android_exports = '''
@@ -758,35 +809,55 @@ if vl_c.is_file():
 #ifndef M_BIONIC_SET_HEAP_TAGGING_LEVEL
 #define M_BIONIC_SET_HEAP_TAGGING_LEVEL (-204)
 #endif
+__attribute__((visibility("default"))) volatile const char *snapvm_crash_breadcrumb = NULL;
 static void snapvm_fatal_signal_handler(int sig, siginfo_t *info, void *uctx)
 {
     uintptr_t pc = 0;
+    uintptr_t lr = 0;
+    const char *hook = snapvm_crash_breadcrumb;
 #if defined(__aarch64__)
     if (uctx != NULL) {
         ucontext_t *uc = (ucontext_t *)uctx;
         pc = (uintptr_t)uc->uc_mcontext.pc;
+        lr = (uintptr_t)uc->uc_mcontext.regs[30];
     }
 #endif
     Dl_info dli;
+    Dl_info lr_dli;
     memset(&dli, 0, sizeof(dli));
+    memset(&lr_dli, 0, sizeof(lr_dli));
+    unsigned long lr_off = 0;
+    const char *lr_sym = "<unknown>";
+    if (lr != 0 && dladdr((void *)lr, &lr_dli) != 0) {
+        lr_off = (unsigned long)(lr - (uintptr_t)lr_dli.dli_fbase);
+        if (lr_dli.dli_sname) {
+            lr_sym = lr_dli.dli_sname;
+        }
+    }
     if (pc != 0 && dladdr((void *)pc, &dli) != 0) {
         uintptr_t base = (uintptr_t)dli.dli_fbase;
         dprintf(STDERR_FILENO,
-                "[SNAPVM-CRASH] signal=%d si_code=%d si_addr=%p pc=0x%lx lib=%s+0x%lx sym=%s\\n",
+                "[SNAPVM-CRASH] signal=%d si_code=%d si_addr=%p pc=0x%lx lib=%s+0x%lx sym=%s lr=0x%lx(+0x%lx %s) hook=%s\\n",
                 sig,
                 info ? info->si_code : 0,
                 info ? info->si_addr : NULL,
                 (unsigned long)pc,
                 dli.dli_fname ? dli.dli_fname : "<unknown>",
                 (unsigned long)(pc - base),
-                dli.dli_sname ? dli.dli_sname : "<unknown>");
+                dli.dli_sname ? dli.dli_sname : "<unknown>",
+                (unsigned long)lr,
+                lr_off,
+                lr_sym,
+                hook ? hook : "<none>");
     } else {
         dprintf(STDERR_FILENO,
-                "[SNAPVM-CRASH] signal=%d si_code=%d si_addr=%p pc=0x%lx\\n",
+                "[SNAPVM-CRASH] signal=%d si_code=%d si_addr=%p pc=0x%lx lr=0x%lx hook=%s\\n",
                 sig,
                 info ? info->si_code : 0,
                 info ? info->si_addr : NULL,
-                (unsigned long)pc);
+                (unsigned long)pc,
+                (unsigned long)lr,
+                hook ? hook : "<none>");
     }
     signal(sig, SIG_DFL);
     raise(sig);
@@ -825,6 +896,7 @@ static void android_disable_tags(void)
 static void snapvm_install_crash_logger(void) {}
 static void android_disable_tags(void) {}
 #endif
+extern void snapqge_auto_init(void) __attribute__((weak));
 
 """
         out = src
@@ -836,9 +908,15 @@ static void android_disable_tags(void) {}
                 "android_disable_tags();\n    snapvm_install_crash_logger();\n    qemu_add_opts(&qemu_drive_opts);",
                 1,
             )
+        if "    qemu_init_displays();" in out and "snapqge_auto_init();" not in out:
+            out = out.replace(
+                "    qemu_init_displays();",
+                "    qemu_init_displays();\n    if (snapqge_auto_init != NULL) {\n        snapqge_auto_init();\n    }",
+                1,
+            )
         if out != src:
             vl_c.write_text(out, encoding="utf-8")
-            print("Patched system/vl.c with Android 12+ heap pointer-tagging workaround & fatal signal logger.")
+            print("Patched system/vl.c with Android 12+ heap pointer-tagging workaround, fatal signal logger & SnapQGE init.")
 
 # 7) include/qemu/osdep.h: pull in <sys/sysmacros.h> for major()/minor() and guard iovec on Android
 osdep_h = root / "include/qemu/osdep.h"
@@ -1155,174 +1233,274 @@ if "AUDIODEV_DRIVER_AAUDIO" not in s:
     print("Registered AUDIODEV_DRIVER_AAUDIO in audio/audio_template.h.")
 PY
 
-# 1f. Display mode-switch, 2D fallback, stride/fb_offset safety, and diagnostic logging patches
-#     (prevents Win7 Basic 2D black screen after switching to 1280x720 widescreen and rebooting).
+# 1f. Wire crash-isolated SnapQGE zero-copy display & input bridge (`ui/snapqge.c`)
+#     into QEMU 11.2.0 (`ui/meson.build`) alongside our display mode-switch, 2D fallback,
+#     stride/fb_offset safety, and diagnostic logging patches (prevents Win7 Basic 2D black
+#     screen after switching to 1280x720 widescreen and rebooting, with strict NULL guards
+#     for early-boot 640x480 surfaces and 0-client VNC state).
+cp -f "${SCRIPT_DIR}/snapvm_qge.c" "${WORK_DIR}/qemu/ui/snapqge.c"
 python3 - "${WORK_DIR}/qemu" <<'PY'
 import pathlib, re, sys
 
 root = pathlib.Path(sys.argv[1])
 
-# A) hw/display/vmware_vga.c: ensure concise [SNAPVM-VMVGA] mode-switch logging,
-#    widescreen 1280x720 compatibility, and live fb_offset + stride + full-frame update.
+ui_meson = root / "ui/meson.build"
+if ui_meson.is_file():
+    msrc = ui_meson.read_text(encoding="utf-8")
+    if "'snapqge.c'" not in msrc:
+        if "'util.c'," not in msrc:
+            raise SystemExit("ERROR: Could not locate 'util.c', in ui/meson.build")
+        ui_meson.write_text(
+            msrc.replace("'util.c',", "'util.c',\n  'snapqge.c',", 1),
+            encoding="utf-8",
+        )
+        print("Wired ui/snapqge.c into ui/meson.build.")
+
+# A) hw/display/vmware_vga.c (qemus/qemu-vmvga): concise [SNAPVM-VMVGA] mode-switch logging
+#    strictly inside vmsvga_value_write() (never inside vmsvga_reg_name() or vmsvga_value_read()).
 vmvga_c = root / "hw/display/vmware_vga.c"
 if vmvga_c.is_file():
     src = vmvga_c.read_text(encoding="utf-8")
     out = src
     changed = 0
     if "SNAPVM_VMVGA_MODE_LOG" not in out:
-        old_width_case = "    case SVGA_REG_WIDTH:"
-        if old_width_case in out and "s->width" in out:
-            if "s->svga_max_width" in out:
-                new_width_case = (
-                    "    case SVGA_REG_WIDTH: /* SNAPVM_VMVGA_MODE_LOG */\n"
-                    "        fprintf(stderr, \"[SNAPVM-VMVGA] SVGA_REG_WIDTH=%u (prev=%u max=%u)\\n\", value, s->width, s->svga_max_width);"
-                )
-            else:
-                new_width_case = (
-                    "    case SVGA_REG_WIDTH: /* SNAPVM_VMVGA_MODE_LOG */\n"
-                    "        fprintf(stderr, \"[SNAPVM-VMVGA] SVGA_REG_WIDTH=%u (prev=%u)\\n\", value, s->width);"
-                )
-            out = out.replace(old_width_case, new_width_case, 1)
+        old_enable_anchor = '          vmsvga_trace_resource_snapshot(s, "enable");'
+        new_enable_anchor = (
+            '          /* SNAPVM_VMVGA_MODE_LOG */\n'
+            '          if (s != NULL) {\n'
+            '              fprintf(stderr, "[SNAPVM-VMVGA] SVGA_REG_ENABLE=%u w=%u h=%u bpp=%u stride=%u\\n",\n'
+            '                      s->enable, s->active_width, s->active_height,\n'
+            '                      s->active_depth, s->active_stride);\n'
+            '          }\n'
+            '          vmsvga_trace_resource_snapshot(s, "enable");'
+        )
+        if old_enable_anchor in out:
+            out = out.replace(old_enable_anchor, new_enable_anchor, 1)
             changed += 1
-        old_height_case = "    case SVGA_REG_HEIGHT:"
-        if old_height_case in out and "s->height" in out:
-            new_height_case = (
-                "    case SVGA_REG_HEIGHT:\n"
-                "        fprintf(stderr, \"[SNAPVM-VMVGA] SVGA_REG_HEIGHT=%u (prev=%u)\\n\", value, s->height);"
-            )
-            out = out.replace(old_height_case, new_height_case, 1)
+
+        old_width_anchor = (
+            '    case SVGA_REG_WIDTH:\n'
+            '        if (value >= 1 && value <= VMSVGA_LEGACY_MAX_WIDTH) {\n'
+            '            s->new_width = value;'
+        )
+        new_width_anchor = (
+            '    case SVGA_REG_WIDTH:\n'
+            '        if (s != NULL && value >= 1 && value <= VMSVGA_LEGACY_MAX_WIDTH) {\n'
+            '            fprintf(stderr, "[SNAPVM-VMVGA] SVGA_REG_WIDTH=%u (prev=%u)\\n", value, s->new_width);\n'
+            '            s->new_width = value;'
+        )
+        if old_width_anchor in out:
+            out = out.replace(old_width_anchor, new_width_anchor, 1)
             changed += 1
-        old_enable_case = "    case SVGA_REG_ENABLE:"
-        if old_enable_case in out and all(f in out for f in ("s->width", "s->height", "s->depth")):
-            if "s->fb_offset" in out and "s->bypp" in out:
-                new_enable_case = (
-                    "    case SVGA_REG_ENABLE:\n"
-                    "        fprintf(stderr, \"[SNAPVM-VMVGA] SVGA_REG_ENABLE=%u w=%u h=%u bpp=%u fb_offset=%u stride=%u\\n\", "
-                    "value, s->width, s->height, s->depth, s->fb_offset, s->bypp * s->width);"
-                )
-            else:
-                new_enable_case = (
-                    "    case SVGA_REG_ENABLE:\n"
-                    "        fprintf(stderr, \"[SNAPVM-VMVGA] SVGA_REG_ENABLE=%u w=%u h=%u bpp=%u\\n\", "
-                    "value, s->width, s->height, s->depth);"
-                )
-            out = out.replace(old_enable_case, new_enable_case, 1)
+
+        old_height_anchor = (
+            '    case SVGA_REG_HEIGHT:\n'
+            '        if (value >= 1 && value <= VMSVGA_LEGACY_MAX_HEIGHT) {\n'
+            '            s->new_height = value;'
+        )
+        new_height_anchor = (
+            '    case SVGA_REG_HEIGHT:\n'
+            '        if (s != NULL && value >= 1 && value <= VMSVGA_LEGACY_MAX_HEIGHT) {\n'
+            '            fprintf(stderr, "[SNAPVM-VMVGA] SVGA_REG_HEIGHT=%u (prev=%u)\\n", value, s->new_height);\n'
+            '            s->new_height = value;'
+        )
+        if old_height_anchor in out:
+            out = out.replace(old_height_anchor, new_height_anchor, 1)
             changed += 1
-    if "SNAPVM_VMVGA_RESIZE_FLUSH" not in out and "qemu_console_resize(" in out and "dpy_gfx_update_full(" in out:
-        m_qcr = re.search(r"qemu_console_resize\(([^,]+),[^;]+\);", out)
-        if m_qcr:
-            con_expr = m_qcr.group(1).strip()
-            out = out.replace(
-                m_qcr.group(0),
-                f"{m_qcr.group(0)} /* SNAPVM_VMVGA_RESIZE_FLUSH */ dpy_gfx_update_full({con_expr});",
-                1,
-            )
-            changed += 1
+
+        if changed < 3:
+            raise SystemExit(f"ERROR: Expected 3 vmsvga_value_write anchors in hw/display/vmware_vga.c, applied {changed}")
     if out != src:
         vmvga_c.write_text(out, encoding="utf-8")
-        print(f"Patched hw/display/vmware_vga.c ({changed} mode-switch & resize-flush hooks).")
-    else:
-        print("NOTE: hw/display/vmware_vga.c mode-switch anchors already applied or differed upstream.")
+        print(f"Patched hw/display/vmware_vga.c ({changed} NULL-safe mode-switch hooks).")
 
-# B) ui/console.c: log [SNAPVM-DPY] on dpy_gfx_switch / dpy_gl_scanout_texture / dpy_gl_scanout_disable
-#    and force 2D DisplaySurface fallback + full damage flush when 3D scanout is disabled.
+# B) ui/console.c (QEMU v11.2.0): log [SNAPVM-DPY] on qemu_console_set_surface /
+#    qemu_console_gl_scanout_texture / qemu_console_gl_scanout_disable and safely restore
+#    2D DisplaySurface scanout + full damage flush when 3D scanout is disabled.
 console_c = root / "ui/console.c"
 if console_c.is_file():
     src = console_c.read_text(encoding="utf-8")
     out = src
     changed = 0
+    if "snapvm_crash_breadcrumb" not in out:
+        hdr_anchor = '#include "qemu/osdep.h"'
+        if hdr_anchor in out:
+            out = out.replace(
+                hdr_anchor,
+                hdr_anchor + '\n#ifdef __ANDROID__\nextern volatile const char *snapvm_crash_breadcrumb;\n#endif',
+                1,
+            )
     if "SNAPVM_DPY_SWITCH_LOG" not in out:
-        m = re.search(
-            r"(void dpy_gfx_replace_surface\(QemuConsole \*c, DisplaySurface \*surface\)\s*\{)",
-            out,
-        )
-        if not m:
-            m = re.search(r"(void dpy_gfx_switch\(DisplayChangeListener \*dcl,[^)]*DisplaySurface \*surface\)\s*\{)", out)
-        if m:
-            snippet = (
-                m.group(1)
+        set_surf_anchor = "    con->scanout.kind = SCANOUT_SURFACE;\n    con->surface = new_surface;"
+        if set_surf_anchor in out:
+            out = out.replace(
+                set_surf_anchor,
+                set_surf_anchor
                 + "\n    /* SNAPVM_DPY_SWITCH_LOG */\n"
-                + "    if (surface != NULL) {\n"
+                + "#ifdef __ANDROID__\n"
+                + "    snapvm_crash_breadcrumb = \"ui/console.c:qemu_console_set_surface\";\n"
+                + "#endif\n"
+                + "    if (new_surface != NULL && new_surface->image != NULL) {\n"
                 + "        fprintf(stderr, \"[SNAPVM-DPY] dpy_gfx_switch %dx%d stride=%d format=0x%x path=2D\\n\",\n"
-                + "                surface_width(surface), surface_height(surface),\n"
-                + "                surface_stride(surface), (unsigned)surface_format(surface));\n"
-                + "    }\n"
+                + "                surface_width(new_surface), surface_height(new_surface),\n"
+                + "                surface_stride(new_surface), (unsigned)surface_format(new_surface));\n"
+                + "    }",
+                1,
             )
-            out = out.replace(m.group(1), snippet, 1)
             changed += 1
+        end_surf_anchor = "    dpy_gfx_destroy_texture(con, old_surface);\n    qemu_free_displaysurface(old_surface);"
+        if end_surf_anchor in out:
+            out = out.replace(
+                end_surf_anchor,
+                end_surf_anchor
+                + "\n#ifdef __ANDROID__\n"
+                + "    snapvm_crash_breadcrumb = NULL;\n"
+                + "#endif",
+                1,
+            )
     if "SNAPVM_DPY_SCANOUT_TEX_LOG" not in out:
-        m_tex = re.search(
-            r"(void dpy_gl_scanout_texture\(QemuConsole \*con,\s*uint32_t backing_id,\s*bool backing_y_0_top,\s*uint32_t backing_width,\s*uint32_t backing_height,\s*uint32_t x,\s*uint32_t y,\s*uint32_t w,\s*uint32_t h,\s*void \*d3d_tex2d\)\s*\{)",
-            out,
+        tex_anchor = "    con->scanout.kind = SCANOUT_TEXTURE;"
+        if tex_anchor in out:
+            out = out.replace(
+                tex_anchor,
+                "    /* SNAPVM_DPY_SCANOUT_TEX_LOG */\n"
+                "    fprintf(stderr, \"[SNAPVM-DPY] dpy_gl_scanout_texture id=%u tex=%ux%u rect=%u,%u+%ux%u path=3D\\n\",\n"
+                "            backing_id, backing_width, backing_height, x, y, width, height);\n"
+                + tex_anchor,
+                1,
+            )
+            changed += 1
+    if "SNAPVM_DPY_SCANOUT_DISABLE_2D" not in out:
+        dis_anchor = (
+            "        if (dcl->ops->dpy_gl_scanout_disable) {\n"
+            "            dcl->ops->dpy_gl_scanout_disable(dcl);\n"
+            "        }\n"
+            "    }\n"
+            "}"
         )
-        if m_tex:
+        if dis_anchor in out:
             out = out.replace(
-                m_tex.group(1),
-                m_tex.group(1)
-                + "\n    /* SNAPVM_DPY_SCANOUT_TEX_LOG */\n"
-                + "    fprintf(stderr, \"[SNAPVM-DPY] dpy_gl_scanout_texture id=%u tex=%ux%u rect=%u,%u+%ux%u path=3D\\n\",\n"
-                + "            backing_id, backing_width, backing_height, x, y, w, h);\n",
+                dis_anchor,
+                "        if (dcl->ops->dpy_gl_scanout_disable) {\n"
+                "            dcl->ops->dpy_gl_scanout_disable(dcl);\n"
+                "        }\n"
+                "    }\n"
+                "    /* SNAPVM_DPY_SCANOUT_DISABLE_2D */\n"
+                "    if (con != NULL && con->ds != NULL && con->surface != NULL && con->surface->image != NULL) {\n"
+                "        con->scanout.kind = SCANOUT_SURFACE;\n"
+                "        fprintf(stderr, \"[SNAPVM-DPY] dpy_gl_scanout_disable -> fallback 2D %dx%d stride=%d format=0x%x\\n\",\n"
+                "                surface_width(con->surface), surface_height(con->surface),\n"
+                "                surface_stride(con->surface), (unsigned)surface_format(con->surface));\n"
+                "        qemu_console_update_full(con);\n"
+                "    }\n"
+                "}",
                 1,
             )
             changed += 1
-    if "SNAPVM_DPY_SCANOUT_DISABLE_2D" not in out and "con->surface" in out and "dpy_gfx_update_full(" in out:
-        m_dis = re.search(r"(void dpy_gl_scanout_disable\(QemuConsole \*con\)\s*\{)", out)
-        if m_dis:
-            out = out.replace(
-                m_dis.group(1),
-                m_dis.group(1)
-                + "\n    /* SNAPVM_DPY_SCANOUT_DISABLE_2D */\n"
-                + "    if (con != NULL && con->surface != NULL) {\n"
-                + "        fprintf(stderr, \"[SNAPVM-DPY] dpy_gl_scanout_disable -> fallback 2D %dx%d stride=%d format=0x%x\\n\",\n"
-                + "                surface_width(con->surface), surface_height(con->surface),\n"
-                + "                surface_stride(con->surface), (unsigned)surface_format(con->surface));\n"
-                + "        dpy_gfx_update_full(con);\n"
-                + "    }\n",
-                1,
-            )
-            changed += 1
+    if changed < 3 and "SNAPVM_DPY_SWITCH_LOG" not in src:
+        raise SystemExit(f"ERROR: Expected 3 display hooks in ui/console.c, applied {changed}")
     if out != src:
         console_c.write_text(out, encoding="utf-8")
-        print(f"Patched ui/console.c ({changed} display scanout/2D-fallback hooks).")
-    else:
-        print("NOTE: ui/console.c display hooks already applied or anchors differed upstream.")
+        print(f"Patched ui/console.c ({changed} NULL-safe display scanout/2D-fallback hooks).")
 
-# C) ui/vnc.c: log [SNAPVM-VNC-SRV] on vnc_dpy_switch and force full dirty mark on switch/resize
+# C) ui/vnc.c (QEMU v11.2.0): log [SNAPVM-VNC-SRV] on vnc_dpy_switch and ONLY mark
+#    vd->guest.dirty AFTER vd->ds = surface and vnc_update_server_surface(vd) have run.
+#    CRITICAL: NEVER call vnc_dpy_update() before vd->ds is assigned (vd->ds is NULL on
+#    initial 640x480 boot, causing SIGSEGV at si_addr=0x0 inside vnc_width(vd)!).
 vnc_c = root / "ui/vnc.c"
 if vnc_c.is_file():
     src = vnc_c.read_text(encoding="utf-8")
     out = src
     changed = 0
-    if "SNAPVM_VNC_SRV_SWITCH_LOG" not in out:
-        m_vsw = re.search(
-            r"(static void vnc_dpy_switch\(DisplayChangeListener \*dcl,\s*DisplaySurface \*surface\)\s*\{)",
-            out,
-        )
-        if m_vsw:
-            dirty_line = ""
-            if "vnc_dpy_update(" in out:
-                dirty_line = (
-                    "        /* SNAPVM_VNC_RESIZE_DIRTY_FULL */\n"
-                    "        vnc_dpy_update(dcl, 0, 0, surface_width(surface), surface_height(surface));\n"
-                )
+    if "snapvm_crash_breadcrumb" not in out:
+        hdr_anchor = '#include "qemu/osdep.h"'
+        if hdr_anchor in out:
             out = out.replace(
-                m_vsw.group(1),
-                m_vsw.group(1)
-                + "\n    /* SNAPVM_VNC_SRV_SWITCH_LOG */\n"
-                + "    if (surface != NULL) {\n"
-                + "        fprintf(stderr, \"[SNAPVM-VNC-SRV] vnc_dpy_switch %dx%d stride=%d format=0x%x\\n\",\n"
-                + "                surface_width(surface), surface_height(surface),\n"
-                + "                surface_stride(surface), (unsigned)surface_format(surface));\n"
-                + dirty_line
-                + "    }\n",
+                hdr_anchor,
+                hdr_anchor + '\n#ifdef __ANDROID__\nextern volatile const char *snapvm_crash_breadcrumb;\n#endif',
                 1,
             )
+    if "#define VNC_REFRESH_INTERVAL_BASE GUI_REFRESH_INTERVAL_DEFAULT" in out:
+        out = out.replace(
+            "#define VNC_REFRESH_INTERVAL_BASE GUI_REFRESH_INTERVAL_DEFAULT",
+            "/* QubeVM/SnapVM: 16ms (~62.5Hz) base VNC refresh interval for smoother Aero/2D updates */\n#define VNC_REFRESH_INTERVAL_BASE 16",
+            1,
+        )
+    if "SNAPVM_VNC_SRV_SWITCH_LOG" not in out:
+        vsw_entry_anchor = (
+            "    bool pageflip = vnc_check_pageflip(vd->ds, surface);\n"
+            "    VncState *vs;\n"
+            "\n"
+            "    vnc_abort_display_jobs(vd);"
+        )
+        vsw_entry_new = (
+            "    bool pageflip = vnc_check_pageflip(vd->ds, surface);\n"
+            "    VncState *vs;\n"
+            "\n"
+            "    /* SNAPVM_VNC_SRV_SWITCH_LOG */\n"
+            "#ifdef __ANDROID__\n"
+            "    snapvm_crash_breadcrumb = \"ui/vnc.c:vnc_dpy_switch\";\n"
+            "#endif\n"
+            "    if (surface != NULL && surface->image != NULL) {\n"
+            "        fprintf(stderr, \"[SNAPVM-VNC-SRV] vnc_dpy_switch %dx%d stride=%d format=0x%x pageflip=%d\\n\",\n"
+            "                surface_width(surface), surface_height(surface),\n"
+            "                surface_stride(surface), (unsigned)surface_format(surface),\n"
+            "                pageflip ? 1 : 0);\n"
+            "    }\n"
+            "    vnc_abort_display_jobs(vd);"
+        )
+        if vsw_entry_anchor in out:
+            out = out.replace(vsw_entry_anchor, vsw_entry_new, 1)
             changed += 1
+
+        vsw_pageflip_ret = (
+            "        vnc_set_area_dirty(vd->guest.dirty, vd, 0, 0,\n"
+            "                           surface_width(surface),\n"
+            "                           surface_height(surface));\n"
+            "        return;"
+        )
+        vsw_pageflip_ret_new = (
+            "        if (vd->ds != NULL && vd->ds->image != NULL) {\n"
+            "            vnc_set_area_dirty(vd->guest.dirty, vd, 0, 0,\n"
+            "                               surface_width(surface),\n"
+            "                               surface_height(surface));\n"
+            "        }\n"
+            "#ifdef __ANDROID__\n"
+            "        snapvm_crash_breadcrumb = NULL;\n"
+            "#endif\n"
+            "        return;"
+        )
+        if vsw_pageflip_ret in out:
+            out = out.replace(vsw_pageflip_ret, vsw_pageflip_ret_new, 1)
+            changed += 1
+
+        vsw_tail_anchor = (
+            "        vnc_update_throttle_offset(vs);\n"
+            "    }\n"
+            "}"
+        )
+        vsw_tail_new = (
+            "        vnc_update_throttle_offset(vs);\n"
+            "    }\n"
+            "    /* SNAPVM_VNC_RESIZE_DIRTY_FULL: vd->ds is guaranteed non-NULL here (safe even with 0 clients) */\n"
+            "    if (vd->ds != NULL && vd->ds->image != NULL) {\n"
+            "        vnc_set_area_dirty(vd->guest.dirty, vd, 0, 0,\n"
+            "                           vnc_width(vd), vnc_height(vd));\n"
+            "    }\n"
+            "#ifdef __ANDROID__\n"
+            "    snapvm_crash_breadcrumb = NULL;\n"
+            "#endif\n"
+            "}"
+        )
+        if vsw_tail_anchor in out:
+            out = out.replace(vsw_tail_anchor, vsw_tail_new, 1)
+            changed += 1
+
+        if changed < 3:
+            raise SystemExit(f"ERROR: Expected 3 vnc_dpy_switch anchors in ui/vnc.c, applied {changed}")
     if out != src:
         vnc_c.write_text(out, encoding="utf-8")
-        print(f"Patched ui/vnc.c ({changed} VNC server resize/logging hooks).")
-    else:
-        print("NOTE: ui/vnc.c resize hooks already applied or anchors differed upstream.")
+        print(f"Patched ui/vnc.c ({changed} NULL-safe VNC server resize/logging hooks).")
 PY
 
 # 2. Optional deterministic ordered patch dir (808x/VMM + QEMU-GTKKit convention:
