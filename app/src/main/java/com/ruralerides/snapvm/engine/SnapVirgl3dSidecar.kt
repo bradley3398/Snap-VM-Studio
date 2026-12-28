@@ -935,7 +935,8 @@ object SnapVirgl3dSidecar {
         val deadline = System.currentTimeMillis() + 1_500L
         while (System.currentTimeMillis() < deadline) {
             if (hadFatalError.get()) {
-                drainLatch.await(150L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                runCatching { proc.waitFor(250L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                drainLatch.await(1_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
                 val exitCodeStr = if (!proc.isAlive) runCatching { proc.exitValue() }.getOrNull()?.toString() else "alive"
                 val fatalDiag = "Mode '$modeLabel' reported dlopen/EGL/vrend failure (exitCode=$exitCodeStr, argv=${cmd.joinToString(" ")})"
                 appendLogLine(fatalDiag)
@@ -944,7 +945,7 @@ object SnapVirgl3dSidecar {
                 return false
             }
             if (!proc.isAlive) {
-                drainLatch.await(150L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                drainLatch.await(1_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
                 val exitCode = runCatching { proc.exitValue() }.getOrNull()
                 val diagLine = "Mode '$modeLabel' exited early before socket creation (exitCode=$exitCode, argv=${cmd.joinToString(" ")})"
                 appendLogLine(diagLine)
