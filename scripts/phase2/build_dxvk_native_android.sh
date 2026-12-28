@@ -119,6 +119,7 @@ cat > "${SNAP_WSI_DIR}/wsi_platform_snap_headless.cpp" <<'EOF'
 #include "../../util/log/log.h"
 
 #include <cstring>
+#include <string>
 
 namespace dxvk::wsi {
 
@@ -178,7 +179,8 @@ namespace dxvk::wsi {
 
   bool SnapHeadlessWsiDriver::getDisplayMode(HMONITOR hMonitor, uint32_t ModeNumber, WsiMode *pMode) {
     if (!hMonitor || !pMode) return false;
-    static const struct { uint32_t w; uint32_t h; } kModes[] = {
+    struct ModeEntry { uint32_t w; uint32_t h; };
+    static const ModeEntry kModes[] = {
       { 1280, 720 },
       { 1280, 800 },
       { 1024, 768 },
@@ -213,7 +215,10 @@ namespace dxvk::wsi {
 
   void SnapHeadlessWsiDriver::resizeWindow(HWND, DxvkWindowState *, uint32_t Width, uint32_t Height) {
     if (Width > 0 && Height > 0 && (Width != mWidth || Height != mHeight)) {
-      Logger::info(str::format("SnapVM HEADLESS WSI resizeWindow: ", mWidth, "x", mHeight, " -> ", Width, "x", Height));
+      Logger::info(
+          std::string("SnapVM HEADLESS WSI resizeWindow: ") +
+          std::to_string(mWidth) + "x" + std::to_string(mHeight) +
+          " -> " + std::to_string(Width) + "x" + std::to_string(Height));
       mWidth = Width;
       mHeight = Height;
     }
@@ -221,7 +226,10 @@ namespace dxvk::wsi {
 
   bool SnapHeadlessWsiDriver::setWindowMode(HMONITOR, HWND, DxvkWindowState *, const WsiMode &pMode) {
     if (pMode.width > 0 && pMode.height > 0 && (pMode.width != mWidth || pMode.height != mHeight)) {
-      Logger::info(str::format("SnapVM HEADLESS WSI setWindowMode: ", mWidth, "x", mHeight, " -> ", pMode.width, "x", pMode.height));
+      Logger::info(
+          std::string("SnapVM HEADLESS WSI setWindowMode: ") +
+          std::to_string(mWidth) + "x" + std::to_string(mHeight) +
+          " -> " + std::to_string(pMode.width) + "x" + std::to_string(pMode.height));
       mWidth = pMode.width;
       mHeight = pMode.height;
     }

@@ -1624,9 +1624,11 @@ class AllInOneHardeningAndWiringAuditTest {
         val repoRoot = generateSequence(File(".").canonicalFile) { it.parentFile }
             .first { File(it, "scripts/phase2/build_dxvk_native_android.sh").isFile }
         val dxvkText = File(repoRoot, "scripts/phase2/build_dxvk_native_android.sh").readText()
-        listOf("mWidth = 1280", "mHeight = 720", "resizeWindow", "setWindowMode").forEach { token ->
+        listOf("mWidth = 1280", "mHeight = 720", "resizeWindow", "setWindowMode", "std::to_string").forEach { token ->
             assertTrue("build_dxvk_native_android.sh missing dynamic WSI token '$token'", dxvkText.contains(token))
         }
+        assertFalse("SnapHeadlessWsiDriver must not use str::format without util_string.h", dxvkText.contains("str::format"))
+        assertFalse("SnapHeadlessWsiDriver must not use std::format on NDK libc++", dxvkText.contains("std::format"))
         val qemuText = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
         listOf(
             "android_window_width",
