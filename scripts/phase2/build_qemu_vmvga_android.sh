@@ -95,6 +95,7 @@ patched = src
 replacements = [
     ('#define VMSVGA3D_DXVK_D3D9_SONAME "libdxvk_d3d9.so.0"', '#define VMSVGA3D_DXVK_D3D9_SONAME "libdxvk_d3d9.so"'),
     ('#define VMSVGA3D_DXVK_D3D11_SONAME "libdxvk_d3d11.so.0"', '#define VMSVGA3D_DXVK_D3D11_SONAME "libdxvk_d3d11.so"'),
+    ('#define VMSVGA3D_DXVK_DXGI_SONAME "libdxvk_dxgi.so.0"', '#define VMSVGA3D_DXVK_DXGI_SONAME "libdxvk_dxgi.so"'),
     ('#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so.1"', '#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so"'),
     ('#define VMSVGA3D_DXVK_WSI_VALUE "SDL2"',
      '#ifdef __ANDROID__\n#define VMSVGA3D_DXVK_WSI_VALUE "HEADLESS"\n#else\n#define VMSVGA3D_DXVK_WSI_VALUE "SDL2"\n#endif'),

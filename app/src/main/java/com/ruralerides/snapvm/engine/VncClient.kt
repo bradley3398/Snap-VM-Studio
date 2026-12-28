@@ -535,8 +535,9 @@ class VncClient(private val scope: CoroutineScope) {
                 }
 
                 // 6. SetEncodings:
-                // Over local loopback / Unix IPC, prefer Raw ahead of Zlib in 32-bit mode so QEMU doesn't
-                // waste CPU compressing pixels over memory pipes; on remote LAN prefer Zlib first.
+                // In local RGB565 mode (default), prefer CopyRect -> ZRLE -> Tight ahead of Raw so
+                // 1280x720 desktop updates stay smooth without flooding 1.84 MB raw frames; in local
+                // 32-bit mode prefer Raw ahead of Zlib; on remote LAN prefer Zlib/ZRLE first.
                 val encodings = choosePreferredEncodings(
                     useRgb565 = useRgb565,
                     isLocalIpc = isLocalIpc,
@@ -1590,7 +1591,7 @@ class VncClient(private val scope: CoroutineScope) {
                 useRgb565 && !enableExtendedDesktopSize ->
                     intArrayOf(ENCODING_COPY_RECT, ENCODING_RAW, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
                 useRgb565 && isLocalIpc ->
-                    intArrayOf(ENCODING_COPY_RECT, ENCODING_RAW, ENCODING_ZRLE, ENCODING_TIGHT, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
+                    intArrayOf(ENCODING_COPY_RECT, ENCODING_ZRLE, ENCODING_TIGHT, ENCODING_RAW, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
                 useRgb565 ->
                     intArrayOf(ENCODING_COPY_RECT, ENCODING_ZRLE, ENCODING_TIGHT, ENCODING_RAW, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
                 isLocalIpc ->

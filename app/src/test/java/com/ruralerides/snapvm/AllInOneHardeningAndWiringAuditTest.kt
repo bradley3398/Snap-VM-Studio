@@ -1609,7 +1609,8 @@ class AllInOneHardeningAndWiringAuditTest {
         )
         assertTrue(vmware2dCmd.joinToString(" ").contains("vmware-svga,vgamem_mb=64"))
 
-        // Local IPC RGB565 with ExtendedDesktopSize must prefer RAW ahead of ZRLE/TIGHT
+        // Local IPC RGB565 with ExtendedDesktopSize must prefer ZRLE/TIGHT ahead of RAW
+        // so Win7 desktop frames stay smooth instead of flooding 1.84 MB uncompressed frames.
         val localRgb565 = com.ruralerides.snapvm.engine.VncClient.choosePreferredEncodings(
             useRgb565 = true,
             isLocalIpc = true,
@@ -1618,8 +1619,53 @@ class AllInOneHardeningAndWiringAuditTest {
         val rawIdx = localRgb565.indexOf(com.ruralerides.snapvm.engine.VncClient.ENCODING_RAW)
         val zrleIdx = localRgb565.indexOf(com.ruralerides.snapvm.engine.VncClient.ENCODING_ZRLE)
         val tightIdx = localRgb565.indexOf(com.ruralerides.snapvm.engine.VncClient.ENCODING_TIGHT)
-        assertTrue("RAW must precede ZRLE on local IPC RGB565", rawIdx in 0 until zrleIdx)
-        assertTrue("RAW must precede TIGHT on local IPC RGB565", rawIdx in 0 until tightIdx)
+        assertTrue("ZRLE must precede RAW on local IPC RGB565", zrleIdx in 0 until rawIdx)
+        assertTrue("TIGHT must precede RAW on local IPC RGB565", tightIdx in 0 until rawIdx)
+
+        // Verify VMVGA companion-file audit & SNAPVM_DXVK_NATIVE_DIR forwarding
+        val tmpRoot = java.nio.file.Files.createTempDirectory("snapvm_audit_").toFile()
+        try {
+            val jniDir = File(tmpRoot, "jni").apply { mkdirs() }
+            val shareDir = File(tmpRoot, "share").apply { mkdirs() }
+            val dxvkOverride = File(tmpRoot, "files/vm_dxvk_native").apply { mkdirs() }
+            val dummyPayload = ByteArray(20_000) { 0x41 }
+            fun writeWithMarkers(target: File, vararg markers: String) {
+                val bytes = markers.joinToString("\u0000").toByteArray(Charsets.US_ASCII)
+                target.writeBytes(dummyPayload + bytes)
+            }
+            writeWithMarkers(File(jniDir, "libqemu-system-x86_64-vmvga.so"), "HEADLESS", "snapvm_coro_swap", "audio-aaudio")
+            writeWithMarkers(File(dxvkOverride, "libdxvk_d3d9.so"), "DXVK_WSI_SNAP_HEADLESS", "SnapVM Vulkan Filter")
+            writeWithMarkers(File(dxvkOverride, "libdxvk_d3d11.so"), "DXVK_WSI_SNAP_HEADLESS", "SnapVM Vulkan Filter")
+            writeWithMarkers(File(dxvkOverride, "libdxvk_dxgi.so"), "DXVK_WSI_SNAP_HEADLESS", "SnapVM Vulkan Filter")
+            File(jniDir, "libsnap_display_host.so").writeBytes(dummyPayload)
+            File(jniDir, "libsnap_audio_aaudio.so").writeBytes(dummyPayload)
+            File(jniDir, "libsnap_vulkan_probe.so").writeBytes(dummyPayload)
+            File(shareDir, "vgabios-vmware.bin").writeBytes(ByteArray(1024) { 1 })
+            File(shareDir, "SnapDrivers.iso").writeBytes(ByteArray(0x8010) { 1 })
+
+            val readyAudit = QemuNextGenGpuAndAeroEngine.inspectVmvgaCompanionFiles(
+                nativeLibraryDir = jniDir.absolutePath,
+                qemuShareDir = shareDir,
+                filesDir = File(tmpRoot, "files")
+            )
+            assertTrue("Expected ready Phase 2 audit: ${readyAudit.formatSummaryLog()}", readyAudit.isPhase2AeroBinaryReady)
+
+            val envRes = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = jniDir.absolutePath,
+                cacheDir = tmpRoot,
+                vmSessionDir = tmpRoot,
+                filesDir = File(tmpRoot, "files"),
+                extraEnv = mapOf("SNAPVM_DXVK_NATIVE_DIR" to dxvkOverride.absolutePath),
+                useVmvgaTurnipIcdFallback = false
+            )
+            assertEquals(dxvkOverride.absolutePath, envRes.cleanEnv["SNAPVM_DXVK_NATIVE_DIR"])
+            assertTrue(
+                "Override DXVK dir must be prepended to LD_LIBRARY_PATH so libdxvk_dxgi.so resolves",
+                envRes.cleanEnv["LD_LIBRARY_PATH"]!!.startsWith(dxvkOverride.absolutePath)
+            )
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
 
         val repoRoot = generateSequence(File(".").canonicalFile) { it.parentFile }
             .first { File(it, "scripts/phase2/build_dxvk_native_android.sh").isFile }

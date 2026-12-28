@@ -63,6 +63,50 @@ object QemuNextGenGpuAndAeroEngine {
         val dirPath: String?
     )
 
+    data class VmvgaCompanionAudit(
+        val presentSos: List<String>,
+        val missingSos: List<String>,
+        val hasVmwareVgaBios: Boolean,
+        val hasSnapDriversIso: Boolean,
+        val qemuHasHeadlessWsi: Boolean,
+        val qemuHasCoroSwap: Boolean,
+        val qemuHasAAudio: Boolean,
+        val dxvkHasHeadlessWsi: Boolean,
+        val dxvkHasVulkanFilter: Boolean
+    ) {
+        val allCompanionFilesPresent: Boolean
+            get() = missingSos.isEmpty() && hasVmwareVgaBios && hasSnapDriversIso
+
+        val isPhase2AeroBinaryReady: Boolean
+            get() = allCompanionFilesPresent &&
+                qemuHasHeadlessWsi &&
+                qemuHasCoroSwap &&
+                qemuHasAAudio &&
+                dxvkHasHeadlessWsi &&
+                dxvkHasVulkanFilter
+
+        fun formatSummaryLog(): String {
+            val missingTxt = if (missingSos.isEmpty()) "none" else missingSos.joinToString(",")
+            val romTxt = "vgabios-vmware.bin=${if (hasVmwareVgaBios) "OK" else "MISSING"}, SnapDrivers.iso=${if (hasSnapDriversIso) "OK" else "MISSING"}"
+            val flagsTxt = "HEADLESS=$qemuHasHeadlessWsi, coro=$qemuHasCoroSwap, aaudio=$qemuHasAAudio, dxvkHeadless=$dxvkHasHeadlessWsi, vkFilter=$dxvkHasVulkanFilter"
+            return if (isPhase2AeroBinaryReady) {
+                "[VMVGA-AUDIT] READY (${presentSos.size}/${REQUIRED_VMVGA_COMPANION_SOS.size} .so OK | $romTxt | $flagsTxt)"
+            } else {
+                "[VMVGA-AUDIT] INCOMPLETE/PRE-PHASE2 (missing=$missingTxt | $romTxt | $flagsTxt) — rebuild & install Phase 2 VMVGA + DXVK bundle for Windows 7 Aero Glass"
+            }
+        }
+    }
+
+    val REQUIRED_VMVGA_COMPANION_SOS: List<String> = listOf(
+        VMVGA_QEMU_X86_64_BINARY,
+        "libdxvk_d3d9.so",
+        "libdxvk_d3d11.so",
+        "libdxvk_dxgi.so",
+        "libsnap_display_host.so",
+        "libsnap_audio_aaudio.so",
+        "libsnap_vulkan_probe.so"
+    )
+
     data class QemuNextGenCapabilityReport(
         val qemuBinaryPath: String,
         val supportsVmvga: Boolean,
@@ -227,6 +271,116 @@ object QemuNextGenGpuAndAeroEngine {
     fun locateDxvkNativeLibs(nativeLibraryDir: String, filesDir: File?): Triple<Boolean, Boolean, String?> {
         val status = locateDxvkNativeBundle(nativeLibraryDir, filesDir)
         return Triple(status.hasD3d9So, status.hasD3d11So, status.dirPath)
+    }
+
+    /**
+     * Verifies every VMVGA / DXVK-Native / ROM / ISO companion file and checks whether the
+     * bundled `.so` binaries include Phase 2 Aero markers (`HEADLESS`, `snapvm_coro_swap`,
+     * `audio-aaudio`, `DXVK_WSI_SNAP_HEADLESS`, `SnapVM Vulkan Filter`).
+     */
+    fun inspectVmvgaCompanionFiles(
+        nativeLibraryDir: String,
+        qemuShareDir: File?,
+        filesDir: File? = null
+    ): VmvgaCompanionAudit {
+        val nativeDir = File(nativeLibraryDir)
+        val dxvkOverrideDir = filesDir?.let { File(it, DXVK_NATIVE_SUBDIR) }
+        val present = mutableListOf<String>()
+        val missing = mutableListOf<String>()
+
+        fun resolveSo(name: String): File? {
+            if (name.startsWith("libdxvk_") && dxvkOverrideDir != null) {
+                val overrideFile = File(dxvkOverrideDir, name)
+                if (overrideFile.isFile && overrideFile.length() > 16_384L) return overrideFile
+            }
+            val jniFile = File(nativeDir, name)
+            return jniFile.takeIf { it.isFile && it.length() > 16_384L }
+        }
+
+        for (soName in REQUIRED_VMVGA_COMPANION_SOS) {
+            if (resolveSo(soName) != null) present.add(soName) else missing.add(soName)
+        }
+
+        val hasVmwareBios = qemuShareDir?.let { File(it, "vgabios-vmware.bin").let { f -> f.isFile && f.length() > 0L } } ?: false
+        val hasSnapDrivers = qemuShareDir?.let { File(it, "SnapDrivers.iso").let { f -> f.isFile && f.length() > 0x8006L } } ?: false
+
+        val qemuVmvgaFile = resolveSo(VMVGA_QEMU_X86_64_BINARY)
+        val qemuMarkers = qemuVmvgaFile?.let {
+            scanFileForAsciiMarkers(it, listOf("HEADLESS", "snapvm_coro_swap", "audio-aaudio"))
+        } ?: emptySet()
+
+        val dxvkFiles = listOf("libdxvk_d3d9.so", "libdxvk_d3d11.so", "libdxvk_dxgi.so")
+            .mapNotNull { resolveSo(it) }
+        val dxvkHeadlessAll = dxvkFiles.size == 3 && dxvkFiles.all { f ->
+            scanFileForAsciiMarkers(f, listOf("DXVK_WSI_SNAP_HEADLESS")).contains("DXVK_WSI_SNAP_HEADLESS")
+        }
+        val dxvkFilterAll = dxvkFiles.size == 3 && dxvkFiles.all { f ->
+            scanFileForAsciiMarkers(f, listOf("SnapVM Vulkan Filter")).contains("SnapVM Vulkan Filter")
+        }
+
+        return VmvgaCompanionAudit(
+            presentSos = present,
+            missingSos = missing,
+            hasVmwareVgaBios = hasVmwareBios,
+            hasSnapDriversIso = hasSnapDrivers,
+            qemuHasHeadlessWsi = qemuMarkers.contains("HEADLESS"),
+            qemuHasCoroSwap = qemuMarkers.contains("snapvm_coro_swap"),
+            qemuHasAAudio = qemuMarkers.contains("audio-aaudio"),
+            dxvkHasHeadlessWsi = dxvkHeadlessAll,
+            dxvkHasVulkanFilter = dxvkFilterAll
+        )
+    }
+
+    private fun scanFileForAsciiMarkers(file: File, markers: List<String>): Set<String> {
+        if (!file.isFile || markers.isEmpty()) return emptySet()
+        val pending = markers.associateWith { it.toByteArray(Charsets.US_ASCII) }.toMutableMap()
+        val found = mutableSetOf<String>()
+        val overlap = 128
+        val chunkSize = 1024 * 1024
+        val buf = ByteArray(overlap + chunkSize)
+        var carry = 0
+        runCatching {
+            file.inputStream().use { input ->
+                while (pending.isNotEmpty()) {
+                    val read = input.read(buf, carry, chunkSize)
+                    if (read <= 0) break
+                    val total = carry + read
+                    val iter = pending.entries.iterator()
+                    while (iter.hasNext()) {
+                        val (label, needle) = iter.next()
+                        if (containsSubarray(buf, total, needle)) {
+                            found.add(label)
+                            iter.remove()
+                        }
+                    }
+                    carry = minOf(overlap, total)
+                    System.arraycopy(buf, total - carry, buf, 0, carry)
+                }
+            }
+        }
+        return found
+    }
+
+    private fun containsSubarray(haystack: ByteArray, length: Int, needle: ByteArray): Boolean {
+        if (needle.isEmpty()) return true
+        val maxStart = length - needle.size
+        if (maxStart < 0) return false
+        val first = needle[0]
+        var i = 0
+        while (i <= maxStart) {
+            if (haystack[i] == first) {
+                var matched = true
+                for (j in 1 until needle.size) {
+                    if (haystack[i + j] != needle[j]) {
+                        matched = false
+                        break
+                    }
+                }
+                if (matched) return true
+            }
+            i++
+        }
+        return false
     }
 
     /**

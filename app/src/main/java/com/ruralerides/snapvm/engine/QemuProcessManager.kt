@@ -1495,6 +1495,14 @@ class QemuProcessManager(
                     "SYSTEM",
                     "[GPU] Card=${gpuProfile.vgaCard} | Firmware=${gpuProfile.romFileName} (${if (romFile.exists()) "VERIFIED ${romFile.length() / 1024}KB" else "UEFI/BUILTIN"}) | Driver=${gpuProfile.driverStackLabel}"
                 )
+                if (usesVmvgaSideBySideBinary) {
+                    val vmvgaAudit = QemuNextGenGpuAndAeroEngine.inspectVmvgaCompanionFiles(
+                        nativeLibraryDir = preFlight.nativeLibraryDir,
+                        qemuShareDir = File(preFlight.qemuShareDir),
+                        filesDir = context.filesDir
+                    )
+                    appendLog("SYSTEM", vmvgaAudit.formatSummaryLog())
+                }
 
                 // Launch VirGL-EGL 3D Acceleration Server sidecar only when QEMU uses a VirGL device
                 val usesVirglDevice = plan.commandArgs.any {
@@ -4027,6 +4035,27 @@ class QemuProcessManager(
                         !candidate.lowercase().contains("bionic_arm64_sysroot")
                     ) {
                         envMap[key] = candidate
+                    }
+                }
+                val dxvkNativeCandidate = extraEnv["SNAPVM_DXVK_NATIVE_DIR"]?.trim()
+                if (!dxvkNativeCandidate.isNullOrEmpty() &&
+                    EngineModeRouter.isAllowedQemuEnvEntry("SNAPVM_DXVK_NATIVE_DIR", dxvkNativeCandidate)
+                ) {
+                    val dxvkDirFile = File(dxvkNativeCandidate)
+                    if (dxvkDirFile.isDirectory) {
+                        envMap["SNAPVM_DXVK_NATIVE_DIR"] = dxvkDirFile.absolutePath
+                        val normalizedNative = runCatching { File(nativeLibraryDir).canonicalPath }
+                            .getOrDefault(nativeLibraryDir.trim())
+                        val normalizedDxvk = runCatching { dxvkDirFile.canonicalPath }
+                            .getOrDefault(dxvkDirFile.absolutePath)
+                        if (normalizedDxvk != normalizedNative) {
+                            val currentLd = envMap["LD_LIBRARY_PATH"].orEmpty()
+                            if (!currentLd.split(':').contains(dxvkDirFile.absolutePath)) {
+                                envMap["LD_LIBRARY_PATH"] = listOf(dxvkDirFile.absolutePath, currentLd)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(":")
+                            }
+                        }
                     }
                 }
             }

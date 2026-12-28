@@ -43,12 +43,16 @@ object QemuFirmwareManager {
         val shareDir = getQemuShareDir(context)
         val stampFile = File(shareDir, ".stamp")
         val criticalRom = File(shareDir, "efi-virtio.rom")
+        val vmwareVgaRom = File(shareDir, "vgabios-vmware.bin")
+        val snapDriversIso = File(shareDir, "SnapDrivers.iso")
         val secureBootRom = File(shareDir, "edk2-x86_64-secure-code.fd")
         val aarch64Json = File(shareDir, "firmware/60-edk2-aarch64.json")
 
         if (extractedReady && stampFile.exists() &&
             stampFile.readText().trim() == FIRMWARE_VERSION_STAMP &&
             criticalRom.exists() && criticalRom.length() > 0L &&
+            vmwareVgaRom.exists() && vmwareVgaRom.length() > 0L &&
+            snapDriversIso.exists() && snapDriversIso.length() > 0L &&
             secureBootRom.exists() && secureBootRom.length() > 0L &&
             aarch64Json.exists() && aarch64Json.length() > 0L
         ) {
