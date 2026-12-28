@@ -316,6 +316,8 @@ class VncClient(private val scope: CoroutineScope) {
                 return@launch
             }
             val inflater = Inflater()
+            val zrleInflater = Inflater()
+            val tightInflaters = Array(4) { Inflater() }
             var sessionWriterJob: Job? = null
             var tcpSock: Socket? = null
             var localSock: LocalSocket? = null
@@ -494,6 +496,10 @@ class VncClient(private val scope: CoroutineScope) {
                 if (nameKeepLen > 0) input.readFully(nameBytes)
                 if (rawNameLen > nameKeepLen) skipFully(input, rawNameLen - nameKeepLen)
                 val desktopName = String(nameBytes, StandardCharsets.UTF_8).ifBlank { "QEMU VNC" }
+                val srvBpp = serverPixelFmt[0].toInt() and 0xFF
+                val srvDepth = serverPixelFmt[1].toInt() and 0xFF
+                val isLocalIpc = isLocalIpcEndpoint(host = host, unixSocketPath = unixSocketPath)
+                logVncInfo("ServerInit ${width}x${height} srvBpp=$srvBpp depth=$srvDepth clientMode=${if (useRgb565) "RGB565" else "ARGB32"} localIpc=$isLocalIpc name='$desktopName'")
 
                 // 5. SetPixelFormat:
                 // Turbo Video = 16-bit RGB565 little-endian (native Android Bitmap.Config.RGB_565 layout!)
@@ -533,7 +539,7 @@ class VncClient(private val scope: CoroutineScope) {
                 // waste CPU compressing pixels over memory pipes; on remote LAN prefer Zlib first.
                 val encodings = choosePreferredEncodings(
                     useRgb565 = useRgb565,
-                    isLocalIpc = isLocalIpcEndpoint(host = host, unixSocketPath = unixSocketPath),
+                    isLocalIpc = isLocalIpc,
                     enableExtendedDesktopSize = true
                 )
                 synchronized(outputWriteLock) {
@@ -598,15 +604,22 @@ class VncClient(private val scope: CoroutineScope) {
                 var framesInWindow = 0
                 var windowStartMs = System.currentTimeMillis()
                 var lastFramePublishNs = System.nanoTime()
+                var awaitingPostResizeFullFrame = true
+                var loggedFirstVisualAfterResize = false
 
                 while (isActive && !isTransportClosed()) {
                     val msgType = try {
                         resilientIn.allowIdleTimeout = true
                         input.readUnsignedByte()
                     } catch (_: SocketTimeoutException) {
-                        // Static screen or QEMU CPU pause: smoothly re-probe incrementally without disconnecting
+                        // Keep requesting full non-incremental frames until real pixels arrive after connect/resize.
                         try {
-                            sendFramebufferUpdateRequestLocked(output, incremental = true, width = width, height = height)
+                            sendFramebufferUpdateRequestLocked(
+                                output,
+                                incremental = !awaitingPostResizeFullFrame,
+                                width = width,
+                                height = height
+                            )
                         } catch (writeErr: IOException) {
                             if (!isTransientReadTimeout(writeErr)) throw writeErr
                         }
@@ -856,7 +869,16 @@ class VncClient(private val scope: CoroutineScope) {
                                         }
                                         val newW = rw.coerceIn(64, 4096)
                                         val newH = rh.coerceIn(64, 4096)
-                                        if (newW != width || newH != height) {
+                                        val oldW = width
+                                        val oldH = height
+                                        val dimChanged = (newW != width || newH != height)
+                                        logVncInfo(
+                                            "DesktopResize enc=$encoding ${oldW}x${oldH} -> ${newW}x${newH} " +
+                                                "changed=$dimChanged fmt=${if (useRgb565) "RGB565" else "ARGB32"} hadVisualBefore=$hadVisualRect"
+                                        )
+                                        awaitingPostResizeFullFrame = true
+                                        loggedFirstVisualAfterResize = false
+                                        if (dimChanged) {
                                             val newBmps = try {
                                                 arrayOf(
                                                     Bitmap.createBitmap(newW, newH, bmpConfig),
@@ -892,6 +914,10 @@ class VncClient(private val scope: CoroutineScope) {
                                                 _connectionState.value = VncConnectionState.Connected(newW, newH, desktopName)
                                             }
                                             resizedThisUpdate = true
+                                            // Do not publish newly zeroed buffers as a visual frame.
+                                            hadVisualRect = false
+                                        } else {
+                                            resizedThisUpdate = true
                                         }
                                     }
 
@@ -906,7 +932,7 @@ class VncClient(private val scope: CoroutineScope) {
                                             zlibCompressed = ByteArray(compLen)
                                         }
                                         input.readFully(zlibCompressed, 0, compLen)
-                                        val inflatedBytes = inflateZrleChunk(inflater, zlibCompressed, compLen, rw, rh, useRgb565)
+                                        val inflatedBytes = inflateZrleChunk(zrleInflater, zlibCompressed, compLen, rw, rh, useRgb565)
                                         decodeZrleTilesIntoFramebuffer(
                                             src = inflatedBytes,
                                             rx = rx, ry = ry, rw = rw, rh = rh,
@@ -925,7 +951,8 @@ class VncClient(private val scope: CoroutineScope) {
                                             fbWidth = width, fbHeight = height,
                                             useRgb565 = useRgb565,
                                             rgb565Bytes = rgb565Bytes,
-                                            argb32Pixels = argb32Pixels
+                                            argb32Pixels = argb32Pixels,
+                                            tightInflaters = tightInflaters
                                         )
                                     }
 
@@ -935,17 +962,26 @@ class VncClient(private val scope: CoroutineScope) {
                                 }
                             }
 
-                            if (hadVisualRect || resizedThisUpdate) {
+                            if (hadVisualRect) {
                                 if (sessionGeneration.get() != myGeneration) break
                                 val targetBmp = bmps[bufIdx]
                                 val targetImg = imgs[bufIdx]
+                                val wasAwaitingPostResize = awaitingPostResizeFullFrame
                                 if (!targetBmp.isRecycled && targetBmp.width == width && targetBmp.height == height) {
                                     if (useRgb565) {
-                                        rgb565Buffer.rewind()
-                                        targetBmp.copyPixelsFromBuffer(rgb565Buffer)
+                                        copyRgb565ToBitmap(rgb565Bytes, rgb565Buffer, targetBmp, width, height)
                                     } else {
                                         targetBmp.setPixels(argb32Pixels, 0, width, 0, 0, width, height)
                                     }
+                                    if (!loggedFirstVisualAfterResize) {
+                                        val nonBlackSample = hasNonBlackSample(useRgb565, rgb565Bytes, argb32Pixels)
+                                        logVncInfo(
+                                            "First visual frame ${width}x${height} rowBytes=${targetBmp.rowBytes} " +
+                                                "fmt=${targetBmp.config} nonBlackSample=$nonBlackSample"
+                                        )
+                                        loggedFirstVisualAfterResize = true
+                                    }
+                                    awaitingPostResizeFullFrame = false
                                     latestNativeBitmapRef.set(targetBmp)
                                     totalFramesCounter.incrementAndGet()
                                     frameRecorderCallback?.invoke(targetBmp)
@@ -959,7 +995,7 @@ class VncClient(private val scope: CoroutineScope) {
                                         }
                                         // Keep Compose fallback primed only on first frame / resize so parent composables
                                         // never recompose 60 times/sec while Native SurfaceView is rendering!
-                                        if (_framebuffer.value == null || resizedThisUpdate) {
+                                        if (_framebuffer.value == null || resizedThisUpdate || wasAwaitingPostResize) {
                                             _framebuffer.value = targetImg
                                         }
                                     } else {
@@ -971,7 +1007,7 @@ class VncClient(private val scope: CoroutineScope) {
                                 // so there is zero artificial polling stutter.
                                 sendFramebufferUpdateRequestLocked(
                                     output,
-                                    incremental = !resizedThisUpdate,
+                                    incremental = !awaitingPostResizeFullFrame,
                                     width = width,
                                     height = height
                                 )
@@ -999,9 +1035,11 @@ class VncClient(private val scope: CoroutineScope) {
                                     lastFramePublishNs = System.nanoTime()
                                 }
                             } else {
+                                // After a resize/mode-switch with no pixels yet, keep the previous frame on screen
+                                // and explicitly ask QEMU for a full non-incremental framebuffer.
                                 sendFramebufferUpdateRequestLocked(
                                     output,
-                                    incremental = true,
+                                    incremental = !(resizedThisUpdate || awaitingPostResizeFullFrame),
                                     width = width,
                                     height = height
                                 )
@@ -1058,6 +1096,8 @@ class VncClient(private val scope: CoroutineScope) {
                     _currentFps.value = 0
                 }
                 inflater.end()
+                zrleInflater.end()
+                tightInflaters.forEach { it.end() }
             }
         }
     }
@@ -1485,6 +1525,62 @@ class VncClient(private val scope: CoroutineScope) {
         const val ENCODING_LAST_RECT = -224
         const val ENCODING_EXTENDED_DESKTOP_SIZE = -308
 
+        private fun logVncInfo(msg: String) {
+            runCatching { android.util.Log.i("SNAPVM-VNC", msg) }
+        }
+
+        private fun hasNonBlackSample(
+            useRgb565: Boolean,
+            rgb565Bytes: ByteArray,
+            argb32Pixels: IntArray
+        ): Boolean {
+            if (useRgb565) {
+                val len = rgb565Bytes.size
+                if (len < 2) return false
+                val step = maxOf(2, (len / 2048) and 1.inv())
+                var i = 0
+                while (i + 1 < len) {
+                    if (rgb565Bytes[i].toInt() != 0 || rgb565Bytes[i + 1].toInt() != 0) return true
+                    i += step
+                }
+                return false
+            }
+            val len = argb32Pixels.size
+            if (len == 0) return false
+            val step = maxOf(1, len / 1024)
+            var i = 0
+            while (i < len) {
+                if ((argb32Pixels[i] and 0x00FFFFFF) != 0) return true
+                i += step
+            }
+            return false
+        }
+
+        private fun copyRgb565ToBitmap(
+            rgb565Bytes: ByteArray,
+            rgb565Buffer: ByteBuffer,
+            targetBmp: Bitmap,
+            width: Int,
+            height: Int
+        ) {
+            val expectedRowBytes = width * 2
+            val bmpRowBytes = targetBmp.rowBytes
+            if (bmpRowBytes == expectedRowBytes && rgb565Bytes.size == expectedRowBytes * height) {
+                rgb565Buffer.rewind()
+                targetBmp.copyPixelsFromBuffer(rgb565Buffer)
+                return
+            }
+            val padded = ByteArray(bmpRowBytes * height)
+            val copyBytes = minOf(expectedRowBytes, bmpRowBytes)
+            for (row in 0 until height) {
+                val srcOff = row * expectedRowBytes
+                if (srcOff + copyBytes <= rgb565Bytes.size) {
+                    System.arraycopy(rgb565Bytes, srcOff, padded, row * bmpRowBytes, copyBytes)
+                }
+            }
+            targetBmp.copyPixelsFromBuffer(ByteBuffer.wrap(padded))
+        }
+
         fun choosePreferredEncodings(
             useRgb565: Boolean,
             isLocalIpc: Boolean,
@@ -1493,6 +1589,8 @@ class VncClient(private val scope: CoroutineScope) {
             val base = when {
                 useRgb565 && !enableExtendedDesktopSize ->
                     intArrayOf(ENCODING_COPY_RECT, ENCODING_RAW, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
+                useRgb565 && isLocalIpc ->
+                    intArrayOf(ENCODING_COPY_RECT, ENCODING_RAW, ENCODING_ZRLE, ENCODING_TIGHT, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
                 useRgb565 ->
                     intArrayOf(ENCODING_COPY_RECT, ENCODING_ZRLE, ENCODING_TIGHT, ENCODING_RAW, ENCODING_DESKTOPSIZE, ENCODING_LAST_RECT)
                 isLocalIpc ->
@@ -1678,9 +1776,15 @@ class VncClient(private val scope: CoroutineScope) {
             fbWidth: Int, fbHeight: Int,
             useRgb565: Boolean,
             rgb565Bytes: ByteArray,
-            argb32Pixels: IntArray
+            argb32Pixels: IntArray,
+            tightInflaters: Array<Inflater>
         ) {
             val ctrl = input.readUnsignedByte()
+            for (streamBit in 0 until 4) {
+                if ((ctrl and (1 shl streamBit)) != 0) {
+                    tightInflaters[streamBit].reset()
+                }
+            }
             val mode = (ctrl ushr 4) and 0x0F
             when {
                 mode == 0x08 -> { // Fill compression (3-byte RGB TPIXEL)
@@ -1761,20 +1865,16 @@ class VncClient(private val scope: CoroutineScope) {
                         val compLen = readTightCompactLength(input)
                         val comp = ByteArray(compLen)
                         input.readFully(comp)
-                        val inf = Inflater()
-                        try {
-                            inf.setInput(comp)
-                            val out = ByteArray(rawSize)
-                            var got = 0
-                            while (got < rawSize && !inf.needsInput()) {
-                                val n = inf.inflate(out, got, rawSize - got)
-                                if (n <= 0) break
-                                got += n
-                            }
-                            out
-                        } finally {
-                            inf.end()
+                        val inf = tightInflaters[(ctrl ushr 4) and 0x03]
+                        inf.setInput(comp)
+                        val out = ByteArray(rawSize)
+                        var got = 0
+                        while (got < rawSize && !inf.needsInput()) {
+                            val n = inf.inflate(out, got, rawSize - got)
+                            if (n <= 0) break
+                            got += n
                         }
+                        out
                     }
                     for (row in 0 until rh) {
                         val dy = ry + row
@@ -1807,10 +1907,13 @@ class VncClient(private val scope: CoroutineScope) {
                                 val b = argb and 0xFF
                                 val p = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b ushr 3)
                                 val off = (dy * fbWidth + dx) * 2
-                                rgb565Bytes[off] = (p and 0xFF).toByte()
-                                rgb565Bytes[off + 1] = ((p ushr 8) and 0xFF).toByte()
+                                if (off + 1 < rgb565Bytes.size) {
+                                    rgb565Bytes[off] = (p and 0xFF).toByte()
+                                    rgb565Bytes[off + 1] = ((p ushr 8) and 0xFF).toByte()
+                                }
                             } else {
-                                argb32Pixels[dy * fbWidth + dx] = argb
+                                val pOff = dy * fbWidth + dx
+                                if (pOff < argb32Pixels.size) argb32Pixels[pOff] = argb
                             }
                         }
                     }

@@ -1550,4 +1550,99 @@ class AllInOneHardeningAndWiringAuditTest {
             assertTrue("build_dxvk_native_android.sh missing '$token'", dxvkText.contains(token))
         }
     }
+
+    @Test
+    fun testWin7Resolution1280x720BlackScreenPipelineFixes() {
+        val win7Vmvga = VirtualMachineEntity(
+            name = "Win7 1280x720 VMVGA",
+            osFamily = "Windows 7 SP1",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 2,
+            ramLimitMb = 3072,
+            primaryImageUri = "/tmp/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 20_000_000_000L,
+            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+            storageController = "ahci",
+            audioDevice = "intel-hda"
+        )
+        val vmvgaCaps = QemuCapabilities(
+            supportedDisplayBackends = setOf("vnc"),
+            supportedAudioBackends = setOf("aaudio", "none"),
+            supportedDevices = setOf("vmvga"),
+            probeSucceeded = true
+        )
+        val vmvgaCmd = QemuCommandBuilder.buildCommand(
+            vm = win7Vmvga,
+            nativeLibraryDir = "/tmp/fake_jni",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7.qcow2",
+            audioStreamWavPath = null,
+            qemuCapabilities = vmvgaCaps
+        )
+        val vmvgaJoined = vmvgaCmd.joinToString(" ")
+        assertTrue("Expected -vga none with vmvga: $vmvgaJoined", vmvgaJoined.contains("-vga none"))
+        assertTrue("Expected explicit -global vmvga.vgamem_mb=128: $vmvgaJoined", vmvgaJoined.contains("-global vmvga.vgamem_mb=128"))
+        assertTrue("Expected -device vmvga: $vmvgaJoined", vmvgaJoined.contains("-device vmvga"))
+        assertEquals("Only one -vga flag should be emitted", 1, vmvgaCmd.count { it == "-vga" })
+
+        val legacyCmd = QemuCommandBuilder.applyMinimalSafeSeaBiosProfile(vmvgaCmd, QemuCommandBuilder.ARCH_X86_64)
+        assertFalse("Legacy fallback must strip vmvga.vgamem_mb=128", legacyCmd.any { it.contains("vmvga.vgamem_mb") })
+        assertFalse("Legacy fallback must strip -device vmvga", legacyCmd.contains("vmvga"))
+        assertTrue("Legacy fallback must emit -vga std", legacyCmd.joinToString(" ").contains("-vga std"))
+
+        // vmware-svga 2D/3D must emit explicit vgamem_mb=64 or 128 with -vga none
+        val vmware2d = win7Vmvga.copy(vgaCard = "vmware-svga", enable3dAcceleration = false)
+        val vmware2dCmd = QemuCommandBuilder.buildCommand(
+            vm = vmware2d,
+            nativeLibraryDir = "/tmp/fake_jni",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7.qcow2",
+            audioStreamWavPath = null,
+            qemuCapabilities = QemuCapabilities(
+                supportedDisplayBackends = setOf("vnc"),
+                supportedAudioBackends = setOf("none"),
+                supportedDevices = setOf("vmware-svga"),
+                probeSucceeded = true
+            )
+        )
+        assertTrue(vmware2dCmd.joinToString(" ").contains("vmware-svga,vgamem_mb=64"))
+
+        // Local IPC RGB565 with ExtendedDesktopSize must prefer RAW ahead of ZRLE/TIGHT
+        val localRgb565 = com.ruralerides.snapvm.engine.VncClient.choosePreferredEncodings(
+            useRgb565 = true,
+            isLocalIpc = true,
+            enableExtendedDesktopSize = true
+        )
+        val rawIdx = localRgb565.indexOf(com.ruralerides.snapvm.engine.VncClient.ENCODING_RAW)
+        val zrleIdx = localRgb565.indexOf(com.ruralerides.snapvm.engine.VncClient.ENCODING_ZRLE)
+        val tightIdx = localRgb565.indexOf(com.ruralerides.snapvm.engine.VncClient.ENCODING_TIGHT)
+        assertTrue("RAW must precede ZRLE on local IPC RGB565", rawIdx in 0 until zrleIdx)
+        assertTrue("RAW must precede TIGHT on local IPC RGB565", rawIdx in 0 until tightIdx)
+
+        val repoRoot = generateSequence(File(".").canonicalFile) { it.parentFile }
+            .first { File(it, "scripts/phase2/build_dxvk_native_android.sh").isFile }
+        val dxvkText = File(repoRoot, "scripts/phase2/build_dxvk_native_android.sh").readText()
+        listOf("mWidth = 1280", "mHeight = 720", "resizeWindow", "setWindowMode").forEach { token ->
+            assertTrue("build_dxvk_native_android.sh missing dynamic WSI token '$token'", dxvkText.contains(token))
+        }
+        val qemuText = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        listOf(
+            "android_window_width",
+            "android_window_height",
+            "[SNAPVM-VMVGA-WSI]",
+            "[SNAPVM-VMVGA]",
+            "[SNAPVM-DPY]",
+            "[SNAPVM-VNC-SRV]",
+            "SNAPVM_DPY_SCANOUT_DISABLE_2D"
+        ).forEach { token ->
+            assertTrue("build_qemu_vmvga_android.sh missing display resize/fallback token '$token'", qemuText.contains(token))
+        }
+        // Regression guard: vnc_desktop_resize must NOT reference out-of-scope `dcl`
+        assertFalse(
+            "build_qemu_vmvga_android.sh must not emit out-of-scope dcl inside vnc_desktop_resize",
+            qemuText.contains("vnc_desktop_resize(vs);")
+        )
+    }
 }

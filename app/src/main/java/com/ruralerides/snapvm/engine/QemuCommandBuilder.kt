@@ -4112,6 +4112,8 @@ object QemuCommandBuilder {
                         args.add("-vga")
                         args.add("std")
                     } else {
+                        args.add("-global")
+                        args.add("vmvga.vgamem_mb=128")
                         args.add("-device")
                         args.add(res.emittedDeviceArg)
                     }
@@ -5040,6 +5042,9 @@ object QemuCommandBuilder {
                     out.add("PIIX4_PM.disable_s3=1")
                     idx += 2
                 }
+                tok == "-global" && idx + 1 < commandArgs.size && commandArgs[idx + 1].startsWith("vmvga.") -> {
+                    idx += 2
+                }
                 tok == "-vga" && idx + 1 < commandArgs.size -> {
                     out.add("-vga")
                     out.add("std")
@@ -5071,6 +5076,7 @@ object QemuCommandBuilder {
                         devLow.startsWith("virtio-gpu") ||
                         devLow.startsWith("qxl") ||
                         devLow.startsWith("vmware-svga") ||
+                        devLow == "vmvga" || devLow.startsWith("vmvga,") ||
                         devLow.startsWith("cirrus-vga") ||
                         devLow.startsWith("ati-vga") ||
                         devLow.startsWith("bochs-display") ||

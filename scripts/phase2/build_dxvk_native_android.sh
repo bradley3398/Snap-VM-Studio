@@ -105,6 +105,10 @@ namespace dxvk::wsi {
     bool isOccluded(HWND hWindow) override;
     void updateFullscreenWindow(HMONITOR hMonitor, HWND hWindow, bool forceTopmost) override;
     VkResult createSurface(HWND hWindow, PFN_vkGetInstanceProcAddr pfnVkGetInstanceProcAddr, VkInstance instance, VkSurfaceKHR *pSurface) override;
+
+  private:
+    uint32_t mWidth = 1280;
+    uint32_t mHeight = 720;
   };
 
 }
@@ -120,10 +124,10 @@ namespace dxvk::wsi {
 
   static const char *kSnapHeadlessMarker = "DXVK_WSI_SNAP_HEADLESS";
 
-  static WsiMode makeDefaultMode() {
+  static WsiMode makeMode(uint32_t w, uint32_t h) {
     WsiMode mode = {};
-    mode.width = 1280;
-    mode.height = 800;
+    mode.width = w > 0 ? w : 1280;
+    mode.height = h > 0 ? h : 720;
     mode.refreshRate = WsiRational { 60, 1 };
     mode.bitsPerPixel = 32;
     mode.interlaced = false;
@@ -131,7 +135,7 @@ namespace dxvk::wsi {
   }
 
   SnapHeadlessWsiDriver::SnapHeadlessWsiDriver() {
-    Logger::info(std::string("SnapVM Android WSI initialized: ") + kSnapHeadlessMarker);
+    Logger::info(std::string("SnapVM Android WSI initialized: ") + kSnapHeadlessMarker + " (default 1280x720)");
   }
 
   SnapHeadlessWsiDriver::~SnapHeadlessWsiDriver() = default;
@@ -167,20 +171,30 @@ namespace dxvk::wsi {
     if (!hMonitor || !pRect) return false;
     pRect->left = 0;
     pRect->top = 0;
-    pRect->right = 1280;
-    pRect->bottom = 800;
+    pRect->right = static_cast<LONG>(mWidth);
+    pRect->bottom = static_cast<LONG>(mHeight);
     return true;
   }
 
   bool SnapHeadlessWsiDriver::getDisplayMode(HMONITOR hMonitor, uint32_t ModeNumber, WsiMode *pMode) {
-    if (!hMonitor || !pMode || ModeNumber > 0) return false;
-    *pMode = makeDefaultMode();
+    if (!hMonitor || !pMode) return false;
+    static const struct { uint32_t w; uint32_t h; } kModes[] = {
+      { 1280, 720 },
+      { 1280, 800 },
+      { 1024, 768 },
+      { 800, 600 },
+      { 640, 480 },
+      { 1600, 900 },
+      { 1920, 1080 },
+    };
+    if (ModeNumber >= sizeof(kModes) / sizeof(kModes[0])) return false;
+    *pMode = makeMode(kModes[ModeNumber].w, kModes[ModeNumber].h);
     return true;
   }
 
   bool SnapHeadlessWsiDriver::getCurrentDisplayMode(HMONITOR hMonitor, WsiMode *pMode) {
     if (!hMonitor || !pMode) return false;
-    *pMode = makeDefaultMode();
+    *pMode = makeMode(mWidth, mHeight);
     return true;
   }
 
@@ -193,13 +207,24 @@ namespace dxvk::wsi {
   }
 
   void SnapHeadlessWsiDriver::getWindowSize(HWND, uint32_t *pWidth, uint32_t *pHeight) {
-    if (pWidth) *pWidth = 1280;
-    if (pHeight) *pHeight = 800;
+    if (pWidth) *pWidth = mWidth;
+    if (pHeight) *pHeight = mHeight;
   }
 
-  void SnapHeadlessWsiDriver::resizeWindow(HWND, DxvkWindowState *, uint32_t, uint32_t) {}
+  void SnapHeadlessWsiDriver::resizeWindow(HWND, DxvkWindowState *, uint32_t Width, uint32_t Height) {
+    if (Width > 0 && Height > 0 && (Width != mWidth || Height != mHeight)) {
+      Logger::info(str::format("SnapVM HEADLESS WSI resizeWindow: ", mWidth, "x", mHeight, " -> ", Width, "x", Height));
+      mWidth = Width;
+      mHeight = Height;
+    }
+  }
 
-  bool SnapHeadlessWsiDriver::setWindowMode(HMONITOR, HWND, DxvkWindowState *, const WsiMode &) {
+  bool SnapHeadlessWsiDriver::setWindowMode(HMONITOR, HWND, DxvkWindowState *, const WsiMode &pMode) {
+    if (pMode.width > 0 && pMode.height > 0 && (pMode.width != mWidth || pMode.height != mHeight)) {
+      Logger::info(str::format("SnapVM HEADLESS WSI setWindowMode: ", mWidth, "x", mHeight, " -> ", pMode.width, "x", pMode.height));
+      mWidth = pMode.width;
+      mHeight = pMode.height;
+    }
     return true;
   }
 

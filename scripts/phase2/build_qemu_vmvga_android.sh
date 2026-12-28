@@ -185,6 +185,8 @@ replacements = [
 #ifdef __ANDROID__
     void *android_image_reader;
     void *android_native_window;
+    uint32_t android_window_width;
+    uint32_t android_window_height;
 #endif
 };'''
     ),
@@ -262,17 +264,36 @@ static bool vmsvga3d_dxvk_load_mediandk(void)
            vmsvga3d_aireader_delete != NULL;
 }
 
+static void vmsvga3d_dxvk_release_android_window(VMSVGA3DDxvkWsi *wsi)
+{
+    if (wsi->android_image_reader != NULL && vmsvga3d_aireader_delete != NULL) {
+        vmsvga3d_aireader_delete(wsi->android_image_reader);
+    }
+    wsi->android_image_reader = NULL;
+    wsi->android_native_window = NULL;
+    wsi->android_window_width = 0;
+    wsi->android_window_height = 0;
+}
+
 static bool vmsvga3d_dxvk_ensure_android_window(VMSVGA3DDxvkWsi *wsi)
 {
     int32_t w, h, rc;
-    if (wsi->android_native_window != NULL) {
+    w = wsi->width > 0 ? (int32_t)wsi->width : VMSVGA3D_DXVK_DEFAULT_WIDTH;
+    h = wsi->height > 0 ? (int32_t)wsi->height : VMSVGA3D_DXVK_DEFAULT_HEIGHT;
+    if (wsi->android_native_window != NULL &&
+        (int32_t)wsi->android_window_width == w &&
+        (int32_t)wsi->android_window_height == h) {
         return true;
+    }
+    if (wsi->android_native_window != NULL || wsi->android_image_reader != NULL) {
+        fprintf(stderr,
+                "[SNAPVM-VMVGA-WSI] recreate AImageReader/ANativeWindow %ux%u -> %dx%d format=RGBA_8888\\n",
+                wsi->android_window_width, wsi->android_window_height, w, h);
+        vmsvga3d_dxvk_release_android_window(wsi);
     }
     if (!vmsvga3d_dxvk_load_mediandk()) {
         return false;
     }
-    w = wsi->width > 0 ? (int32_t)wsi->width : VMSVGA3D_DXVK_DEFAULT_WIDTH;
-    h = wsi->height > 0 ? (int32_t)wsi->height : VMSVGA3D_DXVK_DEFAULT_HEIGHT;
     /* AIMAGE_FORMAT_RGBA_8888 = 1; AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE (0x100) | GPU_FRAMEBUFFER (0x200) */
     if (vmsvga3d_aireader_new_with_usage != NULL) {
         rc = vmsvga3d_aireader_new_with_usage(w, h, 1, 0x300ULL, 4, &wsi->android_image_reader);
@@ -296,6 +317,11 @@ static bool vmsvga3d_dxvk_ensure_android_window(VMSVGA3DDxvkWsi *wsi)
         wsi->android_native_window = NULL;
         return false;
     }
+    wsi->android_window_width = (uint32_t)w;
+    wsi->android_window_height = (uint32_t)h;
+    fprintf(stderr,
+            "[SNAPVM-VMVGA-WSI] ready AImageReader/ANativeWindow %dx%d format=RGBA_8888\\n",
+            w, h);
     return true;
 }
 
@@ -451,15 +477,36 @@ old_destroy = '''#if defined(CONFIG_LINUX) && defined(__ELF__) && VMSVGA3D_DXVK_
 new_destroy = '''#if defined(CONFIG_LINUX) && defined(__ELF__) && VMSVGA3D_DXVK_WSI_ELF_SUPPORTED
     wsi->magic = 0;
 #ifdef __ANDROID__
-    if (wsi->android_image_reader != NULL && vmsvga3d_aireader_delete != NULL) {
-        vmsvga3d_aireader_delete(wsi->android_image_reader);
-        wsi->android_image_reader = NULL;
-        wsi->android_native_window = NULL;
-    }
+    vmsvga3d_dxvk_release_android_window(wsi);
 #endif
     g_free(wsi);'''
 if old_destroy in patched:
     patched = patched.replace(old_destroy, new_destroy, 1)
+    applied += 1
+
+# Keep Android AImageReader/ANativeWindow extent synced on every resize from DXVK/VMVGA
+old_set_size = '''    wsi->width = (uint32_t)width;
+    wsi->height = (uint32_t)height;'''
+new_set_size = '''    {
+        uint32_t old_w = wsi->width;
+        uint32_t old_h = wsi->height;
+        wsi->width = (uint32_t)width;
+        wsi->height = (uint32_t)height;
+#ifdef __ANDROID__
+        if (old_w != wsi->width || old_h != wsi->height) {
+            fprintf(stderr, "[SNAPVM-VMVGA-WSI] window resize %ux%u -> %ux%u\\n",
+                    old_w, old_h, wsi->width, wsi->height);
+            if (wsi->android_image_reader != NULL || wsi->android_native_window != NULL) {
+                vmsvga3d_dxvk_ensure_android_window(wsi);
+            }
+        }
+#else
+        (void)old_w;
+        (void)old_h;
+#endif
+    }'''
+if old_set_size in patched and "[SNAPVM-VMVGA-WSI] window resize" not in patched:
+    patched = patched.replace(old_set_size, new_set_size, 1)
     applied += 1
 
 # Export the 16 real NDK-compiled SDL_* WSI entry points directly from QEMU on Android
@@ -1066,6 +1113,176 @@ if "AUDIODEV_DRIVER_AAUDIO" not in s:
         raise SystemExit("ERROR: Missing expected QEMU v11.2.0 anchor in audio/audio_template.h")
     audio_tpl.write_text(s.replace(old, new, 1), encoding="utf-8")
     print("Registered AUDIODEV_DRIVER_AAUDIO in audio/audio_template.h.")
+PY
+
+# 1f. Display mode-switch, 2D fallback, stride/fb_offset safety, and diagnostic logging patches
+#     (prevents Win7 Basic 2D black screen after switching to 1280x720 widescreen and rebooting).
+python3 - "${WORK_DIR}/qemu" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+
+# A) hw/display/vmware_vga.c: ensure concise [SNAPVM-VMVGA] mode-switch logging,
+#    widescreen 1280x720 compatibility, and live fb_offset + stride + full-frame update.
+vmvga_c = root / "hw/display/vmware_vga.c"
+if vmvga_c.is_file():
+    src = vmvga_c.read_text(encoding="utf-8")
+    out = src
+    changed = 0
+    if "SNAPVM_VMVGA_MODE_LOG" not in out:
+        old_width_case = "    case SVGA_REG_WIDTH:"
+        if old_width_case in out and "s->width" in out:
+            if "s->svga_max_width" in out:
+                new_width_case = (
+                    "    case SVGA_REG_WIDTH: /* SNAPVM_VMVGA_MODE_LOG */\n"
+                    "        fprintf(stderr, \"[SNAPVM-VMVGA] SVGA_REG_WIDTH=%u (prev=%u max=%u)\\n\", value, s->width, s->svga_max_width);"
+                )
+            else:
+                new_width_case = (
+                    "    case SVGA_REG_WIDTH: /* SNAPVM_VMVGA_MODE_LOG */\n"
+                    "        fprintf(stderr, \"[SNAPVM-VMVGA] SVGA_REG_WIDTH=%u (prev=%u)\\n\", value, s->width);"
+                )
+            out = out.replace(old_width_case, new_width_case, 1)
+            changed += 1
+        old_height_case = "    case SVGA_REG_HEIGHT:"
+        if old_height_case in out and "s->height" in out:
+            new_height_case = (
+                "    case SVGA_REG_HEIGHT:\n"
+                "        fprintf(stderr, \"[SNAPVM-VMVGA] SVGA_REG_HEIGHT=%u (prev=%u)\\n\", value, s->height);"
+            )
+            out = out.replace(old_height_case, new_height_case, 1)
+            changed += 1
+        old_enable_case = "    case SVGA_REG_ENABLE:"
+        if old_enable_case in out and all(f in out for f in ("s->width", "s->height", "s->depth")):
+            if "s->fb_offset" in out and "s->bypp" in out:
+                new_enable_case = (
+                    "    case SVGA_REG_ENABLE:\n"
+                    "        fprintf(stderr, \"[SNAPVM-VMVGA] SVGA_REG_ENABLE=%u w=%u h=%u bpp=%u fb_offset=%u stride=%u\\n\", "
+                    "value, s->width, s->height, s->depth, s->fb_offset, s->bypp * s->width);"
+                )
+            else:
+                new_enable_case = (
+                    "    case SVGA_REG_ENABLE:\n"
+                    "        fprintf(stderr, \"[SNAPVM-VMVGA] SVGA_REG_ENABLE=%u w=%u h=%u bpp=%u\\n\", "
+                    "value, s->width, s->height, s->depth);"
+                )
+            out = out.replace(old_enable_case, new_enable_case, 1)
+            changed += 1
+    if "SNAPVM_VMVGA_RESIZE_FLUSH" not in out and "qemu_console_resize(" in out and "dpy_gfx_update_full(" in out:
+        m_qcr = re.search(r"qemu_console_resize\(([^,]+),[^;]+\);", out)
+        if m_qcr:
+            con_expr = m_qcr.group(1).strip()
+            out = out.replace(
+                m_qcr.group(0),
+                f"{m_qcr.group(0)} /* SNAPVM_VMVGA_RESIZE_FLUSH */ dpy_gfx_update_full({con_expr});",
+                1,
+            )
+            changed += 1
+    if out != src:
+        vmvga_c.write_text(out, encoding="utf-8")
+        print(f"Patched hw/display/vmware_vga.c ({changed} mode-switch & resize-flush hooks).")
+    else:
+        print("NOTE: hw/display/vmware_vga.c mode-switch anchors already applied or differed upstream.")
+
+# B) ui/console.c: log [SNAPVM-DPY] on dpy_gfx_switch / dpy_gl_scanout_texture / dpy_gl_scanout_disable
+#    and force 2D DisplaySurface fallback + full damage flush when 3D scanout is disabled.
+console_c = root / "ui/console.c"
+if console_c.is_file():
+    src = console_c.read_text(encoding="utf-8")
+    out = src
+    changed = 0
+    if "SNAPVM_DPY_SWITCH_LOG" not in out:
+        m = re.search(
+            r"(void dpy_gfx_replace_surface\(QemuConsole \*c, DisplaySurface \*surface\)\s*\{)",
+            out,
+        )
+        if not m:
+            m = re.search(r"(void dpy_gfx_switch\(DisplayChangeListener \*dcl,[^)]*DisplaySurface \*surface\)\s*\{)", out)
+        if m:
+            snippet = (
+                m.group(1)
+                + "\n    /* SNAPVM_DPY_SWITCH_LOG */\n"
+                + "    if (surface != NULL) {\n"
+                + "        fprintf(stderr, \"[SNAPVM-DPY] dpy_gfx_switch %dx%d stride=%d format=0x%x path=2D\\n\",\n"
+                + "                surface_width(surface), surface_height(surface),\n"
+                + "                surface_stride(surface), (unsigned)surface_format(surface));\n"
+                + "    }\n"
+            )
+            out = out.replace(m.group(1), snippet, 1)
+            changed += 1
+    if "SNAPVM_DPY_SCANOUT_TEX_LOG" not in out:
+        m_tex = re.search(
+            r"(void dpy_gl_scanout_texture\(QemuConsole \*con,\s*uint32_t backing_id,\s*bool backing_y_0_top,\s*uint32_t backing_width,\s*uint32_t backing_height,\s*uint32_t x,\s*uint32_t y,\s*uint32_t w,\s*uint32_t h,\s*void \*d3d_tex2d\)\s*\{)",
+            out,
+        )
+        if m_tex:
+            out = out.replace(
+                m_tex.group(1),
+                m_tex.group(1)
+                + "\n    /* SNAPVM_DPY_SCANOUT_TEX_LOG */\n"
+                + "    fprintf(stderr, \"[SNAPVM-DPY] dpy_gl_scanout_texture id=%u tex=%ux%u rect=%u,%u+%ux%u path=3D\\n\",\n"
+                + "            backing_id, backing_width, backing_height, x, y, w, h);\n",
+                1,
+            )
+            changed += 1
+    if "SNAPVM_DPY_SCANOUT_DISABLE_2D" not in out and "con->surface" in out and "dpy_gfx_update_full(" in out:
+        m_dis = re.search(r"(void dpy_gl_scanout_disable\(QemuConsole \*con\)\s*\{)", out)
+        if m_dis:
+            out = out.replace(
+                m_dis.group(1),
+                m_dis.group(1)
+                + "\n    /* SNAPVM_DPY_SCANOUT_DISABLE_2D */\n"
+                + "    if (con != NULL && con->surface != NULL) {\n"
+                + "        fprintf(stderr, \"[SNAPVM-DPY] dpy_gl_scanout_disable -> fallback 2D %dx%d stride=%d format=0x%x\\n\",\n"
+                + "                surface_width(con->surface), surface_height(con->surface),\n"
+                + "                surface_stride(con->surface), (unsigned)surface_format(con->surface));\n"
+                + "        dpy_gfx_update_full(con);\n"
+                + "    }\n",
+                1,
+            )
+            changed += 1
+    if out != src:
+        console_c.write_text(out, encoding="utf-8")
+        print(f"Patched ui/console.c ({changed} display scanout/2D-fallback hooks).")
+    else:
+        print("NOTE: ui/console.c display hooks already applied or anchors differed upstream.")
+
+# C) ui/vnc.c: log [SNAPVM-VNC-SRV] on vnc_dpy_switch and force full dirty mark on switch/resize
+vnc_c = root / "ui/vnc.c"
+if vnc_c.is_file():
+    src = vnc_c.read_text(encoding="utf-8")
+    out = src
+    changed = 0
+    if "SNAPVM_VNC_SRV_SWITCH_LOG" not in out:
+        m_vsw = re.search(
+            r"(static void vnc_dpy_switch\(DisplayChangeListener \*dcl,\s*DisplaySurface \*surface\)\s*\{)",
+            out,
+        )
+        if m_vsw:
+            dirty_line = ""
+            if "vnc_dpy_update(" in out:
+                dirty_line = (
+                    "        /* SNAPVM_VNC_RESIZE_DIRTY_FULL */\n"
+                    "        vnc_dpy_update(dcl, 0, 0, surface_width(surface), surface_height(surface));\n"
+                )
+            out = out.replace(
+                m_vsw.group(1),
+                m_vsw.group(1)
+                + "\n    /* SNAPVM_VNC_SRV_SWITCH_LOG */\n"
+                + "    if (surface != NULL) {\n"
+                + "        fprintf(stderr, \"[SNAPVM-VNC-SRV] vnc_dpy_switch %dx%d stride=%d format=0x%x\\n\",\n"
+                + "                surface_width(surface), surface_height(surface),\n"
+                + "                surface_stride(surface), (unsigned)surface_format(surface));\n"
+                + dirty_line
+                + "    }\n",
+                1,
+            )
+            changed += 1
+    if out != src:
+        vnc_c.write_text(out, encoding="utf-8")
+        print(f"Patched ui/vnc.c ({changed} VNC server resize/logging hooks).")
+    else:
+        print("NOTE: ui/vnc.c resize hooks already applied or anchors differed upstream.")
 PY
 
 # 2. Optional deterministic ordered patch dir (808x/VMM + QEMU-GTKKit convention:

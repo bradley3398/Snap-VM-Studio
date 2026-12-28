@@ -105,6 +105,21 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     @Volatile
     private var h264VideoHeight: Int = 720
 
+    @Volatile
+    private var lastRenderedFbW: Int = 0
+
+    @Volatile
+    private var lastRenderedFbH: Int = 0
+
+    @Volatile
+    private var lastRenderedConfig: Bitmap.Config? = null
+
+    @Volatile
+    private var lastSurfaceW: Int = 0
+
+    @Volatile
+    private var lastSurfaceH: Int = 0
+
     private var attachedClient: VncClient? = null
     private var attachedXServer: WinlatorXServer? = null
     private var attachedH264Bridge: com.ruralerides.snapvm.engine.HardwareH264DisplayBridge? = null
@@ -128,9 +143,10 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         }
     }
 
-    private val frameListener = VncClient.NativeFrameListener { bmp, _, _ ->
+    private val frameListener = VncClient.NativeFrameListener { bmp, w, h ->
+        val resized = (w != lastRenderedFbW || h != lastRenderedFbH)
         latestBitmap = bmp
-        if (!h264HardwareDecodeActive) {
+        if (!h264HardwareDecodeActive && (resized || surfaceReady)) {
             requestRender()
         }
     }
@@ -386,6 +402,16 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         surfaceReady = width > 0 && height > 0
+        if (width != lastSurfaceW || height != lastSurfaceH) {
+            runCatching {
+                android.util.Log.i(
+                    "SNAPVM-DISPLAY",
+                    "surfaceChanged ${lastSurfaceW}x${lastSurfaceH} -> ${width}x${height} format=$format h264=$h264HardwareDecodeActive"
+                )
+            }
+            lastSurfaceW = width
+            lastSurfaceH = height
+        }
         if (surfaceReady) {
             applySurfaceFrameRate()
             attachedH264Bridge?.bindSurface(
@@ -517,6 +543,18 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                     vp.right.roundToInt().coerceAtLeast(vp.left.roundToInt() + 1),
                     vp.bottom.roundToInt().coerceAtLeast(vp.top.roundToInt() + 1)
                 )
+                if (fw != lastRenderedFbW || fh != lastRenderedFbH || bmp.config != lastRenderedConfig) {
+                    runCatching {
+                        android.util.Log.i(
+                            "SNAPVM-DISPLAY",
+                            "fbResize ${lastRenderedFbW}x${lastRenderedFbH} -> ${fw}x${fh} " +
+                                "stride=${bmp.rowBytes} fmt=${bmp.config} surface=${cw.toInt()}x${ch.toInt()} dst=$dstRect"
+                        )
+                    }
+                    lastRenderedFbW = fw
+                    lastRenderedFbH = fh
+                    lastRenderedConfig = bmp.config
+                }
                 canvas.drawRect(0f, 0f, cw, ch, bgPaint)
                 if (bmp.isRecycled) return
                 srcRect.set(0, 0, fw, fh)

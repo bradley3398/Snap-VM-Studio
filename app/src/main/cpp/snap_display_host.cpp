@@ -81,6 +81,7 @@ struct NativeDisplayContext {
     SnapAHardwareBuffer* stagingAhb = nullptr;
     int width = 1280;
     int height = 720;
+    bool needsFullFlush = false;
 
     // Shared memfd SPSC rings mapped once (zero per-frame payload copies)
     snapvm::ipc::DamageRing* damageRing = nullptr;
@@ -173,10 +174,15 @@ struct NativeDisplayContext {
     bool ensureGeometryLocked(int srcW, int srcH) {
         if (!window || srcW <= 0 || srcH <= 0) return false;
         if (width != srcW || height != srcH) {
+            const int oldW = width;
+            const int oldH = height;
             width = srcW;
             height = srcH;
             ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBA_8888);
             ensureAhbLocked(width, height);
+            shadowRgba.assign(static_cast<size_t>(width) * static_cast<size_t>(height), 0xFF000000u);
+            needsFullFlush = true;
+            LOGI("Display geometry resize %dx%d -> %dx%d format=RGBA_8888", oldW, oldH, width, height);
         }
         return true;
     }
@@ -289,8 +295,13 @@ struct NativeDisplayContext {
                     rowBytes
                 );
             }
+            if (needsFullFlush) {
+                needsFullFlush = false;
+                return flushShadowRectLocked(nullptr);
+            }
             return flushShadowRectLocked(&rect);
         }
+        needsFullFlush = false;
 
         ANativeWindow_Buffer outBuf{};
         if (ANativeWindow_lock(window, &outBuf, nullptr) != 0) {
@@ -342,6 +353,10 @@ struct NativeDisplayContext {
                 dstRow[c] = swizzleBgraToRgba(srcRow[c]);
             }
         }
+        if (needsFullFlush) {
+            needsFullFlush = false;
+            return flushShadowRectLocked(nullptr);
+        }
         return flushShadowRectLocked(&rect);
     }
 
@@ -373,6 +388,10 @@ struct NativeDisplayContext {
             for (int c = 0; c < copyW; ++c) {
                 dstRow[c] = expandRgb565ToRgba(srcRow[c]);
             }
+        }
+        if (needsFullFlush) {
+            needsFullFlush = false;
+            return flushShadowRectLocked(nullptr);
         }
         return flushShadowRectLocked(&rect);
     }
@@ -465,8 +484,10 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeBindSurfac
     }
     ctx->width = std::max(1, static_cast<int>(width));
     ctx->height = std::max(1, static_cast<int>(height));
+    ctx->needsFullFlush = true;
     ANativeWindow_setBuffersGeometry(ctx->window, ctx->width, ctx->height, WINDOW_FORMAT_RGBA_8888);
     ctx->ensureAhbLocked(ctx->width, ctx->height);
+    LOGI("Bound surface %dx%d format=RGBA_8888", ctx->width, ctx->height);
     return JNI_TRUE;
 }
 
