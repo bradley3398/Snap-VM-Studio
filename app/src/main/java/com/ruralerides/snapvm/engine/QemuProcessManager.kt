@@ -1606,7 +1606,26 @@ class QemuProcessManager(
                 val binaryHasSnapQge = !safe2dBoot &&
                     !safeSeaBiosMinimalFallback &&
                     binarySupportsSnapQge(targetBinFile)
-                val effectiveLaunchDisplayPath = launchTunerConfig.effectiveLaunchDisplayPath()
+                val resolvedTunerConfig = if (
+                    binaryHasSnapQge &&
+                    launchTunerConfig.autoHealVncFallback &&
+                    VmRuntimeTunerStore.isStaleStockQemuVncQuirkReason(launchTunerConfig.autoHealVncReason)
+                ) {
+                    val staleReason = launchTunerConfig.autoHealVncReason ?: "stock QEMU timeout"
+                    val cleared = VmRuntimeTunerStore.clearStaleStockQemuVncQuirk(
+                        context = context,
+                        vmId = effectiveVmForPlan.id,
+                        fallbackRefreshHz = effectiveVmForPlan.targetGuestRefreshRateHz
+                    )
+                    appendLog(
+                        "SYSTEM",
+                        "[SNAPVM-QGE] Cleared stale stock-QEMU Auto-Heal VNC quirk ($staleReason) for QGE-capable $targetBinaryName — re-enabling SnapQGE"
+                    )
+                    cleared
+                } else {
+                    launchTunerConfig
+                }
+                val effectiveLaunchDisplayPath = resolvedTunerConfig.effectiveLaunchDisplayPath()
                 _liveDisplayPathMode.value = effectiveLaunchDisplayPath
                 val wantsSnapQge = !safe2dBoot &&
                     !safeSeaBiosMinimalFallback &&
@@ -1618,8 +1637,8 @@ class QemuProcessManager(
                     effectiveVmForPlan.snapQgeAhbEnabled &&
                     effectiveLaunchDisplayPath == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
                 val launchRefreshHz = SnapQgeDisplayClient.normalizeDefaultRefreshRateHz(
-                    hz = launchTunerConfig.refreshRateHz,
-                    isExplicitUserChoice = launchTunerConfig.refreshHzExplicit
+                    hz = resolvedTunerConfig.refreshRateHz,
+                    isExplicitUserChoice = resolvedTunerConfig.refreshHzExplicit
                 )
                 val (launchResW, launchResH) = QemuCommandBuilder.parseResolution(effectiveVmForPlan.displayResolution)
                 if (!safe2dBoot &&
@@ -1636,8 +1655,8 @@ class QemuProcessManager(
                     effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
                     effectiveLaunchDisplayPath == LiveDisplayPathMode.VNC_FALLBACK
                 ) {
-                    val autoNote = if (launchTunerConfig.autoHealVncFallback) {
-                        "Auto-Heal quirk (${launchTunerConfig.autoHealVncReason ?: "previous QGE fallback"})"
+                    val autoNote = if (resolvedTunerConfig.autoHealVncFallback) {
+                        "Auto-Heal quirk (${resolvedTunerConfig.autoHealVncReason ?: "previous QGE fallback"})"
                     } else {
                         "Live Tuner preference"
                     }
@@ -1645,10 +1664,10 @@ class QemuProcessManager(
                     _qgeFallbackEvent.value = "VNC Fallback ($autoNote)"
                 }
                 if (wantsSnapQge) {
-                    if (launchTunerConfig.autoHealAhbFallback && effectiveLaunchDisplayPath == LiveDisplayPathMode.MEMFD_2D_SAFE) {
+                    if (resolvedTunerConfig.autoHealAhbFallback && effectiveLaunchDisplayPath == LiveDisplayPathMode.MEMFD_2D_SAFE) {
                         appendLog(
                             "SYSTEM",
-                            "[SNAPVM-QGE] Auto-Heal quirk active -> launching directly on 2D-memfd Safe (${launchTunerConfig.autoHealAhbReason ?: "previous AHB fallback"})"
+                            "[SNAPVM-QGE] Auto-Heal quirk active -> launching directly on 2D-memfd Safe (${resolvedTunerConfig.autoHealAhbReason ?: "previous AHB fallback"})"
                         )
                     }
                     val qgeDir = File(context.filesDir, "qge").apply { mkdirs() }

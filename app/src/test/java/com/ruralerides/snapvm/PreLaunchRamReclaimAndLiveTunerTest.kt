@@ -341,6 +341,94 @@ class PreLaunchRamReclaimAndLiveTunerTest {
     }
 
     @Test
+    fun staleStockQemuVncQuirkAutoClearsWhileExplicitChoiceAndOtherReasonsStay() {
+        val prefs = InMemorySharedPreferences()
+        // 1. Stale stock-QEMU timeout quirk must be detected and cleared cleanly
+        VmRuntimeTunerStore.saveToPrefs(
+            prefs,
+            vmId = 15,
+            VmRuntimeTunerConfig(
+                displayPathMode = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD,
+                autoHealVncFallback = true,
+                autoHealVncReason = "SnapQGE socket timed out after 4500ms (binary may be stock QEMU) — switching to VNC"
+            )
+        )
+        assertTrue(
+            VmRuntimeTunerStore.isStaleStockQemuVncQuirkReason(
+                VmRuntimeTunerStore.loadFromPrefs(prefs, 15).autoHealVncReason
+            )
+        )
+        val cleared = VmRuntimeTunerStore.clearStaleStockQemuVncQuirkInPrefs(prefs, 15)
+        assertFalse(cleared.autoHealVncFallback)
+        assertNull(cleared.autoHealVncReason)
+        assertEquals(LiveDisplayPathMode.AUTO_AHB_TO_MEMFD, cleared.effectiveLaunchDisplayPath())
+
+        // 2. Real non-stock-QEMU quirk reason must NOT be auto-cleared
+        VmRuntimeTunerStore.saveToPrefs(
+            prefs,
+            vmId = 16,
+            VmRuntimeTunerConfig(
+                displayPathMode = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD,
+                autoHealVncFallback = true,
+                autoHealVncReason = "nativeCreateHost failed with EGL_BAD_ALLOC"
+            )
+        )
+        val preservedQuirk = VmRuntimeTunerStore.clearStaleStockQemuVncQuirkInPrefs(prefs, 16)
+        assertTrue(preservedQuirk.autoHealVncFallback)
+        assertEquals(LiveDisplayPathMode.VNC_FALLBACK, preservedQuirk.effectiveLaunchDisplayPath())
+
+        // 3. Explicit user VNC_FALLBACK preference stays VNC_FALLBACK even if stale quirk is cleared
+        VmRuntimeTunerStore.saveToPrefs(
+            prefs,
+            vmId = 17,
+            VmRuntimeTunerConfig(
+                displayPathMode = LiveDisplayPathMode.VNC_FALLBACK,
+                autoHealVncFallback = true,
+                autoHealVncReason = "SnapQGE socket timed out after 4500ms"
+            )
+        )
+        val explicitVnc = VmRuntimeTunerStore.clearStaleStockQemuVncQuirkInPrefs(prefs, 17)
+        assertFalse(explicitVnc.autoHealVncFallback)
+        assertEquals(LiveDisplayPathMode.VNC_FALLBACK, explicitVnc.effectiveLaunchDisplayPath())
+    }
+
+    @Test
+    fun snapqgeUsesStaticPthreadMutexAndGuardsAllExportedHooksBeforeInit() {
+        val qgeC = File("../scripts/phase2/snapvm_qge.c").readText()
+        assertTrue(
+            "snapvm_qge.c must statically initialize g_qge_lock with PTHREAD_MUTEX_INITIALIZER",
+            qgeC.contains("static pthread_mutex_t g_qge_lock = PTHREAD_MUTEX_INITIALIZER;")
+        )
+        assertFalse(
+            "snapvm_qge.c must not leave uninitialized QemuMutex g_qge_lock",
+            qgeC.contains("static QemuMutex g_qge_lock")
+        )
+        assertFalse(
+            "snapvm_qge.c must not call qemu_mutex_lock/init/unlock",
+            qgeC.contains("qemu_mutex_lock") || qgeC.contains("qemu_mutex_init") || qgeC.contains("qemu_mutex_unlock")
+        )
+        assertTrue("snapqge_lock must log errno/strerror on failure", qgeC.contains("[SNAPVM-QGE] pthread_mutex_lock failed rc=%d"))
+        listOf(
+            "snapqge_is_blackscreen_tripped",
+            "snapqge_force_2d_memfd",
+            "snapqge_on_mode_switch",
+            "snapqge_on_vm_reset",
+            "snapqge_submit_ahb_fence"
+        ).forEach { fnName ->
+            val idx = qgeC.indexOf("$fnName(")
+            assertTrue("Missing $fnName definition", idx >= 0)
+            // Find the actual implementation body (not the forward declaration)
+            val defIdx = qgeC.indexOf(")\n{", qgeC.indexOf("$fnName(", qgeC.indexOf("#ifdef __ANDROID__")))
+            assertTrue("Missing $fnName body", defIdx >= 0)
+            val bodyHead = qgeC.substring(defIdx, (defIdx + 260).coerceAtMost(qgeC.length))
+            assertTrue(
+                "$fnName must guard with snapqge_is_active() before taking the mutex",
+                bodyHead.contains("if (!snapqge_is_active()")
+            )
+        }
+    }
+
+    @Test
     fun savedAndNormalWin7LaunchesAlwaysEmitPiix3UsbUhciNeverQemuXhci() {
         val savedAeroWin7 = VirtualMachineEntity(
             name = "Windows 7 Aero Glass 3D x64",

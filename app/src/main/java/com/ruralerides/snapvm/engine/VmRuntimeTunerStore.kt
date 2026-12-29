@@ -234,4 +234,36 @@ object VmRuntimeTunerStore {
             )
         )
     }
+
+    /**
+     * Returns true when a saved Auto-Heal VNC fallback reason came from a stock QEMU binary
+     * without embedded SnapQGE (should not trap QGE-capable `vmvga` launches on VNC).
+     */
+    fun isStaleStockQemuVncQuirkReason(reason: String?): Boolean {
+        val r = reason?.lowercase() ?: return false
+        return r.contains("stock qemu") || r.contains("snapqge socket timed out")
+    }
+
+    fun clearStaleStockQemuVncQuirk(context: Context, vmId: Int, fallbackRefreshHz: Int = 60): VmRuntimeTunerConfig {
+        return clearStaleStockQemuVncQuirkInPrefs(prefs(context), vmId, fallbackRefreshHz)
+    }
+
+    fun clearStaleStockQemuVncQuirkInPrefs(
+        sp: SharedPreferences,
+        vmId: Int,
+        fallbackRefreshHz: Int = 60
+    ): VmRuntimeTunerConfig {
+        val current = loadFromPrefs(sp, vmId, fallbackRefreshHz)
+        if (!current.autoHealVncFallback || !isStaleStockQemuVncQuirkReason(current.autoHealVncReason)) {
+            return current
+        }
+        return saveToPrefs(
+            sp,
+            vmId,
+            current.copy(
+                autoHealVncFallback = false,
+                autoHealVncReason = null
+            )
+        )
+    }
 }
