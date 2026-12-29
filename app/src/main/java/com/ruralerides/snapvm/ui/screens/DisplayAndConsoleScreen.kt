@@ -161,6 +161,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import com.ruralerides.snapvm.engine.QemuProcessManager
 import com.ruralerides.snapvm.engine.applyDisplayShaderFilter
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
@@ -819,8 +820,13 @@ private fun DisplayConsoleBody(
     }
 
     val combinedRuntimeErrors = remember(vmRuntimeErrors, lastError, vncConnectionState, processState) {
-        val list = vmRuntimeErrors.toMutableList()
-        if (!lastError.isNullOrBlank() && list.none { it.text == lastError }) {
+        val list = vmRuntimeErrors
+            .filterNot { QemuProcessManager.isBenignStderrWarning(it.text) }
+            .toMutableList()
+        if (!lastError.isNullOrBlank() &&
+            !QemuProcessManager.isBenignStderrWarning(lastError) &&
+            list.none { it.text == lastError }
+        ) {
             list.add(ConsoleLogLine("LIVE", "EGL_ERR", lastError))
         }
         val vncErr = (vncConnectionState as? VncConnectionState.Error)?.message

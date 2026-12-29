@@ -1092,7 +1092,11 @@ class QemuProcessManager(
             } else {
                 baseEffectiveVm.displayBackend
             }
-            val preserveLegacyWindowsUhci = QemuCommandBuilder.isLegacyWindows7OrOlderX86(vm)
+            val preserveLegacyWindowsUhci = QemuCommandBuilder.isLegacyWindows7OrOlderX86(
+                vm = vm,
+                primaryImagePath = effectivePrimaryPathForEngine,
+                driverIsoPath = driverTarget?.pathForQemu
+            )
             val baseAdjustedVm = if (disableGlAndSdlFallback) {
                 val safeVga = QemuCommandBuilder.applyStabilityFallbackVga(baseEffectiveVm.vgaCard)
                 val safeStorage = if (baseEffectiveVm.storageController == "ufs") "virtio-blk" else baseEffectiveVm.storageController
@@ -1117,7 +1121,17 @@ class QemuProcessManager(
                     gpuAccelMode = "VIRTIO_2D"
                 )
             } else {
-                baseEffectiveVm.copy(displayBackend = safeBaseDisplay)
+                val safeNormalUsb = if (preserveLegacyWindowsUhci &&
+                    (baseEffectiveVm.usbController.equals("qemu-xhci", ignoreCase = true) || baseEffectiveVm.usbController.isBlank())
+                ) {
+                    "piix3-usb-uhci"
+                } else {
+                    baseEffectiveVm.usbController
+                }
+                baseEffectiveVm.copy(
+                    displayBackend = safeBaseDisplay,
+                    usbController = safeNormalUsb
+                )
             }
             val effectiveVm = if (safeSeaBiosMinimalFallback) {
                 val isLegacyXp = QemuCommandBuilder.isLegacyXpOrPreVistaWindows(baseAdjustedVm)
@@ -1211,6 +1225,9 @@ class QemuProcessManager(
             if (reclaimResult != null) {
                 _lastPreLaunchRamReclaim.value = reclaimResult
                 appendLog("SYSTEM", reclaimResult.formatLogLine())
+                reclaimResult.adbDetail?.takeIf { it.isNotBlank() }?.let { detail ->
+                    appendLog("SYSTEM", "[RAM-RECLAIM-ADB] $detail")
+                }
             }
             val freshHeadroom = SnapResourceFocusEngine.readHostMemoryHeadroom()
             val hostHeadroomNow = if (reclaimResult != null && reclaimResult.afterMb > 0L) {
@@ -2102,7 +2119,8 @@ class QemuProcessManager(
                                         isBenignWarning -> {
                                             val tag = when {
                                                 low.contains("spice") || low.contains("vd_interface") -> "[SPICE]"
-                                                text.trimStart().startsWith("info:", ignoreCase = true) -> "[DXVK]"
+                                                text.trimStart().startsWith("info:", ignoreCase = true) ||
+                                                    text.trimStart().startsWith("warn:", ignoreCase = true) -> "[DXVK]"
                                                 text.startsWith("[SNAPVM-") -> ""
                                                 else -> "[TCG]"
                                             }
@@ -4106,7 +4124,14 @@ class QemuProcessManager(
         fun isBenignStderrWarning(text: String): Boolean {
             val trimmed = text.trimStart()
             val low = trimmed.lowercase()
+            val isDxvkWarn = (low.startsWith("warn:") || low.startsWith("[dxvk] warn:")) &&
+                !low.contains("fatal") &&
+                !low.contains("panic") &&
+                !low.contains("segfault") &&
+                !low.contains("sigsegv") &&
+                !low.contains("sigbus")
             return low.startsWith("info:") ||
+                isDxvkWarn ||
                 trimmed.startsWith("[SNAPVM-VNC-SRV]") ||
                 trimmed.startsWith("[SNAPVM-DPY]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA]") ||

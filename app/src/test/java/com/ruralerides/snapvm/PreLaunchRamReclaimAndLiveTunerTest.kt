@@ -6,6 +6,7 @@ import com.ruralerides.snapvm.engine.LiveDisplayPathMode
 import com.ruralerides.snapvm.engine.PointerAcceleration
 import com.ruralerides.snapvm.engine.PreLaunchRamReclaimEngine
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
+import com.ruralerides.snapvm.engine.QemuProcessManager
 import com.ruralerides.snapvm.engine.SnapVmAdbBridge
 import com.ruralerides.snapvm.engine.TouchCalibrationConfig
 import com.ruralerides.snapvm.engine.TrackpadAccelerationLevel
@@ -323,6 +324,123 @@ class PreLaunchRamReclaimAndLiveTunerTest {
         assertNull(reset.autoHealAhbReason)
         assertNull(reset.autoHealVncReason)
         assertEquals(LiveDisplayPathMode.AUTO_AHB_TO_MEMFD, reset.effectiveLaunchDisplayPath())
+    }
+
+    @Test
+    fun savedAndNormalWin7LaunchesAlwaysEmitPiix3UsbUhciNeverQemuXhci() {
+        val savedAeroWin7 = VirtualMachineEntity(
+            name = "Windows 7 Aero Glass 3D x64",
+            osFamily = "Other", // even if an older saved record had non-Windows osFamily
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 3072,
+            primaryImageUri = "/sdcard/vm_win7.qcow2",
+            primaryImageName = "vm_win7.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32_000_000_000L,
+            driverIsoName = "virtio-win10-drivers.iso", // modern driver ISO name must not break Win7 detection
+            gpuAccelMode = "AERO_WDDM_3D",
+            vgaCard = "vmware-svga",
+            storageController = "ahci",
+            usbController = "qemu-xhci", // legacy saved default
+            usbXhciEnabled = false,
+            unattendedIsoPath = "/tmp/unattend.iso"
+        )
+        assertTrue(QemuCommandBuilder.isLegacyWindows7OrOlderX86(savedAeroWin7))
+        val (repaired, _) = QemuCommandBuilder.autoRepairLaunchConfig(savedAeroWin7, isSoftwareTcg = true)
+        assertEquals("piix3-usb-uhci", repaired.usbController)
+
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = savedAeroWin7,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/vm_win7.qcow2",
+            driverIsoPath = "/sdcard/virtio-win10-drivers.iso"
+        )
+        assertTrue("Win7 must emit piix3-usb-uhci,id=uhci: $cmd", cmd.contains("piix3-usb-uhci,id=uhci"))
+        assertTrue("usb-tablet must attach to uhci.0: $cmd", cmd.contains("usb-tablet,bus=uhci.0"))
+        assertTrue("usb-kbd must attach to uhci.0: $cmd", cmd.contains("usb-kbd,bus=uhci.0"))
+        assertTrue("unattend_cd0 must attach to uhci.0: $cmd", cmd.contains("usb-storage,bus=uhci.0,drive=unattend_cd0,removable=on"))
+        assertFalse("Win7 normal launch must NEVER emit qemu-xhci: $cmd", cmd.any { it.contains("qemu-xhci") })
+    }
+
+    @Test
+    fun dxvkWarnLinesAreBenignAndNeverAutoOpenRuntimeErrorPopup() {
+        val warnSamples = listOf(
+            "warn:  D3D9DeviceEx::SetupFPU: SetupFPU failed",
+            "warn:  DXGI: Found monitors not associated with any adapter",
+            "warn:  D3D11DeviceFeatures: External memory features not supported",
+            "[DXVK] warn:  D3D11DeviceFeatures: External memory features not supported"
+        )
+        warnSamples.forEach { sample ->
+            assertTrue("DXVK startup warn must be benign: $sample", QemuProcessManager.isBenignStderrWarning(sample))
+        }
+        assertFalse(
+            "Real fatal DXVK error must still surface as runtime error",
+            QemuProcessManager.isBenignStderrWarning("err:   D3D11Device: Failed to create Vulkan device")
+        )
+        val screenSrc = File("src/main/java/com/ruralerides/snapvm/ui/screens/DisplayAndConsoleScreen.kt").readText()
+        assertTrue(
+            "combinedRuntimeErrors must filter benign stderr warnings",
+            screenSrc.contains(".filterNot { QemuProcessManager.isBenignStderrWarning(it.text) }")
+        )
+    }
+
+    @Test
+    fun preLaunchReclaimAttemptsAdbWithoutTlsPairingGateAndRecordsDetail() = runBlocking {
+        val reclaimSrc = File("src/main/java/com/ruralerides/snapvm/engine/PreLaunchRamReclaimEngine.kt").readText()
+        assertFalse(
+            "PreLaunchRamReclaimEngine must not skip ADB when savedPaired/isPaired TLS flag is false",
+            reclaimSrc.contains("if (savedPaired || liveConnected)")
+        )
+        val adbSrc = File("src/main/java/com/ruralerides/snapvm/engine/SnapVmAdbBridge.kt").readText()
+        assertTrue(
+            "SnapVmAdbBridge.reclaimBackgroundRamSafely must bound per-endpoint TCP connect timeout",
+            adbSrc.contains("connectTimeoutMs = 350")
+        )
+        val res = PreLaunchRamReclaimEngine.reclaimBeforeLaunch(
+            context = null,
+            enabled = true,
+            settleDelayMs = 0L,
+            readMemAvailableMb = { 4200L },
+            purgeUiHeap = { true },
+            runAdbTrim = { _, _, _ ->
+                SnapVmAdbBridge.AdbRamReclaimResult(
+                    adbExecuted = true,
+                    killAllRan = true,
+                    trimmedPackages = 2,
+                    endpoint = "127.0.0.1:41235",
+                    summary = "am kill-all=ok, send-trim-memory=2"
+                )
+            }
+        )
+        assertTrue(res.usedAdb)
+        assertTrue(res.adbDetail?.contains("127.0.0.1:41235") == true)
+    }
+
+    @Test
+    fun snapQgeBlackScreenFixesAndTelemetryContractsPresent() {
+        val qgeC = File("../scripts/phase2/snapvm_qge.c").readText()
+        assertTrue("NEON/scalar must force opaque 0xFF alpha", qgeC.contains("vorrq_u8") && qgeC.contains("0xFF000000U"))
+        assertTrue("snapvm_qge.c must handle PIXMAN_TYPE_ABGR & r5g6b5", qgeC.contains("PIXMAN_TYPE_ABGR") && qgeC.contains("bpp == 2"))
+        assertTrue("snapvm_qge.c must fix QEMUCursor R/B byte extraction", qgeC.contains("(uint8_t)((pixel >> 16) & 0xffu)") && qgeC.contains("(uint8_t)(pixel & 0xffu)"))
+        assertTrue("snapvm_qge.c must sync initial converted frame to both shm slots", qgeC.contains("next_slot ^ 1"))
+        assertTrue("snapvm_qge.c must clear stale 3D AHB hold on dpy_gfx_switch", qgeC.contains("ahb_live"))
+        assertTrue("snapvm_qge.c must log surface_sample & SNAPVM-QGE-INPUT", qgeC.contains("surface_sample") && qgeC.contains("[SNAPVM-QGE-INPUT]"))
+
+        val displayCpp = File("src/main/cpp/snap_display_host.cpp").readText()
+        assertTrue("snap_display_host.cpp must use opaque WINDOW_FORMAT_RGBX_8888", displayCpp.contains("WINDOW_FORMAT_RGBX_8888"))
+        assertTrue("snap_display_host.cpp must allocate opaque R8G8B8X8_UNORM staging AHB", displayCpp.contains("SNAP_AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM"))
+        assertTrue(
+            "releaseSurfaceControlLocked must hide and detach buffer before releasing SurfaceControl",
+            displayCpp.contains("setVisibility(tx, surfaceControl, 0)") && displayCpp.contains("setBuffer(tx, surfaceControl, nullptr, -1)")
+        )
+        assertTrue("snap_display_host.cpp must log SNAPVM-QGE-INPUT", displayCpp.contains("[SNAPVM-QGE-INPUT]"))
+        val qgeKt = File("src/main/java/com/ruralerides/snapvm/engine/SnapQgeDisplayClient.kt").readText()
+        assertTrue("SnapQgeDisplayClient must log SNAPVM-QGE-INPUT", qgeKt.contains("[SNAPVM-QGE-INPUT]"))
+        val vmvgaScript = File("../scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        assertTrue("build_qemu_vmvga_android.sh must log first AHB image drained", vmvgaScript.contains("[SNAPVM-VMVGA-WSI] first AHB image drained"))
     }
 
     private class InMemorySharedPreferences : SharedPreferences {

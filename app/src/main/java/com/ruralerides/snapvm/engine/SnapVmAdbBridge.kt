@@ -1121,14 +1121,15 @@ object SnapVmAdbBridge {
         context: Context,
         host: String,
         port: Int,
-        soTimeoutMs: Int = 8000
+        soTimeoutMs: Int = 8000,
+        connectTimeoutMs: Int = 3000
     ): AuthenticatedAdbChannel {
         val rawSocket = Socket()
         var tlsSocket: SSLSocket? = null
         var usedTls = false
         try {
-            rawSocket.connect(InetSocketAddress(host, port), 3000)
-            rawSocket.soTimeout = soTimeoutMs
+            rawSocket.connect(InetSocketAddress(host, port), connectTimeoutMs.coerceIn(100, 8000))
+            rawSocket.soTimeout = soTimeoutMs.coerceIn(100, 30000)
 
             var input: InputStream = rawSocket.getInputStream()
             var output: OutputStream = rawSocket.getOutputStream()
@@ -1207,13 +1208,25 @@ object SnapVmAdbBridge {
     suspend fun executeShellCommand(
         context: Context,
         shellCmd: String,
-        timeoutMs: Int = 8000
+        timeoutMs: Int = 8000,
+        connectTimeoutMs: Int = 3000
     ): AdbShellCommandResult = withContext(Dispatchers.IO) {
         val errors = mutableListOf<String>()
+        val deadlineNs = System.nanoTime() + timeoutMs.coerceAtLeast(200).toLong() * 1_000_000L
         for ((host, port) in resolveAvailableAdbEndpoints(context)) {
+            val remainingMs = ((deadlineNs - System.nanoTime()) / 1_000_000L).toInt()
+            if (remainingMs < 120) break
+            val epConnectTimeoutMs = minOf(connectTimeoutMs.coerceAtLeast(150), remainingMs)
+            val epSoTimeoutMs = minOf(timeoutMs.coerceAtLeast(200), remainingMs)
             var channel: AuthenticatedAdbChannel? = null
             try {
-                channel = openAuthenticatedAdbChannel(context, host, port, soTimeoutMs = timeoutMs)
+                channel = openAuthenticatedAdbChannel(
+                    context = context,
+                    host = host,
+                    port = port,
+                    soTimeoutMs = epSoTimeoutMs,
+                    connectTimeoutMs = epConnectTimeoutMs
+                )
                 val localStreamId = 1
                 val payload = "shell:$shellCmd\u0000".toByteArray(Charsets.UTF_8)
                 writeAdbMessage(channel.output, A_OPEN, localStreamId, 0, payload)
@@ -1522,10 +1535,15 @@ object SnapVmAdbBridge {
         }
 
         val res = runCatching {
-            executeShellCommand(context, cmd, timeoutMs = clampedTimeout.toInt())
+            executeShellCommand(
+                context = context,
+                shellCmd = cmd,
+                timeoutMs = clampedTimeout.toInt(),
+                connectTimeoutMs = 350
+            )
         }.getOrNull() ?: return@withContext AdbRamReclaimResult(
             adbExecuted = false,
-            summary = "Wireless ADB unavailable"
+            summary = "Wireless ADB unavailable or timed out after ${clampedTimeout}ms"
         )
 
         if (!res.success) {

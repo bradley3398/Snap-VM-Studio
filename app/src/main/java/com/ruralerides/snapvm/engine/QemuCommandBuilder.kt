@@ -554,6 +554,12 @@ object QemuCommandBuilder {
                 repairs += "Cleared mismatched UEFI firmware path for ${fixed.architecture}."
             }
         }
+        if (isLegacyWindows7OrOlderX86(fixed) &&
+            (fixed.usbController.equals("qemu-xhci", ignoreCase = true) || fixed.usbController.isBlank())
+        ) {
+            fixed = fixed.copy(usbController = "piix3-usb-uhci")
+            repairs += "Routed x86 Windows 7/Vista/XP USB controller to piix3-usb-uhci (bus=uhci.0)."
+        }
         if (availableHostRamMb > 0) {
             val safeCapMb = computeSafeRamCapMb(availableHostRamMb)
             if (fixed.ramLimitMb > safeCapMb) {
@@ -3638,12 +3644,13 @@ object QemuCommandBuilder {
         // Windows 7 / Vista / 2008 / XP lack inbox USB 3.0 xHCI drivers (`qemu-xhci`), which breaks
         // `usb-tablet` and forces relative PS/2 cursor drift. Automatically route default `qemu-xhci` to
         // `piix3-usb-uhci` unless the user explicitly selected `nec-usb-xhci`, `usb-ehci`, `pci-ohci`, or `none`.
+        val osIdentityHintLower = "${vm.name} ${vm.primaryImageName} $primaryImagePath ${vm.osFamily}".lowercase()
         val isModernWin8To11 = listOf(
             "win8", "win 8", "windows 8", "win10", "win 10", "windows 10",
             "win11", "win 11", "windows 11", "server 2016", "server 2019",
             "server 2022", "server 2025"
-        ).any { vmHintLower.contains(it) }
-        val isLegacyWindowsX86 = isLegacyWindows7OrOlderX86(vm) ||
+        ).any { osIdentityHintLower.contains(it) }
+        val isLegacyWindowsX86 = isLegacyWindows7OrOlderX86(vm, primaryImagePath, driverIsoPath) ||
             (isX86Family && vm.osFamily.contains("Windows", ignoreCase = true) && !isModernWin8To11 && (
                 isPreVistaWindows || isLegacyXpCompat ||
                     vm.vgaCard.lowercase().contains("std") || vm.vgaCard.lowercase().contains("cirrus") ||
@@ -3654,8 +3661,8 @@ object QemuCommandBuilder {
             isMaxPerfMinimal -> "none"
             isWindowsArm64 && vm.usbController == "none" && vm.fastRdpMode -> "none"
             isWindowsArm64 -> "qemu-xhci" // Windows 11 ARM64 uses in-box usbxhci.sys for USB CD-ROM + keyboard + mouse
+            isLegacyWindowsX86 && (vm.usbController.equals("qemu-xhci", ignoreCase = true) || vm.usbController.isBlank()) -> "piix3-usb-uhci"
             !vm.usbXhciEnabled && vm.usbController == "qemu-xhci" -> "none"
-            isLegacyWindowsX86 && (vm.usbController == "qemu-xhci" || vm.usbController.isBlank()) -> "piix3-usb-uhci"
             isArm64 && vm.usbController in setOf("piix3-usb-uhci", "vt82c686b-usb-uhci") -> "qemu-xhci"
             else -> vm.usbController.ifBlank { "qemu-xhci" }
         }
@@ -5186,22 +5193,36 @@ object QemuCommandBuilder {
      * Identifies x86/x86_64 Windows 7, Vista, Server 2008, XP, or earlier guests that lack inbox
      * USB 3.0 xHCI drivers (`qemu-xhci`) and require `piix3-usb-uhci` (`bus=uhci.0`).
      */
-    fun isLegacyWindows7OrOlderX86(vm: VirtualMachineEntity): Boolean {
+    fun isLegacyWindows7OrOlderX86(
+        vm: VirtualMachineEntity,
+        primaryImagePath: String = vm.primaryImageUri,
+        driverIsoPath: String? = vm.driverIsoUri
+    ): Boolean {
         if (vm.architecture !in setOf(ARCH_X86_64, ARCH_I386)) return false
-        if (!vm.osFamily.contains("Windows", ignoreCase = true)) return false
-        val hint = "${vm.name} ${vm.primaryImageName} ${vm.driverIsoName.orEmpty()}".lowercase()
+        val osFamLower = vm.osFamily.trim().lowercase()
+        val explicitNonWindowsOs = listOf("linux", "macos", "darwin", "android", "freebsd", "bsd", "ubuntu", "debian", "alpine", "kali", "alma")
+            .any { osFamLower.contains(it) }
+        if (explicitNonWindowsOs) return false
+
+        val osIdentityHint = "${vm.name} ${vm.primaryImageName} $primaryImagePath $osFamLower".lowercase()
         val isModernWin8To11 = listOf(
             "win8", "win 8", "windows 8", "win10", "win 10", "windows 10",
             "win11", "win 11", "windows 11", "server 2016", "server 2019",
             "server 2022", "server 2025"
-        ).any { hint.contains(it) }
+        ).any { osIdentityHint.contains(it) }
         if (isModernWin8To11) return false
-        if (isLegacyXpOrPreVistaWindows(vm)) return true
+
+        val fullHint = "$osIdentityHint ${vm.driverIsoName.orEmpty()} ${driverIsoPath.orEmpty()} ${vm.customDriverIsoUri.orEmpty()}".lowercase()
+        if (!osFamLower.contains("windows") && !fullHint.contains("win") && !fullHint.contains("vista") && !fullHint.contains("2008")) {
+            return false
+        }
+        if (isLegacyXpOrPreVistaWindows(vm, primaryImagePath, driverIsoPath)) return true
         return listOf(
             "win7", "win 7", "win_7", "windows 7", "windows7", "windows_7",
             "7 pro", "7 ultimate", "7 home", "7 enterprise", "7 sp1",
             "vista", "server 2008", "2008", "standard vga", "aero"
-        ).any { hint.contains(it) } ||
+        ).any { fullHint.contains(it) } ||
+            vm.gpuAccelMode.equals("AERO_WDDM_3D", ignoreCase = true) ||
             vm.vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true) ||
             vm.vgaCard.equals("win7-aero-virgl", ignoreCase = true) ||
             vm.vgaCard.equals("win7-aero-svga3d", ignoreCase = true) ||

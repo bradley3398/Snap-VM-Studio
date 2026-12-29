@@ -45,6 +45,8 @@ struct SnapAHardwareBufferDesc {
 };
 
 constexpr uint32_t SNAP_AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM = 1;
+constexpr uint32_t SNAP_AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM = 2;
+constexpr int32_t SNAP_ADATASPACE_SRGB = 0x08810000;
 constexpr uint64_t SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN = (3ULL << 4);
 constexpr uint64_t SNAP_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE = (1ULL << 8);
 
@@ -96,6 +98,7 @@ using FnAstSetBuffer = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, 
 using FnAstSetVisibility = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int8_t);
 using FnAstSetGeometry = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, const ARect&, const ARect&, int32_t);
 using FnAstApply = void (*)(SnapASurfaceTransaction*);
+using FnAstSetDataSpace = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int32_t);
 
 struct SurfaceControlApi {
     FnAscCreateFromWindow createFromWindow = nullptr;
@@ -106,6 +109,7 @@ struct SurfaceControlApi {
     FnAstSetVisibility setVisibility = nullptr;
     FnAstSetGeometry setGeometry = nullptr;
     FnAstApply applyTx = nullptr;
+    FnAstSetDataSpace setDataSpace = nullptr;
     bool ready = false;
 
     void initOnce() {
@@ -121,6 +125,7 @@ struct SurfaceControlApi {
             setVisibility = reinterpret_cast<FnAstSetVisibility>(dlsym(handle, "ASurfaceTransaction_setVisibility"));
             setGeometry = reinterpret_cast<FnAstSetGeometry>(dlsym(handle, "ASurfaceTransaction_setGeometry"));
             applyTx = reinterpret_cast<FnAstApply>(dlsym(handle, "ASurfaceTransaction_apply"));
+            setDataSpace = reinterpret_cast<FnAstSetDataSpace>(dlsym(handle, "ASurfaceTransaction_setDataSpace"));
             ready = (createFromWindow && releaseControl && createTx && deleteTx &&
                      setBuffer && setVisibility && setGeometry && applyTx);
         });
@@ -219,6 +224,7 @@ struct NativeDisplayContext {
     int qgeFbH = 0;
     uint32_t qgeFrameSeq = 0;
     uint32_t qgePresentedSeq = 0;
+    std::atomic<bool> qgeInputLogged{false};
 
     // Shared memfd SPSC rings mapped once (zero per-frame payload copies)
     snapvm::ipc::DamageRing* damageRing = nullptr;
@@ -257,8 +263,19 @@ struct NativeDisplayContext {
     }
 
     void releaseSurfaceControlLocked() {
-        if (surfaceControl && gScApi.releaseControl) {
-            gScApi.releaseControl(surfaceControl);
+        if (surfaceControl) {
+            if (gScApi.ready) {
+                SnapASurfaceTransaction* tx = gScApi.createTx();
+                if (tx) {
+                    gScApi.setVisibility(tx, surfaceControl, 0);
+                    gScApi.setBuffer(tx, surfaceControl, nullptr, -1);
+                    gScApi.applyTx(tx);
+                    gScApi.deleteTx(tx);
+                }
+            }
+            if (gScApi.releaseControl) {
+                gScApi.releaseControl(surfaceControl);
+            }
             surfaceControl = nullptr;
         }
     }
@@ -611,6 +628,11 @@ struct NativeDisplayContext {
                     tripAhbWatchdogLocked("invalid_acquire_fence");
                 }
             }
+            if (ahbHealthy && (qgeFbW <= 0 || qgeFbH <= 0)) {
+                ahbHealthy = false;
+                if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
+                tripAhbWatchdogLocked("invalid_ahb_fb_dims");
+            }
             if (ahbHealthy) {
                 gScApi.initOnce();
                 if (gScApi.ready) {
@@ -630,6 +652,9 @@ struct NativeDisplayContext {
                             /* ASurfaceTransaction_setBuffer takes ownership of acquireFenceFd */
                             gScApi.setBuffer(tx, surfaceControl, ahb, acquireFenceFd);
                             acquireFenceFd = -1;
+                            if (gScApi.setDataSpace) {
+                                gScApi.setDataSpace(tx, surfaceControl, SNAP_ADATASPACE_SRGB);
+                            }
                             gScApi.setGeometry(tx, surfaceControl, srcR, dstR, 0);
                             gScApi.applyTx(tx);
                             gScApi.deleteTx(tx);
@@ -708,7 +733,7 @@ struct NativeDisplayContext {
         req.width = static_cast<uint32_t>(w);
         req.height = static_cast<uint32_t>(h);
         req.layers = 1;
-        req.format = SNAP_AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+        req.format = SNAP_AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
         req.usage = SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | SNAP_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
         SnapAHardwareBuffer* allocated = nullptr;
         if (gAhbApi.allocate(&req, &allocated) == 0 && allocated != nullptr) {
@@ -752,11 +777,11 @@ struct NativeDisplayContext {
             const int oldH = height;
             width = srcW;
             height = srcH;
-            ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBA_8888);
+            ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBX_8888);
             ensureAhbLocked(width, height);
             shadowRgba.assign(static_cast<size_t>(width) * static_cast<size_t>(height), 0xFF000000u);
             needsFullFlush = true;
-            LOGI("Display geometry resize %dx%d -> %dx%d format=RGBA_8888", oldW, oldH, width, height);
+            LOGI("Display geometry resize %dx%d -> %dx%d format=RGBX_8888", oldW, oldH, width, height);
         }
         return true;
     }
@@ -1063,9 +1088,9 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeBindSurfac
     ctx->height = std::max(1, static_cast<int>(height));
     ctx->needsFullFlush = true;
     ctx->qgePresentedSeq = 0; // force immediate re-present on newly bound Surface
-    ANativeWindow_setBuffersGeometry(ctx->window, ctx->width, ctx->height, WINDOW_FORMAT_RGBA_8888);
+    ANativeWindow_setBuffersGeometry(ctx->window, ctx->width, ctx->height, WINDOW_FORMAT_RGBX_8888);
     ctx->ensureAhbLocked(ctx->width, ctx->height);
-    LOGI("Bound surface %dx%d format=RGBA_8888", ctx->width, ctx->height);
+    LOGI("Bound surface %dx%d format=RGBX_8888", ctx->width, ctx->height);
     return JNI_TRUE;
 }
 
@@ -1452,6 +1477,7 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeStartSe
     }
     ctx->qgeListenFd = lfd;
     ctx->qgeSockPath = pathStr;
+    ctx->qgeInputLogged.store(false);
     ctx->qgeRunning.store(true);
     ctx->qgeThread = std::thread([ctx]() { ctx->qgeServerLoop(); });
     LOGI("[SNAPVM-QGE] listening on %s", pathStr.c_str());
@@ -1515,7 +1541,12 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSendPoi
     pkt.d = fbH;
     pkt.e = buttonMask;
     pkt.f = (isRelative == JNI_TRUE) ? 1 : 0;
-    return ctx->sendQgePacket(pkt) ? JNI_TRUE : JNI_FALSE;
+    const bool sent = ctx->sendQgePacket(pkt);
+    if (sent && !ctx->qgeInputLogged.exchange(true)) {
+        LOGI("[SNAPVM-QGE-INPUT] jni pointer x=%d y=%d fb=%dx%d btn=0x%x rel=%d",
+             x, y, fbW, fbH, buttonMask, pkt.f);
+    }
+    return sent ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL

@@ -169,6 +169,12 @@ static bool g_qge_shift_held = false;
 static uint8_t g_qge_rx_buf[sizeof(SnapQgePacket)];
 static size_t g_qge_rx_len = 0;
 
+/* One-shot telemetry guards */
+static int g_qge_sample_w = 0;
+static int g_qge_sample_h = 0;
+static uint32_t g_qge_sample_fmt = 0;
+static bool g_qge_input_logged = false;
+
 static void snapqge_reset_ahb_cache_locked(void)
 {
     memset(g_ahb_cache, 0, sizeof(g_ahb_cache));
@@ -392,6 +398,12 @@ static void snapqge_handle_pointer_bql(int32_t x, int32_t y, int32_t fb_w, int32
         INPUT_BUTTON_WHEEL_UP,
         INPUT_BUTTON_WHEEL_DOWN,
     };
+    if (!g_qge_input_logged) {
+        g_qge_input_logged = true;
+        fprintf(stderr,
+                "[SNAPVM-QGE-INPUT] pointer x=%d y=%d fb=%dx%d btn=0x%x rel=%d con=%p\n",
+                x, y, fb_w, fb_h, button_mask, is_rel, (void *)g_qge_con);
+    }
     if (is_rel) {
         if (x != 0) {
             qemu_input_queue_rel(g_qge_con, INPUT_AXIS_X, x);
@@ -499,6 +511,10 @@ static bool snapqge_try_connect_locked(void)
     setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
     g_qge_fd = fd;
     g_qge_rx_len = 0;
+    g_qge_input_logged = false;
+    g_qge_sample_w = 0;
+    g_qge_sample_h = 0;
+    g_qge_sample_fmt = 0;
     snapqge_reset_ahb_cache_locked();
     /* Force SHM re-announcement to the newly connected host */
     g_qge_shm_w = 0;
@@ -517,8 +533,10 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
     const int h = surface_height(surface);
     const int bpp = surface_bytes_per_pixel(surface);
     const int src_stride = surface_stride(surface);
+    const pixman_format_code_t fmt = surface_format(surface);
+    const int fmt_type = PIXMAN_FORMAT_TYPE(fmt);
     const uint8_t *src = (const uint8_t *)surface_data(surface);
-    if (w <= 0 || h <= 0 || bpp != 4 || src == NULL || src_stride < w * 4) {
+    if (w <= 0 || h <= 0 || (bpp != 4 && bpp != 2) || src == NULL || src_stride < w * bpp) {
         return;
     }
     if (!snapqge_try_connect_locked()) {
@@ -551,30 +569,106 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
     uint8x16_t alpha_ff = vdupq_n_u8(0xff);
 #endif
     /* Copy full frame into next_slot so double-buffer flip is always self-contained & tear-free */
-    for (int row = 0; row < h; row++) {
-        const uint8_t *src_row = src + (size_t)row * (size_t)src_stride;
-        uint8_t *dst_row = dst_base + (size_t)row * (size_t)dst_stride;
-        int col = 0;
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-        for (; col + 16 <= w; col += 16) {
-            uint8x16x4_t bgrx = vld4q_u8(src_row + col * 4);
-            uint8x16x4_t rgba;
-            rgba.val[0] = bgrx.val[2];
-            rgba.val[1] = bgrx.val[1];
-            rgba.val[2] = bgrx.val[0];
-            rgba.val[3] = alpha_ff;
-            vst4q_u8(dst_row + col * 4, rgba);
+    if (bpp == 2) {
+        for (int row = 0; row < h; row++) {
+            const uint16_t *src_row = (const uint16_t *)(src + (size_t)row * (size_t)src_stride);
+            uint32_t *dst_row = (uint32_t *)(dst_base + (size_t)row * (size_t)dst_stride);
+            for (int col = 0; col < w; col++) {
+                uint16_t px = src_row[col];
+                uint32_t r = (uint32_t)((px >> 11) & 0x1fu);
+                uint32_t g = (uint32_t)((px >> 5) & 0x3fu);
+                uint32_t b = (uint32_t)(px & 0x1fu);
+                uint32_t r8 = (r << 3) | (r >> 2);
+                uint32_t g8 = (g << 2) | (g >> 4);
+                uint32_t b8 = (b << 3) | (b >> 2);
+                dst_row[col] = r8 | (g8 << 8) | (b8 << 16) | 0xFF000000U;
+            }
         }
+    } else if (fmt_type == PIXMAN_TYPE_ABGR) {
+        /* Little-endian memory layout [R, G, B, X/A] -> force opaque alpha 0xFF */
+        for (int row = 0; row < h; row++) {
+            const uint8_t *src_row = src + (size_t)row * (size_t)src_stride;
+            uint8_t *dst_row = dst_base + (size_t)row * (size_t)dst_stride;
+            int col = 0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+            for (; col + 16 <= w; col += 16) {
+                uint8x16x4_t rgbx = vld4q_u8(src_row + col * 4);
+                uint8x16x4_t rgba;
+                rgba.val[0] = rgbx.val[0];
+                rgba.val[1] = rgbx.val[1];
+                rgba.val[2] = rgbx.val[2];
+                rgba.val[3] = vorrq_u8(rgbx.val[3], alpha_ff);
+                vst4q_u8(dst_row + col * 4, rgba);
+            }
 #endif
-        for (; col < w; col++) {
-            dst_row[col * 4 + 0] = src_row[col * 4 + 2];
-            dst_row[col * 4 + 1] = src_row[col * 4 + 1];
-            dst_row[col * 4 + 2] = src_row[col * 4 + 0];
-            dst_row[col * 4 + 3] = 0xff;
+            const uint32_t *src_u32 = (const uint32_t *)src_row;
+            uint32_t *dst_u32 = (uint32_t *)dst_row;
+            for (; col < w; col++) {
+                dst_u32[col] = src_u32[col] | 0xFF000000U;
+            }
+        }
+    } else if (fmt_type == PIXMAN_TYPE_BGRA || fmt_type == PIXMAN_TYPE_RGBA) {
+        const bool swap_rb = (fmt_type == PIXMAN_TYPE_RGBA);
+        for (int row = 0; row < h; row++) {
+            const uint8_t *src_row = src + (size_t)row * (size_t)src_stride;
+            uint8_t *dst_row = dst_base + (size_t)row * (size_t)dst_stride;
+            for (int col = 0; col < w; col++) {
+                uint32_t r = swap_rb ? src_row[col * 4 + 3] : src_row[col * 4 + 1];
+                uint32_t g = src_row[col * 4 + 2];
+                uint32_t b = swap_rb ? src_row[col * 4 + 1] : src_row[col * 4 + 3];
+                ((uint32_t *)dst_row)[col] = r | (g << 8) | (b << 16) | 0xFF000000U;
+            }
+        }
+    } else {
+        /* PIXMAN_TYPE_ARGB (PIXMAN_x8r8g8b8 / PIXMAN_a8r8g8b8): little-endian [B, G, R, X/A] -> [R, G, B, 0xFF] */
+        for (int row = 0; row < h; row++) {
+            const uint8_t *src_row = src + (size_t)row * (size_t)src_stride;
+            uint8_t *dst_row = dst_base + (size_t)row * (size_t)dst_stride;
+            int col = 0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+            for (; col + 16 <= w; col += 16) {
+                uint8x16x4_t bgrx = vld4q_u8(src_row + col * 4);
+                uint8x16x4_t rgba;
+                rgba.val[0] = bgrx.val[2];
+                rgba.val[1] = bgrx.val[1];
+                rgba.val[2] = bgrx.val[0];
+                rgba.val[3] = vorrq_u8(bgrx.val[3], alpha_ff);
+                vst4q_u8(dst_row + col * 4, rgba);
+            }
+#endif
+            uint32_t *dst_u32 = (uint32_t *)dst_row;
+            for (; col < w; col++) {
+                uint32_t r = (uint32_t)src_row[col * 4 + 2];
+                uint32_t g = (uint32_t)src_row[col * 4 + 1];
+                uint32_t b = (uint32_t)src_row[col * 4 + 0];
+                dst_u32[col] = r | (g << 8) | (b << 16) | 0xFF000000U;
+            }
         }
     }
 
-    /* Blend hardware cursor onto RGBA frame when active */
+    if (g_qge_sample_w != w || g_qge_sample_h != h || g_qge_sample_fmt != (uint32_t)fmt) {
+        g_qge_sample_w = w;
+        g_qge_sample_h = h;
+        g_qge_sample_fmt = (uint32_t)fmt;
+        int sampled = 0;
+        int non_zero = 0;
+        const int step_y = h > 16 ? h / 16 : 1;
+        const int step_x = w > 16 ? w / 16 : 1;
+        for (int sy = 0; sy < h && sampled < 256; sy += step_y) {
+            const uint32_t *srow = (const uint32_t *)(dst_base + (size_t)sy * (size_t)dst_stride);
+            for (int sx = 0; sx < w && sampled < 256; sx += step_x) {
+                sampled++;
+                if ((srow[sx] & 0x00FFFFFFu) != 0u) {
+                    non_zero++;
+                }
+            }
+        }
+        fprintf(stderr,
+                "[SNAPVM-QGE] surface_sample %dx%d format=0x%x nonZeroPixels=%d/%d\n",
+                w, h, (unsigned)fmt, non_zero, sampled);
+    }
+
+    /* Blend hardware cursor onto RGBA frame when active (QEMUCursor data is 0xAARRGGBB) */
     QEMUCursor *c = g_qge_cursor;
     if (c != NULL && g_qge_cursor_on && c->width > 0 && c->height > 0) {
         int cx0 = g_qge_cursor_x - c->hot_x;
@@ -589,9 +683,9 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
                 uint32_t pixel = c->data[r * c->width + col];
                 uint8_t a = (uint8_t)((pixel >> 24) & 0xffu);
                 if (a == 0) continue;
-                uint8_t cr = (uint8_t)(pixel & 0xffu);
+                uint8_t cr = (uint8_t)((pixel >> 16) & 0xffu);
                 uint8_t cg = (uint8_t)((pixel >> 8) & 0xffu);
-                uint8_t cb = (uint8_t)((pixel >> 16) & 0xffu);
+                uint8_t cb = (uint8_t)(pixel & 0xffu);
                 uint8_t *p = out_row + px * 4;
                 if (a == 255) {
                     p[0] = cr; p[1] = cg; p[2] = cb; p[3] = 0xff;
@@ -603,6 +697,15 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
                     p[3] = 0xff;
                 }
             }
+        }
+    }
+
+    if (resized) {
+        /* Sync initial converted frame into both double-buffer slots so neither slot stays all-black */
+        uint8_t *other_base = g_qge_shm + (size_t)(next_slot ^ 1) * g_qge_slot_bytes;
+        const size_t frame_bytes = (size_t)dst_stride * (size_t)h;
+        if (other_base != dst_base && frame_bytes <= g_qge_slot_bytes) {
+            memcpy(other_base, dst_base, frame_bytes);
         }
     }
 
@@ -658,8 +761,14 @@ static void snapqge_dpy_switch(DisplayChangeListener *dcl, DisplaySurface *new_s
     if (new_surface != NULL && new_surface->image != NULL) {
         int w = surface_width(new_surface);
         int h = surface_height(new_surface);
-        /* Mode switch (e.g., SeaBIOS/VGA/desktop resize) transitions cleanly to 2D until next 3D AHB present */
-        if (g_qge_3d_ahb_active && ((uint32_t)w != g_ahb_cache_w || (uint32_t)h != g_ahb_cache_h)) {
+        uint64_t now = snapqge_now_ns();
+        bool ahb_live = g_qge_3d_ahb_active &&
+                        now > 0 && g_qge_last_ahb_ns > 0 &&
+                        (now - g_qge_last_ahb_ns) < SNAPQGE_AHB_HOLD_WINDOW_NS &&
+                        (uint32_t)w == g_ahb_cache_w &&
+                        (uint32_t)h == g_ahb_cache_h;
+        /* Clear stale 3D AHB hold on mode switches OR stale AHB window so WDDM pageflip=1 pushes immediately */
+        if (!ahb_live) {
             g_qge_3d_ahb_active = false;
         }
         g_qge_dirty = false;

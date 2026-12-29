@@ -265,6 +265,7 @@ static VMSVGA3DAImageGetDim vmsvga3d_aimage_get_height;
 static VMSVGA3DAImageReaderSetListener vmsvga3d_aireader_set_listener;
 static int vmsvga3d_dxvk_android_surface_mode = -1; /* -1=unprobed, 1=android_surface, 0=headless */
 static bool vmsvga3d_dxvk_ahb_drain_err_logged = false;
+static bool vmsvga3d_dxvk_ahb_drained_once = false;
 
 #ifndef SNAPVM_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
 #define SNAPVM_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE 0x100ULL
@@ -315,6 +316,12 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
                     vmsvga3d_aimage_get_height(img, &ih);
                 }
                 if (iw > 0 && ih > 0) {
+                    if (!vmsvga3d_dxvk_ahb_drained_once) {
+                        vmsvga3d_dxvk_ahb_drained_once = true;
+                        fprintf(stderr,
+                                "[SNAPVM-VMVGA-WSI] first AHB image drained %dx%d fence=%d\\n",
+                                (int)iw, (int)ih, acquire_fence_fd);
+                    }
                     if (snapqge_submit_ahb_fence != NULL) {
                         snapqge_submit_ahb_fence(ahb, (uint32_t)iw, (uint32_t)ih, acquire_fence_fd);
                         acquire_fence_fd = -1; /* ownership transferred */

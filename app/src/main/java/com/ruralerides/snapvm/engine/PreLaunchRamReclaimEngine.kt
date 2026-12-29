@@ -25,7 +25,8 @@ data class PreLaunchRamReclaimResult(
     val apiBackgroundKilledCount: Int,
     val adbTrimmedCount: Int,
     val usedAdb: Boolean,
-    val adbTimedOut: Boolean = false
+    val adbTimedOut: Boolean = false,
+    val adbDetail: String? = null
 ) {
     fun formatLogLine(): String =
         "[RAM-RECLAIM] MemAvailable ${beforeMb}MB -> ${afterMb}MB (+${freedMb}MB reclaimed | adb=$usedAdb)"
@@ -304,46 +305,56 @@ object PreLaunchRamReclaimEngine {
             }
         }
 
-        // Step C: Wireless ADB Safe Trim (only when paired/connected, hard timeout <= 1500 ms)
+        // Step C: Wireless/Local ADB Safe Trim (always attempts resolved ADB endpoints like [ADB-BOOST], hard timeout <= 1500 ms)
         val clampedAdbTimeout = adbTimeoutMs.coerceIn(200L, HARD_MAX_ADB_TIMEOUT_MS)
         var usedAdb = false
         var adbTrimmed = 0
         var adbTimedOut = false
+        var adbDetail: String? = null
         val adbExecutor: (suspend (List<String>, Set<String>, Long) -> SnapVmAdbBridge.AdbRamReclaimResult)? =
             when {
                 runAdbTrim != null -> runAdbTrim
                 context != null -> {
-                    val savedPaired = runCatching {
-                        SnapVmAdbBridge.getSavedPairingRecord(context).isPaired
-                    }.getOrDefault(false)
-                    val liveConnected = runCatching {
-                        SnapVmAdbBridge.livePairingState.value.discoveredConnect != null
-                    }.getOrDefault(false)
-                    if (savedPaired || liveConnected) {
-                        { pkgs, prot, timeout ->
-                            SnapVmAdbBridge.reclaimBackgroundRamSafely(
-                                context = context,
-                                candidateNonSystemPackages = pkgs,
-                                protectedPackages = prot,
-                                timeoutMs = timeout
-                            )
-                        }
-                    } else {
-                        null
+                    { pkgs, prot, timeout ->
+                        SnapVmAdbBridge.reclaimBackgroundRamSafely(
+                            context = context,
+                            candidateNonSystemPackages = pkgs,
+                            protectedPackages = prot,
+                            timeoutMs = timeout
+                        )
                     }
                 }
                 else -> null
             }
 
         if (adbExecutor != null) {
+            var adbFailureMsg: String? = null
             val adbResult = withTimeoutOrNull(clampedAdbTimeout) {
-                runCatching { adbExecutor(safeCandidates, allProtected, clampedAdbTimeout) }.getOrNull()
+                try {
+                    adbExecutor(safeCandidates, allProtected, clampedAdbTimeout)
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    adbFailureMsg = t.message ?: t.javaClass.simpleName
+                    null
+                }
             }
-            if (adbResult == null) {
-                adbTimedOut = true
-            } else if (adbResult.adbExecuted) {
-                usedAdb = true
-                adbTrimmed = adbResult.trimmedPackages
+            when {
+                adbFailureMsg != null -> {
+                    adbDetail = "ADB reclaim failed: $adbFailureMsg"
+                }
+                adbResult == null -> {
+                    adbTimedOut = true
+                    adbDetail = "ADB reclaim timed out after ${clampedAdbTimeout}ms"
+                }
+                adbResult.adbExecuted -> {
+                    usedAdb = true
+                    adbTrimmed = adbResult.trimmedPackages
+                    adbDetail = "endpoint=${adbResult.endpoint ?: "adb"} (${adbResult.summary})"
+                }
+                else -> {
+                    adbDetail = adbResult.summary.ifBlank { "Wireless ADB unavailable" }
+                }
             }
         }
 
@@ -365,7 +376,8 @@ object PreLaunchRamReclaimEngine {
             apiBackgroundKilledCount = apiKilledCount,
             adbTrimmedCount = adbTrimmed,
             usedAdb = usedAdb,
-            adbTimedOut = adbTimedOut
+            adbTimedOut = adbTimedOut,
+            adbDetail = adbDetail
         )
     }
 }

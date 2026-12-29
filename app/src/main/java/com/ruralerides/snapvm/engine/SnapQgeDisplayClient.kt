@@ -108,6 +108,7 @@ class SnapQgeDisplayClient(
     @Volatile
     private var lastLoggedPathAhb: Boolean? = null
     private val announcedConnect = AtomicBoolean(false)
+    private val loggedFirstInput = AtomicBoolean(false)
     private val fallbackFired = AtomicBoolean(false)
     private var monitorJob: Job? = null
 
@@ -151,6 +152,7 @@ class SnapQgeDisplayClient(
         }
         fallbackFired.set(false)
         announcedConnect.set(false)
+        loggedFirstInput.set(false)
         lastReportedFbW = 0
         lastReportedFbH = 0
         lastLoggedPathAhb = null
@@ -306,18 +308,26 @@ class SnapQgeDisplayClient(
         lastPointerX = cx
         lastPointerY = cy
         lastButtonMask = buttonMask
-        return runCatching {
+        val sent = runCatching {
             NativeDisplayJniBridge.nativeQgeSendPointer(handle, cx, cy, fbW, fbH, buttonMask, false)
         }.getOrDefault(false)
+        if (sent && loggedFirstInput.compareAndSet(false, true)) {
+            onStatusLog("[SNAPVM-QGE-INPUT] host pointer routed (abs ${cx},${cy} in ${fbW}x${fbH}, btn=0x${buttonMask.toString(16)})")
+        }
+        return sent
     }
 
     fun sendRelativePointer(dx: Int, dy: Int, buttonMask: Int = lastButtonMask): Boolean {
         val handle = nativeHandle
         if (handle == 0L || !isConnected) return false
         lastButtonMask = buttonMask
-        return runCatching {
+        val sent = runCatching {
             NativeDisplayJniBridge.nativeQgeSendPointer(handle, dx, dy, 0, 0, buttonMask, true)
         }.getOrDefault(false)
+        if (sent && loggedFirstInput.compareAndSet(false, true)) {
+            onStatusLog("[SNAPVM-QGE-INPUT] host pointer routed (rel ${dx},${dy}, btn=0x${buttonMask.toString(16)})")
+        }
+        return sent
     }
 
     fun setPointerButtonState(buttonBit: Int, pressed: Boolean): Boolean {
