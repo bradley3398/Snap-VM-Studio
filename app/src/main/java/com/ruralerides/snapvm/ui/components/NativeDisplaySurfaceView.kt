@@ -357,7 +357,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 val (fbW, fbH) = client.currentFramebufferSize()
                 client.bindSurface(activeSurface, fbW, fbH)
             }
-            client.setRefreshRate(targetRefreshHz)
+            targetRefreshHz = client.state.value.targetRefreshHz.coerceIn(30, 144)
             startQgeChoreographer()
         } else {
             stopQgeChoreographer()
@@ -421,13 +421,19 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     @Volatile
     private var arrSyncEnabled: Boolean = true
 
-    fun updateTargetRefreshRate(fpsHz: Int, arrEnabled: Boolean = arrSyncEnabled) {
+    fun updateTargetRefreshRate(
+        fpsHz: Int,
+        arrEnabled: Boolean = arrSyncEnabled,
+        pushToQge: Boolean = false
+    ) {
         val clamped = fpsHz.coerceIn(30, 144)
         val changed = clamped != targetRefreshHz || arrEnabled != arrSyncEnabled
         if (!changed) return
         targetRefreshHz = clamped
         arrSyncEnabled = arrEnabled
-        attachedQgeClient?.setRefreshRate(clamped)
+        if (pushToQge) {
+            attachedQgeClient?.setRefreshRate(clamped)
+        }
         if (surfaceReady) {
             applySurfaceFrameRate()
         }

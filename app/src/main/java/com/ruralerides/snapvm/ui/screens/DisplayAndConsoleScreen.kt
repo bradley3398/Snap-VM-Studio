@@ -408,7 +408,7 @@ fun DisplayAndConsoleScreen(
     onToggleNativeSurfaceRenderer: () -> Unit = {},
     onOpenExternalDisplay: (String, Int) -> Unit = { _, _ -> },
     vncCurrentFps: Int = 0,
-    vncTargetFps: Int = 120,
+    vncTargetFps: Int = 60,
     vncTurboVideoMode: Boolean = true,
     vncActiveButtonMask: Int = 0,
     audioStreaming: Boolean = false,
@@ -6246,7 +6246,7 @@ internal fun IsolatedVmDisplayCanvas(
                             attachH264Bridge(h264Bridge)
                             attachQgeClient(activeQgeClient)
                         }
-                        updateTargetRefreshRate(vncTargetFps, arrSyncEnabled)
+                        updateTargetRefreshRate(vncTargetFps, arrSyncEnabled, pushToQge = false)
                         updateRenderScale(renderScale)
                     }
                 },
@@ -6266,7 +6266,7 @@ internal fun IsolatedVmDisplayCanvas(
                         view.attachH264Bridge(h264Bridge)
                         view.attachQgeClient(activeQgeClient)
                     }
-                    view.updateTargetRefreshRate(vncTargetFps, arrSyncEnabled)
+                    view.updateTargetRefreshRate(vncTargetFps, arrSyncEnabled, pushToQge = false)
                     view.updateRenderScale(renderScale)
                     view.updateOverlayState(
                         scaling = scalingMode,

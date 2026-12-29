@@ -4774,11 +4774,22 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         val vmDefaultFps = com.ruralerides.snapvm.engine.SnapQgeDisplayClient.normalizeRefreshRateHz(
             normalizedVm.targetGuestRefreshRateHz
         )
-        val effectiveFps = if (prefs.contains("default_target_fps")) {
+        val launchTunerCfg = com.ruralerides.snapvm.engine.VmRuntimeTunerStore.load(
+            context = getApplication(),
+            vmId = normalizedVm.id,
+            fallbackRefreshHz = vmDefaultFps
+        )
+        val savedGlobalDefaultFps = if (prefs.contains("default_target_fps")) {
             prefs.getInt("default_target_fps", vmDefaultFps).coerceIn(30, 144)
         } else {
-            vmDefaultFps
+            null
         }
+        val effectiveFps = com.ruralerides.snapvm.engine.SnapQgeDisplayClient.resolveLaunchRefreshRateHz(
+            savedGlobalDefaultFps = savedGlobalDefaultFps,
+            vmTargetRefreshHz = vmDefaultFps,
+            tunerRefreshHz = launchTunerCfg.refreshRateHz,
+            refreshHzExplicit = launchTunerCfg.refreshHzExplicit
+        )
         val effectiveTurboVideo = if (prefs.contains("default_turbo_video")) {
             prefs.getBoolean("default_turbo_video", tier.rgb565Turbo)
         } else {

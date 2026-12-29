@@ -297,4 +297,134 @@ class Win7WddmResetAndLaunchSafetyAuditTest {
         assertFalse("Safe 2D Boot must NOT emit vmvga device: $cmd", cmd.any { it.contains("vmvga") })
         assertTrue("Safe 2D Boot must preserve cache=writeback on QCOW2", cmd.any { it.contains("cache=writeback") })
     }
+
+    @Test
+    fun `non-explicit launches stay at 60hz until Live Tuner explicitly picks 120hz`() {
+        val repoRoot = resolveRepoRoot()
+
+        // Non-explicit global 120/144 or VM 120 Hz normalizes to 60 Hz
+        assertEquals(
+            60,
+            SnapQgeDisplayClient.resolveLaunchRefreshRateHz(
+                savedGlobalDefaultFps = 120,
+                vmTargetRefreshHz = 120,
+                tunerRefreshHz = 60,
+                refreshHzExplicit = false
+            )
+        )
+        assertEquals(
+            60,
+            SnapQgeDisplayClient.resolveLaunchRefreshRateHz(
+                savedGlobalDefaultFps = 144,
+                vmTargetRefreshHz = 60,
+                tunerRefreshHz = 120,
+                refreshHzExplicit = false
+            )
+        )
+        assertEquals(
+            60,
+            SnapQgeDisplayClient.resolveLaunchRefreshRateHz(
+                savedGlobalDefaultFps = null,
+                vmTargetRefreshHz = 120,
+                tunerRefreshHz = 60,
+                refreshHzExplicit = false
+            )
+        )
+        // Explicit Live Tuner choice of 120 Hz is honored
+        assertEquals(
+            120,
+            SnapQgeDisplayClient.resolveLaunchRefreshRateHz(
+                savedGlobalDefaultFps = 60,
+                vmTargetRefreshHz = 60,
+                tunerRefreshHz = 120,
+                refreshHzExplicit = true
+            )
+        )
+        // Explicit 30 / 90 Hz choices are preserved
+        assertEquals(
+            90,
+            SnapQgeDisplayClient.resolveLaunchRefreshRateHz(
+                savedGlobalDefaultFps = 120,
+                vmTargetRefreshHz = 60,
+                tunerRefreshHz = 90,
+                refreshHzExplicit = true
+            )
+        )
+
+        val vmSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/viewmodel/VmManagerViewModel.kt").readText()
+        assertTrue(
+            "VmManagerViewModel.launchVm must resolve effectiveFps via SnapQgeDisplayClient.resolveLaunchRefreshRateHz",
+            vmSrc.contains("SnapQgeDisplayClient.resolveLaunchRefreshRateHz(")
+        )
+
+        val surfaceSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/ui/components/NativeDisplaySurfaceView.kt").readText()
+        assertTrue(
+            "NativeDisplaySurfaceView.attachQgeClient must sync from client state instead of calling client.setRefreshRate",
+            surfaceSrc.contains("targetRefreshHz = client.state.value.targetRefreshHz.coerceIn(30, 144)") &&
+                surfaceSrc.contains("pushToQge: Boolean = false")
+        )
+
+        val screenSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/ui/screens/DisplayAndConsoleScreen.kt").readText()
+        assertTrue(
+            "DisplayAndConsoleScreen must default vncTargetFps to 60 and pass pushToQge = false",
+            screenSrc.contains("vncTargetFps: Int = 60,") &&
+                screenSrc.contains("pushToQge = false")
+        )
+
+        val autoCfgSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/UniversalAutoConfigEngine.kt").readText()
+        assertFalse(
+            "UniversalAutoConfigEngine must not auto-promote guest refresh rate to 120 Hz on >8GB devices",
+            autoCfgSrc.contains("profile.supportedRefreshRatesHz.contains(120) && !is8GbOrLess) 120 else 60")
+        )
+    }
+
+    @Test
+    fun `phase2 watchdog forces sync readback, rebinds DisplaySurface, splits counters, and emits 5s follow-up diag`() {
+        val repoRoot = resolveRepoRoot()
+        val qemuBuildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+
+        // 1. Unambiguous D3D11 vs vGPU9 dxCapable logging
+        assertTrue(
+            "SVGA_REG_ENABLE and DIAG must print both dxvkD3d11Ready and dxCapable",
+            qemuBuildSh.contains("dxvkD3d11Ready=%u dxCapable=%u") &&
+                qemuBuildSh.contains("vmsvga3d_dxvk_d3d11_ready(s->dxvk)")
+        )
+
+        // 2. snapvm_force_cpu_readback wired + DisplaySurface explicitly bound to screen_base
+        assertTrue(
+            "snapvm_force_cpu_readback must force allow_async=false, copy_to_screen=true, and bind DisplaySurface to screen_base",
+            qemuBuildSh.contains("snapvm_ensure_console_bound_to_screen_base") &&
+                qemuBuildSh.contains("snapvm_forced_cpu_rb") &&
+                qemuBuildSh.contains("allow_async = false;") &&
+                qemuBuildSh.contains("rebound DisplaySurface -> screen_base") &&
+                qemuBuildSh.contains("s->screen_frontend_deferred = false;") &&
+                qemuBuildSh.contains("s->screen_frontend_hold_frames = 0;") &&
+                qemuBuildSh.contains("snapvm_forced_cpu_rb ? true : !direct_screen_readback")
+        )
+
+        // 3. Real GPU readback counters separated from CPU shadow-only presents + HRESULT/alias error logs
+        assertTrue(
+            "DIAG must split d3d9RbOk, d3d11RbOk, and cpuShadowOnly and log stage/HRESULT on D3D9 readback failure",
+            qemuBuildSh.contains("d3d9RbOk=%llu d3d11RbOk=%llu cpuShadowOnly=%llu") &&
+                qemuBuildSh.contains("snapvm_diag_cpu_shadow_only++") &&
+                qemuBuildSh.contains("d3d9 readback_rects failed stage=") &&
+                qemuBuildSh.contains("scanout alias mismatch")
+        )
+
+        // 4. Post-watchdog 5s follow-up DIAG with residency and pixel non-zero sampling
+        assertTrue(
+            "Watchdog must schedule one follow-up post_watchdog DIAG 5s after triggering",
+            qemuBuildSh.contains("snapvm_diag_followup_due_ns = now_ns + 5000000000ULL") &&
+                qemuBuildSh.contains("\\\"post_watchdog\\\"") &&
+                qemuBuildSh.contains("shadowNonZero=%u screenNonZero=%u") &&
+                qemuBuildSh.contains("d3d9Resident=%u d3d11Resident=%u deferred=%u")
+        )
+
+        // 5. Win7 vmvga.vgpu=9 stays unchanged
+        val aeroSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuNextGenGpuAndAeroEngine.kt").readText()
+        assertTrue(
+            "resolveVgpuGeneration must keep Win7 default at vgpu=9",
+            aeroSrc.contains("if (isWin10Or11) 10 else 9")
+        )
+    }
 }

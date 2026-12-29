@@ -464,7 +464,7 @@ object UniversalAutoConfigEngine {
                     audioLatencyMode = AudioLatencyMode.AAUDIO_MMAP_EXCLUSIVE.id,
                     aaudioMmapExclusive = profile.supportsLowLatencyAAudioMmap,
                     ltpoSeamlessFrameRateMatching = true,
-                    targetGuestRefreshRateHz = if (profile.supportedRefreshRatesHz.contains(120) && !is8GbOrLess) 120 else 60,
+                    targetGuestRefreshRateHz = 60,
                     gameStateUninterruptibleMode = true,
                     hardwareMouseCaptureEnabled = true,
                     hostToGuestClipboardSyncEnabled = true,

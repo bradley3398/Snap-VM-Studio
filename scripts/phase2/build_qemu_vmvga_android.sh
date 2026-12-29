@@ -274,6 +274,159 @@ if old_d3d11_rb_fail in patched and "d3d11 async screen readback submit failed" 
     patched = patched.replace(old_d3d11_rb_fail, new_d3d11_rb_fail, 1)
     applied += 1
 
+# Log explicit failing guard / HRESULT in vmsvga3d_dxvk_surface_readback_rects() (no silent goto out)
+old_d3d9_rects_guard = '''    int32_t result;
+    bool locked_staging = false;
+    bool success = false;
+
+    if (!vmsvga3d_dxvk_ready(dxvk) || surface == NULL || rects == NULL ||
+        rect_count == 0 || source_width == 0 || source_height == 0 ||
+        data == NULL || bytes_per_pixel == 0 || row_pitch == 0 ||
+        data_size == 0 || !surface->d3d9_resident ||
+        surface->d3d9_resource == NULL ||
+        (surface->d3d9_usage & VMSVGA3D_DXVK_D3DUSAGE_RENDERTARGET) == 0 ||
+        (secondary_data != NULL &&
+         (secondary_row_pitch == 0 || secondary_data_size == 0)) ||
+        !vmsvga3d_dxvk_surface_level_acquire(surface, false, level,
+                                             &source_surface)) {
+        goto out;
+    }'''
+new_d3d9_rects_guard = '''    int32_t result = 0;
+    const char *snapvm_fail_stage = NULL;
+    bool locked_staging = false;
+    bool success = false;
+
+    if (!vmsvga3d_dxvk_ready(dxvk) || surface == NULL || rects == NULL ||
+        rect_count == 0 || source_width == 0 || source_height == 0 ||
+        data == NULL || bytes_per_pixel == 0 || row_pitch == 0 ||
+        data_size == 0 || !surface->d3d9_resident ||
+        surface->d3d9_resource == NULL ||
+        (surface->d3d9_usage & VMSVGA3D_DXVK_D3DUSAGE_RENDERTARGET) == 0 ||
+        (secondary_data != NULL &&
+         (secondary_row_pitch == 0 || secondary_data_size == 0)) ||
+        !vmsvga3d_dxvk_surface_level_acquire(surface, false, level,
+                                             &source_surface)) {
+        snapvm_fail_stage = !vmsvga3d_dxvk_ready(dxvk) ? "dxvk_not_ready"
+            : (surface == NULL || !surface->d3d9_resident) ? "not_d3d9_resident"
+            : ((surface->d3d9_usage & VMSVGA3D_DXVK_D3DUSAGE_RENDERTARGET) == 0) ? "not_rendertarget"
+            : "invalid_args_or_level_acquire";
+        goto out;
+    }'''
+if old_d3d9_rects_guard in patched and "snapvm_fail_stage" not in patched:
+    patched = patched.replace(old_d3d9_rects_guard, new_d3d9_rects_guard, 1)
+    applied += 1
+
+old_d3d9_rects_full_nondebug = '''        if (!VMVGA_TRACE_LOCAL_MASTER_ENABLED()) {
+            if (!vmsvga3d_dxvk_surface_readback_level(
+                    dxvk, surface, level, data, row_pitch, source_height)) {
+                goto out;
+            }'''
+new_d3d9_rects_full_nondebug = '''        if (!VMVGA_TRACE_LOCAL_MASTER_ENABLED()) {
+            if (!vmsvga3d_dxvk_surface_readback_level(
+                    dxvk, surface, level, data, row_pitch, source_height)) {
+                snapvm_fail_stage = "readback_level_full_nondebug";
+                goto out;
+            }'''
+if old_d3d9_rects_full_nondebug in patched and "readback_level_full_nondebug" not in patched:
+    patched = patched.replace(old_d3d9_rects_full_nondebug, new_d3d9_rects_full_nondebug, 1)
+    applied += 1
+
+old_d3d9_rects_full_debug = '''            if (!vmsvga3d_dxvk_surface_readback_level(
+                    dxvk, surface, level, data, row_pitch, source_height)) {
+                goto out;
+            }'''
+new_d3d9_rects_full_debug = '''            if (!vmsvga3d_dxvk_surface_readback_level(
+                    dxvk, surface, level, data, row_pitch, source_height)) {
+                snapvm_fail_stage = "readback_level_full_debug";
+                goto out;
+            }'''
+if old_d3d9_rects_full_debug in patched and "readback_level_full_debug" not in patched:
+    patched = patched.replace(old_d3d9_rects_full_debug, new_d3d9_rects_full_debug, 1)
+    applied += 1
+
+old_d3d9_rects_stretch = '''        if (!vmsvga3d_dxvk_succeeded(result)) {
+            goto out;
+        }
+    }
+
+    result = get_render_target_data('''
+new_d3d9_rects_stretch = '''        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_fail_stage = "stretch_rect";
+            goto out;
+        }
+    }
+
+    result = get_render_target_data('''
+if old_d3d9_rects_stretch in patched and '"stretch_rect"' not in patched:
+    patched = patched.replace(old_d3d9_rects_stretch, new_d3d9_rects_stretch, 1)
+    applied += 1
+
+old_d3d9_rects_rtd = '''        goto out;
+    }
+
+    result = lock_rect(surface->d3d9_readback_staging, &locked, NULL,
+                       VMSVGA3D_DXVK_D3DLOCK_READONLY);'''
+new_d3d9_rects_rtd = '''        snapvm_fail_stage = "get_render_target_data_or_methods";
+        goto out;
+    }
+
+    result = lock_rect(surface->d3d9_readback_staging, &locked, NULL,
+                       VMSVGA3D_DXVK_D3DLOCK_READONLY);'''
+if old_d3d9_rects_rtd in patched and '"get_render_target_data_or_methods"' not in patched:
+    patched = patched.replace(old_d3d9_rects_rtd, new_d3d9_rects_rtd, 1)
+    applied += 1
+
+old_d3d9_rects_lock = '''        if (vmsvga3d_dxvk_succeeded(result)) {
+            unlock_rect(surface->d3d9_readback_staging);
+        }
+        goto out;
+    }
+    locked_staging = true;'''
+new_d3d9_rects_lock = '''        if (vmsvga3d_dxvk_succeeded(result)) {
+            unlock_rect(surface->d3d9_readback_staging);
+        }
+        snapvm_fail_stage = "lock_rect_staging";
+        goto out;
+    }
+    locked_staging = true;'''
+if old_d3d9_rects_lock in patched and '"lock_rect_staging"' not in patched:
+    patched = patched.replace(old_d3d9_rects_lock, new_d3d9_rects_lock, 1)
+    applied += 1
+
+old_d3d9_rects_out = '''out:
+    if (locked_staging && unlock_rect != NULL) {
+        unlock_rect(surface->d3d9_readback_staging);
+    }
+    if (source_surface != NULL) {
+        vmsvga3d_dxvk_release(source_surface,
+                              VMSVGA3D_DXVK_IDIRECT3DDEVICE9_RELEASE);
+    }
+    return success;'''
+new_d3d9_rects_out = '''out:
+    if (!success) {
+        static uint32_t snapvm_rects_err_logged = 0;
+        if (snapvm_rects_err_logged < 5u) {
+            snapvm_rects_err_logged++;
+            fprintf(stderr,
+                    "[SNAPVM-VMVGA-READBACK] d3d9 readback_rects failed stage=%s sid=%u %ux%u hr=0x%08x\\n",
+                    snapvm_fail_stage != NULL ? snapvm_fail_stage : "bounds_or_create_surface",
+                    surface != NULL ? surface->sid : 0u,
+                    source_width, source_height,
+                    (uint32_t)result);
+        }
+    }
+    if (locked_staging && unlock_rect != NULL) {
+        unlock_rect(surface->d3d9_readback_staging);
+    }
+    if (source_surface != NULL) {
+        vmsvga3d_dxvk_release(source_surface,
+                              VMSVGA3D_DXVK_IDIRECT3DDEVICE9_RELEASE);
+    }
+    return success;'''
+if old_d3d9_rects_out in patched and "d3d9 readback_rects failed stage=" not in patched:
+    patched = patched.replace(old_d3d9_rects_out, new_d3d9_rects_out, 1)
+    applied += 1
+
 if "vmsvga3d_dxvk_resize_wsi(" not in patched:
     patched = patched + '''
 
@@ -1680,8 +1833,10 @@ if vmvga_c.is_file():
             "#include <time.h>\n"
             "#include <stdlib.h>\n"
             "struct vmsvga3d_dxvk_s;\n"
+            "extern bool vmsvga3d_dxvk_d3d11_ready(const struct vmsvga3d_dxvk_s *dxvk);\n"
             "extern void vmsvga3d_dxvk_resize_wsi(struct vmsvga3d_dxvk_s *dxvk, uint32_t width, uint32_t height);\n"
             "extern void vmsvga3d_dxvk_wsi_lock_and_drain(struct vmsvga3d_dxvk_s *dxvk);\n"
+            "static void snapvm_ensure_console_bound_to_screen_base(struct vmsvga_state_s *s, const char *reason);\n"
             "#if defined(__ANDROID__) && defined(CONFIG_LINUX) && defined(__ELF__)\n"
             "extern void snapvm_vmvga_wsi_get_diag(uint64_t *acquire_ok, uint64_t *acquire_err, uint64_t *ahb_sent);\n"
             "extern void snapvm_vmvga_wsi_get_last_errors(int32_t *vk_res_out, int32_t *media_rc_out);\n"
@@ -1703,11 +1858,43 @@ if vmvga_c.is_file():
             "static uint64_t snapvm_diag_readback_fail = 0;\n"
             "static uint64_t snapvm_diag_sync_rb_ok = 0;\n"
             "static uint64_t snapvm_diag_sync_rb_fail = 0;\n"
+            "static uint64_t snapvm_diag_d3d9_rb_ok = 0;\n"
+            "static uint64_t snapvm_diag_d3d11_rb_ok = 0;\n"
+            "static uint64_t snapvm_diag_cpu_shadow_only = 0;\n"
+            "static uint32_t snapvm_diag_last_d3d9_res = 0;\n"
+            "static uint32_t snapvm_diag_last_d3d11_res = 0;\n"
+            "static uint32_t snapvm_diag_last_active_sid = 0xffffffffU;\n"
+            "static uint32_t snapvm_diag_last_shadow_nz = 0;\n"
+            "static uint32_t snapvm_diag_last_screen_nz = 0;\n"
             "static uint64_t snapvm_diag_enable_ns = 0;\n"
+            "static uint64_t snapvm_diag_followup_due_ns = 0;\n"
             "static bool snapvm_diag_armed = false;\n"
             "static bool snapvm_diag_emitted = false;\n"
+            "static bool snapvm_diag_followup_emitted = false;\n"
             "static bool snapvm_watchdog_tripped = false;\n"
             "static bool snapvm_force_cpu_readback = false;\n"
+            "static uint32_t snapvm_count_nonzero_sample(const uint8_t *buf, size_t size, uint32_t w, uint32_t h, uint32_t stride)\n"
+            "{\n"
+            "    uint32_t nz = 0;\n"
+            "    if (buf == NULL || size == 0 || w == 0 || h == 0 || stride < 4U) {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    for (uint32_t gy = 0; gy < 16U; gy++) {\n"
+            "        uint32_t y = (uint32_t)(((uint64_t)gy * (h - 1U)) / 15U);\n"
+            "        for (uint32_t gx = 0; gx < 16U; gx++) {\n"
+            "            uint32_t x = (uint32_t)(((uint64_t)gx * (w - 1U)) / 15U);\n"
+            "            size_t off = (size_t)y * (size_t)stride + (size_t)x * 4U;\n"
+            "            if (off + 4U <= size) {\n"
+            "                uint32_t px = 0;\n"
+            "                memcpy(&px, buf + off, sizeof(px));\n"
+            "                if ((px & 0x00FFFFFFU) != 0U) {\n"
+            "                    nz++;\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    return nz;\n"
+            "}\n"
             "static uint64_t snapvm_diag_now_ns(void)\n"
             "{\n"
             "    struct timespec ts;\n"
@@ -1760,16 +1947,19 @@ if vmvga_c.is_file():
         new_enable_anchor = (
             '          /* SNAPVM_VMVGA_MODE_LOG */\n'
             '          if (s != NULL) {\n'
-            '              fprintf(stderr, "[SNAPVM-VMVGA] SVGA_REG_ENABLE=%u w=%u h=%u bpp=%u stride=%u vramMb=%u dxvkReady=%u d3d11Ready=%u\\n",\n'
+            '              fprintf(stderr, "[SNAPVM-VMVGA] SVGA_REG_ENABLE=%u w=%u h=%u bpp=%u stride=%u vramMb=%u dxvkReady=%u dxvkD3d11Ready=%u dxCapable=%u\\n",\n'
             '                      s->enable, s->active_width, s->active_height,\n'
             '                      s->active_depth, s->active_stride,\n'
             '                      (unsigned)(s->vga.vram_size / (1024U * 1024U)),\n'
             '                      (unsigned)(s->svga3d_capable ? 1U : 0U),\n'
+            '                      (unsigned)(vmsvga3d_dxvk_d3d11_ready(s->dxvk) ? 1U : 0U),\n'
             '                      (unsigned)(s->svga3d_dx_capable ? 1U : 0U));\n'
             '              if (s->enable) {\n'
             '                  snapvm_diag_enable_ns = snapvm_diag_now_ns();\n'
+            '                  snapvm_diag_followup_due_ns = 0;\n'
             '                  snapvm_diag_armed = true;\n'
             '                  snapvm_diag_emitted = false;\n'
+            '                  snapvm_diag_followup_emitted = false;\n'
             '                  snapvm_watchdog_tripped = false;\n'
             '              }\n'
             '              if (s->enable && s->dxvk != NULL && s->active_width > 0 && s->active_height > 0) {\n'
@@ -1812,9 +2002,72 @@ if vmvga_c.is_file():
             out = out.replace(old_height_anchor, new_height_anchor, 1)
             changed += 1
 
+        # Helper to bind s->vga.con->surface explicitly to the active screen_base storage
+        # whenever snapvm_force_cpu_readback clears screen_frontend_deferred / hold_frames.
+        check_size_tail_anchor = "static inline uint32_t vmsvga_read_width(struct vmsvga_state_s *s)"
+        check_size_tail_new = (
+            "static void snapvm_ensure_console_bound_to_screen_base(struct vmsvga_state_s *s, const char *reason)\n"
+            "{\n"
+            "    uint8_t *screen_base = NULL;\n"
+            "    size_t screen_size = 0;\n"
+            "    uint32_t screen_stride = 0;\n"
+            "    static uint32_t snapvm_rebind_logged = 0;\n"
+            "    if (s == NULL || s->vga.con == NULL || !s->screen_defined ||\n"
+            "        s->screen_width == 0 || s->screen_height == 0) {\n"
+            "        return;\n"
+            "    }\n"
+            "    if (s->screen_direct_active) {\n"
+            "        (void)vmsvga_screen_direct_detach(s, reason != NULL ? reason : \"watchdog-cpu-readback\");\n"
+            "    }\n"
+            "    s->screen_frontend_deferred = false;\n"
+            "    s->screen_frontend_hold_frames = 0;\n"
+            "    s->screen_handoff_active = false;\n"
+            "    if (!vmsvga_screen_storage(s, &screen_base, &screen_size, &screen_stride) ||\n"
+            "        screen_base == NULL || screen_stride == 0 ||\n"
+            "        (uint64_t)screen_stride * (uint64_t)s->screen_height > (uint64_t)screen_size) {\n"
+            "        if (snapvm_rebind_logged < 3u) {\n"
+            "            snapvm_rebind_logged++;\n"
+            "            fprintf(stderr,\n"
+            "                    \"[SNAPVM-VMVGA-WATCHDOG] rebind skipped reason=%s screenDef=%u %ux%u stride=%u size=%zu\\n\",\n"
+            "                    reason != NULL ? reason : \"unknown\",\n"
+            "                    (unsigned)(s->screen_defined ? 1U : 0U),\n"
+            "                    s->screen_width, s->screen_height, screen_stride, screen_size);\n"
+            "        }\n"
+            "        return;\n"
+            "    }\n"
+            "    vmsvga_check_size(s);\n"
+            "    DisplaySurface *front = qemu_console_surface(s->vga.con);\n"
+            "    if (front == NULL || front->image == NULL ||\n"
+            "        surface_data(front) != screen_base ||\n"
+            "        (uint32_t)surface_width(front) != s->screen_width ||\n"
+            "        (uint32_t)surface_height(front) != s->screen_height ||\n"
+            "        (uint32_t)surface_stride(front) != screen_stride) {\n"
+            "        pixman_format_code_t fmt = vmsvga_pixman_format(32);\n"
+            "        DisplaySurface *rebound = qemu_create_displaysurface_from(\n"
+            "            (int)s->screen_width, (int)s->screen_height, fmt, (int)screen_stride, screen_base);\n"
+            "        if (rebound != NULL) {\n"
+            "            vmvga_console_set_surface(s->vga.con, rebound);\n"
+            "            s->svga_surface_bound = true;\n"
+            "            if (snapvm_rebind_logged < 3u) {\n"
+            "                snapvm_rebind_logged++;\n"
+            "                fprintf(stderr,\n"
+            "                        \"[SNAPVM-VMVGA-WATCHDOG] rebound DisplaySurface -> screen_base (%ux%u stride=%u reason=%s)\\n\",\n"
+            "                        s->screen_width, s->screen_height, screen_stride,\n"
+            "                        reason != NULL ? reason : \"watchdog-cpu-readback\");\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+            + check_size_tail_anchor
+        )
+        if check_size_tail_anchor in out and "snapvm_ensure_console_bound_to_screen_base(struct vmsvga_state_s *s, const char *reason)\n{" not in out:
+            out = out.replace(check_size_tail_anchor, check_size_tail_new, 1)
+            changed += 1
+
         old_update_anchor = "    if (s->enable && !s->screen_defined) {"
         new_update_anchor = (
-            "    /* SNAPVM_VMVGA_DIAG_ONESHOT & BLACKSCREEN WATCHDOG: inspect pipeline after configurable delay */\n"
+            "    /* SNAPVM_VMVGA_DIAG_ONESHOT & BLACKSCREEN WATCHDOG: inspect pipeline after configurable delay,\n"
+            "     * then emit one follow-up DIAG line ~5s after the watchdog triggers. */\n"
             "    if (s != NULL && s->enable && snapvm_diag_armed) {\n"
             "        uint64_t now_ns = snapvm_diag_now_ns();\n"
             "        uint64_t delay_ns = snapvm_watchdog_delay_ns();\n"
@@ -1822,19 +2075,36 @@ if vmvga_c.is_file():
             "            uint64_t wsi_ok = 0, wsi_err = 0, ahb_sent = 0;\n"
             "            uint32_t d3d11_hr = 0, d3d11_fl = 0;\n"
             "            int32_t last_vk_res = 0, last_wsi_rc = 0;\n"
+            "            bool followup_due = snapvm_watchdog_tripped && !snapvm_diag_followup_emitted &&\n"
+            "                                snapvm_diag_followup_due_ns != 0 && now_ns >= snapvm_diag_followup_due_ns;\n"
             "#if defined(__ANDROID__) && defined(CONFIG_LINUX) && defined(__ELF__)\n"
             "            snapvm_vmvga_wsi_get_diag(&wsi_ok, &wsi_err, &ahb_sent);\n"
             "            snapvm_vmvga_wsi_get_last_errors(&last_vk_res, &last_wsi_rc);\n"
             "            snapvm_vmvga_dxvk_get_d3d11_diag(&d3d11_hr, &d3d11_fl);\n"
             "#endif\n"
-            "            if (!snapvm_diag_emitted) {\n"
+            "            if (!snapvm_diag_emitted || followup_due) {\n"
+            "                const char *diag_phase = !snapvm_diag_emitted ? \"initial\" : \"post_watchdog\";\n"
+            "                uint8_t *diag_scr_base = NULL;\n"
+            "                size_t diag_scr_size = 0;\n"
+            "                uint32_t diag_scr_stride = 0;\n"
+            "                if (s->screen_defined && vmsvga_screen_storage(s, &diag_scr_base, &diag_scr_size, &diag_scr_stride)) {\n"
+            "                    snapvm_diag_last_screen_nz = snapvm_count_nonzero_sample(\n"
+            "                        diag_scr_base, diag_scr_size, s->screen_width, s->screen_height, diag_scr_stride);\n"
+            "                }\n"
+            "                if (followup_due) {\n"
+            "                    snapvm_diag_followup_emitted = true;\n"
+            "                }\n"
             "                snapvm_diag_emitted = true;\n"
             "                fprintf(stdout,\n"
-            "                        \"[SNAPVM-VMVGA-DIAG] presents=%llu blits=%llu readbackOk=%llu readbackFail=%llu \"\n"
+            "                        \"[SNAPVM-VMVGA-DIAG] phase=%s presents=%llu blits=%llu readbackOk=%llu readbackFail=%llu \"\n"
             "                        \"wsiAcquireOk=%llu wsiAcquireErr=%llu ahbSent=%llu vramMb=%u \"\n"
-            "                        \"dxvkReady=%u d3d11Ready=%u screenDef=%u \"\n"
+            "                        \"dxvkReady=%u dxvkD3d11Ready=%u dxCapable=%u screenDef=%u \"\n"
             "                        \"gmrfbBlits=%llu gbUpdates=%llu syncRbOk=%llu syncRbFail=%llu \"\n"
+            "                        \"d3d9RbOk=%llu d3d11RbOk=%llu cpuShadowOnly=%llu \"\n"
+            "                        \"d3d9Resident=%u d3d11Resident=%u deferred=%u holdFrames=%u directActive=%u activeSid=%u \"\n"
+            "                        \"shadowNonZero=%u screenNonZero=%u \"\n"
             "                        \"d3d11Hr=0x%08x d3d11Fl=0x%x lastVkResult=%d lastWsiRc=%d\\n\",\n"
+            "                        diag_phase,\n"
             "                        (unsigned long long)snapvm_diag_presents,\n"
             "                        (unsigned long long)snapvm_diag_blits,\n"
             "                        (unsigned long long)snapvm_diag_readback_ok,\n"
@@ -1844,12 +2114,24 @@ if vmvga_c.is_file():
             "                        (unsigned long long)ahb_sent,\n"
             "                        (unsigned)(s->vga.vram_size / (1024U * 1024U)),\n"
             "                        (unsigned)(s->svga3d_capable ? 1U : 0U),\n"
+            "                        (unsigned)(vmsvga3d_dxvk_d3d11_ready(s->dxvk) ? 1U : 0U),\n"
             "                        (unsigned)(s->svga3d_dx_capable ? 1U : 0U),\n"
             "                        (unsigned)(s->screen_defined ? 1U : 0U),\n"
             "                        (unsigned long long)snapvm_diag_gmrfb_blits,\n"
             "                        (unsigned long long)snapvm_diag_gb_updates,\n"
             "                        (unsigned long long)snapvm_diag_sync_rb_ok,\n"
             "                        (unsigned long long)snapvm_diag_sync_rb_fail,\n"
+            "                        (unsigned long long)snapvm_diag_d3d9_rb_ok,\n"
+            "                        (unsigned long long)snapvm_diag_d3d11_rb_ok,\n"
+            "                        (unsigned long long)snapvm_diag_cpu_shadow_only,\n"
+            "                        snapvm_diag_last_d3d9_res,\n"
+            "                        snapvm_diag_last_d3d11_res,\n"
+            "                        (unsigned)(s->screen_frontend_deferred ? 1U : 0U),\n"
+            "                        s->screen_frontend_hold_frames,\n"
+            "                        (unsigned)(s->screen_direct_active ? 1U : 0U),\n"
+            "                        snapvm_diag_last_active_sid,\n"
+            "                        snapvm_diag_last_shadow_nz,\n"
+            "                        snapvm_diag_last_screen_nz,\n"
             "                        d3d11_hr,\n"
             "                        d3d11_fl,\n"
             "                        last_vk_res,\n"
@@ -1862,11 +2144,17 @@ if vmvga_c.is_file():
             "                const char *reason = zero_3d_frames ? \"zero_presents_and_zero_ahb\" : \"sustained_all_black_pixels\";\n"
             "                snapvm_watchdog_tripped = true;\n"
             "                snapvm_force_cpu_readback = true;\n"
+            "                snapvm_diag_followup_due_ns = now_ns + 5000000000ULL;\n"
+            "                snapvm_diag_followup_emitted = false;\n"
+            "                snapvm_ensure_console_bound_to_screen_base(s, \"watchdog-trip\");\n"
             "                fprintf(stderr,\n"
             "                        \"[SNAPVM-VMVGA-WATCHDOG] fallback=cpu_readback reason=%s delayMs=%llu \"\n"
-            "                        \"d3d11Hr=0x%08x d3d11Fl=0x%x lastVkResult=%d lastWsiRc=%d screenDef=%u presents=%llu ahbSent=%llu\\n\",\n"
+            "                        \"dxvkD3d11Ready=%u dxCapable=%u d3d11Hr=0x%08x d3d11Fl=0x%x \"\n"
+            "                        \"lastVkResult=%d lastWsiRc=%d screenDef=%u presents=%llu ahbSent=%llu\\n\",\n"
             "                        reason,\n"
             "                        (unsigned long long)(delay_ns / 1000000ULL),\n"
+            "                        (unsigned)(vmsvga3d_dxvk_d3d11_ready(s->dxvk) ? 1U : 0U),\n"
+            "                        (unsigned)(s->svga3d_dx_capable ? 1U : 0U),\n"
             "                        d3d11_hr, d3d11_fl, last_vk_res, last_wsi_rc,\n"
             "                        (unsigned)(s->screen_defined ? 1U : 0U),\n"
             "                        (unsigned long long)snapvm_diag_presents,\n"
@@ -1874,7 +2162,9 @@ if vmvga_c.is_file():
             "                if (&snapqge_force_2d_memfd != NULL) {\n"
             "                    snapqge_force_2d_memfd(reason);\n"
             "                }\n"
-            "                if (s->vga.con != NULL && s->active_width > 0 && s->active_height > 0) {\n"
+            "                if (s->vga.con != NULL && s->screen_defined && s->screen_width > 0 && s->screen_height > 0) {\n"
+            "                    vmvga_console_update(s->vga.con, 0, 0, s->screen_width, s->screen_height);\n"
+            "                } else if (s->vga.con != NULL && s->active_width > 0 && s->active_height > 0) {\n"
             "                    vmvga_console_update(s->vga.con, 0, 0, s->active_width, s->active_height);\n"
             "                }\n"
             "            } else if (snapvm_force_cpu_readback && snapvm_diag_presents > 0 && ahb_sent > 0 && !qge_black) {\n"
@@ -1910,6 +2200,8 @@ if vmvga_c.is_file():
             "    }\n"
             "    snapvm_diag_armed = false;\n"
             "    snapvm_diag_emitted = false;\n"
+            "    snapvm_diag_followup_emitted = false;\n"
+            "    snapvm_diag_followup_due_ns = 0;\n"
             "    snapvm_watchdog_tripped = false;\n"
             "    snapvm_force_cpu_readback = false;\n"
             "    if (s->dxvk != NULL) {\n"
@@ -1938,11 +2230,11 @@ if vmvga_c.is_file():
             out = out.replace(old_reset_anchor, new_reset_anchor, 1)
             changed += 1
 
-        if changed < 7:
-            raise SystemExit(f"ERROR: Expected 7 WDDM/WSI, safe-reset & one-shot diag anchors in hw/display/vmware_vga.c, applied {changed}")
+        if changed < 8:
+            raise SystemExit(f"ERROR: Expected 8 WDDM/WSI, safe-reset & one-shot diag anchors in hw/display/vmware_vga.c, applied {changed}")
     if out != src:
         vmvga_c.write_text(out, encoding="utf-8")
-        print(f"Patched hw/display/vmware_vga.c ({changed} NULL-safe mode-switch, safe-reset, WDDM WSI sync & 3s diag hooks).")
+        print(f"Patched hw/display/vmware_vga.c ({changed} NULL-safe mode-switch, safe-reset, WDDM WSI sync & 3s/5s diag hooks).")
 
 # A2) hw/display/vmware_vga_gmr.c:
 #     - Defensively detach s->vga.con from s->screen_base / s->screen_retired_base before g_free()
@@ -2101,6 +2393,122 @@ if vmvga_3d_c.is_file():
             out3 = out3.replace(sync_rb_fail_anchor, sync_rb_fail_new, 1)
             changed3 += 1
 
+        # Wire snapvm_force_cpu_readback inside vmsvga3d_screen_target_flush_live_mode():
+        # disable async readback, clear deferred/hold flags, bind s->vga.con->surface to
+        # s->screen_base, and force copy_to_screen = true.
+        flush_force_anchor = (
+            "    state = s->svga3d;\n\n"
+            "    /* While the old frontend is held, only the exact full-handoff submission"
+        )
+        flush_force_new = (
+            "    state = s->svga3d;\n"
+            "    const bool snapvm_forced_cpu_rb = snapvm_force_cpu_readback;\n"
+            "    if (snapvm_forced_cpu_rb) {\n"
+            "        allow_async = false;\n"
+            "        snapvm_ensure_console_bound_to_screen_base(s, \"flush-forced-cpu-rb\");\n"
+            "    }\n\n"
+            "    /* While the old frontend is held, only the exact full-handoff submission"
+        )
+        if flush_force_anchor in out3 and "snapvm_forced_cpu_rb" not in out3:
+            out3 = out3.replace(flush_force_anchor, flush_force_new, 1)
+            changed3 += 1
+
+        # Record live resident flags & active sid before readback, and force copy_to_screen = true
+        # (direct_screen_readback = false) when snapvm_forced_cpu_rb is active.
+        rb_res_anchor = (
+            "            if (d3d9_resident) {\n"
+            "                batch_readback ="
+        )
+        rb_res_new = (
+            "            snapvm_diag_last_active_sid = sid;\n"
+            "            snapvm_diag_last_d3d9_res = d3d9_resident ? 1U : 0U;\n"
+            "            snapvm_diag_last_d3d11_res = d3d11_resident ? 1U : 0U;\n"
+            "            if (d3d9_resident) {\n"
+            "                batch_readback ="
+        )
+        if rb_res_anchor in out3 and "snapvm_diag_last_d3d9_res =" not in out3:
+            out3 = out3.replace(rb_res_anchor, rb_res_new, 1)
+            changed3 += 1
+
+        alias_skip_anchor = (
+            "    if (s->screen_frontend_deferred || s->screen_frontend_hold_frames != 0) {\n"
+            "        return true;\n"
+            "    }"
+        )
+        alias_skip_new = (
+            "    if (!snapvm_force_cpu_readback &&\n"
+            "        (s->screen_frontend_deferred || s->screen_frontend_hold_frames != 0)) {\n"
+            "        return true;\n"
+            "    }"
+        )
+        if alias_skip_anchor in out3:
+            out3 = out3.replace(alias_skip_anchor, alias_skip_new, 1)
+            changed3 += 1
+
+        alias_fail_anchor = (
+            "    vmsvga_check_size(s);\n"
+            "    if (vmsvga3d_screen_target_scanout_alias_matches_live(\n"
+            "            s, expected_base, expected_stride)) {\n"
+            "        return true;\n"
+            "    }\n\n"
+            "    return false;"
+        )
+        alias_fail_new = (
+            "    vmsvga_check_size(s);\n"
+            "    if (vmsvga3d_screen_target_scanout_alias_matches_live(\n"
+            "            s, expected_base, expected_stride)) {\n"
+            "        return true;\n"
+            "    }\n"
+            "    {\n"
+            "        static uint32_t snapvm_alias_err_logged = 0;\n"
+            "        if (snapvm_alias_err_logged < 3u) {\n"
+            "            snapvm_alias_err_logged++;\n"
+            "            fprintf(stderr,\n"
+            "                    \"[SNAPVM-VMVGA-READBACK] scanout alias mismatch (%ux%u stride=%u active=%u deferred=%u)\\n\",\n"
+            "                    s->screen_width, s->screen_height, expected_stride,\n"
+            "                    (unsigned)(s->active_valid ? 1U : 0U),\n"
+            "                    (unsigned)(s->screen_frontend_deferred ? 1U : 0U));\n"
+            "        }\n"
+            "    }\n\n"
+            "    return false;"
+        )
+        if alias_fail_anchor in out3 and "scanout alias mismatch" not in out3:
+            out3 = out3.replace(alias_fail_anchor, alias_fail_new, 1)
+            changed3 += 1
+
+        present_loop_anchor = (
+            "    for (i = 0; i < rect_count; i++) {\n"
+            "        if (!vmsvga3d_screen_target_present_live(\n"
+            "                s, sid, 0, &rects[i], !batch_readback,\n"
+            "                !direct_screen_readback, false)) {"
+        )
+        present_loop_new = (
+            "    bool snapvm_d3d9_ran = false;\n"
+            "    bool snapvm_d3d11_ran = false;\n"
+            "    if (sid < SVGA3D_MAX_SURFACE_IDS && state->surfaces[sid] != NULL) {\n"
+            "        VMSVGA3DSurface *snap_surf = state->surfaces[sid];\n"
+            "        if (snap_surf->mips != NULL && snap_surf->mip_count != 0 && snap_surf->mips[0].data != NULL) {\n"
+            "            snapvm_diag_last_shadow_nz = snapvm_count_nonzero_sample(\n"
+            "                snap_surf->mips[0].data, snap_surf->mips[0].data_size,\n"
+            "                snap_surf->mips[0].size.width, snap_surf->mips[0].size.height,\n"
+            "                (uint32_t)snap_surf->mips[0].pitch);\n"
+            "        }\n"
+            "        snapvm_d3d9_ran = (snapvm_diag_last_d3d9_res != 0U && batch_readback);\n"
+            "        snapvm_d3d11_ran = (snapvm_diag_last_d3d11_res != 0U && batch_readback);\n"
+            "    }\n"
+            "    if (snapvm_forced_cpu_rb) {\n"
+            "        direct_screen_readback = false;\n"
+            "        snapvm_ensure_console_bound_to_screen_base(s, \"pre-present-forced-cpu-rb\");\n"
+            "    }\n"
+            "    for (i = 0; i < rect_count; i++) {\n"
+            "        if (!vmsvga3d_screen_target_present_live(\n"
+            "                s, sid, 0, &rects[i], !batch_readback,\n"
+            "                snapvm_forced_cpu_rb ? true : !direct_screen_readback, false)) {"
+        )
+        if present_loop_anchor in out3 and "snapvm_d3d9_ran" not in out3:
+            out3 = out3.replace(present_loop_anchor, present_loop_new, 1)
+            changed3 += 1
+
         sync_rb_ok_anchor = (
             "    if (cpu_direct_surface != NULL && !s->screen_handoff_active &&\n"
             "        !s->screen_frontend_deferred) {\n"
@@ -2111,9 +2519,23 @@ if vmvga_3d_c.is_file():
             "}"
         )
         sync_rb_ok_new = (
-            "    snapvm_diag_sync_rb_ok++;\n"
-            "    snapvm_diag_readback_ok++;\n"
-            "    if (cpu_direct_surface != NULL && !s->screen_handoff_active &&\n"
+            "    if (cpu_direct_surface != NULL) {\n"
+            "        snapvm_diag_cpu_shadow_only++;\n"
+            "    } else if (snapvm_d3d9_ran) {\n"
+            "        snapvm_diag_d3d9_rb_ok++;\n"
+            "        snapvm_diag_sync_rb_ok++;\n"
+            "        snapvm_diag_readback_ok++;\n"
+            "    } else if (snapvm_d3d11_ran) {\n"
+            "        snapvm_diag_d3d11_rb_ok++;\n"
+            "        snapvm_diag_sync_rb_ok++;\n"
+            "        snapvm_diag_readback_ok++;\n"
+            "    }\n"
+            "    if (snapvm_forced_cpu_rb && s->vga.con != NULL && s->screen_defined &&\n"
+            "        s->screen_width > 0 && s->screen_height > 0) {\n"
+            "        snapvm_ensure_console_bound_to_screen_base(s, \"post-present-forced-cpu-rb\");\n"
+            "        vmvga_console_update(s->vga.con, 0, 0, s->screen_width, s->screen_height);\n"
+            "    }\n"
+            "    if (!snapvm_forced_cpu_rb && cpu_direct_surface != NULL && !s->screen_handoff_active &&\n"
             "        !s->screen_frontend_deferred) {\n"
             "        (void)vmsvga3d_screen_direct_attach_cpu_shadow(\n"
             "            s, cpu_direct_surface, sid);\n"
@@ -2125,11 +2547,11 @@ if vmvga_3d_c.is_file():
             out3 = out3.replace(sync_rb_ok_anchor, sync_rb_ok_new, 1)
             changed3 += 1
 
-        if changed3 < 7:
-            raise SystemExit(f"ERROR: Expected 7 WDDM diag/sync-readback hooks in hw/display/vmware_vga_3d.c, applied {changed3}")
+        if changed3 < 12:
+            raise SystemExit(f"ERROR: Expected 12 WDDM diag/sync-readback hooks in hw/display/vmware_vga_3d.c, applied {changed3}")
     if out3 != src3:
         vmvga_3d_c.write_text(out3, encoding="utf-8")
-        print(f"Patched hw/display/vmware_vga_3d.c ({changed3} WDDM present/blit/GB-update/sync-readback diag hooks).")
+        print(f"Patched hw/display/vmware_vga_3d.c ({changed3} WDDM present/blit/GB-update/forced-cpu-rb diag hooks).")
 
 # B) ui/console.c (QEMU v11.2.0): log [SNAPVM-DPY] on qemu_console_set_surface /
 #    qemu_console_gl_scanout_texture / qemu_console_gl_scanout_disable with strict

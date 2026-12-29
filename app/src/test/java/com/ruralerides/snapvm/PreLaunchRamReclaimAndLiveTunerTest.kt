@@ -637,7 +637,7 @@ class PreLaunchRamReclaimAndLiveTunerTest {
             "build_qemu_vmvga_android.sh must print one-shot [SNAPVM-VMVGA-DIAG] to stdout ~3s after SVGA_REG_ENABLE=1",
             vmvgaScript.contains("SNAPVM_VMVGA_DIAG_ONESHOT") &&
                 vmvgaScript.contains("fprintf(stdout,") &&
-                vmvgaScript.contains("[SNAPVM-VMVGA-DIAG] presents=%llu blits=%llu readbackOk=%llu readbackFail=%llu ") &&
+                vmvgaScript.contains("[SNAPVM-VMVGA-DIAG] phase=%s presents=%llu blits=%llu readbackOk=%llu readbackFail=%llu ") &&
                 vmvgaScript.contains("wsiAcquireOk=%llu wsiAcquireErr=%llu ahbSent=%llu vramMb=%u ")
         )
         assertTrue(

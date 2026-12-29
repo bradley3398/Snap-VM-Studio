@@ -71,6 +71,24 @@ class SnapQgeDisplayClient(
         }
 
         /**
+         * Resolves the launch target refresh rate across global VNC prefs, VM metadata, and the
+         * per-VM Live Tuner config. Non-explicit launches are normalized down from 120/144 Hz to
+         * 60 Hz until the user explicitly chooses a higher rate in the Live Tuner.
+         */
+        fun resolveLaunchRefreshRateHz(
+            savedGlobalDefaultFps: Int?,
+            vmTargetRefreshHz: Int,
+            tunerRefreshHz: Int,
+            refreshHzExplicit: Boolean
+        ): Int {
+            if (refreshHzExplicit) {
+                return normalizeRefreshRateHz(tunerRefreshHz)
+            }
+            val candidate = savedGlobalDefaultFps ?: vmTargetRefreshHz
+            return normalizeDefaultRefreshRateHz(candidate, isExplicitUserChoice = false)
+        }
+
+        /**
          * Resolves the active framebuffer dimensions for touch/trackpad coordinate calibration,
          * prioritizing Wine X11, then live SnapQGE (even across 640x480 -> 720x400 -> 1024x768 -> 1280x720
          * mode switches), and finally VNC.
