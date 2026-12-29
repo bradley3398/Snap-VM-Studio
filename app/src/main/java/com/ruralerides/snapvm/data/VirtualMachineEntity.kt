@@ -51,7 +51,7 @@ data class VirtualMachineEntity(
     // Super-Fast Turbo Hypervisor Performance & Extended QEMU Features
     val performancePreset: String = "TURBO_MAX", // "TURBO_MAX", "BALANCED", "LOW_LATENCY_3D"
     val tcgTbSizeMb: Int = 0, // 0 = Auto (RAM-aware 512/256/128 MB), or explicit 128, 256, 512, 1024 MB JIT cache
-    val diskCacheMode: String = "unsafe", // "unsafe" (fastest RAM-buffered), "writeback", "none", "writethrough"
+    val diskCacheMode: String = "writeback", // "writeback" (crash-safe default), "none", "writethrough", "unsafe" (non-QCOW2 scratch only)
     val diskAioMode: String = "threads", // "threads", "io_uring", "native"
     val ioThreadEnabled: Boolean = true, // -object iothread,id=iothread0 + virtio-blk-pci/virtio-scsi-pci data-plane
     val virtioMultiQueue: Boolean = true, // num-queues=<cores> for parallel block & network I/O

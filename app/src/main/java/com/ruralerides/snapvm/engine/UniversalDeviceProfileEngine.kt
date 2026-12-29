@@ -346,7 +346,7 @@ object UniversalDeviceProfileEngine {
         return when (tier) {
             DevicePerformanceTier.LITE -> 2.coerceAtMost(safeCores)
             DevicePerformanceTier.STANDARD -> bigCoreCount.coerceIn(2, 4.coerceAtMost(safeCores))
-            DevicePerformanceTier.ULTRA -> bigCoreCount.coerceIn(2, 8.coerceAtMost(safeCores))
+            DevicePerformanceTier.ULTRA -> bigCoreCount.coerceIn(2, 4.coerceAtMost(safeCores))
         }
     }
 

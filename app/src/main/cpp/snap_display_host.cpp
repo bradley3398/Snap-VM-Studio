@@ -457,6 +457,10 @@ struct NativeDisplayContext {
                             }
                             LOGI("[SNAPVM-QGE] host mapped 2x memfd %dx%d stride=%d", w, h, stride);
                             rfd = -1;
+                        } else {
+                            const int err = errno;
+                            LOGE("[SNAPVM-QGE] host mmap(memfd %zu bytes) failed errno=%d (%s)",
+                                 totalBytes, err, strerror(err));
                         }
                     }
                     if (rfd >= 0) close(rfd);
@@ -485,9 +489,14 @@ struct NativeDisplayContext {
                     rfd = -1;
                     SnapAHardwareBuffer* incoming = nullptr;
                     if (hasHandle) {
-                        if (gAhbApi.recvHandleFromUnixSocket &&
-                            gAhbApi.recvHandleFromUnixSocket(cfd, &incoming) != 0) {
-                            incoming = nullptr;
+                        if (gAhbApi.recvHandleFromUnixSocket) {
+                            const int recvRc = gAhbApi.recvHandleFromUnixSocket(cfd, &incoming);
+                            if (recvRc != 0) {
+                                const int err = errno;
+                                LOGE("[SNAPVM-QGE] AHardwareBuffer_recvHandleFromUnixSocket failed rc=%d errno=%d (%s)",
+                                     recvRc, err, strerror(err));
+                                incoming = nullptr;
+                            }
                         }
                     }
                     std::lock_guard<std::mutex> g(lock);
@@ -689,7 +698,8 @@ struct NativeDisplayContext {
                 SnapAHardwareBufferDesc desc{};
                 gAhbApi.describe(ahb, &desc);
                 void* bits = nullptr;
-                if (gAhbApi.lock(ahb, (3ULL << 0), -1, nullptr, &bits) == 0 && bits != nullptr) {
+                const int lockRc = gAhbApi.lock(ahb, (3ULL << 0), -1, nullptr, &bits);
+                if (lockRc == 0 && bits != nullptr) {
                     presentRgbaLocked(
                         reinterpret_cast<const uint8_t*>(bits),
                         static_cast<int>(desc.width),
@@ -699,6 +709,8 @@ struct NativeDisplayContext {
                     gAhbApi.unlock(ahb, nullptr);
                     qgePresentedSeq = qgeFrameSeq;
                     return static_cast<int>(qgePresentedSeq);
+                } else {
+                    LOGE("[SNAPVM-QGE] AHardwareBuffer_lock fallback failed rc=%d", lockRc);
                 }
             }
             if (acquireFenceFd >= 0) {
@@ -1619,6 +1631,29 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeConsume
     }
     if (reason.empty()) return nullptr;
     return env->NewStringUTF(reason.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeFlushForVmReset(
+    JNIEnv*, jclass, jlong handle
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return;
+    std::lock_guard<std::mutex> guard(ctx->lock);
+    ctx->qgeLatestIsAhb = false;
+    ctx->qgeLatestAhbSlot = -1;
+    if (ctx->qgeAhbAcquireFenceFd >= 0) {
+        close(ctx->qgeAhbAcquireFenceFd);
+        ctx->qgeAhbAcquireFenceFd = -1;
+    }
+    ctx->releaseSurfaceControlLocked();
+    for (int i = 0; i < SNAPQGE_AHB_SLOTS; ++i) {
+        if (ctx->qgeAhbSlots[i] && gAhbApi.release) {
+            gAhbApi.release(ctx->qgeAhbSlots[i]);
+        }
+        ctx->qgeAhbSlots[i] = nullptr;
+    }
+    LOGI("[SNAPVM-QGE] host flushed AHB slots & SurfaceControl prior to QMP system_reset");
 }
 
 JNIEXPORT jboolean JNICALL

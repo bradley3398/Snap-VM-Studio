@@ -233,6 +233,7 @@ fun MachinesScreen(
     onCopyCrashReport: () -> Unit = {},
     onOpenDisplayTab: () -> Unit = {},
     onLaunchVmOptions: (VirtualMachineEntity, Boolean, Boolean) -> Unit = { vm, _, _ -> onLaunchVm(vm) },
+    onSafe2dLaunch: (VirtualMachineEntity) -> Unit = { onLaunchVm(it) },
     onClearWarmBootTag: (VirtualMachineEntity) -> Unit = {},
     onCloneVmMode: (VirtualMachineEntity, Boolean) -> Unit = { vm, _ -> onCloneVm(vm) },
     onPinShortcut: (VirtualMachineEntity) -> Unit = {},
@@ -833,6 +834,13 @@ fun MachinesScreen(
                     },
                     onColdLaunch = { launchWithGuards(vm, true, false) },
                     onSandboxLaunch = { launchWithGuards(vm, true, true) },
+                    onSafe2dLaunch = {
+                        if (vm.biometricLocked) {
+                            onAuthenticateBiometric("Unlock ${vm.name} (Safe 2D Boot)") { onSafe2dLaunch(vm) }
+                        } else {
+                            onSafe2dLaunch(vm)
+                        }
+                    },
                     onLaunchSlot2 = {
                         if (vm.biometricLocked) {
                             onAuthenticateBiometric("Unlock ${vm.name} (Slot 2)") { onLaunchVmInSlot2(vm) }
@@ -1672,6 +1680,7 @@ private fun VmConfigCard(
     onQuickResume: () -> Unit = onLaunch,
     onColdLaunch: () -> Unit = onLaunch,
     onSandboxLaunch: () -> Unit = onLaunch,
+    onSafe2dLaunch: () -> Unit = onLaunch,
     onLaunchSlot2: () -> Unit = {},
     onOpenSnapshots: () -> Unit = {},
     onToggleWidgetPin: () -> Unit = {},
@@ -1936,6 +1945,15 @@ private fun VmConfigCard(
                                     onSandboxLaunch()
                                 },
                                 modifier = Modifier.testTag("sandbox_boot_vm_${vm.id}")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Safe 2D Boot (-vga std)") },
+                                leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onSafe2dLaunch()
+                                },
+                                modifier = Modifier.testTag("safe_2d_boot_vm_${vm.id}")
                             )
                             DropdownMenuItem(
                                 text = { Text("Launch in Dual-VM Slot 2") },

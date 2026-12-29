@@ -118,6 +118,7 @@ cat > "${SNAP_WSI_DIR}/wsi_platform_snap_headless.cpp" <<'EOF'
 #include "wsi_platform_snap_headless.h"
 #include "../../util/log/log.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #if defined(__ANDROID__)
@@ -127,6 +128,30 @@ cat > "${SNAP_WSI_DIR}/wsi_platform_snap_headless.cpp" <<'EOF'
 namespace dxvk::wsi {
 
   static const char *kSnapHeadlessMarker = "DXVK_WSI_SNAP_HEADLESS";
+
+  static uint32_t readEnvUint(const char *name, uint32_t fallback, uint32_t minVal, uint32_t maxVal) {
+    const char *raw = std::getenv(name);
+    if (!raw || !*raw) return fallback;
+    char *endp = nullptr;
+    unsigned long val = std::strtoul(raw, &endp, 10);
+    if (endp == raw || val < minVal || val > maxVal) return fallback;
+    return static_cast<uint32_t>(val);
+  }
+
+  static uint32_t defaultHeadlessWidth() {
+    static uint32_t w = readEnvUint("SNAPVM_DXVK_DEFAULT_W", 1280, 320, 7680);
+    return w;
+  }
+
+  static uint32_t defaultHeadlessHeight() {
+    static uint32_t h = readEnvUint("SNAPVM_DXVK_DEFAULT_H", 720, 240, 4320);
+    return h;
+  }
+
+  static uint32_t defaultHeadlessHz() {
+    static uint32_t hz = readEnvUint("SNAPVM_DXVK_DEFAULT_HZ", 60, 24, 240);
+    return hz;
+  }
 
 #if defined(__ANDROID__)
   using FnHostGetWindowSize = void (*)(void *window, int *width, int *height);
@@ -155,16 +180,21 @@ namespace dxvk::wsi {
 
   static WsiMode makeMode(uint32_t w, uint32_t h) {
     WsiMode mode = {};
-    mode.width = w > 0 ? w : 1280;
-    mode.height = h > 0 ? h : 720;
-    mode.refreshRate = WsiRational { 60, 1 };
+    mode.width = w > 0 ? w : defaultHeadlessWidth();
+    mode.height = h > 0 ? h : defaultHeadlessHeight();
+    mode.refreshRate = WsiRational { defaultHeadlessHz(), 1 };
     mode.bitsPerPixel = 32;
     mode.interlaced = false;
     return mode;
   }
 
   SnapHeadlessWsiDriver::SnapHeadlessWsiDriver() {
-    Logger::info(std::string("SnapVM Android WSI initialized: ") + kSnapHeadlessMarker + " (default 1280x720)");
+    mWidth = defaultHeadlessWidth();
+    mHeight = defaultHeadlessHeight();
+    Logger::info(
+        std::string("SnapVM Android WSI initialized: ") + kSnapHeadlessMarker +
+        " (default " + std::to_string(mWidth) + "x" + std::to_string(mHeight) +
+        "@" + std::to_string(defaultHeadlessHz()) + "Hz)");
   }
 
   SnapHeadlessWsiDriver::~SnapHeadlessWsiDriver() = default;
@@ -328,6 +358,13 @@ namespace dxvk::wsi {
 
   VkResult SnapHeadlessWsiDriver::createSurface(
       HWND, PFN_vkGetInstanceProcAddr, VkInstance, VkSurfaceKHR *pSurface) {
+    static bool loggedOnce = false;
+    if (!loggedOnce) {
+      loggedOnce = true;
+      Logger::warn(
+          "SnapVM HEADLESS WSI createSurface invoked without Vulkan surface extension -> returning VkResult=" +
+          std::to_string(static_cast<int>(VK_ERROR_EXTENSION_NOT_PRESENT)));
+    }
     if (pSurface) *pSurface = VK_NULL_HANDLE;
     return VK_ERROR_EXTENSION_NOT_PRESENT;
   }
@@ -624,11 +661,29 @@ namespace snapvm_vk_filter {
     }
     uint32_t rawCount = 0;
     VkResult res = realEnum(phys, layer, &rawCount, nullptr);
-    if (res != VK_SUCCESS) return res;
+    if (res != VK_SUCCESS) {
+      static bool loggedCountErr = false;
+      if (!loggedCountErr) {
+        loggedCountErr = true;
+        dxvk::Logger::err(
+            "SnapVM Vulkan Filter: vkEnumerateDeviceExtensionProperties(count) failed VkResult=" +
+            std::to_string(static_cast<int>(res)));
+      }
+      return res;
+    }
     std::vector<VkExtensionProperties> raw(rawCount);
     if (rawCount > 0) {
       res = realEnum(phys, layer, &rawCount, raw.data());
-      if (res != VK_SUCCESS && res != VK_INCOMPLETE) return res;
+      if (res != VK_SUCCESS && res != VK_INCOMPLETE) {
+        static bool loggedListErr = false;
+        if (!loggedListErr) {
+          loggedListErr = true;
+          dxvk::Logger::err(
+              "SnapVM Vulkan Filter: vkEnumerateDeviceExtensionProperties(list) failed VkResult=" +
+              std::to_string(static_cast<int>(res)));
+        }
+        return res;
+      }
       raw.resize(rawCount);
     }
     std::vector<VkExtensionProperties> filtered;
@@ -733,7 +788,18 @@ namespace snapvm_vk_filter {
         }
       }
     }
-    return realCreate(phys, &mod, pAlloc, pDevice);
+    VkResult createRes = realCreate(phys, &mod, pAlloc, pDevice);
+    if (createRes != VK_SUCCESS) {
+      static bool loggedCreateErr = false;
+      if (!loggedCreateErr) {
+        loggedCreateErr = true;
+        dxvk::Logger::err(
+            "SnapVM Vulkan Filter: vkCreateDevice failed VkResult=" +
+            std::to_string(static_cast<int>(createRes)) +
+            " (requestedExts=" + std::to_string(mod.enabledExtensionCount) + ")");
+      }
+    }
+    return createRes;
   }
 
   static PFN_vkVoidFunction getInstanceProcAddr(
@@ -851,6 +917,149 @@ if wsi_sdl2.is_file():
             out = out.replace(old_load, new_load, 1)
             wsi_sdl2.write_text(out, encoding="utf-8")
             print("Patched src/wsi/sdl2/wsi_platform_sdl2.cpp for Android host-process WSI fallback.")
+
+# (g) src/d3d11/d3d11_device.cpp: gate desktop-only Vulkan features by supported.* on Android
+#     so Adapter->checkFeatureSupport(features) and vkCreateDevice succeed on Adreno/Mali/Xclipse
+#     mobile Vulkan drivers instead of silently failing D3D11CreateDevice (d3d11Ready=0).
+d3d11_dev = root / "src/d3d11/d3d11_device.cpp"
+if not d3d11_dev.is_file():
+    raise SystemExit("ERROR: Missing src/d3d11/d3d11_device.cpp")
+src = d3d11_dev.read_text(encoding="utf-8")
+if "SNAPVM_ANDROID_D3D11_FEATURES" not in src:
+    old_block = '''    // Required for feature level 10_1
+    enabled.core.features.depthBiasClamp                          = VK_TRUE;
+    enabled.core.features.depthClamp                              = VK_TRUE;
+    enabled.core.features.dualSrcBlend                            = VK_TRUE;
+    enabled.core.features.fillModeNonSolid                        = VK_TRUE;
+    enabled.core.features.fullDrawIndexUint32                     = VK_TRUE;
+    enabled.core.features.geometryShader                          = VK_TRUE;
+    enabled.core.features.imageCubeArray                          = VK_TRUE;
+    enabled.core.features.independentBlend                        = VK_TRUE;
+    enabled.core.features.multiViewport                           = VK_TRUE;
+    enabled.core.features.occlusionQueryPrecise                   = VK_TRUE;
+    enabled.core.features.pipelineStatisticsQuery                 = supported.core.features.pipelineStatisticsQuery;
+    enabled.core.features.sampleRateShading                       = VK_TRUE;
+    enabled.core.features.samplerAnisotropy                       = supported.core.features.samplerAnisotropy;
+    enabled.core.features.shaderClipDistance                      = VK_TRUE;
+    enabled.core.features.shaderCullDistance                      = VK_TRUE;
+    enabled.core.features.shaderImageGatherExtended               = VK_TRUE;
+    enabled.core.features.textureCompressionBC                    = VK_TRUE;
+
+    enabled.vk12.samplerMirrorClampToEdge                         = VK_TRUE;
+
+    enabled.vk13.shaderDemoteToHelperInvocation                   = VK_TRUE;
+
+    enabled.extCustomBorderColor.customBorderColors               = supported.extCustomBorderColor.customBorderColorWithoutFormat;
+    enabled.extCustomBorderColor.customBorderColorWithoutFormat   = supported.extCustomBorderColor.customBorderColorWithoutFormat;
+
+    enabled.extTransformFeedback.transformFeedback                = VK_TRUE;
+    enabled.extTransformFeedback.geometryStreams                  = VK_TRUE;'''
+    new_block = '''    /* SNAPVM_ANDROID_D3D11_FEATURES: gate desktop-only Vulkan features by supported.* on Android */
+#if defined(__ANDROID__)
+    enabled.core.features.depthBiasClamp                          = supported.core.features.depthBiasClamp;
+    enabled.core.features.depthClamp                              = supported.core.features.depthClamp;
+    enabled.core.features.dualSrcBlend                            = supported.core.features.dualSrcBlend;
+    enabled.core.features.fillModeNonSolid                        = supported.core.features.fillModeNonSolid;
+    enabled.core.features.fullDrawIndexUint32                     = supported.core.features.fullDrawIndexUint32;
+    enabled.core.features.geometryShader                          = supported.core.features.geometryShader;
+    enabled.core.features.imageCubeArray                          = supported.core.features.imageCubeArray;
+    enabled.core.features.independentBlend                        = supported.core.features.independentBlend;
+    enabled.core.features.multiViewport                           = supported.core.features.multiViewport;
+    enabled.core.features.occlusionQueryPrecise                   = supported.core.features.occlusionQueryPrecise;
+    enabled.core.features.pipelineStatisticsQuery                 = supported.core.features.pipelineStatisticsQuery;
+    enabled.core.features.sampleRateShading                       = supported.core.features.sampleRateShading;
+    enabled.core.features.samplerAnisotropy                       = supported.core.features.samplerAnisotropy;
+    enabled.core.features.shaderClipDistance                      = supported.core.features.shaderClipDistance;
+    enabled.core.features.shaderCullDistance                      = supported.core.features.shaderCullDistance;
+    enabled.core.features.shaderImageGatherExtended               = supported.core.features.shaderImageGatherExtended;
+    enabled.core.features.textureCompressionBC                    = supported.core.features.textureCompressionBC;
+
+    enabled.vk12.samplerMirrorClampToEdge                         = supported.vk12.samplerMirrorClampToEdge;
+
+    enabled.vk13.shaderDemoteToHelperInvocation                   = supported.vk13.shaderDemoteToHelperInvocation;
+
+    enabled.extCustomBorderColor.customBorderColors               = supported.extCustomBorderColor.customBorderColorWithoutFormat;
+    enabled.extCustomBorderColor.customBorderColorWithoutFormat   = supported.extCustomBorderColor.customBorderColorWithoutFormat;
+
+    enabled.extTransformFeedback.transformFeedback                = supported.extTransformFeedback.transformFeedback;
+    enabled.extTransformFeedback.geometryStreams                  = supported.extTransformFeedback.geometryStreams;
+#else
+    // Required for feature level 10_1
+    enabled.core.features.depthBiasClamp                          = VK_TRUE;
+    enabled.core.features.depthClamp                              = VK_TRUE;
+    enabled.core.features.dualSrcBlend                            = VK_TRUE;
+    enabled.core.features.fillModeNonSolid                        = VK_TRUE;
+    enabled.core.features.fullDrawIndexUint32                     = VK_TRUE;
+    enabled.core.features.geometryShader                          = VK_TRUE;
+    enabled.core.features.imageCubeArray                          = VK_TRUE;
+    enabled.core.features.independentBlend                        = VK_TRUE;
+    enabled.core.features.multiViewport                           = VK_TRUE;
+    enabled.core.features.occlusionQueryPrecise                   = VK_TRUE;
+    enabled.core.features.pipelineStatisticsQuery                 = supported.core.features.pipelineStatisticsQuery;
+    enabled.core.features.sampleRateShading                       = VK_TRUE;
+    enabled.core.features.samplerAnisotropy                       = supported.core.features.samplerAnisotropy;
+    enabled.core.features.shaderClipDistance                      = VK_TRUE;
+    enabled.core.features.shaderCullDistance                      = VK_TRUE;
+    enabled.core.features.shaderImageGatherExtended               = VK_TRUE;
+    enabled.core.features.textureCompressionBC                    = VK_TRUE;
+
+    enabled.vk12.samplerMirrorClampToEdge                         = VK_TRUE;
+
+    enabled.vk13.shaderDemoteToHelperInvocation                   = VK_TRUE;
+
+    enabled.extCustomBorderColor.customBorderColors               = supported.extCustomBorderColor.customBorderColorWithoutFormat;
+    enabled.extCustomBorderColor.customBorderColorWithoutFormat   = supported.extCustomBorderColor.customBorderColorWithoutFormat;
+
+    enabled.extTransformFeedback.transformFeedback                = VK_TRUE;
+    enabled.extTransformFeedback.geometryStreams                  = VK_TRUE;
+#endif'''
+    if old_block not in src:
+        raise SystemExit("ERROR: Could not locate D3D11Device::GetDeviceFeatures baseline block in src/d3d11/d3d11_device.cpp")
+    d3d11_dev.write_text(src.replace(old_block, new_block, 1), encoding="utf-8")
+    print("Patched src/d3d11/d3d11_device.cpp: Android-safe D3D11 baseline Vulkan feature gating.")
+
+# (h) src/d3d11/d3d11_features.cpp: allow Feature Level 11_0 on Android mobile Vulkan when
+#     fragmentStoresAndAtomics is supported even if tessellationShader/multiDrawIndirect is absent.
+d3d11_feat = root / "src/d3d11/d3d11_features.cpp"
+if not d3d11_feat.is_file():
+    raise SystemExit("ERROR: Missing src/d3d11/d3d11_features.cpp")
+src = d3d11_feat.read_text(encoding="utf-8")
+if "SNAPVM_ANDROID_FL11_RELAX" not in src:
+    old_fl = '''    // Check Feature Level 11_0 features
+    if (!m_features.core.features.drawIndirectFirstInstance
+     || !m_features.core.features.fragmentStoresAndAtomics
+     || !m_features.core.features.multiDrawIndirect
+     || !m_features.core.features.tessellationShader)
+      return D3D_FEATURE_LEVEL_10_1;'''
+    new_fl = '''    /* SNAPVM_ANDROID_FL11_RELAX: keep FL 11_0 on Android mobile Vulkan when fragmentStoresAndAtomics is present */
+#if defined(__ANDROID__)
+    if (!m_features.core.features.fragmentStoresAndAtomics)
+      return D3D_FEATURE_LEVEL_10_1;
+#else
+    // Check Feature Level 11_0 features
+    if (!m_features.core.features.drawIndirectFirstInstance
+     || !m_features.core.features.fragmentStoresAndAtomics
+     || !m_features.core.features.multiDrawIndirect
+     || !m_features.core.features.tessellationShader)
+      return D3D_FEATURE_LEVEL_10_1;
+#endif'''
+    if old_fl not in src:
+        raise SystemExit("ERROR: Could not locate GetMaxFeatureLevel FL 11_0 check in src/d3d11/d3d11_features.cpp")
+    d3d11_feat.write_text(src.replace(old_fl, new_fl, 1), encoding="utf-8")
+    print("Patched src/d3d11/d3d11_features.cpp: Android mobile Vulkan FL 11_0 relaxation.")
+
+# (i) src/d3d11/d3d11_main.cpp: always log DxvkError::message() on D3D11 device creation failure.
+d3d11_main = root / "src/d3d11/d3d11_main.cpp"
+if not d3d11_main.is_file():
+    raise SystemExit("ERROR: Missing src/d3d11/d3d11_main.cpp")
+src = d3d11_main.read_text(encoding="utf-8")
+if "SNAPVM_D3D11_ERR_DETAIL" not in src:
+    old_err = '      Logger::err("D3D11InternalCreateDevice: Failed to create D3D11 device");'
+    new_err = '      /* SNAPVM_D3D11_ERR_DETAIL */\n      Logger::err(std::string("D3D11InternalCreateDevice: Failed to create D3D11 device: ") + e.message());'
+    if old_err not in src:
+        raise SystemExit("ERROR: Could not locate D3D11InternalCreateDevice error log in src/d3d11/d3d11_main.cpp")
+    d3d11_main.write_text(src.replace(old_err, new_err, 1), encoding="utf-8")
+    print("Patched src/d3d11/d3d11_main.cpp: include DxvkError::message() on D3D11 creation failure.")
 PY
 
 MESON_OPTS_FILE="${WORK_DIR}/dxvk/meson_options.txt"

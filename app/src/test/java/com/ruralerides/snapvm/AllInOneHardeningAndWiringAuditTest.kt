@@ -2403,7 +2403,7 @@ class AllInOneHardeningAndWiringAuditTest {
             availableHostRamMb = 8192
         )
         assertTrue("Explicit VirtIO-SCSI must emit scsi-hd on scsi0.0 with bootindex=1", linuxVirtioScsiArgs.any { it == "scsi-hd,drive=drive0,bus=scsi0.0,bootindex=1" })
-        assertTrue("Explicit cache=unsafe must emit cache=unsafe", linuxVirtioScsiArgs.any { it.contains("id=drive0") && it.contains("cache=unsafe") })
+        assertTrue("QCOW2 must promote legacy cache=unsafe to crash-safe cache=writeback", linuxVirtioScsiArgs.any { it.contains("id=drive0") && it.contains("cache=writeback") })
 
         // 4. 3D AHB COMPOSER_OVERLAY usage flags, smooth 2D<->3D transition, and thread/process priority tuning
         val buildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()

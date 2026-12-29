@@ -191,11 +191,33 @@ static bool g_qge_shift_held = false;
 static uint8_t g_qge_rx_buf[sizeof(SnapQgePacket)];
 static size_t g_qge_rx_len = 0;
 
-/* One-shot telemetry guards */
+/* One-shot telemetry & watchdog guards */
 static int g_qge_sample_w = 0;
 static int g_qge_sample_h = 0;
 static uint32_t g_qge_sample_fmt = 0;
 static bool g_qge_input_logged = false;
+static bool g_qge_connect_err_logged = false;
+static int g_qge_consecutive_black_samples = 0;
+static bool g_qge_blackscreen_tripped = false;
+static uint64_t g_qge_last_black_check_ns = 0;
+
+static uint64_t snapqge_blackscreen_delay_ns(void)
+{
+    static uint64_t cached_ns = 0;
+    if (cached_ns == 0) {
+        uint64_t ms = 2000ULL;
+        const char *env = getenv("SNAPVM_QGE_BLACKSCREEN_MS");
+        if (env != NULL && env[0] != '\0') {
+            char *endp = NULL;
+            unsigned long parsed = strtoul(env, &endp, 10);
+            if (endp != env && parsed >= 500UL && parsed <= 60000UL) {
+                ms = (uint64_t)parsed;
+            }
+        }
+        cached_ns = ms * 1000000ULL;
+    }
+    return cached_ns;
+}
 
 static void snapqge_reset_ahb_cache_locked(void)
 {
@@ -523,9 +545,16 @@ static bool snapqge_try_connect_locked(void)
     addr.sun_family = AF_UNIX;
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", g_qge_sock_path);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        int err = errno;
+        if (!g_qge_connect_err_logged) {
+            g_qge_connect_err_logged = true;
+            fprintf(stderr, "[SNAPVM-QGE] connect(%s) failed errno=%d (%s)\n",
+                    g_qge_sock_path, err, strerror(err));
+        }
         close(fd);
         return false;
     }
+    g_qge_connect_err_logged = false;
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags >= 0) {
         fcntl(fd, F_SETFL, flags | O_NONBLOCK);
@@ -682,12 +711,16 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
     }
 
     const uint64_t now_ns = snapqge_now_ns();
+    const uint64_t diag_delay_ns = snapqge_blackscreen_delay_ns();
     const bool mode_sample_due = (g_qge_sample_w != w || g_qge_sample_h != h || g_qge_sample_fmt != (uint32_t)fmt);
     const bool wddm_diag_due = (!g_qge_wddm_diag_logged &&
                                 g_qge_wddm_diag_start_ns > 0 &&
                                 now_ns > g_qge_wddm_diag_start_ns &&
-                                (now_ns - g_qge_wddm_diag_start_ns) >= SNAPQGE_WDDM_DIAG_DELAY_NS);
-    if (mode_sample_due || wddm_diag_due) {
+                                (now_ns - g_qge_wddm_diag_start_ns) >= diag_delay_ns);
+    const bool periodic_black_check = (g_qge_wddm_diag_start_ns > 0 &&
+                                       now_ns > g_qge_last_black_check_ns &&
+                                       (now_ns - g_qge_last_black_check_ns) >= 1000000000ULL);
+    if (mode_sample_due || wddm_diag_due || periodic_black_check) {
         int sampled = 0;
         int non_zero = 0;
         const int step_y = h > 16 ? h / 16 : 1;
@@ -699,6 +732,23 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
                 if ((srow[sx] & 0x00FFFFFFu) != 0u) {
                     non_zero++;
                 }
+            }
+        }
+        g_qge_last_black_check_ns = now_ns;
+        if (non_zero > 0) {
+            g_qge_consecutive_black_samples = 0;
+            g_qge_blackscreen_tripped = false;
+        } else if (g_qge_wddm_diag_start_ns > 0 &&
+                   now_ns > g_qge_wddm_diag_start_ns &&
+                   (now_ns - g_qge_wddm_diag_start_ns) >= diag_delay_ns) {
+            g_qge_consecutive_black_samples++;
+            if (g_qge_consecutive_black_samples >= 2 && !g_qge_blackscreen_tripped) {
+                g_qge_blackscreen_tripped = true;
+                fprintf(stderr,
+                        "[SNAPVM-QGE-WATCHDOG] sustained_all_black samples=%d w=%d h=%d ahbFrames=%llu dpyUpdates=%llu\n",
+                        g_qge_consecutive_black_samples, w, h,
+                        (unsigned long long)g_qge_ahb_frames,
+                        (unsigned long long)g_qge_dpy_updates);
             }
         }
         if (mode_sample_due) {
@@ -974,6 +1024,62 @@ static const DisplayChangeListenerOps g_qge_ops = {
 };
 
 /*
+ * Called synchronously from vmsvga_reset() BEFORE vmsvga3d_reset() / vmsvga_screen_reset()
+ * frees s->screen_base so SnapQGE never dereferences unmapped DisplaySurface memory
+ * during QMP system_reset (fixes instant SIGSEGV si_code=1 on VM reboot).
+ */
+__attribute__((visibility("default"), used))
+bool snapqge_is_blackscreen_tripped(void)
+{
+    bool tripped;
+    qemu_mutex_lock(&g_qge_lock);
+    tripped = g_qge_blackscreen_tripped;
+    qemu_mutex_unlock(&g_qge_lock);
+    return tripped;
+}
+
+__attribute__((visibility("default"), used))
+void snapqge_force_2d_memfd(const char *reason)
+{
+    qemu_mutex_lock(&g_qge_lock);
+    snapqge_reset_ahb_cache_locked();
+    g_qge_active_path = 1;
+    g_qge_dirty = true;
+    fprintf(stderr,
+            "[SNAPVM-QGE-WATCHDOG] forcing 2D-memfd-ZeroCopy fallback (reason=%s)\n",
+            reason != NULL ? reason : "unspecified");
+    qemu_mutex_unlock(&g_qge_lock);
+}
+
+__attribute__((visibility("default"), used))
+void snapqge_on_mode_switch(void)
+{
+    qemu_mutex_lock(&g_qge_lock);
+    snapqge_reset_ahb_cache_locked();
+    g_qge_dirty = true;
+    g_qge_consecutive_black_samples = 0;
+    g_qge_blackscreen_tripped = false;
+    qemu_mutex_unlock(&g_qge_lock);
+}
+
+__attribute__((visibility("default"), used))
+void snapqge_on_vm_reset(void)
+{
+    qemu_mutex_lock(&g_qge_lock);
+    g_qge_surface = NULL;
+    g_qge_last_surface_data = NULL;
+    snapqge_reset_ahb_cache_locked();
+    g_qge_dirty = false;
+    g_qge_wddm_diag_start_ns = 0;
+    g_qge_wddm_diag_logged = false;
+    g_qge_consecutive_black_samples = 0;
+    g_qge_blackscreen_tripped = false;
+    g_qge_last_black_check_ns = 0;
+    fprintf(stderr, "[SNAPVM-QGE] vm_reset: detached DisplaySurface & cleared 3D AHB cache safely\n");
+    qemu_mutex_unlock(&g_qge_lock);
+}
+
+/*
  * Zero-copy GPU AHardwareBuffer submission hook (with GPU acquire sync fence fd) called
  * from vmware_vga_dxvk_wsi.c whenever DXVK presents a live Vulkan swapchain frame.
  * Always takes ownership of acquire_fence_fd and closes it before returning.
@@ -1060,8 +1166,12 @@ void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, in
         g_ahb_cache[slot] = NULL;
     }
     if (ok && need_send_handle) {
-        if (g_ahb_send_fn(ahb_ptr, g_qge_fd) != 0) {
-            fprintf(stderr, "[SNAPVM-QGE] AHardwareBuffer_sendHandleToUnixSocket failed (falling back to 2D-memfd-ZeroCopy)\n");
+        int send_rc = g_ahb_send_fn(ahb_ptr, g_qge_fd);
+        if (send_rc != 0) {
+            int err = errno;
+            fprintf(stderr,
+                    "[SNAPVM-QGE] AHardwareBuffer_sendHandleToUnixSocket failed rc=%d errno=%d (%s) (falling back to 2D-memfd-ZeroCopy)\n",
+                    send_rc, err, strerror(err));
             g_ahb_cache[slot] = NULL;
             ok = false;
         }

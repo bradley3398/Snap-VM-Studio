@@ -1,0 +1,300 @@
+package com.ruralerides.snapvm
+
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.ProcTelemetryReader
+import com.ruralerides.snapvm.engine.QemuCommandBuilder
+import com.ruralerides.snapvm.engine.SnapQgeDisplayClient
+import com.ruralerides.snapvm.engine.UniversalDeviceProfileEngine
+import com.ruralerides.snapvm.engine.VmRuntimeTunerConfig
+import com.ruralerides.snapvm.engine.VncClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * Verifies the 3 confirmed fixes from the Samsung SM-S936U (Android 17 / Adreno 830)
+ * Windows 7 Aero Glass 3D x64 (vm_15) diagnostic log audit:
+ *  1. Bug 1: DXVK Android D3D11 Vulkan feature gating + FL 10_1/10_0 fallback + D3D11/readback diagnostics.
+ *  2. Bug 2: Safe vmsvga_reset() / vmsvga_screen_base_clear() / SnapQGE / WSI teardown (no SIGSEGV on system_reset).
+ *  3. Bug 3: QCOW2 cache=writeback crash protection, 4-vCPU TCG cap, and 60 Hz default (120 Hz still selectable).
+ */
+class Win7WddmResetAndLaunchSafetyAuditTest {
+
+    private fun resolveRepoRoot(): File {
+        var dir: File? = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        while (dir != null) {
+            if (File(dir, "scripts/phase2/build_qemu_vmvga_android.sh").exists()) {
+                return dir
+            }
+            dir = dir.parentFile
+        }
+        error("Could not locate SnapVM repository root containing scripts/phase2/build_qemu_vmvga_android.sh")
+    }
+
+    @Test
+    fun `bug1 dxvk android d3d11 feature gating and qemu vmvga d3d11 diagnostics are wired`() {
+        val repoRoot = resolveRepoRoot()
+        val dxvkBuildSh = File(repoRoot, "scripts/phase2/build_dxvk_native_android.sh").readText()
+        assertTrue(
+            "build_dxvk_native_android.sh must gate desktop-only Vulkan features in D3D11Device::GetDeviceFeatures on __ANDROID__",
+            dxvkBuildSh.contains("SNAPVM_ANDROID_D3D11_FEATURES") &&
+                dxvkBuildSh.contains("supported.core.features.textureCompressionBC") &&
+                dxvkBuildSh.contains("supported.vk12.samplerMirrorClampToEdge")
+        )
+        assertTrue(
+            "build_dxvk_native_android.sh must relax desktop-only FL 11_0 caps on __ANDROID__",
+            dxvkBuildSh.contains("SNAPVM_ANDROID_FL11_RELAX")
+        )
+        assertTrue(
+            "build_dxvk_native_android.sh must include DxvkError message in D3D11InternalCreateDevice error log",
+            dxvkBuildSh.contains("SNAPVM_D3D11_ERR_DETAIL") &&
+                dxvkBuildSh.contains("e.message()")
+        )
+
+        val qemuBuildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        assertTrue(
+            "vmware_vga_dxvk.c must support FL 10_1/10_0 fallback and log [SNAPVM-VMVGA-D3D11] instead of silently freeing d3d11_err",
+            qemuBuildSh.contains("[SNAPVM-VMVGA-D3D11]") &&
+                qemuBuildSh.contains("snapvm_vmvga_dxvk_get_d3d11_diag") &&
+                qemuBuildSh.contains("0xa100u")
+        )
+        assertTrue(
+            "vmware_vga.c / vmware_vga_3d.c / vmware_vga_gmr.c must report expanded WDDM readback telemetry in [SNAPVM-VMVGA-DIAG]",
+            qemuBuildSh.contains("gmrfbBlits=") &&
+                qemuBuildSh.contains("gbUpdates=") &&
+                qemuBuildSh.contains("syncRbOk=") &&
+                qemuBuildSh.contains("d3d11Hr=0x%08x") &&
+                qemuBuildSh.contains("d3d11Fl=0x%x") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-READBACK]")
+        )
+    }
+
+    @Test
+    fun `bug2 vmsvga_reset detaches display surface and snapqge before freeing screen_base`() {
+        val repoRoot = resolveRepoRoot()
+        val qemuBuildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        val snapQgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
+
+        assertTrue(
+            "snapvm_qge.c must export snapqge_on_vm_reset() to clear DisplaySurface and AHB state under lock",
+            snapQgeC.contains("void snapqge_on_vm_reset(void)") &&
+                snapQgeC.contains("g_qge_surface = NULL;") &&
+                snapQgeC.contains("g_qge_last_surface_data = NULL;") &&
+                snapQgeC.contains("[SNAPVM-QGE] vm_reset:")
+        )
+        assertTrue(
+            "vmware_vga.c vmsvga_reset must cancel timers/BH, lock-and-drain WSI, call snapqge_on_vm_reset, and rebind console surface before freeing screen_base",
+            qemuBuildSh.contains("SNAPVM_VMVGA_SAFE_RESET") &&
+                qemuBuildSh.contains("vmsvga3d_dxvk_wsi_lock_and_drain(s->dxvk)") &&
+                qemuBuildSh.contains("snapqge_on_vm_reset") &&
+                qemuBuildSh.contains("qemu_create_displaysurface(safe_w, safe_h)") &&
+                qemuBuildSh.contains("qemu_bh_cancel(s->cb_bh)")
+        )
+        assertTrue(
+            "vmware_vga_gmr.c vmsvga_screen_base_clear must guard against freeing an active DisplaySurface backing buffer",
+            qemuBuildSh.contains("SNAPVM_GMR_SAFE_SCREEN_CLEAR")
+        )
+        assertTrue(
+            "vmware_vga_dxvk_wsi.c must guard AImageReader teardown with atomic teardown flag and trylock",
+            qemuBuildSh.contains("vmsvga3d_dxvk_wsi_teardown") &&
+                qemuBuildSh.contains("pthread_mutex_trylock(&vmsvga3d_dxvk_wsi_lock)")
+        )
+    }
+
+    @Test
+    fun `bug3 qcow2 promotes unsafe to writeback, tcg caps vcpus at 4, and refresh defaults to 60hz`() {
+        // 1. Default entity uses crash-safe writeback and 60 Hz
+        val defaultVm = VirtualMachineEntity(
+            id = 15,
+            name = "Windows 7 Aero Glass 3D x64",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 7,
+            ramLimitMb = 3072,
+            primaryImageUri = "content://win7.qcow2",
+            primaryImageName = "win7_aero.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32_000_000_000L,
+            vgaCard = "vmvga",
+            displayBackend = QemuCommandBuilder.DISPLAY_QGE
+        )
+        assertEquals("writeback", defaultVm.diskCacheMode)
+        assertEquals(60, defaultVm.targetGuestRefreshRateHz)
+
+        // 2. Legacy Room VM (e.g. vm_15) with diskCacheMode="unsafe" and cpuCores=7 is protected
+        val legacyVm15 = defaultVm.copy(diskCacheMode = "unsafe", cpuCores = 7)
+        val (repairedVm, repairNotes) = QemuCommandBuilder.autoRepairLaunchConfig(
+            vm = legacyVm15,
+            isSoftwareTcg = true,
+            availableHostRamMb = 5000
+        )
+        assertEquals("writeback", repairedVm.diskCacheMode)
+        assertEquals(4, repairedVm.cpuCores)
+        assertTrue(repairNotes.any { it.contains("writeback") })
+        assertTrue(repairNotes.any { it.contains("4") && it.contains("TCG") })
+
+        // Even if buildCommand is called directly with legacy diskCacheMode="unsafe" & cpuCores=7 under TCG:
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = legacyVm15,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/user/0/com.ruralerides.snapvm/files/vms/vm_15/disk.qcow2",
+            availableHostRamMb = 5000
+        )
+        val smpIdx = cmd.indexOf("-smp")
+        assertTrue("Expected -smp in command", smpIdx >= 0 && smpIdx + 1 < cmd.size)
+        assertEquals("4,sockets=1,cores=4,threads=1", cmd[smpIdx + 1])
+
+        val driveArg = cmd.first { it.contains("id=drive0") }
+        assertTrue("QCOW2 drive must emit cache=writeback: $driveArg", driveArg.contains("cache=writeback"))
+        assertFalse("QCOW2 drive must never emit cache=unsafe: $driveArg", driveArg.contains("cache=unsafe"))
+
+        // KVM launches are NOT capped at 4 cores; dynamic host ceiling scales safely on low-core devices
+        assertEquals(7, QemuCommandBuilder.resolveSafeVcpuCount(requestedCores = 7, useKvm = true))
+        assertEquals(4, QemuCommandBuilder.resolveSafeVcpuCount(requestedCores = 7, useKvm = false))
+        assertEquals(2, QemuCommandBuilder.defaultMaxTcgVcpus(hostLogicalCores = 4))
+        assertEquals(4, QemuCommandBuilder.defaultMaxTcgVcpus(hostLogicalCores = 8))
+        assertEquals(1, QemuCommandBuilder.resolveSafeVcpuCount(requestedCores = 7, useKvm = true, isAcpiDisabled = true))
+
+        // Auto-recommendation helpers cap at 4 cores on 8-core flagship SoCs
+        assertTrue(ProcTelemetryReader.recommendedTcgCores() in 2..4)
+        assertEquals(
+            4,
+            UniversalDeviceProfileEngine.computeRecommendedVcpus(
+                tier = UniversalDeviceProfileEngine.DevicePerformanceTier.ULTRA,
+                cpuTopology = null,
+                totalCoreCount = 8
+            )
+        )
+
+        // 3. Display & QGE refresh defaults to 60 Hz while 120 Hz remains selectable
+        assertEquals(60, VmRuntimeTunerConfig().refreshRateHz)
+        assertEquals(60, VncClient(CoroutineScope(Dispatchers.Unconfined)).targetFps.value)
+        assertTrue(120 in SnapQgeDisplayClient.SUPPORTED_REFRESH_RATES_HZ)
+        assertEquals(120, SnapQgeDisplayClient.normalizeRefreshRateHz(120))
+        assertEquals(60, SnapQgeDisplayClient.normalizeRefreshRateHz(60))
+    }
+
+    @Test
+    fun `guardrail1_2_5 blackscreen watchdog, zero silent errors, lock-and-drain, and unstripped symbol archiving are wired`() {
+        val repoRoot = resolveRepoRoot()
+        val qemuBuildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        val dxvkBuildSh = File(repoRoot, "scripts/phase2/build_dxvk_native_android.sh").readText()
+        val snapQgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
+        val displayHostCpp = File(repoRoot, "app/src/main/cpp/snap_display_host.cpp").readText()
+        val buildWorkflowYml = File(repoRoot, ".github/workflows/build.yml").readText()
+        val manualPhase2Yml = File(repoRoot, ".github/workflows/snapvm-native-phase2.yml").readText()
+
+        // Item 1: configurable black-screen watchdog + zero silent errors
+        assertTrue(
+            "vmware_vga.c must expose configurable black-screen watchdog with CPU readback fallback & error codes",
+            qemuBuildSh.contains("SNAPVM_VMVGA_BLACKSCREEN_WATCHDOG_MS") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-WATCHDOG] fallback=cpu_readback") &&
+                qemuBuildSh.contains("lastVkResult=%d lastWsiRc=%d") &&
+                qemuBuildSh.contains("snapqge_force_2d_memfd")
+        )
+        assertTrue(
+            "vmware_vga_dxvk_wsi.c must log VkResult, media_status_t, and dlerror on first failure",
+            qemuBuildSh.contains("vkCreateAndroidSurfaceKHR failed VkResult=%d") &&
+                qemuBuildSh.contains("vkCreateHeadlessSurfaceEXT failed VkResult=%d") &&
+                qemuBuildSh.contains("AImageReader acquireLatest failed media_status=%d") &&
+                qemuBuildSh.contains("dlopen(libmediandk.so) failed:")
+        )
+        assertTrue(
+            "build_dxvk_native_android.sh must read SNAPVM_DXVK_DEFAULT_W/H/HZ and log VkResult on failure",
+            dxvkBuildSh.contains("SNAPVM_DXVK_DEFAULT_W") &&
+                dxvkBuildSh.contains("SNAPVM_DXVK_DEFAULT_HZ") &&
+                dxvkBuildSh.contains("vkCreateDevice failed VkResult=") &&
+                dxvkBuildSh.contains("vkEnumerateDeviceExtensionProperties(count) failed VkResult=")
+        )
+        assertTrue(
+            "snapvm_qge.c must expose black-screen watchdog exports, AHB cache reset, and errno/rc logs",
+            snapQgeC.contains("SNAPVM_QGE_BLACKSCREEN_MS") &&
+                snapQgeC.contains("snapqge_is_blackscreen_tripped") &&
+                snapQgeC.contains("snapqge_force_2d_memfd") &&
+                snapQgeC.contains("snapqge_on_mode_switch") &&
+                snapQgeC.contains("connect(%s) failed errno=%d") &&
+                snapQgeC.contains("AHardwareBuffer_sendHandleToUnixSocket failed rc=%d errno=%d")
+        )
+        assertTrue(
+            "snap_display_host.cpp must log errno/rc on mmap/recvHandle/lock failures and expose nativeQgeFlushForVmReset",
+            displayHostCpp.contains("host mmap(memfd %zu bytes) failed errno=%d") &&
+                displayHostCpp.contains("AHardwareBuffer_recvHandleFromUnixSocket failed rc=%d errno=%d") &&
+                displayHostCpp.contains("AHardwareBuffer_lock fallback failed rc=%d") &&
+                displayHostCpp.contains("nativeQgeFlushForVmReset")
+        )
+
+        // Item 5: -g1 DWARF line tables + archive unstripped binaries BEFORE strip + CI upload outside jniLibs
+        val archiveIdx = qemuBuildSh.indexOf("libqemu-system-x86_64-vmvga.so.unstripped")
+        val stripIdx = qemuBuildSh.indexOf("\"\${STRIP}\" --strip-unneeded \"\${BUILD_DIR}/qemu-system-x86_64\"")
+        assertTrue("QEMU configure must include -g1 line tables for llvm-addr2line", qemuBuildSh.contains("-O2 -g1 "))
+        assertTrue("Unstripped symbol archive must happen BEFORE STRIP", archiveIdx in 1 until stripIdx)
+        assertTrue("build.yml must upload snapvm-phase2-symbols-arm64 artifact", buildWorkflowYml.contains("snapvm-phase2-symbols-arm64"))
+        assertTrue("snapvm-native-phase2.yml must upload snapvm-phase2-symbols-arm64 artifact", manualPhase2Yml.contains("snapvm-phase2-symbols-arm64"))
+    }
+
+    @Test
+    fun `guardrail4 safe2dBoot transiently forces std vga and stock qemu without modifying saved vm_15`() {
+        val savedVm15 = VirtualMachineEntity(
+            id = 15,
+            name = "Windows 7 Aero Glass 3D x64",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 3072,
+            primaryImageUri = "content://win7.qcow2",
+            primaryImageName = "win7_aero.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32_000_000_000L,
+            vgaCard = "vmvga-aero-dxvk",
+            enable3dAcceleration = true,
+            gpuAccelMode = "VMVGA_AERO_DXVK",
+            displayBackend = QemuCommandBuilder.DISPLAY_QGE,
+            snapQgeAhbEnabled = true,
+            usbController = "piix3-usb-uhci",
+            storageController = "ahci",
+            bootloaderMode = "SEABIOS_LEGACY",
+            diskCacheMode = "writeback"
+        )
+
+        val transientSafeVm = QemuCommandBuilder.applySafe2dBootOverrides(savedVm15)
+
+        // Saved Room VM entity remains untouched
+        assertEquals("vmvga-aero-dxvk", savedVm15.vgaCard)
+        assertTrue(savedVm15.enable3dAcceleration)
+        assertEquals(QemuCommandBuilder.DISPLAY_QGE, savedVm15.displayBackend)
+        assertTrue(savedVm15.snapQgeAhbEnabled)
+
+        // Transient Safe 2D Boot copy switches cleanly to -vga std + stock QEMU + VNC while keeping disk/USB/RAM/BIOS
+        assertEquals("std", transientSafeVm.vgaCard)
+        assertFalse(transientSafeVm.enable3dAcceleration)
+        assertEquals(QemuCommandBuilder.DISPLAY_VNC, transientSafeVm.displayBackend)
+        assertFalse(transientSafeVm.snapQgeAhbEnabled)
+        assertEquals(savedVm15.primaryImageUri, transientSafeVm.primaryImageUri)
+        assertEquals(savedVm15.storageController, transientSafeVm.storageController)
+        assertEquals(savedVm15.usbController, transientSafeVm.usbController)
+        assertEquals(savedVm15.ramLimitMb, transientSafeVm.ramLimitMb)
+        assertEquals(savedVm15.bootloaderMode, transientSafeVm.bootloaderMode)
+
+        // Binary routing leaves libqemu-system-x86_64-vmvga.so behind and selects stock libqemu-system-x86_64.so
+        assertEquals(
+            "libqemu-system-x86_64.so",
+            QemuCommandBuilder.binaryFileNameForVm(transientSafeVm)
+        )
+
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = transientSafeVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/user/0/com.ruralerides.snapvm/files/vms/vm_15/disk.qcow2",
+            availableHostRamMb = 5000
+        )
+        assertTrue("Safe 2D Boot must emit -vga std or VGA device: $cmd", cmd.contains("-vga") || cmd.any { it.contains("VGA") })
+        assertFalse("Safe 2D Boot must NOT emit vmvga device: $cmd", cmd.any { it.contains("vmvga") })
+        assertTrue("Safe 2D Boot must preserve cache=writeback on QCOW2", cmd.any { it.contains("cache=writeback") })
+    }
+}

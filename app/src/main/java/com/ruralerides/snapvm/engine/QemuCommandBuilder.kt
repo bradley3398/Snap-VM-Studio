@@ -187,6 +187,50 @@ object QemuCommandBuilder {
     const val ARCH_X86_64 = "x86_64"
     const val ARCH_I386 = "i386"
 
+    /**
+     * Maximum auto/launch vCPU count under software MTTCG (`!useKvm`).
+     * Capping TCG guests at 4 cores on 8-core Snapdragon/ARM64 SoCs leaves 4 host cores
+     * free for DXVK/Vulkan, SnapQGE composition, AAudio, and Android SurfaceFlinger.
+     */
+    const val MAX_AUTO_TCG_VCPUS = 4
+
+    /**
+     * Computes a non-hardcoded host-aware TCG vCPU ceiling so low-core devices also retain
+     * host headroom for SurfaceFlinger/audio while 8+ core devices cap at [MAX_AUTO_TCG_VCPUS].
+     */
+    fun defaultMaxTcgVcpus(hostLogicalCores: Int = Runtime.getRuntime().availableProcessors()): Int {
+        val safeHost = hostLogicalCores.coerceAtLeast(1)
+        val halfHost = (safeHost / 2).coerceAtLeast(1)
+        return halfHost.coerceAtMost(MAX_AUTO_TCG_VCPUS)
+    }
+
+    fun resolveSafeVcpuCount(
+        requestedCores: Int,
+        useKvm: Boolean,
+        isAcpiDisabled: Boolean = false,
+        maxTcgVcpus: Int = MAX_AUTO_TCG_VCPUS
+    ): Int {
+        if (isAcpiDisabled) return 1
+        val clamped = requestedCores.coerceAtLeast(1)
+        val tcgCap = maxTcgVcpus.coerceAtLeast(1)
+        return if (useKvm) clamped else clamped.coerceAtMost(tcgCap)
+    }
+
+    /**
+     * Produces a transient in-memory copy of [vm] for one-tap "Safe 2D Boot" recovery:
+     * forces `-vga std` + VNC display (routing to stock `libqemu-system-x86_64.so` and bypassing
+     * `vmvga`, DXVK, and SnapQGE AHB completely) without modifying the saved Room entity,
+     * disk image, storage controller, RAM, bootloader, or USB controller.
+     */
+    fun applySafe2dBootOverrides(vm: VirtualMachineEntity): VirtualMachineEntity = vm.copy(
+        vgaCard = "std",
+        enable3dAcceleration = false,
+        virglOpenGlEs = false,
+        gpuAccelMode = "STANDARD_2D",
+        displayBackend = DISPLAY_VNC,
+        snapQgeAhbEnabled = false
+    )
+
     const val DISPLAY_QGE = "QGE"
     const val DISPLAY_SDL2 = "SDL2"
     const val DISPLAY_SDL_NATIVE = "SDL_NATIVE"
@@ -559,6 +603,16 @@ object QemuCommandBuilder {
         ) {
             fixed = fixed.copy(usbController = "piix3-usb-uhci")
             repairs += "Routed x86 Windows 7/Vista/XP USB controller to piix3-usb-uhci (bus=uhci.0)."
+        }
+        if (fixed.primaryImageFormat.equals("QCOW2", ignoreCase = true) &&
+            fixed.diskCacheMode.equals("unsafe", ignoreCase = true)
+        ) {
+            fixed = fixed.copy(diskCacheMode = "writeback")
+            repairs += "Upgraded QCOW2 disk cache from 'unsafe' to 'writeback' to prevent refcount/NTFS corruption on crash or reset."
+        }
+        if (isSoftwareTcg && fixed.cpuCores > MAX_AUTO_TCG_VCPUS) {
+            fixed = fixed.copy(cpuCores = MAX_AUTO_TCG_VCPUS)
+            repairs += "Capped software TCG vCPUs from ${vm.cpuCores} to $MAX_AUTO_TCG_VCPUS to preserve host CPU headroom for DXVK/Vulkan/SnapQGE."
         }
         if (availableHostRamMb > 0) {
             val safeCapMb = computeSafeRamCapMb(availableHostRamMb)
@@ -1518,7 +1572,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 384,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -1557,7 +1611,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 512,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -1596,7 +1650,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 1024,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -1635,7 +1689,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 1024,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -1713,7 +1767,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 1024,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -1752,7 +1806,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 768,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -1907,7 +1961,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 768,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -1944,7 +1998,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 384,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -1981,7 +2035,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 384,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -2018,7 +2072,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 512,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -2286,7 +2340,7 @@ object QemuCommandBuilder {
             bootloaderMode = "SEABIOS_LEGACY",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 256,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = false,
             virtioMultiQueue = false,
@@ -2363,7 +2417,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 256,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -2437,7 +2491,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2_NVRAM",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 768,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -2594,7 +2648,7 @@ object QemuCommandBuilder {
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 768,
-            diskCacheMode = "unsafe",
+            diskCacheMode = "writeback",
             diskAioMode = "threads",
             ioThreadEnabled = true,
             virtioMultiQueue = true,
@@ -3482,7 +3536,7 @@ object QemuCommandBuilder {
         )
         args.addAll(snapFirmwareIdentityArgs)
 
-        val cores = if (isAcpiDisabled) 1 else vm.cpuCores.coerceAtLeast(1)
+        val cores = resolveSafeVcpuCount(vm.cpuCores, useKvm, isAcpiDisabled)
         args.add("-smp")
         if (isLegacyXpCompat || isAcpiDisabled) {
             // Keep XP / XP x64 / non-ACPI CPU topology flat and simple (no modern socket/die/hotplug topology)
@@ -3874,6 +3928,7 @@ object QemuCommandBuilder {
                         isMaxPerfMinimal ||
                         (effectiveStorageCtrl == "virtio-blk" && vm.osFamily.equals("Windows", ignoreCase = true) && vm.fastRdpMode)
                     val effectiveDriveCache = when {
+                        fmt == "qcow2" && safeCacheMode == "unsafe" -> "writeback"
                         safeCacheMode == "unsafe" -> "unsafe"
                         forceWritebackThreads -> "writeback"
                         else -> safeCacheMode

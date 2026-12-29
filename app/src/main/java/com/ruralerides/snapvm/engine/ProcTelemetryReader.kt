@@ -709,12 +709,12 @@ class ProcTelemetryReader(private val context: Context) {
 
         /**
          * Returns the optimal vCPU count for software MTTCG on ARM64 SoCs:
-         * matching physical Performance/Prime cores (clamped 2..7) avoids lock-holder preemption
-         * while letting flagship Oryon / Cortex-X + A7xx cores run Windows & Linux smoothly.
+         * capped at 4 cores (`2..4`) so an 8-core SoC reserves host cores for DXVK/Vulkan,
+         * SnapQGE composition, AAudio, and Android SurfaceFlinger instead of starving them.
          */
         fun recommendedTcgCores(): Int {
             val (fastCores, _) = readPerformanceCpuMask()
-            return fastCores.size.coerceIn(2, 7)
+            return fastCores.size.coerceIn(2, 4)
         }
 
         /**

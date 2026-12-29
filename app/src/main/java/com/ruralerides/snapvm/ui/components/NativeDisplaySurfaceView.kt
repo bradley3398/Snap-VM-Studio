@@ -75,7 +75,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     private var activeButtonMask: Int = 0
 
     @Volatile
-    private var targetRefreshHz: Int = 120
+    private var targetRefreshHz: Int = 60
 
     @Volatile
     private var renderScale: Float = 1.0f

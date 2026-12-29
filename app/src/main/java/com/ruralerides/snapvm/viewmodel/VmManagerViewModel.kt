@@ -2260,7 +2260,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _globalTcgTbSizeMb = MutableStateFlow(prefs.getInt("global_tcg_tb_size_mb", 512).coerceIn(128, 2048))
     val globalTcgTbSizeMb: StateFlow<Int> = _globalTcgTbSizeMb.asStateFlow()
 
-    private val _globalDiskCacheMode = MutableStateFlow(prefs.getString("global_disk_cache_mode", "unsafe") ?: "unsafe")
+    private val _globalDiskCacheMode = MutableStateFlow(prefs.getString("global_disk_cache_mode", "writeback") ?: "writeback")
     val globalDiskCacheMode: StateFlow<String> = _globalDiskCacheMode.asStateFlow()
 
     private val _globalDiskAioMode = MutableStateFlow(prefs.getString("global_disk_aio_mode", "threads") ?: "threads")
@@ -2322,7 +2322,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             isThrottled = false,
             thresholdC = _thermalThresholdC.value,
             actionMode = _thermalThrottleAction.value,
-            effectiveFps = prefs.getInt("default_target_fps", 120).coerceIn(15, 144),
+            effectiveFps = prefs.getInt("default_target_fps", 60).coerceIn(15, 144),
             throttledVcpuCap = _thermalThrottledVcpuCap.value
         )
     )
@@ -2364,7 +2364,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 else -> if (kvmAccessible) {
                     hostSpecs.cpuCoreCount.coerceIn(2, 8)
                 } else {
-                    ProcTelemetryReader.recommendedTcgCores().coerceAtLeast(vm.cpuCores.coerceIn(2, 6))
+                    ProcTelemetryReader.recommendedTcgCores()
+                        .coerceAtMost(QemuCommandBuilder.MAX_AUTO_TCG_VCPUS)
                 }
             }
             val effectiveTbMb = when (normalizedProfile) {
@@ -2372,7 +2373,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 "BALANCED" -> tbSizeMb.coerceIn(256, 512)
                 else -> tbSizeMb.coerceIn(256, 2048)
             }
-            val safeCache = if (diskCacheMode in setOf("unsafe", "writeback", "none", "writethrough")) diskCacheMode else "unsafe"
+            val safeCache = if (diskCacheMode in setOf("unsafe", "writeback", "none", "writethrough")) diskCacheMode else "writeback"
             val safeAio = if (diskAioMode in setOf("threads", "io_uring", "native")) diskAioMode else "threads"
             val effectiveIoThread = if (isPreVistaWindows) false else ioThreadEnabled
             val effectiveHyperV = if (isPreVistaWindows) false else if (isX86 && isWindows) true else vm.hyperVEnlightenments
@@ -2418,7 +2419,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         )
 
         // Restore saved VNC FPS, render scale, audio, and boot preferences
-        vncClient.setTargetFps(prefs.getInt("default_target_fps", 120).coerceIn(30, 144))
+        vncClient.setTargetFps(prefs.getInt("default_target_fps", 60).coerceIn(30, 144))
         vncClient.setTurboVideoMode(prefs.getBoolean("default_turbo_video", true))
         vncClient.setRenderScale(prefs.getFloat("default_render_scale", 1.0f))
         processManager.autoBootAnyKeyEnabled = _autoBootAnyKeyEnabled.value
@@ -2733,7 +2734,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         } else if (wasThrottled && !shouldThrottle) {
             _lastThermalTransitionMs = System.currentTimeMillis()
             val restoreFps = _preThrottleTargetFps
-                ?: prefs.getInt("default_target_fps", 120).coerceIn(15, 144)
+                ?: prefs.getInt("default_target_fps", 60).coerceIn(15, 144)
             _preThrottleTargetFps = null
             vncClient.setTargetFps(restoreFps)
 
@@ -2813,7 +2814,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         prefs.edit().putString("thermal_throttle_action", action.id).apply()
         if (_thermalThrottleStatus.value.isThrottled) {
             if (action == ThermalThrottleAction.REDUCE_VCPU_ONLY && prevAction != ThermalThrottleAction.REDUCE_VCPU_ONLY) {
-                val restoreFps = _preThrottleTargetFps ?: prefs.getInt("default_target_fps", 120)
+                val restoreFps = _preThrottleTargetFps ?: prefs.getInt("default_target_fps", 60)
                 vncClient.setTargetFps(restoreFps)
             }
             val vm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }
@@ -2833,7 +2834,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         _thermalThrottledFps.value = clamped
         prefs.edit().putInt("thermal_throttled_fps", clamped).apply()
         if (_thermalThrottleStatus.value.isThrottled && _thermalThrottleAction.value != ThermalThrottleAction.REDUCE_VCPU_ONLY) {
-            val baseFps = _preThrottleTargetFps ?: prefs.getInt("default_target_fps", 120)
+            val baseFps = _preThrottleTargetFps ?: prefs.getInt("default_target_fps", 60)
             vncClient.setTargetFps(ThermalThrottleGovernor.computeThrottledTargetFps(baseFps, clamped))
         }
         evaluateThermalThrottling()
@@ -3124,13 +3125,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         processManager.setAudioMuted(false)
         processManager.setAudioVolume(1.0f)
         processManager.setAudioLatencyMode(AudioLatencyMode.SMOOTH_ANTI_CRACKLE)
-        vncClient.setTargetFps(120)
+        vncClient.setTargetFps(60)
         vncClient.setTurboVideoMode(true)
         vncClient.setRenderScale(1.0f)
         _globalSpeedOverrideEnabled.value = false
         _globalSpeedProfile.value = "TURBO_MAX"
         _globalTcgTbSizeMb.value = 512
-        _globalDiskCacheMode.value = "unsafe"
+        _globalDiskCacheMode.value = "writeback"
         _globalDiskAioMode.value = "threads"
         _globalIoThreadEnabled.value = true
         _globalPinPerformanceCores.value = true
@@ -3628,7 +3629,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             "BALANCED" -> 256
             else -> 1024
         }
-        val presetCache = if (norm == "ECO") "writeback" else "unsafe"
+        val presetCache = "writeback"
         _globalSpeedProfile.value = norm
         _globalTcgTbSizeMb.value = presetTb
         _globalDiskCacheMode.value = presetCache
@@ -4292,7 +4293,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         kernelCmdline: String = "console=ttyAMA0 root=/dev/vda1 rw",
         performancePreset: String = "TURBO_MAX",
         tcgTbSizeMb: Int = 0,
-        diskCacheMode: String = "unsafe",
+        diskCacheMode: String = "writeback",
         diskAioMode: String = "threads",
         ioThreadEnabled: Boolean = true,
         virtioMultiQueue: Boolean = true,
@@ -4568,7 +4569,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 nativeSpeedMode = true,
                 performancePreset = "TURBO_MAX",
                 tcgTbSizeMb = 1024,
-                diskCacheMode = "unsafe",
+                diskCacheMode = "writeback",
                 diskAioMode = "threads",
                 ioThreadEnabled = true,
                 virtioMultiQueue = true,
@@ -4663,7 +4664,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val kvm = preFlightStatus.value.kvmAccessible
             _globalSpeedProfile.value = "TURBO_MAX"
             _globalTcgTbSizeMb.value = 1024
-            _globalDiskCacheMode.value = "unsafe"
+            _globalDiskCacheMode.value = "writeback"
             _globalDiskAioMode.value = "threads"
             _globalIoThreadEnabled.value = true
             _globalPinPerformanceCores.value = true
@@ -4673,7 +4674,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 .putBoolean("global_speed_override_enabled", true)
                 .putString("global_speed_profile", "TURBO_MAX")
                 .putInt("global_tcg_tb_size_mb", 1024)
-                .putString("global_disk_cache_mode", "unsafe")
+                .putString("global_disk_cache_mode", "writeback")
                 .putString("global_disk_aio_mode", "threads")
                 .putBoolean("global_iothread_enabled", true)
                 .putBoolean("global_pin_perf_cores", true)
@@ -4685,7 +4686,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     vm = vm,
                     profileId = "TURBO_MAX",
                     tbSizeMb = 1024,
-                    diskCacheMode = "unsafe",
+                    diskCacheMode = "writeback",
                     diskAioMode = "threads",
                     ioThreadEnabled = true,
                     pinPerformanceCores = true,
@@ -4696,9 +4697,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 )
                 repository.updateVm(boosted)
             }
-            vncClient.setTargetFps(120)
+            vncClient.setTargetFps(60)
             vncClient.setTurboVideoMode(true)
-            prefs.edit().putInt("default_target_fps", 120).putBoolean("default_turbo_video", true).apply()
+            prefs.edit().putInt("default_target_fps", 60).putBoolean("default_turbo_video", true).apply()
             _statusBanner.value = "Boosted ${vms.size} VM(s) to Turbo Max (1024 MB TB, Big-Core Pin, Fast I/O)"
         }
     }
@@ -4730,7 +4731,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         bypassWarmBoot: Boolean = false,
         sandboxSnapshotMode: Boolean = false,
         luksPassphrase: String? = null,
-        skipAutoDownloadCheck: Boolean = false
+        skipAutoDownloadCheck: Boolean = false,
+        safe2dBoot: Boolean = false
     ) {
         val repairedVm = com.ruralerides.snapvm.engine.EngineModeRouter.repairLegacyVmEntity(vm)
         val normalizedVm = when {
@@ -4769,10 +4771,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         val tier = VmPerformanceTier.fromVm(normalizedVm)
+        val vmDefaultFps = com.ruralerides.snapvm.engine.SnapQgeDisplayClient.normalizeRefreshRateHz(
+            normalizedVm.targetGuestRefreshRateHz
+        )
         val effectiveFps = if (prefs.contains("default_target_fps")) {
-            prefs.getInt("default_target_fps", tier.targetFps).coerceIn(30, 144)
+            prefs.getInt("default_target_fps", vmDefaultFps).coerceIn(30, 144)
         } else {
-            tier.targetFps
+            vmDefaultFps
         }
         val effectiveTurboVideo = if (prefs.contains("default_turbo_video")) {
             prefs.getBoolean("default_turbo_video", tier.rgb565Turbo)
@@ -4844,14 +4849,17 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         processManager.setAudioMuted(_startVmsMuted.value)
         processManager.launchVm(
             vm = launchTarget,
-            bypassWarmBoot = bypassWarmBoot,
+            bypassWarmBoot = bypassWarmBoot || safe2dBoot,
             sandboxSnapshotMode = sandboxSnapshotMode,
-            luksPassphrase = luksPassphrase
+            luksPassphrase = luksPassphrase,
+            safe2dBoot = safe2dBoot
         )
         _workspaceMode.value = SnapVmWorkspaceMode.VIRTUAL_MACHINES
         _selectedTab.value = AppTab.DISPLAY_CONSOLE
         _isImmersiveFullscreen.value = _autoFullscreenOnLaunch.value
         when {
+            safe2dBoot ->
+                _statusBanner.value = "Safe 2D Boot (-vga std) active for '${launchTarget.name}' — saved 3D config & disk untouched"
             sandboxSnapshotMode ->
                 _statusBanner.value = "Sandbox Boot (-snapshot): changes to '${launchTarget.name}' will not be saved"
             launchTarget.headlessNoVnc ->
@@ -4885,7 +4893,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 waitedMs += 80L
             }
             val state = processManager.processState.value
-            val qgeActive = launchTarget.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
+            val qgeActive = !safe2dBoot &&
+                launchTarget.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
                 processManager.activeQgeDisplayClient.value != null &&
                 processManager.qgeFallbackEvent.value.isNullOrBlank()
             if (!qgeActive &&
@@ -6458,7 +6467,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 bootMenuEnabled = true,
                 performancePreset = "TURBO_MAX",
                 tcgTbSizeMb = if (isWindowsCategory) 512 else 384,
-                diskCacheMode = "unsafe",
+                diskCacheMode = "writeback",
                 diskAioMode = "threads",
                 ioThreadEnabled = true,
                 virtioMultiQueue = true,
@@ -8559,7 +8568,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     hyperVEnlightenments = isWin && preset.arch != QemuCommandBuilder.ARCH_AARCH64,
                     performancePreset = "TURBO_MAX",
                     tcgTbSizeMb = 1024,
-                    diskCacheMode = "unsafe",
+                    diskCacheMode = "writeback",
                     diskAioMode = "threads",
                     ioThreadEnabled = true,
                     virtioMultiQueue = true,

@@ -2003,6 +2003,13 @@ fun SnapVmStudioApp(
                                         sandboxSnapshotMode = sandbox
                                     )
                                 },
+                                onSafe2dLaunch = { vm ->
+                                    vmViewModel.launchVm(
+                                        vm = vm,
+                                        bypassWarmBoot = true,
+                                        safe2dBoot = true
+                                    )
+                                },
                                 onClearWarmBootTag = { vm -> vmViewModel.clearWarmBootTag(vm) },
                                 onCloneVmMode = { vm, linked -> vmViewModel.cloneVm(vm, linkedClone = linked) },
                                 onPinShortcut = { vm -> vmViewModel.pinVmShortcutToHome(context, vm) },
@@ -2677,7 +2684,16 @@ private fun SnapVmDisplayTabHost(
         onCaptureScreenshotPng = { bmp ->
             vmViewModel.captureAndSavePngScreenshot(bmp, activeVm?.name ?: "vm")
         },
-        onOpenVmDeepInspector = { activeVm?.let(onOpenDeepInspector) }
+        onOpenVmDeepInspector = { activeVm?.let(onOpenDeepInspector) },
+        onRelaunchSafe2dBoot = {
+            activeVm?.let { vm ->
+                vmViewModel.launchVm(
+                    vm = vm,
+                    bypassWarmBoot = true,
+                    safe2dBoot = true
+                )
+            }
+        }
     )
 
     if (!isImmersiveFullscreen && activeVm != null) {

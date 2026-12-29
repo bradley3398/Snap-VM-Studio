@@ -559,7 +559,8 @@ class QemuProcessManager(
         bypassWarmBoot: Boolean = false,
         sandboxSnapshotMode: Boolean = false,
         luksPassphrase: String? = null,
-        lanVncBindAll: Boolean = false
+        lanVncBindAll: Boolean = false,
+        safe2dBoot: Boolean = false
     ) {
         launchVmInternal(
             vm = vm,
@@ -567,7 +568,8 @@ class QemuProcessManager(
             bypassWarmBoot = bypassWarmBoot,
             sandboxSnapshotMode = sandboxSnapshotMode,
             luksPassphrase = luksPassphrase,
-            lanVncBindAll = lanVncBindAll
+            lanVncBindAll = lanVncBindAll,
+            safe2dBoot = safe2dBoot
         )
     }
 
@@ -582,7 +584,8 @@ class QemuProcessManager(
         overrideRamLimitMb: Int? = null,
         recoveryAttemptCount: Int = 0,
         safeSeaBiosMinimalFallback: Boolean = false,
-        useVmvgaTurnipIcdFallback: Boolean = false
+        useVmvgaTurnipIcdFallback: Boolean = false,
+        safe2dBoot: Boolean = false
     ) {
         scope.launch(Dispatchers.IO) {
             if (EngineModeRouter.isWineContainer(vm)) {
@@ -998,14 +1001,21 @@ class QemuProcessManager(
             // launch switches cleanly back to stock Termux `libqemu-system-x86_64.so` + `virtio-vga`
             // instead of relaunching `libqemu-system-x86_64-vmvga.so` + `-device vmvga`.
             val preBinaryVgaCard = when {
+                safe2dBoot -> "std"
                 safeSeaBiosMinimalFallback -> "std"
                 disableGlAndSdlFallback -> QemuCommandBuilder.applyStabilityFallbackVga(vm.vgaCard)
                 else -> vm.vgaCard
             }
-            val targetSelectionVm = if (preBinaryVgaCard != vm.vgaCard) {
-                vm.copy(vgaCard = preBinaryVgaCard)
-            } else {
-                vm
+            val targetSelectionVm = when {
+                safe2dBoot -> QemuCommandBuilder.applySafe2dBootOverrides(vm)
+                preBinaryVgaCard != vm.vgaCard -> vm.copy(vgaCard = preBinaryVgaCard)
+                else -> vm
+            }
+            if (safe2dBoot) {
+                appendLog(
+                    "SYSTEM",
+                    "[SAFE-2D-BOOT] Transient -vga std recovery launch active for '${vm.name}' (bypassing vmvga/DXVK/AHB; saved Room config & disk untouched)"
+                )
             }
             // Probe the exact launch binary BEFORE resolving SPICE/PulseAudio flags:
             // - `vmvga-aero-dxvk` on x86_64 -> side-by-side `libqemu-system-x86_64-vmvga.so` (silent none audio, no pa/spice)
@@ -1133,7 +1143,9 @@ class QemuProcessManager(
                     usbController = safeNormalUsb
                 )
             }
-            val effectiveVm = if (safeSeaBiosMinimalFallback) {
+            val effectiveVm = if (safe2dBoot) {
+                QemuCommandBuilder.applySafe2dBootOverrides(baseAdjustedVm)
+            } else if (safeSeaBiosMinimalFallback) {
                 val isLegacyXp = QemuCommandBuilder.isLegacyXpOrPreVistaWindows(baseAdjustedVm)
                 val safeCpu = when {
                     isLegacyXp && baseAdjustedVm.architecture == QemuCommandBuilder.ARCH_X86_64 -> "core2duo"
@@ -1593,13 +1605,17 @@ class QemuProcessManager(
                 var activeQgeSocketPathForEnv: String? = null
                 val effectiveLaunchDisplayPath = launchTunerConfig.effectiveLaunchDisplayPath()
                 _liveDisplayPathMode.value = effectiveLaunchDisplayPath
-                val wantsSnapQge = !safeSeaBiosMinimalFallback &&
+                val wantsSnapQge = !safe2dBoot &&
+                    !safeSeaBiosMinimalFallback &&
                     effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
                     effectiveLaunchDisplayPath != LiveDisplayPathMode.VNC_FALLBACK
-                val launchAhbEnabled = effectiveVmForPlan.snapQgeAhbEnabled &&
+                val launchAhbEnabled = !safe2dBoot &&
+                    effectiveVmForPlan.snapQgeAhbEnabled &&
                     effectiveLaunchDisplayPath == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
                 val launchRefreshHz = SnapQgeDisplayClient.normalizeRefreshRateHz(launchTunerConfig.refreshRateHz)
-                if (!safeSeaBiosMinimalFallback &&
+                val (launchResW, launchResH) = QemuCommandBuilder.parseResolution(effectiveVmForPlan.displayResolution)
+                if (!safe2dBoot &&
+                    !safeSeaBiosMinimalFallback &&
                     effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
                     effectiveLaunchDisplayPath == LiveDisplayPathMode.VNC_FALLBACK
                 ) {
@@ -1620,7 +1636,6 @@ class QemuProcessManager(
                     }
                     val qgeDir = File(context.filesDir, "qge").apply { mkdirs() }
                     val qgeSockFile = File(qgeDir, "qge_vm_${effectiveVmForPlan.id}.sock")
-                    val (resW, resH) = QemuCommandBuilder.parseResolution(effectiveVmForPlan.displayResolution)
                     val qgeClient = SnapQgeDisplayClient(
                         socketPath = qgeSockFile.absolutePath,
                         initialRefreshHz = launchRefreshHz,
@@ -1638,7 +1653,7 @@ class QemuProcessManager(
                             _qgeFallbackEvent.value = reason
                         }
                     )
-                    if (qgeClient.start(resW, resH)) {
+                    if (qgeClient.start(launchResW, launchResH)) {
                         sessionQgeDisplayClient = qgeClient
                         _activeQgeDisplayClient.value = qgeClient
                         activeQgeSocketPathForEnv = qgeSockFile.absolutePath
@@ -1658,6 +1673,13 @@ class QemuProcessManager(
                         put("SNAPVM_QGE_SOCK", activeQgeSocketPathForEnv)
                         put("SNAPVM_QGE_REFRESH_HZ", launchRefreshHz.toString())
                         put("SNAPVM_QGE_AHB", if (launchAhbEnabled) "1" else "0")
+                        put("SNAPVM_QGE_BLACKSCREEN_MS", "2000")
+                    }
+                    if (usesVmvgaSideBySideBinary) {
+                        put("SNAPVM_DXVK_DEFAULT_W", launchResW.toString())
+                        put("SNAPVM_DXVK_DEFAULT_H", launchResH.toString())
+                        put("SNAPVM_DXVK_DEFAULT_HZ", launchRefreshHz.toString())
+                        put("SNAPVM_VMVGA_BLACKSCREEN_WATCHDOG_MS", "3000")
                     }
                     if (effectiveVmForPlan.highPriorityEmulation) {
                         put("SNAPVM_HIGH_PRIORITY", "1")
@@ -2119,6 +2141,14 @@ class QemuProcessManager(
                                     val isBenignWarning = isBenignStderrWarning(text)
                                     if (text.contains("[SNAPVM-CRASH]") && initialAttemptCrashSignalLine == null) {
                                         initialAttemptCrashSignalLine = text
+                                    }
+                                    if (text.contains("[SNAPVM-VMVGA-WATCHDOG]") || text.contains("[SNAPVM-QGE-WATCHDOG]")) {
+                                        VmRuntimeTunerStore.recordAutoHealAhbFallback(
+                                            context,
+                                            effectiveVmForPlan.id,
+                                            text.trim().take(160)
+                                        )
+                                        _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
                                     }
                                     when {
                                         isBenignWarning -> {
@@ -2632,6 +2662,7 @@ class QemuProcessManager(
     fun resetActiveVmViaQmp(onResult: ((QmpResponse) -> Unit)? = null) {
         val sockPath = _activeQmpSocketPath.value ?: return
         scope.launch(Dispatchers.IO) {
+            sessionQgeDisplayClient?.notifyVmResetDrain()
             val res = qmpClient.resetVm(sockPath)
             appendLog("QMP", res.message)
             onResult?.invoke(res)
@@ -4113,10 +4144,14 @@ class QemuProcessManager(
                 trimmed.startsWith("[SNAPVM-VMVGA]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-DIAG]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-WSI]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-D3D11]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-READBACK]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-WATCHDOG]") ||
                 trimmed.startsWith("[SNAPVM-WSI]") ||
                 trimmed.startsWith("[SNAPVM-QGE]") ||
                 trimmed.startsWith("[SNAPVM-QGE-INPUT]") ||
                 trimmed.startsWith("[SNAPVM-QGE-DIAG]") ||
+                trimmed.startsWith("[SNAPVM-QGE-WATCHDOG]") ||
                 trimmed.startsWith("[SNAPVM-PRIO]") ||
                 trimmed.startsWith("[RAM-RECLAIM") ||
                 low.contains("warning: tcg doesn't support requested feature") ||

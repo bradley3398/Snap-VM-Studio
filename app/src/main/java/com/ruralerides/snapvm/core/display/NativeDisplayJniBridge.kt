@@ -222,5 +222,8 @@ object NativeDisplayJniBridge {
     external fun nativeQgeConsumeFallbackReason(handle: Long): String?
 
     @JvmStatic
+    external fun nativeQgeFlushForVmReset(handle: Long)
+
+    @JvmStatic
     external fun nativePurgeUiHeapPages(): Boolean
 }

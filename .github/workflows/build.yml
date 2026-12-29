@@ -138,6 +138,7 @@ jobs:
           QEMU_TAG: ${{ env.QEMU_TAG }}
           DXVK_NATIVE_DIR: ${{ github.workspace }}/build-phase2/bundle/arm64-v8a
           OUTPUT_DIR: ${{ github.workspace }}/build-phase2/bundle/arm64-v8a
+          SNAPVM_SYMBOLS_DIR: ${{ github.workspace }}/build-phase2/symbols
         run: |
           chmod +x scripts/phase2/build_qemu_vmvga_android.sh
           bash scripts/phase2/build_qemu_vmvga_android.sh
@@ -375,6 +376,14 @@ jobs:
           path: build-phase2/bundle/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload unstripped Phase 2 native symbols for llvm-addr2line
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapvm-phase2-symbols-arm64
+          path: build-phase2/symbols/
+          if-no-files-found: warn
+          retention-days: 30
 
   # ===========================================================================
   # Job 2: Stage Verified Phase 2 Binaries Directly, Run All Gates & Publish APK

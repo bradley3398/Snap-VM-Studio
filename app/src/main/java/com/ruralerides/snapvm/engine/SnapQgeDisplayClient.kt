@@ -107,6 +107,10 @@ class SnapQgeDisplayClient(
     private var lastReportedFbH: Int = 0
     @Volatile
     private var lastLoggedPathAhb: Boolean? = null
+    @Volatile
+    private var initialFallbackWidth: Int = 1280
+    @Volatile
+    private var initialFallbackHeight: Int = 720
     private val announcedConnect = AtomicBoolean(false)
     private val loggedFirstInput = AtomicBoolean(false)
     private val fallbackFired = AtomicBoolean(false)
@@ -116,6 +120,8 @@ class SnapQgeDisplayClient(
         get() = _state.value.connected && !_state.value.fallbackTriggered
 
     fun start(initialWidth: Int = 1280, initialHeight: Int = 720): Boolean {
+        initialFallbackWidth = initialWidth.coerceAtLeast(320)
+        initialFallbackHeight = initialHeight.coerceAtLeast(240)
         if (!NativeDisplayJniBridge.isNativeLoaded) {
             triggerFallback("libsnapvm_core.so not loaded — falling back to VNC")
             return false
@@ -294,9 +300,23 @@ class SnapQgeDisplayClient(
 
     fun currentFramebufferSize(): Pair<Int, Int> {
         val st = _state.value
-        val w = st.fbWidth.takeIf { it > 0 } ?: 1280
-        val h = st.fbHeight.takeIf { it > 0 } ?: 720
+        val w = st.fbWidth.takeIf { it > 0 } ?: initialFallbackWidth
+        val h = st.fbHeight.takeIf { it > 0 } ?: initialFallbackHeight
         return w to h
+    }
+
+    /**
+     * Flushes pending AHardwareBuffer slots and releases SurfaceControl on the Android host
+     * BEFORE dispatching QMP `system_reset`, preventing any race against freed guest buffers.
+     */
+    fun notifyVmResetDrain() {
+        val handle = nativeHandle
+        if (handle == 0L) return
+        runCatching {
+            NativeDisplayJniBridge.nativeQgeFlushForVmReset(handle)
+        }
+        lastLoggedPathAhb = null
+        onStatusLog("[SNAPVM-QGE] Drained host AHB/SurfaceControl state prior to VM reset")
     }
 
     fun sendPointerEvent(buttonMask: Int, x: Int, y: Int): Boolean {

@@ -384,7 +384,8 @@ private class DisplayConsoleProps(
     val onUpdateVmEntity: (suspend (VirtualMachineEntity) -> Unit)?,
     val onVmAiAction: (suspend (com.ruralerides.snapvm.engine.SnappyAiOrchestrator.SnappyActionId, VirtualMachineEntity?) -> Pair<Boolean, String>)?,
     val onCaptureScreenshotPng: (Bitmap?) -> Unit,
-    val onOpenVmDeepInspector: () -> Unit
+    val onOpenVmDeepInspector: () -> Unit,
+    val onRelaunchSafe2dBoot: () -> Unit
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -550,6 +551,7 @@ fun DisplayAndConsoleScreen(
     onVmAiAction: (suspend (com.ruralerides.snapvm.engine.SnappyAiOrchestrator.SnappyActionId, VirtualMachineEntity?) -> Pair<Boolean, String>)? = null,
     onCaptureScreenshotPng: (Bitmap?) -> Unit = {},
     onOpenVmDeepInspector: () -> Unit = {},
+    onRelaunchSafe2dBoot: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val props = DisplayConsoleProps(
@@ -712,7 +714,8 @@ fun DisplayAndConsoleScreen(
         onUpdateVmEntity = onUpdateVmEntity,
         onVmAiAction = onVmAiAction,
         onCaptureScreenshotPng = onCaptureScreenshotPng,
-        onOpenVmDeepInspector = onOpenVmDeepInspector
+        onOpenVmDeepInspector = onOpenVmDeepInspector,
+        onRelaunchSafe2dBoot = onRelaunchSafe2dBoot
     )
     DisplayConsoleBody(props = props, modifier = modifier)
 }
@@ -1526,6 +1529,11 @@ private fun DisplayConsoleBody(
             },
             onResetAutoHealAndRetest = {
                 liveTunerConfig = runtimeProcessManager.resetAutoHealAndRetest(vmId)
+            },
+            onRelaunchSafe2dBoot = if (activeVm != null) {
+                { props.onRelaunchSafe2dBoot() }
+            } else {
+                null
             },
             onDismiss = { showLiveTunerDialog = false }
         )

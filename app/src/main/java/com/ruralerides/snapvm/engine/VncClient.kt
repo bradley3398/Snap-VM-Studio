@@ -69,7 +69,7 @@ class VncClient(private val scope: CoroutineScope) {
     private val _currentFps = MutableStateFlow(0)
     val currentFps: StateFlow<Int> = _currentFps.asStateFlow()
 
-    private val _targetFps = MutableStateFlow(120)
+    private val _targetFps = MutableStateFlow(60)
     val targetFps: StateFlow<Int> = _targetFps.asStateFlow()
 
     private val _turboVideoMode = MutableStateFlow(true)

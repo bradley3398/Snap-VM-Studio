@@ -106,6 +106,7 @@ fun LiveDisplayInputTunerDialog(
     onUpdateConfig: (VmRuntimeTunerConfig) -> Unit,
     onResyncGeometryNow: () -> String,
     onResetAutoHealAndRetest: () -> Unit,
+    onRelaunchSafe2dBoot: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
@@ -315,6 +316,30 @@ fun LiveDisplayInputTunerDialog(
                                     },
                                     style = MaterialTheme.typography.labelMedium
                                 )
+                            }
+                            if (onRelaunchSafe2dBoot != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onRelaunchSafe2dBoot()
+                                    },
+                                    shape = tokens.buttonShape(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("live_tuner_safe_2d_boot_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DisplaySettings,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Relaunch Safe 2D Boot (-vga std)",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
                             }
                         }
                     }

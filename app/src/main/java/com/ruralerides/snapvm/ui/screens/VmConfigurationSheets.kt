@@ -394,7 +394,7 @@ fun CreateVmBottomSheet(
 
     var performancePreset by remember { mutableStateOf("TURBO_MAX") }
     var tcgTbSizeMb by remember { mutableIntStateOf(0) }
-    var diskCacheMode by remember { mutableStateOf("unsafe") }
+    var diskCacheMode by remember { mutableStateOf("writeback") }
     var diskAioMode by remember { mutableStateOf("threads") }
     var ioThreadEnabled by remember { mutableStateOf(true) }
     var virtioMultiQueue by remember { mutableStateOf(true) }

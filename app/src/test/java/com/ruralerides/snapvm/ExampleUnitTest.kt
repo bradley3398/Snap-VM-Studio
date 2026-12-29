@@ -104,8 +104,8 @@ class ExampleUnitTest {
         assertTrue(tcgCmd.contains("/proc/self/fd/44"))
         assertTrue(tcgCmd.contains("iothread,id=iothread0"))
         assertTrue(tcgCmd.contains("virtio-scsi-pci,id=scsi0,iothread=iothread0,num_queues=4"))
-        assertTrue(tcgCmd.any { it.startsWith("file=/proc/self/fd/42,format=qcow2,if=none,id=drive0,cache=unsafe,aio=threads") && it.contains("discard=unmap") })
-        assertTrue(tcgCmd.contains("virtio-blk-pci,drive=drive0,bootindex=2,iothread=iothread0,num-queues=4"))
+        assertTrue(tcgCmd.any { it.startsWith("file=/proc/self/fd/42,format=qcow2,if=none,id=drive0,cache=writeback,aio=threads") && it.contains("discard=unmap") })
+        assertTrue(tcgCmd.contains("virtio-blk-pci,drive=drive0,bootindex=2,iothread=iothread0,num-queues=4,write-cache=on"))
         assertTrue(tcgCmd.contains("virtio-rng-pci,rng=rng0"))
         assertTrue(tcgCmd.any { it.startsWith("virtio-balloon-pci") })
         assertTrue(tcgCmd.contains("virtio-gpu-pci,edid=on,max_outputs=1,xres=1280,yres=720"))
@@ -2011,7 +2011,7 @@ class ExampleUnitTest {
         assertTrue(cmdLockedStr.contains("-loadvm warm_vm_1"))
         assertFalse(cmdLocked.contains("-snapshot"))
 
-        // When l2CacheSizeMb == 0, explicit cache=unsafe is preserved
+        // QCOW2 drives promote legacy cache=unsafe to crash-safe cache=writeback to prevent refcount corruption
         val unsafeVm = qcow2L2Vm.copy(diskCacheMode = "unsafe", diskAioMode = "threads", l2CacheSizeMb = 0)
         val cmdSandbox = QemuCommandBuilder.buildCommand(
             vm = unsafeVm,
@@ -2025,7 +2025,8 @@ class ExampleUnitTest {
             sandboxSnapshotMode = true
         )
         val cmdSandboxStr = cmdSandbox.joinToString(" ")
-        assertTrue(cmdSandboxStr.contains("cache=unsafe,aio=threads"))
+        assertTrue(cmdSandboxStr.contains("cache=writeback,aio=threads"))
+        assertFalse(cmdSandboxStr.contains("cache=unsafe"))
         assertTrue(cmdSandbox.contains("-snapshot"))
         assertFalse(cmdSandbox.contains("-loadvm"))
     }
