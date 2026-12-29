@@ -468,7 +468,7 @@ extern void snapqge_on_mode_switch(void) __attribute__((weak));
 /* Deadlock-free WSI AImageReader teardown guard: teardown sets atomic flag BEFORE
  * AImageReader_setImageListener(reader, NULL) so drain_cb exits immediately without
  * blocking the listener drain during VM reset or surface resize. */
-static pthread_mutex_t vmsvga3d_dxvk_wsi_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t vmsvga3d_dxvk_aireader_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int vmsvga3d_dxvk_wsi_teardown = 0;
 
 void snapvm_vmvga_wsi_get_diag(uint64_t *acquire_ok, uint64_t *acquire_err, uint64_t *ahb_sent)
@@ -523,11 +523,11 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
         (vmsvga3d_aireader_acquire_latest_async == NULL && vmsvga3d_aireader_acquire_latest == NULL)) {
         return;
     }
-    if (pthread_mutex_trylock(&vmsvga3d_dxvk_wsi_lock) != 0) {
+    if (pthread_mutex_trylock(&vmsvga3d_dxvk_aireader_lock) != 0) {
         return;
     }
     if (__atomic_load_n(&vmsvga3d_dxvk_wsi_teardown, __ATOMIC_ACQUIRE) != 0) {
-        pthread_mutex_unlock(&vmsvga3d_dxvk_wsi_lock);
+        pthread_mutex_unlock(&vmsvga3d_dxvk_aireader_lock);
         return;
     }
     if (vmsvga3d_aireader_acquire_latest_async != NULL) {
@@ -605,7 +605,7 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
             close(acquire_fence_fd);
         }
     }
-    pthread_mutex_unlock(&vmsvga3d_dxvk_wsi_lock);
+    pthread_mutex_unlock(&vmsvga3d_dxvk_aireader_lock);
 }
 
 static VMSVGA3DAImageReaderListener vmsvga3d_dxvk_drain_listener = {
@@ -661,7 +661,7 @@ static void vmsvga3d_dxvk_release_android_window(VMSVGA3DDxvkWsi *wsi)
     if (reader_to_delete != NULL && vmsvga3d_aireader_set_listener != NULL) {
         vmsvga3d_aireader_set_listener(reader_to_delete, NULL);
     }
-    pthread_mutex_lock(&vmsvga3d_dxvk_wsi_lock);
+    pthread_mutex_lock(&vmsvga3d_dxvk_aireader_lock);
     reader_to_delete = wsi->android_image_reader;
     wsi->android_image_reader = NULL;
     wsi->android_native_window = NULL;
@@ -671,7 +671,7 @@ static void vmsvga3d_dxvk_release_android_window(VMSVGA3DDxvkWsi *wsi)
         vmsvga3d_aireader_delete(reader_to_delete);
     }
     __atomic_store_n(&vmsvga3d_dxvk_wsi_teardown, 0, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&vmsvga3d_dxvk_wsi_lock);
+    pthread_mutex_unlock(&vmsvga3d_dxvk_aireader_lock);
     if (&snapqge_on_mode_switch != NULL) {
         snapqge_on_mode_switch();
     }
@@ -1682,9 +1682,11 @@ if vmvga_c.is_file():
             "struct vmsvga3d_dxvk_s;\n"
             "extern void vmsvga3d_dxvk_resize_wsi(struct vmsvga3d_dxvk_s *dxvk, uint32_t width, uint32_t height);\n"
             "extern void vmsvga3d_dxvk_wsi_lock_and_drain(struct vmsvga3d_dxvk_s *dxvk);\n"
-            "extern void snapvm_vmvga_wsi_get_diag(uint64_t *acquire_ok, uint64_t *acquire_err, uint64_t *ahb_sent) __attribute__((weak));\n"
-            "extern void snapvm_vmvga_wsi_get_last_errors(int32_t *vk_res_out, int32_t *media_rc_out) __attribute__((weak));\n"
-            "extern void snapvm_vmvga_dxvk_get_d3d11_diag(uint32_t *hr_out, uint32_t *fl_out) __attribute__((weak));\n"
+            "#if defined(__ANDROID__) && defined(CONFIG_LINUX) && defined(__ELF__)\n"
+            "extern void snapvm_vmvga_wsi_get_diag(uint64_t *acquire_ok, uint64_t *acquire_err, uint64_t *ahb_sent);\n"
+            "extern void snapvm_vmvga_wsi_get_last_errors(int32_t *vk_res_out, int32_t *media_rc_out);\n"
+            "extern void snapvm_vmvga_dxvk_get_d3d11_diag(uint32_t *hr_out, uint32_t *fl_out);\n"
+            "#endif\n"
             "extern void snapqge_on_vm_reset(void) __attribute__((weak));\n"
             "#ifndef SNAPVM_QGE_MODE_SWITCH_DECLARED\n"
             "#define SNAPVM_QGE_MODE_SWITCH_DECLARED 1\n"
@@ -1820,15 +1822,11 @@ if vmvga_c.is_file():
             "            uint64_t wsi_ok = 0, wsi_err = 0, ahb_sent = 0;\n"
             "            uint32_t d3d11_hr = 0, d3d11_fl = 0;\n"
             "            int32_t last_vk_res = 0, last_wsi_rc = 0;\n"
-            "            if (&snapvm_vmvga_wsi_get_diag != NULL) {\n"
-            "                snapvm_vmvga_wsi_get_diag(&wsi_ok, &wsi_err, &ahb_sent);\n"
-            "            }\n"
-            "            if (&snapvm_vmvga_wsi_get_last_errors != NULL) {\n"
-            "                snapvm_vmvga_wsi_get_last_errors(&last_vk_res, &last_wsi_rc);\n"
-            "            }\n"
-            "            if (&snapvm_vmvga_dxvk_get_d3d11_diag != NULL) {\n"
-            "                snapvm_vmvga_dxvk_get_d3d11_diag(&d3d11_hr, &d3d11_fl);\n"
-            "            }\n"
+            "#if defined(__ANDROID__) && defined(CONFIG_LINUX) && defined(__ELF__)\n"
+            "            snapvm_vmvga_wsi_get_diag(&wsi_ok, &wsi_err, &ahb_sent);\n"
+            "            snapvm_vmvga_wsi_get_last_errors(&last_vk_res, &last_wsi_rc);\n"
+            "            snapvm_vmvga_dxvk_get_d3d11_diag(&d3d11_hr, &d3d11_fl);\n"
+            "#endif\n"
             "            if (!snapvm_diag_emitted) {\n"
             "                snapvm_diag_emitted = true;\n"
             "                fprintf(stdout,\n"

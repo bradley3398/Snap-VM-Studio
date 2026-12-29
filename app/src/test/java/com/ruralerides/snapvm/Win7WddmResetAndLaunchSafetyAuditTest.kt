@@ -101,7 +101,7 @@ class Win7WddmResetAndLaunchSafetyAuditTest {
         assertTrue(
             "vmware_vga_dxvk_wsi.c must guard AImageReader teardown with atomic teardown flag and trylock",
             qemuBuildSh.contains("vmsvga3d_dxvk_wsi_teardown") &&
-                qemuBuildSh.contains("pthread_mutex_trylock(&vmsvga3d_dxvk_wsi_lock)")
+                qemuBuildSh.contains("pthread_mutex_trylock(&vmsvga3d_dxvk_aireader_lock)")
         )
     }
 
