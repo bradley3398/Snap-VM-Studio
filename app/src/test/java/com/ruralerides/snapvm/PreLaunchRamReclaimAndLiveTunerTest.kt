@@ -257,6 +257,7 @@ class PreLaunchRamReclaimAndLiveTunerTest {
                 preLaunchRamBoostEnabled = false,
                 displayPathMode = LiveDisplayPathMode.MEMFD_2D_SAFE,
                 refreshRateHz = 144,
+                refreshHzExplicit = true,
                 trackpadSpeed = 9.9f,
                 trackpadAccelerationLevel = TrackpadAccelerationLevel.HIGH,
                 scrollSpeedMultiplier = 5.5f,
@@ -277,6 +278,17 @@ class PreLaunchRamReclaimAndLiveTunerTest {
         assertFalse(reloaded.preLaunchRamBoostEnabled)
         assertEquals(LiveDisplayPathMode.MEMFD_2D_SAFE, reloaded.displayPathMode)
         assertEquals(TrackpadAccelerationLevel.HIGH, reloaded.trackpadAccelerationLevel)
+
+        // Legacy non-explicit 120 Hz prefs normalize to 60 Hz; explicit user 120 Hz stays 120 Hz
+        val legacyPrefs = InMemorySharedPreferences()
+        legacyPrefs.edit().putInt("vm_15_refresh_hz", 120).apply()
+        val legacyLoaded = VmRuntimeTunerStore.loadFromPrefs(legacyPrefs, vmId = 15, fallbackRefreshHz = 120)
+        assertEquals(60, legacyLoaded.refreshRateHz)
+        assertFalse(legacyLoaded.refreshHzExplicit)
+        VmRuntimeTunerStore.saveToPrefs(legacyPrefs, vmId = 15, legacyLoaded.copy(refreshRateHz = 120, refreshHzExplicit = true))
+        val explicitLoaded = VmRuntimeTunerStore.loadFromPrefs(legacyPrefs, vmId = 15, fallbackRefreshHz = 60)
+        assertEquals(120, explicitLoaded.refreshRateHz)
+        assertTrue(explicitLoaded.refreshHzExplicit)
 
         val applied = reloaded.applyToTouchCalibration(TouchCalibrationConfig())
         assertEquals(3.0f, applied.pointerSpeedScale, 0.001f)
@@ -642,6 +654,22 @@ class PreLaunchRamReclaimAndLiveTunerTest {
             "VMVGA Env log must report AERO_VGPU* or VMVGA_DXVK (never stale VIRGL_OPENGL_ES): $gpuLabel",
             (gpuLabel.startsWith("AERO_VGPU") || gpuLabel == "VMVGA_DXVK") && gpuLabel != "VIRGL_OPENGL_ES"
         )
+        val stdGpuLabel = QemuProcessManager.resolveLoggedGpuModeLabel(
+            effectiveVm = win7Vm.copy(vgaCard = "std", gpuAccelMode = "VIRTIO_2D"),
+            commandArgs = listOf("libqemu-system-x86_64.so", "-vga", "std"),
+            usesVmvgaSideBySideBinary = false
+        )
+        assertEquals("STANDARD_2D", stdGpuLabel)
+
+        val qgeProbeDir = kotlin.io.path.createTempDirectory("snapqge_probe").toFile()
+        try {
+            val stockBin = File(qgeProbeDir, "libqemu-system-x86_64.so").apply { writeText("stock qemu binary") }
+            val qgeBin = File(qgeProbeDir, "libqemu-system-x86_64-vmvga.so").apply { writeText("prefix SNAPVM_QGE_SOCK suffix") }
+            assertFalse("Stock binary must not be detected as SnapQGE-capable", QemuProcessManager.binarySupportsSnapQge(stockBin))
+            assertTrue("Phase 2 binary containing SNAPVM_QGE_SOCK must be detected", QemuProcessManager.binarySupportsSnapQge(qgeBin))
+        } finally {
+            qgeProbeDir.deleteRecursively()
+        }
         assertTrue(
             "[SNAPVM-VMVGA-DIAG] must be treated as benign diagnostic telemetry",
             QemuProcessManager.isBenignStderrWarning("[SNAPVM-VMVGA-DIAG] presents=10 blits=4 readbackOk=10 readbackFail=0 wsiAcquireOk=0 wsiAcquireErr=0 ahbSent=0 vramMb=256")

@@ -62,6 +62,15 @@ class SnapQgeDisplayClient(
         }
 
         /**
+         * Normalizes non-explicit legacy 120 Hz defaults down to 60 Hz while preserving
+         * explicit user selections made in the Live Tuner or VM settings.
+         */
+        fun normalizeDefaultRefreshRateHz(hz: Int, isExplicitUserChoice: Boolean): Int {
+            val normalized = normalizeRefreshRateHz(hz)
+            return if (!isExplicitUserChoice && normalized >= 120) 60 else normalized
+        }
+
+        /**
          * Resolves the active framebuffer dimensions for touch/trackpad coordinate calibration,
          * prioritizing Wine X11, then live SnapQGE (even across 640x480 -> 720x400 -> 1024x768 -> 1280x720
          * mode switches), and finally VNC.

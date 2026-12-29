@@ -1603,18 +1603,35 @@ class QemuProcessManager(
                 }
                 _qgeFallbackEvent.value = null
                 var activeQgeSocketPathForEnv: String? = null
+                val binaryHasSnapQge = !safe2dBoot &&
+                    !safeSeaBiosMinimalFallback &&
+                    binarySupportsSnapQge(targetBinFile)
                 val effectiveLaunchDisplayPath = launchTunerConfig.effectiveLaunchDisplayPath()
                 _liveDisplayPathMode.value = effectiveLaunchDisplayPath
                 val wantsSnapQge = !safe2dBoot &&
                     !safeSeaBiosMinimalFallback &&
+                    binaryHasSnapQge &&
                     effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
                     effectiveLaunchDisplayPath != LiveDisplayPathMode.VNC_FALLBACK
                 val launchAhbEnabled = !safe2dBoot &&
+                    binaryHasSnapQge &&
                     effectiveVmForPlan.snapQgeAhbEnabled &&
                     effectiveLaunchDisplayPath == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
-                val launchRefreshHz = SnapQgeDisplayClient.normalizeRefreshRateHz(launchTunerConfig.refreshRateHz)
+                val launchRefreshHz = SnapQgeDisplayClient.normalizeDefaultRefreshRateHz(
+                    hz = launchTunerConfig.refreshRateHz,
+                    isExplicitUserChoice = launchTunerConfig.refreshHzExplicit
+                )
                 val (launchResW, launchResH) = QemuCommandBuilder.parseResolution(effectiveVmForPlan.displayResolution)
                 if (!safe2dBoot &&
+                    !safeSeaBiosMinimalFallback &&
+                    effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
+                    !binaryHasSnapQge
+                ) {
+                    appendLog(
+                        "SYSTEM",
+                        "[SNAPVM-QGE] Binary $targetBinaryName is stock QEMU (no embedded snapvm_qge) — routing directly to VNC (zero wait)"
+                    )
+                } else if (!safe2dBoot &&
                     !safeSeaBiosMinimalFallback &&
                     effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
                     effectiveLaunchDisplayPath == LiveDisplayPathMode.VNC_FALLBACK
@@ -1896,9 +1913,17 @@ class QemuProcessManager(
                 if (startupChime != VmStartupChime.NONE) {
                     VmStartupChimePlayer.playAsync(startupChime.id)
                 }
+                val loggedDisplayBackend = if (
+                    effectiveVm.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
+                    (!wantsSnapQge || sessionQgeDisplayClient == null)
+                ) {
+                    QemuCommandBuilder.DISPLAY_VNC
+                } else {
+                    effectiveVm.displayBackend
+                }
                 appendLog(
                     "SYSTEM",
-                    "${engine.displayName} started (PID=${pid ?: "unknown"}, Accel=$baseAccelLabel, Display=${effectiveVm.displayBackend}:${effectiveVm.displayPort}, VGA=${effectiveVm.vgaCard}, 3D=${effectiveVm.enable3dAcceleration}, CPU=${effectiveVm.cpuModel})"
+                    "${engine.displayName} started (PID=${pid ?: "unknown"}, Accel=$baseAccelLabel, Display=${loggedDisplayBackend}:${effectiveVm.displayPort}, VGA=${effectiveVm.vgaCard}, 3D=${effectiveVm.enable3dAcceleration}, CPU=${effectiveVm.cpuModel})"
                 )
 
                 if (pid != null) {
@@ -4039,7 +4064,7 @@ class QemuProcessManager(
         val updated = VmRuntimeTunerStore.save(
             context = context,
             vmId = vmId,
-            config = current.copy(refreshRateHz = normalized)
+            config = current.copy(refreshRateHz = normalized, refreshHzExplicit = true)
         )
         (_activeQgeDisplayClient.value ?: sessionQgeDisplayClient)?.setRefreshRate(normalized)
         appendLog("SYSTEM", "[LIVE-TUNER] Target refresh rate -> ${normalized}Hz")
@@ -4418,12 +4443,61 @@ class QemuProcessManager(
          * launches report `AERO_VGPU9`/`AERO_VGPU10`/`AERO_VGPU11`/`VMVGA_DXVK` instead of a stale
          * `VIRGL_OPENGL_ES` value left over from a previous VirtIO-GL configuration.
          */
+        private val snapQgeSupportCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        /**
+         * Returns true only if [binaryFile] actually embeds the SnapQGE bridge (`SNAPVM_QGE_SOCK`),
+         * avoiding a 4.5s socket timeout and false Auto-Heal quirk on stock QEMU binaries.
+         */
+        internal fun binarySupportsSnapQge(binaryFile: File): Boolean {
+            if (!binaryFile.isFile) return false
+            val cacheKey = "${binaryFile.absolutePath}:${binaryFile.length()}:${binaryFile.lastModified()}"
+            snapQgeSupportCache[cacheKey]?.let { return it }
+            val marker = "SNAPVM_QGE_SOCK".toByteArray(Charsets.US_ASCII)
+            var found = false
+            runCatching {
+                val buf = ByteArray(64 * 1024)
+                var carry = 0
+                binaryFile.inputStream().use { input ->
+                    while (true) {
+                        val read = input.read(buf, carry, buf.size - carry)
+                        if (read <= 0) break
+                        val total = carry + read
+                        outer@ for (i in 0..(total - marker.size)) {
+                            if (buf[i] != marker[0]) continue
+                            for (j in 1 until marker.size) {
+                                if (buf[i + j] != marker[j]) continue@outer
+                            }
+                            found = true
+                            break
+                        }
+                        if (found) break
+                        carry = (marker.size - 1).coerceAtMost(total)
+                        System.arraycopy(buf, total - carry, buf, 0, carry)
+                    }
+                }
+            }
+            snapQgeSupportCache[cacheKey] = found
+            return found
+        }
+
         fun resolveLoggedGpuModeLabel(
             effectiveVm: VirtualMachineEntity,
             commandArgs: List<String>,
             usesVmvgaSideBySideBinary: Boolean
         ): String {
             if (!usesVmvgaSideBySideBinary) {
+                val vgaArgIdx = commandArgs.indexOf("-vga")
+                val vgaArgVal = if (vgaArgIdx >= 0 && vgaArgIdx + 1 < commandArgs.size) {
+                    commandArgs[vgaArgIdx + 1].trim()
+                } else {
+                    ""
+                }
+                if (effectiveVm.vgaCard.equals("std", ignoreCase = true) ||
+                    vgaArgVal.equals("std", ignoreCase = true)
+                ) {
+                    return "STANDARD_2D"
+                }
                 return effectiveVm.gpuAccelMode
             }
             val vgpuArg = commandArgs.firstOrNull { it.startsWith("vmvga.vgpu=") }

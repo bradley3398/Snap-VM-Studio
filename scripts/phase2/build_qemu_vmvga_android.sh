@@ -1319,7 +1319,7 @@ extern void snapqge_auto_init(void) __attribute__((weak));
         if "    qemu_init_displays();" in out and "snapqge_auto_init();" not in out:
             out = out.replace(
                 "    qemu_init_displays();",
-                "    qemu_init_displays();\n    if (snapqge_auto_init != NULL) {\n        snapqge_auto_init();\n    }",
+                "    qemu_init_displays();\n    if (&snapqge_auto_init != NULL) {\n        snapqge_auto_init();\n    }",
                 1,
             )
         if out != src:

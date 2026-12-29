@@ -40,6 +40,7 @@ data class VmRuntimeTunerConfig(
     val preLaunchRamBoostEnabled: Boolean = true,
     val displayPathMode: LiveDisplayPathMode = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD,
     val refreshRateHz: Int = 60,
+    val refreshHzExplicit: Boolean = false,
     val trackpadSpeed: Float = 1.4f,
     val trackpadAccelerationLevel: TrackpadAccelerationLevel = TrackpadAccelerationLevel.MEDIUM,
     val scrollSpeedMultiplier: Float = 1.0f,
@@ -134,10 +135,19 @@ object VmRuntimeTunerStore {
     fun loadFromPrefs(sp: SharedPreferences, vmId: Int, fallbackRefreshHz: Int = 60): VmRuntimeTunerConfig {
         val p = prefix(vmId)
         val defaultBoost = sp.getBoolean(KEY_DEFAULT_RAM_BOOST, true)
+        val explicitRefresh = sp.getBoolean("${p}refresh_hz_explicit", false)
+        val fallbackNormalized = SnapQgeDisplayClient.normalizeDefaultRefreshRateHz(fallbackRefreshHz, explicitRefresh)
+        val rawRefresh = if (sp.contains("${p}refresh_hz")) {
+            sp.getInt("${p}refresh_hz", fallbackNormalized)
+        } else {
+            fallbackNormalized
+        }
+        val resolvedRefreshHz = SnapQgeDisplayClient.normalizeDefaultRefreshRateHz(rawRefresh, explicitRefresh)
         return VmRuntimeTunerConfig(
             preLaunchRamBoostEnabled = sp.getBoolean("${p}ram_boost", defaultBoost),
             displayPathMode = LiveDisplayPathMode.fromKey(sp.getString("${p}display_path", null)),
-            refreshRateHz = sp.getInt("${p}refresh_hz", SnapQgeDisplayClient.normalizeRefreshRateHz(fallbackRefreshHz)),
+            refreshRateHz = resolvedRefreshHz,
+            refreshHzExplicit = explicitRefresh,
             trackpadSpeed = sp.getFloat("${p}tp_speed", 1.4f),
             trackpadAccelerationLevel = TrackpadAccelerationLevel.fromKey(sp.getString("${p}tp_accel", null)),
             scrollSpeedMultiplier = sp.getFloat("${p}scroll_speed", 1.0f),
@@ -162,6 +172,7 @@ object VmRuntimeTunerStore {
             .putBoolean("${p}ram_boost", c.preLaunchRamBoostEnabled)
             .putString("${p}display_path", c.displayPathMode.storageKey)
             .putInt("${p}refresh_hz", c.refreshRateHz)
+            .putBoolean("${p}refresh_hz_explicit", c.refreshHzExplicit)
             .putFloat("${p}tp_speed", c.trackpadSpeed)
             .putString("${p}tp_accel", c.trackpadAccelerationLevel.storageKey)
             .putFloat("${p}scroll_speed", c.scrollSpeedMultiplier)
