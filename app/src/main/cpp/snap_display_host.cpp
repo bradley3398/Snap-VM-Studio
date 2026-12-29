@@ -11,7 +11,6 @@
 #include <unistd.h>
 #include <poll.h>
 #include <errno.h>
-#include <malloc.h>
 #ifndef M_PURGE
 #define M_PURGE (-101)
 #endif
@@ -1589,8 +1588,15 @@ JNIEXPORT jboolean JNICALL
 Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePurgeUiHeapPages(
     JNIEnv*, jclass
 ) {
-#if defined(__ANDROID__)
-    const int rc = mallopt(M_PURGE, 0);
+#if defined(__BIONIC__)
+    using FnMallopt = int (*)(int, int);
+    static std::once_flag flag;
+    static FnMallopt malloptFn = nullptr;
+    std::call_once(flag, []() {
+        malloptFn = reinterpret_cast<FnMallopt>(dlsym(RTLD_DEFAULT, "mallopt"));
+    });
+    if (!malloptFn) return JNI_FALSE;
+    const int rc = malloptFn(M_PURGE, 0);
     return (rc == 1) ? JNI_TRUE : JNI_FALSE;
 #else
     return JNI_FALSE;

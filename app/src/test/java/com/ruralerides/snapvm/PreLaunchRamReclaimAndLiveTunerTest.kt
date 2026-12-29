@@ -231,6 +231,16 @@ class PreLaunchRamReclaimAndLiveTunerTest {
         )
         assertFalse("QEMU must NEVER emit -mem-prealloc on Android", cmd.contains("-mem-prealloc"))
         assertTrue("QEMU must preserve -overcommit mem-lock=off", cmd.contains("mem-lock=off"))
+
+        val displayHostCpp = File("src/main/cpp/snap_display_host.cpp").readText()
+        assertFalse(
+            "snap_display_host.cpp must not call mallopt() directly (gated behind __ANDROID_API__ >= 26 on minSdk=24 NDK builds)",
+            Regex("""\bmallopt\s*\(""").containsMatchIn(displayHostCpp)
+        )
+        assertTrue(
+            "snap_display_host.cpp must resolve mallopt via dlsym(RTLD_DEFAULT, \"mallopt\")",
+            displayHostCpp.contains("dlsym(RTLD_DEFAULT, \"mallopt\")")
+        )
     }
 
     @Test
