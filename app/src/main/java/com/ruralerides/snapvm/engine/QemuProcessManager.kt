@@ -3916,37 +3916,8 @@ class QemuProcessManager(
         }
     }
 
-    private fun isRuntimeErrorOrWarning(stream: String, text: String): Boolean {
-        if (isBenignStderrWarning(text) || WineContainerProcessManager.isBenignWineDiagnosticLine(text)) return false
-        if (stream == "STDERR" || stream == "EGL_ERR" || stream == "VNC_ERR") return true
-        val low = text.lowercase()
-        if (stream == "SYSTEM" && (
-                text.startsWith("[AVF") ||
-                text.startsWith("[ADB") ||
-                text.startsWith("[AUTO-BOOT]") ||
-                text.startsWith("[TCG]") ||
-                text.startsWith("[SPICE]") ||
-                low.contains("avf fallback:") ||
-                low.contains("bridging seamlessly via") ||
-                low.contains("started (pid=")
-            )
-        ) {
-            return false
-        }
-        if (stream == "VIRGL") {
-            return low.contains("fail") || low.contains("error") || low.contains("warn") ||
-                low.contains("missing") || low.contains("unable") || low.contains("denied")
-        }
-        return low.contains("error:") ||
-            low.contains("qmp error") ||
-            low.contains("failed") ||
-            low.contains("cannot ") ||
-            low.contains("not available") ||
-            low.contains("not supported") ||
-            low.contains("fatal") ||
-            low.contains("crash") ||
-            low.contains("permission denied")
-    }
+    private fun isRuntimeErrorOrWarning(stream: String, text: String): Boolean =
+        isRuntimeErrorOrWarningLine(stream, text)
 
     private fun forceKillProcessInternal() {
         userRequestedStop = true
@@ -4138,7 +4109,10 @@ class QemuProcessManager(
                 trimmed.startsWith("[SNAPVM-VMVGA-WSI]") ||
                 trimmed.startsWith("[SNAPVM-WSI]") ||
                 trimmed.startsWith("[SNAPVM-QGE]") ||
+                trimmed.startsWith("[SNAPVM-QGE-INPUT]") ||
+                trimmed.startsWith("[SNAPVM-QGE-DIAG]") ||
                 trimmed.startsWith("[SNAPVM-PRIO]") ||
+                trimmed.startsWith("[RAM-RECLAIM") ||
                 low.contains("warning: tcg doesn't support requested feature") ||
                 low.contains("vd_interface_removing unsupported") ||
                 low.contains("spice_server_remove_interface") ||
@@ -4151,6 +4125,44 @@ class QemuProcessManager(
                         low.contains("start failed: aborted") ||
                         low.contains("start failed: time out")
                     ))
+        }
+
+        fun isRuntimeErrorOrWarningLine(stream: String, text: String): Boolean {
+            if (isBenignStderrWarning(text) || WineContainerProcessManager.isBenignWineDiagnosticLine(text)) return false
+            if (stream == "STDERR" || stream == "EGL_ERR" || stream == "VNC_ERR") return true
+            val trimmed = text.trimStart()
+            val low = trimmed.lowercase()
+            if (stream == "SYSTEM" && (
+                    trimmed.startsWith("[AVF") ||
+                    trimmed.startsWith("[ADB") ||
+                    trimmed.startsWith("[AUTO-BOOT]") ||
+                    trimmed.startsWith("[TCG]") ||
+                    trimmed.startsWith("[SPICE]") ||
+                    trimmed.startsWith("[RAM-RECLAIM") ||
+                    trimmed.startsWith("[SNAPVM-QGE") ||
+                    trimmed.startsWith("[DXVK]") ||
+                    trimmed.startsWith("[LIVE-TUNER]") ||
+                    trimmed.startsWith("[AUTO-HEAL]") ||
+                    low.contains("avf fallback:") ||
+                    low.contains("bridging seamlessly via") ||
+                    low.contains("started (pid=")
+                )
+            ) {
+                return false
+            }
+            if (stream == "VIRGL") {
+                return low.contains("fail") || low.contains("error") || low.contains("warn") ||
+                    low.contains("missing") || low.contains("unable") || low.contains("denied")
+            }
+            return low.contains("error:") ||
+                low.contains("qmp error") ||
+                low.contains("failed") ||
+                low.contains("cannot ") ||
+                low.contains("not available") ||
+                low.contains("not supported") ||
+                low.contains("fatal") ||
+                low.contains("crash") ||
+                low.contains("permission denied")
         }
 
         const val MADV_HUGEPAGE: Int = 14

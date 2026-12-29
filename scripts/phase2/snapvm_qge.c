@@ -152,7 +152,29 @@ static bool g_qge_3d_ahb_active = false;
 static uint64_t g_qge_last_ahb_ns = 0;
 static int g_qge_active_path = 0; /* 0=none, 1=2D-memfd-ZeroCopy, 2=3D-AHB-ZeroCopy */
 static bool g_qge_ahb_unavail_logged = false;
-#define SNAPQGE_AHB_HOLD_WINDOW_NS (500000000ULL) /* 500 ms */
+static const void *g_qge_last_surface_data = NULL;
+static uint64_t g_qge_last_push_ns = 0;
+static uint64_t g_qge_dpy_updates = 0;
+static uint64_t g_qge_ahb_frames = 0;
+static uint64_t g_qge_wddm_diag_start_ns = 0;
+static bool g_qge_wddm_diag_logged = false;
+#define SNAPQGE_AHB_HOLD_WINDOW_NS      (500000000ULL)  /* 500 ms */
+#define SNAPQGE_LIVE_SYNC_HEARTBEAT_NS  (250000000ULL)  /* 250 ms live surface heartbeat for WDDM */
+#define SNAPQGE_WDDM_DIAG_DELAY_NS      (2000000000ULL) /* 2 s delayed WDDM sample */
+
+static DisplaySurface *snapqge_live_surface_locked(DisplayChangeListener *dcl)
+{
+    QemuConsole *con = (dcl != NULL && dcl->con != NULL) ? dcl->con : g_qge_con;
+    if (con != NULL) {
+        g_qge_con = con;
+        DisplaySurface *live = qemu_console_surface(con);
+        if (live != NULL && live->image != NULL) {
+            g_qge_surface = live;
+            return live;
+        }
+    }
+    return (g_qge_surface != NULL && g_qge_surface->image != NULL) ? g_qge_surface : NULL;
+}
 
 static uint64_t snapqge_now_ns(void)
 {
@@ -400,9 +422,10 @@ static void snapqge_handle_pointer_bql(int32_t x, int32_t y, int32_t fb_w, int32
     };
     if (!g_qge_input_logged) {
         g_qge_input_logged = true;
-        fprintf(stderr,
+        fprintf(stdout,
                 "[SNAPVM-QGE-INPUT] pointer x=%d y=%d fb=%dx%d btn=0x%x rel=%d con=%p\n",
                 x, y, fb_w, fb_h, button_mask, is_rel, (void *)g_qge_con);
+        fflush(stdout);
     }
     if (is_rel) {
         if (x != 0) {
@@ -536,7 +559,7 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
     const pixman_format_code_t fmt = surface_format(surface);
     const int fmt_type = PIXMAN_FORMAT_TYPE(fmt);
     const uint8_t *src = (const uint8_t *)surface_data(surface);
-    if (w <= 0 || h <= 0 || (bpp != 4 && bpp != 2) || src == NULL || src_stride < w * bpp) {
+    if (w <= 0 || h <= 0 || (bpp != 4 && bpp != 3 && bpp != 2) || src == NULL || src_stride < w * bpp) {
         return;
     }
     if (!snapqge_try_connect_locked()) {
@@ -582,6 +605,18 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
                 uint32_t g8 = (g << 2) | (g >> 4);
                 uint32_t b8 = (b << 3) | (b >> 2);
                 dst_row[col] = r8 | (g8 << 8) | (b8 << 16) | 0xFF000000U;
+            }
+        }
+    } else if (bpp == 3) {
+        const bool is_rgb = (fmt_type == PIXMAN_TYPE_ABGR || fmt_type == PIXMAN_TYPE_RGBA);
+        for (int row = 0; row < h; row++) {
+            const uint8_t *src_row = src + (size_t)row * (size_t)src_stride;
+            uint32_t *dst_u32 = (uint32_t *)(dst_base + (size_t)row * (size_t)dst_stride);
+            for (int col = 0; col < w; col++) {
+                uint32_t r = is_rgb ? (uint32_t)src_row[col * 3 + 0] : (uint32_t)src_row[col * 3 + 2];
+                uint32_t g = (uint32_t)src_row[col * 3 + 1];
+                uint32_t b = is_rgb ? (uint32_t)src_row[col * 3 + 2] : (uint32_t)src_row[col * 3 + 0];
+                dst_u32[col] = r | (g << 8) | (b << 16) | 0xFF000000U;
             }
         }
     } else if (fmt_type == PIXMAN_TYPE_ABGR) {
@@ -646,10 +681,13 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
         }
     }
 
-    if (g_qge_sample_w != w || g_qge_sample_h != h || g_qge_sample_fmt != (uint32_t)fmt) {
-        g_qge_sample_w = w;
-        g_qge_sample_h = h;
-        g_qge_sample_fmt = (uint32_t)fmt;
+    const uint64_t now_ns = snapqge_now_ns();
+    const bool mode_sample_due = (g_qge_sample_w != w || g_qge_sample_h != h || g_qge_sample_fmt != (uint32_t)fmt);
+    const bool wddm_diag_due = (!g_qge_wddm_diag_logged &&
+                                g_qge_wddm_diag_start_ns > 0 &&
+                                now_ns > g_qge_wddm_diag_start_ns &&
+                                (now_ns - g_qge_wddm_diag_start_ns) >= SNAPQGE_WDDM_DIAG_DELAY_NS);
+    if (mode_sample_due || wddm_diag_due) {
         int sampled = 0;
         int non_zero = 0;
         const int step_y = h > 16 ? h / 16 : 1;
@@ -663,9 +701,24 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
                 }
             }
         }
-        fprintf(stderr,
-                "[SNAPVM-QGE] surface_sample %dx%d format=0x%x nonZeroPixels=%d/%d\n",
-                w, h, (unsigned)fmt, non_zero, sampled);
+        if (mode_sample_due) {
+            g_qge_sample_w = w;
+            g_qge_sample_h = h;
+            g_qge_sample_fmt = (uint32_t)fmt;
+            fprintf(stdout,
+                    "[SNAPVM-QGE] surface_sample %dx%d format=0x%x nonZeroPixels=%d/%d\n",
+                    w, h, (unsigned)fmt, non_zero, sampled);
+            fflush(stdout);
+        }
+        if (wddm_diag_due) {
+            g_qge_wddm_diag_logged = true;
+            fprintf(stdout,
+                    "[SNAPVM-QGE-DIAG] wddm_sample w=%d h=%d nonZero=%d/%d ahbFrames=%llu dpyUpdates=%llu\n",
+                    w, h, non_zero, sampled,
+                    (unsigned long long)g_qge_ahb_frames,
+                    (unsigned long long)g_qge_dpy_updates);
+            fflush(stdout);
+        }
     }
 
     /* Blend hardware cursor onto RGBA frame when active (QEMUCursor data is 0xAARRGGBB) */
@@ -724,6 +777,8 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
     frame_pkt.g = x1 - x0;
     frame_pkt.h = y1 - y0;
     if (snapqge_send_all_locked(&frame_pkt, sizeof(frame_pkt), -1)) {
+        g_qge_last_surface_data = src;
+        g_qge_last_push_ns = now_ns;
         if (g_qge_active_path != 1) {
             g_qge_active_path = 1;
             fprintf(stderr, "[SNAPVM-QGE] Active frame path -> 2D-memfd-ZeroCopy (%dx%d)\n", w, h);
@@ -733,11 +788,15 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
 
 static void snapqge_dpy_update(DisplayChangeListener *dcl, int x, int y, int w, int h)
 {
-    (void)dcl;
     if (w <= 0 || h <= 0) {
         return;
     }
     qemu_mutex_lock(&g_qge_lock);
+    g_qge_dpy_updates++;
+    if (g_qge_wddm_diag_start_ns == 0) {
+        g_qge_wddm_diag_start_ns = snapqge_now_ns();
+    }
+    (void)snapqge_live_surface_locked(dcl);
     if (!g_qge_dirty) {
         g_qge_dirty = true;
         g_qge_dirty_x0 = x;
@@ -755,13 +814,23 @@ static void snapqge_dpy_update(DisplayChangeListener *dcl, int x, int y, int w, 
 
 static void snapqge_dpy_switch(DisplayChangeListener *dcl, DisplaySurface *new_surface)
 {
-    (void)dcl;
     qemu_mutex_lock(&g_qge_lock);
-    g_qge_surface = new_surface;
-    if (new_surface != NULL && new_surface->image != NULL) {
-        int w = surface_width(new_surface);
-        int h = surface_height(new_surface);
+    if (dcl != NULL && dcl->con != NULL) {
+        g_qge_con = dcl->con;
+    }
+    DisplaySurface *ds = (new_surface != NULL && new_surface->image != NULL)
+        ? new_surface
+        : snapqge_live_surface_locked(dcl);
+    g_qge_surface = ds;
+    if (ds != NULL && ds->image != NULL) {
+        int w = surface_width(ds);
+        int h = surface_height(ds);
         uint64_t now = snapqge_now_ns();
+        /* Arm one-shot 2-second WDDM diagnostic sample whenever switching to desktop/WDDM resolution */
+        if (w >= 800 && h >= 600) {
+            g_qge_wddm_diag_start_ns = now;
+            g_qge_wddm_diag_logged = false;
+        }
         bool ahb_live = g_qge_3d_ahb_active &&
                         now > 0 && g_qge_last_ahb_ns > 0 &&
                         (now - g_qge_last_ahb_ns) < SNAPQGE_AHB_HOLD_WINDOW_NS &&
@@ -771,9 +840,10 @@ static void snapqge_dpy_switch(DisplayChangeListener *dcl, DisplaySurface *new_s
         if (!ahb_live) {
             g_qge_3d_ahb_active = false;
         }
+        /* Always push full frame on dpy_gfx_switch even when pageflip=1 reuses identical dimensions */
         g_qge_dirty = false;
         if (!g_qge_3d_ahb_active) {
-            snapqge_push_surface_locked(new_surface, 0, 0, w, h);
+            snapqge_push_surface_locked(ds, 0, 0, w, h);
         }
     }
     qemu_mutex_unlock(&g_qge_lock);
@@ -781,15 +851,15 @@ static void snapqge_dpy_switch(DisplayChangeListener *dcl, DisplaySurface *new_s
 
 static void snapqge_dpy_gl_scanout_disable(DisplayChangeListener *dcl)
 {
-    (void)dcl;
     qemu_mutex_lock(&g_qge_lock);
     g_qge_3d_ahb_active = false;
     g_qge_last_ahb_ns = 0;
-    if (g_qge_surface != NULL && g_qge_surface->image != NULL) {
-        int w = surface_width(g_qge_surface);
-        int h = surface_height(g_qge_surface);
+    DisplaySurface *ds = snapqge_live_surface_locked(dcl);
+    if (ds != NULL && ds->image != NULL) {
+        int w = surface_width(ds);
+        int h = surface_height(ds);
         g_qge_dirty = false;
-        snapqge_push_surface_locked(g_qge_surface, 0, 0, w, h);
+        snapqge_push_surface_locked(ds, 0, 0, w, h);
     }
     qemu_mutex_unlock(&g_qge_lock);
 }
@@ -800,9 +870,22 @@ static void snapqge_dpy_refresh(DisplayChangeListener *dcl)
         qemu_console_hw_update(dcl->con);
     }
     qemu_mutex_lock(&g_qge_lock);
+    DisplaySurface *ds = snapqge_live_surface_locked(dcl);
+    uint64_t now = snapqge_now_ns();
     if (g_qge_3d_ahb_active) {
-        uint64_t now = snapqge_now_ns();
         if (now > 0 && g_qge_last_ahb_ns > 0 && (now - g_qge_last_ahb_ns) < SNAPQGE_AHB_HOLD_WINDOW_NS) {
+            if (!g_qge_wddm_diag_logged &&
+                g_qge_wddm_diag_start_ns > 0 &&
+                now > g_qge_wddm_diag_start_ns &&
+                (now - g_qge_wddm_diag_start_ns) >= SNAPQGE_WDDM_DIAG_DELAY_NS) {
+                g_qge_wddm_diag_logged = true;
+                fprintf(stdout,
+                        "[SNAPVM-QGE-DIAG] wddm_sample w=%u h=%u nonZero=-1/0 ahbFrames=%llu dpyUpdates=%llu\n",
+                        g_ahb_cache_w, g_ahb_cache_h,
+                        (unsigned long long)g_qge_ahb_frames,
+                        (unsigned long long)g_qge_dpy_updates);
+                fflush(stdout);
+            }
             /* Keep active 3D-AHB-ZeroCopy stream intact without 2D clobbering */
             g_qge_dirty = false;
             qemu_mutex_unlock(&g_qge_lock);
@@ -810,27 +893,39 @@ static void snapqge_dpy_refresh(DisplayChangeListener *dcl)
         }
         /* 3D AHB stream went idle: smoothly transition back to 2D-memfd-ZeroCopy with full frame */
         g_qge_3d_ahb_active = false;
-        if (g_qge_surface != NULL && g_qge_surface->image != NULL) {
+        if (ds != NULL && ds->image != NULL) {
             g_qge_dirty = true;
             g_qge_dirty_x0 = 0;
             g_qge_dirty_y0 = 0;
-            g_qge_dirty_x1 = surface_width(g_qge_surface);
-            g_qge_dirty_y1 = surface_height(g_qge_surface);
+            g_qge_dirty_x1 = surface_width(ds);
+            g_qge_dirty_y1 = surface_height(ds);
         }
     }
-    if (g_qge_dirty && g_qge_surface != NULL && g_qge_surface->image != NULL) {
-        int x0 = g_qge_dirty_x0;
-        int y0 = g_qge_dirty_y0;
-        int x1 = g_qge_dirty_x1;
-        int y1 = g_qge_dirty_y1;
-        g_qge_dirty = false;
-        snapqge_push_surface_locked(g_qge_surface, x0, y0, x1, y1);
-    } else if (g_qge_fd < 0 && g_qge_surface != NULL && g_qge_surface->image != NULL) {
-        /* Retry host connect lazily during early boot */
-        if (snapqge_try_connect_locked()) {
-            snapqge_push_surface_locked(
-                g_qge_surface, 0, 0,
-                surface_width(g_qge_surface), surface_height(g_qge_surface));
+    if (ds != NULL && ds->image != NULL) {
+        const void *live_data = surface_data(ds);
+        const int live_w = surface_width(ds);
+        const int live_h = surface_height(ds);
+        const bool surface_rebound = (live_data != NULL && live_data != g_qge_last_surface_data) ||
+                                     (live_w != g_qge_shm_w) || (live_h != g_qge_shm_h);
+        const bool heartbeat_due = (g_qge_fd >= 0 && now > 0 &&
+                                    (g_qge_last_push_ns == 0 ||
+                                     (now > g_qge_last_push_ns &&
+                                      (now - g_qge_last_push_ns) >= SNAPQGE_LIVE_SYNC_HEARTBEAT_NS)));
+        if (surface_rebound || heartbeat_due) {
+            g_qge_dirty = false;
+            snapqge_push_surface_locked(ds, 0, 0, live_w, live_h);
+        } else if (g_qge_dirty) {
+            int x0 = g_qge_dirty_x0;
+            int y0 = g_qge_dirty_y0;
+            int x1 = g_qge_dirty_x1;
+            int y1 = g_qge_dirty_y1;
+            g_qge_dirty = false;
+            snapqge_push_surface_locked(ds, x0, y0, x1, y1);
+        } else if (g_qge_fd < 0) {
+            /* Retry host connect lazily during early boot */
+            if (snapqge_try_connect_locked()) {
+                snapqge_push_surface_locked(ds, 0, 0, live_w, live_h);
+            }
         }
     }
     qemu_mutex_unlock(&g_qge_lock);
@@ -838,17 +933,17 @@ static void snapqge_dpy_refresh(DisplayChangeListener *dcl)
 
 static void snapqge_dpy_mouse_set(DisplayChangeListener *dcl, int x, int y, bool on)
 {
-    (void)dcl;
     qemu_mutex_lock(&g_qge_lock);
     g_qge_cursor_x = x;
     g_qge_cursor_y = y;
     g_qge_cursor_on = on;
-    if (g_qge_surface != NULL && g_qge_surface->image != NULL) {
+    DisplaySurface *ds = snapqge_live_surface_locked(dcl);
+    if (ds != NULL && ds->image != NULL) {
         g_qge_dirty = true;
         g_qge_dirty_x0 = 0;
         g_qge_dirty_y0 = 0;
-        g_qge_dirty_x1 = surface_width(g_qge_surface);
-        g_qge_dirty_y1 = surface_height(g_qge_surface);
+        g_qge_dirty_x1 = surface_width(ds);
+        g_qge_dirty_y1 = surface_height(ds);
     }
     qemu_mutex_unlock(&g_qge_lock);
 }
@@ -973,7 +1068,11 @@ void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, in
     }
     if (ok) {
         g_qge_3d_ahb_active = true;
+        g_qge_ahb_frames++;
         g_qge_last_ahb_ns = snapqge_now_ns();
+        if (g_qge_wddm_diag_start_ns == 0) {
+            g_qge_wddm_diag_start_ns = g_qge_last_ahb_ns;
+        }
         if (g_qge_active_path != 2) {
             g_qge_active_path = 2;
             fprintf(stderr, "[SNAPVM-QGE] Active frame path -> 3D-AHB-ZeroCopy (%ux%u)\n", width, height);

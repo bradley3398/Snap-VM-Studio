@@ -120,10 +120,38 @@ cat > "${SNAP_WSI_DIR}/wsi_platform_snap_headless.cpp" <<'EOF'
 
 #include <cstring>
 #include <string>
+#if defined(__ANDROID__)
+#include <dlfcn.h>
+#endif
 
 namespace dxvk::wsi {
 
   static const char *kSnapHeadlessMarker = "DXVK_WSI_SNAP_HEADLESS";
+
+#if defined(__ANDROID__)
+  using FnHostGetWindowSize = void (*)(void *window, int *width, int *height);
+  using FnHostSetWindowSize = void (*)(void *window, int width, int height);
+
+  static FnHostGetWindowSize resolveHostGetWindowSize() {
+    static bool probed = false;
+    static FnHostGetWindowSize fn = nullptr;
+    if (!probed) {
+      probed = true;
+      fn = reinterpret_cast<FnHostGetWindowSize>(dlsym(RTLD_DEFAULT, "SDL_GetWindowSize"));
+    }
+    return fn;
+  }
+
+  static FnHostSetWindowSize resolveHostSetWindowSize() {
+    static bool probed = false;
+    static FnHostSetWindowSize fn = nullptr;
+    if (!probed) {
+      probed = true;
+      fn = reinterpret_cast<FnHostSetWindowSize>(dlsym(RTLD_DEFAULT, "SDL_SetWindowSize"));
+    }
+    return fn;
+  }
+#endif
 
   static WsiMode makeMode(uint32_t w, uint32_t h) {
     WsiMode mode = {};
@@ -208,12 +236,26 @@ namespace dxvk::wsi {
     return {};
   }
 
-  void SnapHeadlessWsiDriver::getWindowSize(HWND, uint32_t *pWidth, uint32_t *pHeight) {
+  void SnapHeadlessWsiDriver::getWindowSize(HWND hWindow, uint32_t *pWidth, uint32_t *pHeight) {
+#if defined(__ANDROID__)
+    if (hWindow != nullptr) {
+      if (auto fn = resolveHostGetWindowSize()) {
+        int hw = 0, hh = 0;
+        fn(reinterpret_cast<void *>(hWindow), &hw, &hh);
+        if (hw > 0 && hh > 0) {
+          mWidth = static_cast<uint32_t>(hw);
+          mHeight = static_cast<uint32_t>(hh);
+        }
+      }
+    }
+#else
+    (void)hWindow;
+#endif
     if (pWidth) *pWidth = mWidth;
     if (pHeight) *pHeight = mHeight;
   }
 
-  void SnapHeadlessWsiDriver::resizeWindow(HWND, DxvkWindowState *, uint32_t Width, uint32_t Height) {
+  void SnapHeadlessWsiDriver::resizeWindow(HWND hWindow, DxvkWindowState *, uint32_t Width, uint32_t Height) {
     if (Width > 0 && Height > 0 && (Width != mWidth || Height != mHeight)) {
       Logger::info(
           std::string("SnapVM HEADLESS WSI resizeWindow: ") +
@@ -221,10 +263,19 @@ namespace dxvk::wsi {
           " -> " + std::to_string(Width) + "x" + std::to_string(Height));
       mWidth = Width;
       mHeight = Height;
+#if defined(__ANDROID__)
+      if (hWindow != nullptr) {
+        if (auto fn = resolveHostSetWindowSize()) {
+          fn(reinterpret_cast<void *>(hWindow), static_cast<int>(Width), static_cast<int>(Height));
+        }
+      }
+#else
+      (void)hWindow;
+#endif
     }
   }
 
-  bool SnapHeadlessWsiDriver::setWindowMode(HMONITOR, HWND, DxvkWindowState *, const WsiMode &pMode) {
+  bool SnapHeadlessWsiDriver::setWindowMode(HMONITOR, HWND hWindow, DxvkWindowState *, const WsiMode &pMode) {
     if (pMode.width > 0 && pMode.height > 0 && (pMode.width != mWidth || pMode.height != mHeight)) {
       Logger::info(
           std::string("SnapVM HEADLESS WSI setWindowMode: ") +
@@ -232,6 +283,15 @@ namespace dxvk::wsi {
           " -> " + std::to_string(pMode.width) + "x" + std::to_string(pMode.height));
       mWidth = pMode.width;
       mHeight = pMode.height;
+#if defined(__ANDROID__)
+      if (hWindow != nullptr) {
+        if (auto fn = resolveHostSetWindowSize()) {
+          fn(reinterpret_cast<void *>(hWindow), static_cast<int>(pMode.width), static_cast<int>(pMode.height));
+        }
+      }
+#else
+      (void)hWindow;
+#endif
     }
     return true;
   }

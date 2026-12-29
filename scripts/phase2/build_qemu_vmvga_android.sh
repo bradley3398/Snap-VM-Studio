@@ -154,10 +154,46 @@ if old_log_block in patched:
     patched = patched.replace(old_log_block, new_log_block, 1)
     applied += 1
 
-if applied < 6:
-    raise SystemExit(f"ERROR: Expected >=6 Android Vulkan patches in vmware_vga_dxvk.c, only applied {applied}")
+# Export vmsvga3d_dxvk_resize_wsi() so vmware_vga.c can sync DXVK WSI / AImageReader on every WDDM mode switch
+if "vmsvga3d_dxvk_resize_wsi(" not in patched:
+    patched = patched + '''
+
+void vmsvga3d_dxvk_resize_wsi(VMSVGA3DDxvk *dxvk, uint32_t width, uint32_t height)
+{
+#if defined(CONFIG_LINUX) && defined(__ELF__)
+    if (dxvk == NULL || dxvk->wsi == NULL || width == 0 || height == 0) {
+        return;
+    }
+    vmsvga3d_dxvk_wsi_resize(dxvk->wsi, width, height);
+#else
+    (void)dxvk;
+    (void)width;
+    (void)height;
+#endif
+}
+'''
+    applied += 1
+
+if applied < 7:
+    raise SystemExit(f"ERROR: Expected >=7 Android Vulkan patches in vmware_vga_dxvk.c, only applied {applied}")
 p.write_text(patched, encoding="utf-8")
-print(f"Patched {applied} Android SONAME & surfaceless HEADLESS Vulkan items in vmware_vga_dxvk.c.")
+print(f"Patched {applied} Android SONAME, WSI-resize & surfaceless HEADLESS Vulkan items in vmware_vga_dxvk.c.")
+PY
+fi
+
+DXVK_H="${WORK_DIR}/qemu/hw/display/include/vmware_vga_dxvk.h"
+if [[ -f "${DXVK_H}" ]]; then
+  python3 - "${DXVK_H}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+if "vmsvga3d_dxvk_resize_wsi(" not in src:
+    idx = src.rfind("#endif")
+    if idx < 0:
+        raise SystemExit("ERROR: Could not locate #endif in hw/display/include/vmware_vga_dxvk.h")
+    decl = "void vmsvga3d_dxvk_resize_wsi(VMSVGA3DDxvk *dxvk, uint32_t width, uint32_t height);\n\n"
+    p.write_text(src[:idx] + decl + src[idx:], encoding="utf-8")
+    print("Declared vmsvga3d_dxvk_resize_wsi() in hw/display/include/vmware_vga_dxvk.h.")
 PY
 fi
 
@@ -1371,6 +1407,30 @@ if vmvga_c.is_file():
     out = src
     changed = 0
     if "SNAPVM_VMVGA_MODE_LOG" not in out:
+        fwd_anchor = "struct vmsvga3d_dxvk_s;"
+        fwd_new = (
+            "struct vmsvga3d_dxvk_s;\n"
+            "extern void vmsvga3d_dxvk_resize_wsi(struct vmsvga3d_dxvk_s *dxvk, uint32_t width, uint32_t height);"
+        )
+        if fwd_anchor in out and "vmsvga3d_dxvk_resize_wsi(" not in out:
+            out = out.replace(fwd_anchor, fwd_new, 1)
+            changed += 1
+
+        old_bind_anchor = "        vmvga_console_set_surface(s->vga.con, surface);"
+        new_bind_anchor = (
+            "        vmvga_console_set_surface(s->vga.con, surface);\n"
+            "        /* SNAPVM_VMVGA_WDDM_WSI_SYNC: sync DXVK WSI/AImageReader & flush 2D DisplaySurface on every WDDM mode switch */\n"
+            "        if (s->dxvk != NULL && s->active_width > 0 && s->active_height > 0) {\n"
+            "            vmsvga3d_dxvk_resize_wsi(s->dxvk, s->active_width, s->active_height);\n"
+            "        }\n"
+            "        if (surface != NULL && surface->image != NULL && s->active_width > 0 && s->active_height > 0) {\n"
+            "            vmvga_console_update(s->vga.con, 0, 0, s->active_width, s->active_height);\n"
+            "        }"
+        )
+        if old_bind_anchor in out:
+            out = out.replace(old_bind_anchor, new_bind_anchor, 1)
+            changed += 1
+
         old_enable_anchor = '          vmsvga_trace_resource_snapshot(s, "enable");'
         new_enable_anchor = (
             '          /* SNAPVM_VMVGA_MODE_LOG */\n'
@@ -1378,6 +1438,9 @@ if vmvga_c.is_file():
             '              fprintf(stderr, "[SNAPVM-VMVGA] SVGA_REG_ENABLE=%u w=%u h=%u bpp=%u stride=%u\\n",\n'
             '                      s->enable, s->active_width, s->active_height,\n'
             '                      s->active_depth, s->active_stride);\n'
+            '              if (s->enable && s->dxvk != NULL && s->active_width > 0 && s->active_height > 0) {\n'
+            '                  vmsvga3d_dxvk_resize_wsi(s->dxvk, s->active_width, s->active_height);\n'
+            '              }\n'
             '          }\n'
             '          vmsvga_trace_resource_snapshot(s, "enable");'
         )
@@ -1415,11 +1478,11 @@ if vmvga_c.is_file():
             out = out.replace(old_height_anchor, new_height_anchor, 1)
             changed += 1
 
-        if changed < 3:
-            raise SystemExit(f"ERROR: Expected 3 vmsvga_value_write anchors in hw/display/vmware_vga.c, applied {changed}")
+        if changed < 5:
+            raise SystemExit(f"ERROR: Expected 5 WDDM/WSI & vmsvga_value_write anchors in hw/display/vmware_vga.c, applied {changed}")
     if out != src:
         vmvga_c.write_text(out, encoding="utf-8")
-        print(f"Patched hw/display/vmware_vga.c ({changed} NULL-safe mode-switch hooks).")
+        print(f"Patched hw/display/vmware_vga.c ({changed} NULL-safe mode-switch & WDDM WSI sync hooks).")
 
 # B) ui/console.c (QEMU v11.2.0): log [SNAPVM-DPY] on qemu_console_set_surface /
 #    qemu_console_gl_scanout_texture / qemu_console_gl_scanout_disable and safely restore

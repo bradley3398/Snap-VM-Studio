@@ -443,6 +443,77 @@ class PreLaunchRamReclaimAndLiveTunerTest {
         assertTrue("build_qemu_vmvga_android.sh must log first AHB image drained", vmvgaScript.contains("[SNAPVM-VMVGA-WSI] first AHB image drained"))
     }
 
+    @Test
+    fun wddmBlackScreenFixesAndFalsePositiveErrorPopupSuppression() {
+        val qgeC = File("../scripts/phase2/snapvm_qge.c").readText()
+        assertTrue(
+            "snapvm_qge.c must always resolve live DisplaySurface via qemu_console_surface()",
+            qgeC.contains("snapqge_live_surface_locked") && qgeC.contains("qemu_console_surface(con)")
+        )
+        assertTrue(
+            "snapvm_qge.c must detect surface_data rebind and periodic live-surface heartbeat",
+            qgeC.contains("SNAPQGE_LIVE_SYNC_HEARTBEAT_NS") && qgeC.contains("surface_rebound")
+        )
+        assertTrue(
+            "snapvm_qge.c must handle 24-bit bpp==3 surfaces in addition to 32-bit and 16-bit",
+            qgeC.contains("bpp == 3")
+        )
+        assertTrue(
+            "snapvm_qge.c must route [SNAPVM-QGE-INPUT] to stdout, not stderr",
+            qgeC.contains("fprintf(stdout,\n                \"[SNAPVM-QGE-INPUT]")
+        )
+        assertTrue(
+            "snapvm_qge.c must emit delayed [SNAPVM-QGE-DIAG] wddm_sample to stdout",
+            qgeC.contains("fprintf(stdout,\n                    \"[SNAPVM-QGE-DIAG] wddm_sample")
+        )
+
+        val vmvgaScript = File("../scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        assertTrue(
+            "build_qemu_vmvga_android.sh must export vmsvga3d_dxvk_resize_wsi()",
+            vmvgaScript.contains("void vmsvga3d_dxvk_resize_wsi(VMSVGA3DDxvk *dxvk, uint32_t width, uint32_t height)")
+        )
+        assertTrue(
+            "build_qemu_vmvga_android.sh must resize DXVK WSI & flush 2D DisplaySurface in vmware_vga.c on WDDM switch",
+            vmvgaScript.contains("SNAPVM_VMVGA_WDDM_WSI_SYNC") &&
+                vmvgaScript.contains("vmsvga3d_dxvk_resize_wsi(s->dxvk, s->active_width, s->active_height)")
+        )
+
+        val dxvkScript = File("../scripts/phase2/build_dxvk_native_android.sh").readText()
+        assertTrue(
+            "SnapHeadlessWsiDriver must stay synchronized with host QEMU SDL_GetWindowSize / SDL_SetWindowSize",
+            dxvkScript.contains("resolveHostGetWindowSize") && dxvkScript.contains("resolveHostSetWindowSize")
+        )
+
+        val displayCpp = File("src/main/cpp/snap_display_host.cpp").readText()
+        assertTrue(
+            "snap_display_host.cpp must load and apply ASurfaceTransaction_setBufferTransform",
+            displayCpp.contains("ASurfaceTransaction_setBufferTransform") &&
+                displayCpp.contains("gScApi.setBufferTransform(tx, surfaceControl, 0)")
+        )
+
+        // False-positive Errors (2) popup regressions:
+        val falsePositiveSamples = listOf(
+            "STDERR" to "[SNAPVM-QGE-INPUT] pointer x=512 y=384 fb=1024x768 btn=0x0 rel=0 con=0x1234",
+            "STDERR" to "[SNAPVM-QGE-DIAG] wddm_sample w=1024 h=768 nonZero=256/256 ahbFrames=0 dpyUpdates=42",
+            "SYSTEM" to "[RAM-RECLAIM-ADB] Wireless ADB offline/skipped (Could not reach Wireless ADB (failed: ECONNREFUSED))",
+            "SYSTEM" to "[RAM-RECLAIM-ADB] ADB reclaim failed: ECONNREFUSED",
+            "SYSTEM" to "[RAM-RECLAIM] MemAvailable 2400MB -> 2850MB (+450MB reclaimed | adb=false)"
+        )
+        falsePositiveSamples.forEach { (stream, line) ->
+            assertTrue("Must be treated as benign: $line", QemuProcessManager.isBenignStderrWarning(line))
+            assertFalse(
+                "Must NEVER increment Errors(N) or open floating popup ($stream): $line",
+                QemuProcessManager.isRuntimeErrorOrWarningLine(stream, line)
+            )
+        }
+
+        // Real crashes/errors must still be surfaced!
+        assertTrue(
+            "Real fatal QEMU error must still trigger runtime error reporting",
+            QemuProcessManager.isRuntimeErrorOrWarningLine("STDERR", "qemu-system-x86_64: failed to initialize device vmvga")
+        )
+    }
+
     private class InMemorySharedPreferences : SharedPreferences {
         private val map = linkedMapOf<String, Any?>()
 

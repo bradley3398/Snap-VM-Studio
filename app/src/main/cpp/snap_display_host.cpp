@@ -99,6 +99,7 @@ using FnAstSetVisibility = void (*)(SnapASurfaceTransaction*, SnapASurfaceContro
 using FnAstSetGeometry = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, const ARect&, const ARect&, int32_t);
 using FnAstApply = void (*)(SnapASurfaceTransaction*);
 using FnAstSetDataSpace = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int32_t);
+using FnAstSetBufferTransform = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int32_t);
 
 struct SurfaceControlApi {
     FnAscCreateFromWindow createFromWindow = nullptr;
@@ -110,6 +111,7 @@ struct SurfaceControlApi {
     FnAstSetGeometry setGeometry = nullptr;
     FnAstApply applyTx = nullptr;
     FnAstSetDataSpace setDataSpace = nullptr;
+    FnAstSetBufferTransform setBufferTransform = nullptr;
     bool ready = false;
 
     void initOnce() {
@@ -126,6 +128,7 @@ struct SurfaceControlApi {
             setGeometry = reinterpret_cast<FnAstSetGeometry>(dlsym(handle, "ASurfaceTransaction_setGeometry"));
             applyTx = reinterpret_cast<FnAstApply>(dlsym(handle, "ASurfaceTransaction_apply"));
             setDataSpace = reinterpret_cast<FnAstSetDataSpace>(dlsym(handle, "ASurfaceTransaction_setDataSpace"));
+            setBufferTransform = reinterpret_cast<FnAstSetBufferTransform>(dlsym(handle, "ASurfaceTransaction_setBufferTransform"));
             ready = (createFromWindow && releaseControl && createTx && deleteTx &&
                      setBuffer && setVisibility && setGeometry && applyTx);
         });
@@ -654,6 +657,9 @@ struct NativeDisplayContext {
                             acquireFenceFd = -1;
                             if (gScApi.setDataSpace) {
                                 gScApi.setDataSpace(tx, surfaceControl, SNAP_ADATASPACE_SRGB);
+                            }
+                            if (gScApi.setBufferTransform) {
+                                gScApi.setBufferTransform(tx, surfaceControl, 0);
                             }
                             gScApi.setGeometry(tx, surfaceControl, srcR, dstR, 0);
                             gScApi.applyTx(tx);

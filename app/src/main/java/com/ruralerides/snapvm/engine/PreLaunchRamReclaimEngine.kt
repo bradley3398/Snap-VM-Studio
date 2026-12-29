@@ -341,11 +341,11 @@ object PreLaunchRamReclaimEngine {
             }
             when {
                 adbFailureMsg != null -> {
-                    adbDetail = "ADB reclaim failed: $adbFailureMsg"
+                    adbDetail = "Wireless ADB offline/skipped ($adbFailureMsg)"
                 }
                 adbResult == null -> {
                     adbTimedOut = true
-                    adbDetail = "ADB reclaim timed out after ${clampedAdbTimeout}ms"
+                    adbDetail = "Wireless ADB offline/skipped (timeout after ${clampedAdbTimeout}ms)"
                 }
                 adbResult.adbExecuted -> {
                     usedAdb = true
@@ -353,7 +353,8 @@ object PreLaunchRamReclaimEngine {
                     adbDetail = "endpoint=${adbResult.endpoint ?: "adb"} (${adbResult.summary})"
                 }
                 else -> {
-                    adbDetail = adbResult.summary.ifBlank { "Wireless ADB unavailable" }
+                    val reason = adbResult.summary.ifBlank { "no local wireless ADB endpoint" }
+                    adbDetail = "Wireless ADB offline/skipped ($reason)"
                 }
             }
         }
