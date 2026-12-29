@@ -453,11 +453,51 @@ if "SNAPVM_ANDROID_DEFER_SURFACE" not in src:
     d3d9_opt.write_text(out, encoding="utf-8")
     print("Patched src/d3d9/d3d9_options.cpp: deferSurfaceCreation=true on Android.")
 
+# (c2) src/dxvk/dxvk_extensions.h: surfaceless Android HEADLESS WSI renders 100% offscreen
+#      (no VkSurfaceKHR / VkSwapchainKHR). Requiring VK_KHR_swapchain when SnapHeadlessWsiDriver
+#      returns zero instance extensions violates Vulkan rules on Android 17 / Adreno 830.
+#      Matches QubeVM's ENABLE_EXT(khrSwapchain, false) pattern.
+dxvk_ext_h = root / "src/dxvk/dxvk_extensions.h"
+if not dxvk_ext_h.is_file():
+    raise SystemExit("ERROR: Missing src/dxvk/dxvk_extensions.h")
+src = dxvk_ext_h.read_text(encoding="utf-8")
+if "SNAPVM_ANDROID_HEADLESS_EXTS" not in src:
+    out = src
+    pat_swap = r'(DxvkExt\s+khrSwapchain\s*=\s*\{\s*VK_KHR_SWAPCHAIN_EXTENSION_NAME,\s*)DxvkExtMode::Required(\s*\};)'
+    m_swap = re.search(pat_swap, out)
+    if not m_swap:
+        raise SystemExit("ERROR: Could not locate khrSwapchain in src/dxvk/dxvk_extensions.h")
+    out = out[:m_swap.start()] + (
+        "/* SNAPVM_ANDROID_HEADLESS_EXTS */\n"
+        "#if defined(__ANDROID__)\n"
+        f"    {m_swap.group(1)}DxvkExtMode::Disabled{m_swap.group(2)}\n"
+        "#else\n"
+        f"    {m_swap.group(1)}DxvkExtMode::Required{m_swap.group(2)}\n"
+        "#endif"
+    ) + out[m_swap.end():]
+
+    pat_surf = r'(DxvkExt\s+khrSurface\s*=\s*\{\s*VK_KHR_SURFACE_EXTENSION_NAME,\s*)DxvkExtMode::Required(\s*\};)'
+    m_surf = re.search(pat_surf, out)
+    if not m_surf:
+        raise SystemExit("ERROR: Could not locate khrSurface in src/dxvk/dxvk_extensions.h")
+    out = out[:m_surf.start()] + (
+        "#if defined(__ANDROID__)\n"
+        f"    {m_surf.group(1)}DxvkExtMode::Optional{m_surf.group(2)}\n"
+        "#else\n"
+        f"    {m_surf.group(1)}DxvkExtMode::Required{m_surf.group(2)}\n"
+        "#endif"
+    ) + out[m_surf.end():]
+
+    dxvk_ext_h.write_text(out, encoding="utf-8")
+    print("Patched src/dxvk/dxvk_extensions.h: khrSwapchain=Disabled, khrSurface=Optional on Android HEADLESS.")
+
 # (d) src/vulkan/vulkan_loader.cpp: Android/Adreno SnapVM Vulkan Filter (QubeVM pattern)
 #     - Loads /system/lib64/libvulkan.so first, then libvulkan.so (never libvulkan.so.1)
 #     - Logs real compiled string literal "SnapVM Vulkan Filter" via Logger::info(...)
-#     - Wraps vkGetInstanceProcAddr to hide unsupported desktop/Adreno extensions and
+#     - Wraps vkGetInstanceProcAddr to hide unsupported desktop extensions and
 #       mask unsupported device feature bits (Core, Vulkan11/12/13, Robustness2FeaturesEXT).
+#     - NOTE: Keep VK_KHR_shader_float_controls ENABLED on Adreno (0x5143) so Adreno 7xx/8xx
+#       DXVK D3D9/D3D11 SPIR-V shaders compile and execute cleanly without black frames.
 vk_loader = root / "src/vulkan/vulkan_loader.cpp"
 if not vk_loader.is_file():
     raise SystemExit("ERROR: Missing src/vulkan/vulkan_loader.cpp")
@@ -512,11 +552,12 @@ namespace snapvm_vk_filter {
   }
 
   static bool isBlockedExtension(const char *name, uint32_t vendorId) {
+    (void)vendorId;
     if (!name) return false;
     if (std::strcmp(name, "VK_EXT_hdr_metadata") == 0) return true;
     if (std::strcmp(name, "VK_EXT_swapchain_maintenance1") == 0) return true;
     if (std::strcmp(name, "VK_EXT_graphics_pipeline_library") == 0) return true;
-    if (vendorId == 0x5143u && std::strcmp(name, "VK_KHR_shader_float_controls") == 0) return true;
+    /* Keep VK_KHR_shader_float_controls enabled on Adreno 7xx/8xx (0x5143) for DXVK SPIR-V correctness. */
     return false;
   }
 

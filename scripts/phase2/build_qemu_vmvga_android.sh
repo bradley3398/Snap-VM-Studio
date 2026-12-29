@@ -302,6 +302,22 @@ static VMSVGA3DAImageReaderSetListener vmsvga3d_aireader_set_listener;
 static int vmsvga3d_dxvk_android_surface_mode = -1; /* -1=unprobed, 1=android_surface, 0=headless */
 static bool vmsvga3d_dxvk_ahb_drain_err_logged = false;
 static bool vmsvga3d_dxvk_ahb_drained_once = false;
+static uint64_t snapvm_wsi_acquire_ok = 0;
+static uint64_t snapvm_wsi_acquire_err = 0;
+static uint64_t snapvm_wsi_ahb_sent = 0;
+
+void snapvm_vmvga_wsi_get_diag(uint64_t *acquire_ok, uint64_t *acquire_err, uint64_t *ahb_sent)
+{
+    if (acquire_ok != NULL) {
+        *acquire_ok = __atomic_load_n(&snapvm_wsi_acquire_ok, __ATOMIC_RELAXED);
+    }
+    if (acquire_err != NULL) {
+        *acquire_err = __atomic_load_n(&snapvm_wsi_acquire_err, __ATOMIC_RELAXED);
+    }
+    if (ahb_sent != NULL) {
+        *ahb_sent = __atomic_load_n(&snapvm_wsi_ahb_sent, __ATOMIC_RELAXED);
+    }
+}
 
 #ifndef SNAPVM_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
 #define SNAPVM_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE 0x100ULL
@@ -335,6 +351,7 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
         acq_rc = vmsvga3d_aireader_acquire_latest(reader, &img);
     }
     if (acq_rc == 0 && img != NULL) {
+        __atomic_fetch_add(&snapvm_wsi_acquire_ok, 1, __ATOMIC_RELAXED);
         ahb_env = getenv("SNAPVM_QGE_AHB");
         ahb_allowed = (ahb_env == NULL || ahb_env[0] != '0');
         if (ahb_allowed &&
@@ -361,6 +378,7 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
                     if (snapqge_submit_ahb_fence != NULL) {
                         snapqge_submit_ahb_fence(ahb, (uint32_t)iw, (uint32_t)ih, acquire_fence_fd);
                         acquire_fence_fd = -1; /* ownership transferred */
+                        __atomic_fetch_add(&snapvm_wsi_ahb_sent, 1, __ATOMIC_RELAXED);
                     } else {
                         if (acquire_fence_fd >= 0) {
                             struct pollfd pfd;
@@ -372,6 +390,7 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
                             acquire_fence_fd = -1;
                         }
                         snapqge_submit_ahb(ahb, (uint32_t)iw, (uint32_t)ih);
+                        __atomic_fetch_add(&snapvm_wsi_ahb_sent, 1, __ATOMIC_RELAXED);
                     }
                 }
             } else if (!vmsvga3d_dxvk_ahb_drain_err_logged) {
@@ -386,8 +405,13 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
             acquire_fence_fd = -1;
         }
         vmsvga3d_aimage_delete(img);
-    } else if (acquire_fence_fd >= 0) {
-        close(acquire_fence_fd);
+    } else {
+        if (acq_rc != 0) {
+            __atomic_fetch_add(&snapvm_wsi_acquire_err, 1, __ATOMIC_RELAXED);
+        }
+        if (acquire_fence_fd >= 0) {
+            close(acquire_fence_fd);
+        }
     }
 }
 
@@ -1399,8 +1423,11 @@ if ui_meson.is_file():
         )
         print("Wired ui/snapqge.c into ui/meson.build.")
 
-# A) hw/display/vmware_vga.c (qemus/qemu-vmvga): concise [SNAPVM-VMVGA] mode-switch logging
-#    strictly inside vmsvga_value_write() (never inside vmsvga_reg_name() or vmsvga_value_read()).
+# A) hw/display/vmware_vga.c & hw/display/vmware_vga_3d.c (qemus/qemu-vmvga):
+#    - concise [SNAPVM-VMVGA] mode-switch logging strictly inside vmsvga_value_write()
+#    - one-shot [SNAPVM-VMVGA-DIAG] summary line printed ONCE to stdout ~3 seconds after
+#      SVGA_REG_ENABLE=1 reporting presents, blits, readbackOk, readbackFail, wsiAcquireOk,
+#      wsiAcquireErr, ahbSent, vramMb, dxvkReady, d3d11Ready, and screenDef.
 vmvga_c = root / "hw/display/vmware_vga.c"
 if vmvga_c.is_file():
     src = vmvga_c.read_text(encoding="utf-8")
@@ -1409,8 +1436,26 @@ if vmvga_c.is_file():
     if "SNAPVM_VMVGA_MODE_LOG" not in out:
         fwd_anchor = "struct vmsvga3d_dxvk_s;"
         fwd_new = (
+            "#include <time.h>\n"
             "struct vmsvga3d_dxvk_s;\n"
-            "extern void vmsvga3d_dxvk_resize_wsi(struct vmsvga3d_dxvk_s *dxvk, uint32_t width, uint32_t height);"
+            "extern void vmsvga3d_dxvk_resize_wsi(struct vmsvga3d_dxvk_s *dxvk, uint32_t width, uint32_t height);\n"
+            "extern void snapvm_vmvga_wsi_get_diag(uint64_t *acquire_ok, uint64_t *acquire_err, uint64_t *ahb_sent) __attribute__((weak));\n"
+            "/* SNAPVM_VMVGA_DIAG_COUNTERS: one-shot 3s post-WDDM pipeline counters */\n"
+            "static uint64_t snapvm_diag_presents = 0;\n"
+            "static uint64_t snapvm_diag_blits = 0;\n"
+            "static uint64_t snapvm_diag_readback_ok = 0;\n"
+            "static uint64_t snapvm_diag_readback_fail = 0;\n"
+            "static uint64_t snapvm_diag_enable_ns = 0;\n"
+            "static bool snapvm_diag_armed = false;\n"
+            "static bool snapvm_diag_emitted = false;\n"
+            "static uint64_t snapvm_diag_now_ns(void)\n"
+            "{\n"
+            "    struct timespec ts;\n"
+            "    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;\n"
+            "}"
         )
         if fwd_anchor in out and "vmsvga3d_dxvk_resize_wsi(" not in out:
             out = out.replace(fwd_anchor, fwd_new, 1)
@@ -1435,9 +1480,16 @@ if vmvga_c.is_file():
         new_enable_anchor = (
             '          /* SNAPVM_VMVGA_MODE_LOG */\n'
             '          if (s != NULL) {\n'
-            '              fprintf(stderr, "[SNAPVM-VMVGA] SVGA_REG_ENABLE=%u w=%u h=%u bpp=%u stride=%u\\n",\n'
+            '              fprintf(stderr, "[SNAPVM-VMVGA] SVGA_REG_ENABLE=%u w=%u h=%u bpp=%u stride=%u vramMb=%u dxvkReady=%u\\n",\n'
             '                      s->enable, s->active_width, s->active_height,\n'
-            '                      s->active_depth, s->active_stride);\n'
+            '                      s->active_depth, s->active_stride,\n'
+            '                      (unsigned)(s->vga.vram_size / (1024U * 1024U)),\n'
+            '                      (unsigned)(s->svga3d_capable ? 1U : 0U));\n'
+            '              if (s->enable) {\n'
+            '                  snapvm_diag_enable_ns = snapvm_diag_now_ns();\n'
+            '                  snapvm_diag_armed = true;\n'
+            '                  snapvm_diag_emitted = false;\n'
+            '              }\n'
             '              if (s->enable && s->dxvk != NULL && s->active_width > 0 && s->active_height > 0) {\n'
             '                  vmsvga3d_dxvk_resize_wsi(s->dxvk, s->active_width, s->active_height);\n'
             '              }\n'
@@ -1478,15 +1530,120 @@ if vmvga_c.is_file():
             out = out.replace(old_height_anchor, new_height_anchor, 1)
             changed += 1
 
-        if changed < 5:
-            raise SystemExit(f"ERROR: Expected 5 WDDM/WSI & vmsvga_value_write anchors in hw/display/vmware_vga.c, applied {changed}")
+        old_update_anchor = "    if (s->enable && !s->screen_defined) {"
+        new_update_anchor = (
+            "    /* SNAPVM_VMVGA_DIAG_ONESHOT: emit one summary line to stdout ~3s after SVGA_REG_ENABLE=1 */\n"
+            "    if (s != NULL && s->enable && snapvm_diag_armed && !snapvm_diag_emitted) {\n"
+            "        uint64_t now_ns = snapvm_diag_now_ns();\n"
+            "        if (now_ns > snapvm_diag_enable_ns && (now_ns - snapvm_diag_enable_ns) >= 3000000000ULL) {\n"
+            "            uint64_t wsi_ok = 0, wsi_err = 0, ahb_sent = 0;\n"
+            "            snapvm_diag_emitted = true;\n"
+            "            if (snapvm_vmvga_wsi_get_diag != NULL) {\n"
+            "                snapvm_vmvga_wsi_get_diag(&wsi_ok, &wsi_err, &ahb_sent);\n"
+            "            }\n"
+            "            fprintf(stdout,\n"
+            "                    \"[SNAPVM-VMVGA-DIAG] presents=%llu blits=%llu readbackOk=%llu readbackFail=%llu \"\n"
+            "                    \"wsiAcquireOk=%llu wsiAcquireErr=%llu ahbSent=%llu vramMb=%u \"\n"
+            "                    \"dxvkReady=%u d3d11Ready=%u screenDef=%u\\n\",\n"
+            "                    (unsigned long long)snapvm_diag_presents,\n"
+            "                    (unsigned long long)snapvm_diag_blits,\n"
+            "                    (unsigned long long)snapvm_diag_readback_ok,\n"
+            "                    (unsigned long long)snapvm_diag_readback_fail,\n"
+            "                    (unsigned long long)wsi_ok,\n"
+            "                    (unsigned long long)wsi_err,\n"
+            "                    (unsigned long long)ahb_sent,\n"
+            "                    (unsigned)(s->vga.vram_size / (1024U * 1024U)),\n"
+            "                    (unsigned)(s->svga3d_capable ? 1U : 0U),\n"
+            "                    (unsigned)(s->svga3d_dx_capable ? 1U : 0U),\n"
+            "                    (unsigned)(s->screen_defined ? 1U : 0U));\n"
+            "            fflush(stdout);\n"
+            "        }\n"
+            "    }\n"
+            "    if (s->enable && !s->screen_defined) {"
+        )
+        if old_update_anchor in out:
+            out = out.replace(old_update_anchor, new_update_anchor, 1)
+            changed += 1
+
+        if changed < 6:
+            raise SystemExit(f"ERROR: Expected 6 WDDM/WSI & one-shot diag anchors in hw/display/vmware_vga.c, applied {changed}")
     if out != src:
         vmvga_c.write_text(out, encoding="utf-8")
-        print(f"Patched hw/display/vmware_vga.c ({changed} NULL-safe mode-switch & WDDM WSI sync hooks).")
+        print(f"Patched hw/display/vmware_vga.c ({changed} NULL-safe mode-switch, WDDM WSI sync & 3s diag hooks).")
+
+vmvga_3d_c = root / "hw/display/vmware_vga_3d.c"
+if vmvga_3d_c.is_file():
+    src3 = vmvga_3d_c.read_text(encoding="utf-8")
+    out3 = src3
+    changed3 = 0
+    if "SNAPVM_VMVGA_3D_DIAG_HOOKS" not in out3:
+        blit_anchor = "    if (trace_3d) {\n        memset(&trace_diff, 0, sizeof(trace_diff));\n    }"
+        if blit_anchor in out3:
+            out3 = out3.replace(
+                blit_anchor,
+                "    /* SNAPVM_VMVGA_3D_DIAG_HOOKS */\n"
+                "    snapvm_diag_blits++;\n"
+                + blit_anchor,
+                1,
+            )
+            changed3 += 1
+
+        present_anchor = (
+            "    if (!vmsvga3d_fifo_read_payload(s, len, fifo_start, &payload, &size)) {\n"
+            "        return true;\n"
+            "    }\n\n"
+            "    if (cmd == SVGA_3D_CMD_PRESENT_READBACK) {"
+        )
+        if present_anchor in out3:
+            out3 = out3.replace(
+                present_anchor,
+                "    snapvm_diag_presents++;\n" + present_anchor,
+                1,
+            )
+            changed3 += 1
+
+        poll_fail_anchor = (
+            "    if (poll != VMSVGA3D_DXVK_SCREEN_READBACK_POLL_READY) {\n"
+            "        return poll;\n"
+            "    }"
+        )
+        if poll_fail_anchor in out3:
+            out3 = out3.replace(
+                poll_fail_anchor,
+                "    if (poll != VMSVGA3D_DXVK_SCREEN_READBACK_POLL_READY) {\n"
+                "        if (poll == VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED) {\n"
+                "            snapvm_diag_readback_fail++;\n"
+                "        }\n"
+                "        return poll;\n"
+                "    }",
+                1,
+            )
+            changed3 += 1
+
+        poll_ok_anchor = (
+            "    return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_READY;\n"
+            "}\n\n"
+            "static VMSVGA3DDxvkScreenReadbackSubmitResult\n"
+            "vmsvga3d_screen_target_async_submit_live("
+        )
+        if poll_ok_anchor in out3:
+            out3 = out3.replace(
+                poll_ok_anchor,
+                "    snapvm_diag_readback_ok++;\n" + poll_ok_anchor,
+                1,
+            )
+            changed3 += 1
+
+        if changed3 < 4:
+            raise SystemExit(f"ERROR: Expected 4 WDDM diag counter hooks in hw/display/vmware_vga_3d.c, applied {changed3}")
+    if out3 != src3:
+        vmvga_3d_c.write_text(out3, encoding="utf-8")
+        print(f"Patched hw/display/vmware_vga_3d.c ({changed3} WDDM present/blit/readback diag counters).")
 
 # B) ui/console.c (QEMU v11.2.0): log [SNAPVM-DPY] on qemu_console_set_surface /
-#    qemu_console_gl_scanout_texture / qemu_console_gl_scanout_disable and safely restore
-#    2D DisplaySurface scanout + full damage flush when 3D scanout is disabled.
+#    qemu_console_gl_scanout_texture / qemu_console_gl_scanout_disable with strict
+#    (w, h, stride, format, path) deduplication so repeated pageflip=1 frames log at most ONCE,
+#    and safely restore 2D DisplaySurface scanout + full damage flush when 3D scanout is disabled.
 console_c = root / "ui/console.c"
 if console_c.is_file():
     src = console_c.read_text(encoding="utf-8")
@@ -1497,7 +1654,14 @@ if console_c.is_file():
         if hdr_anchor in out:
             out = out.replace(
                 hdr_anchor,
-                hdr_anchor + '\n#ifdef __ANDROID__\nextern const char *volatile snapvm_crash_breadcrumb;\n#endif',
+                hdr_anchor
+                + '\n#ifdef __ANDROID__\nextern const char *volatile snapvm_crash_breadcrumb;\n#endif'
+                + '\n/* SNAPVM_DPY_DEDUP_STATE */\n'
+                + 'static int snapvm_dpy_last_w = -1;\n'
+                + 'static int snapvm_dpy_last_h = -1;\n'
+                + 'static int snapvm_dpy_last_stride = -1;\n'
+                + 'static unsigned snapvm_dpy_last_fmt = 0;\n'
+                + 'static int snapvm_dpy_last_path = -1;',
                 1,
             )
     if "SNAPVM_DPY_SWITCH_LOG" not in out:
@@ -1506,14 +1670,26 @@ if console_c.is_file():
             out = out.replace(
                 set_surf_anchor,
                 set_surf_anchor
-                + "\n    /* SNAPVM_DPY_SWITCH_LOG */\n"
+                + "\n    /* SNAPVM_DPY_SWITCH_LOG: deduplicate strictly by (w, h, stride, format, path) */\n"
                 + "#ifdef __ANDROID__\n"
                 + "    snapvm_crash_breadcrumb = \"ui/console.c:qemu_console_set_surface\";\n"
                 + "#endif\n"
                 + "    if (new_surface != NULL && new_surface->image != NULL) {\n"
-                + "        fprintf(stderr, \"[SNAPVM-DPY] dpy_gfx_switch %dx%d stride=%d format=0x%x path=2D\\n\",\n"
-                + "                surface_width(new_surface), surface_height(new_surface),\n"
-                + "                surface_stride(new_surface), (unsigned)surface_format(new_surface));\n"
+                + "        int snap_w = surface_width(new_surface);\n"
+                + "        int snap_h = surface_height(new_surface);\n"
+                + "        int snap_s = surface_stride(new_surface);\n"
+                + "        unsigned snap_f = (unsigned)surface_format(new_surface);\n"
+                + "        if (snap_w != snapvm_dpy_last_w || snap_h != snapvm_dpy_last_h ||\n"
+                + "            snap_s != snapvm_dpy_last_stride || snap_f != snapvm_dpy_last_fmt ||\n"
+                + "            snapvm_dpy_last_path != 2) {\n"
+                + "            snapvm_dpy_last_w = snap_w;\n"
+                + "            snapvm_dpy_last_h = snap_h;\n"
+                + "            snapvm_dpy_last_stride = snap_s;\n"
+                + "            snapvm_dpy_last_fmt = snap_f;\n"
+                + "            snapvm_dpy_last_path = 2;\n"
+                + "            fprintf(stderr, \"[SNAPVM-DPY] dpy_gfx_switch %dx%d stride=%d format=0x%x path=2D\\n\",\n"
+                + "                    snap_w, snap_h, snap_s, snap_f);\n"
+                + "        }\n"
                 + "    }",
                 1,
             )
@@ -1534,8 +1710,13 @@ if console_c.is_file():
             out = out.replace(
                 tex_anchor,
                 "    /* SNAPVM_DPY_SCANOUT_TEX_LOG */\n"
-                "    fprintf(stderr, \"[SNAPVM-DPY] dpy_gl_scanout_texture id=%u tex=%ux%u rect=%u,%u+%ux%u path=3D\\n\",\n"
-                "            backing_id, backing_width, backing_height, x, y, width, height);\n"
+                "    if (snapvm_dpy_last_path != 3 || (int)width != snapvm_dpy_last_w || (int)height != snapvm_dpy_last_h) {\n"
+                "        snapvm_dpy_last_path = 3;\n"
+                "        snapvm_dpy_last_w = (int)width;\n"
+                "        snapvm_dpy_last_h = (int)height;\n"
+                "        fprintf(stderr, \"[SNAPVM-DPY] dpy_gl_scanout_texture id=%u tex=%ux%u rect=%u,%u+%ux%u path=3D\\n\",\n"
+                "                backing_id, backing_width, backing_height, x, y, width, height);\n"
+                "    }\n"
                 + tex_anchor,
                 1,
             )
@@ -1558,6 +1739,7 @@ if console_c.is_file():
                 "    /* SNAPVM_DPY_SCANOUT_DISABLE_2D */\n"
                 "    if (con != NULL && con->ds != NULL && con->surface != NULL && con->surface->image != NULL) {\n"
                 "        con->scanout.kind = SCANOUT_SURFACE;\n"
+                "        snapvm_dpy_last_path = 2;\n"
                 "        fprintf(stderr, \"[SNAPVM-DPY] dpy_gl_scanout_disable -> fallback 2D %dx%d stride=%d format=0x%x\\n\",\n"
                 "                surface_width(con->surface), surface_height(con->surface),\n"
                 "                surface_stride(con->surface), (unsigned)surface_format(con->surface));\n"
@@ -1571,10 +1753,11 @@ if console_c.is_file():
         raise SystemExit(f"ERROR: Expected 3 display hooks in ui/console.c, applied {changed}")
     if out != src:
         console_c.write_text(out, encoding="utf-8")
-        print(f"Patched ui/console.c ({changed} NULL-safe display scanout/2D-fallback hooks).")
+        print(f"Patched ui/console.c ({changed} NULL-safe deduplicated display scanout/2D-fallback hooks).")
 
-# C) ui/vnc.c (QEMU v11.2.0): log [SNAPVM-VNC-SRV] on vnc_dpy_switch and ONLY mark
-#    vd->guest.dirty AFTER vd->ds = surface and vnc_update_server_surface(vd) have run.
+# C) ui/vnc.c (QEMU v11.2.0): log [SNAPVM-VNC-SRV] on vnc_dpy_switch with strict
+#    (w, h, stride, format, pageflip) deduplication so repeated pageflip=1 frames log at most ONCE,
+#    and ONLY mark vd->guest.dirty AFTER vd->ds = surface and vnc_update_server_surface(vd) have run.
 #    CRITICAL: NEVER call vnc_dpy_update() before vd->ds is assigned (vd->ds is NULL on
 #    initial 640x480 boot, causing SIGSEGV at si_addr=0x0 inside vnc_width(vd)!).
 vnc_c = root / "ui/vnc.c"
@@ -1607,15 +1790,32 @@ if vnc_c.is_file():
             "    bool pageflip = vnc_check_pageflip(vd->ds, surface);\n"
             "    VncState *vs;\n"
             "\n"
-            "    /* SNAPVM_VNC_SRV_SWITCH_LOG */\n"
+            "    /* SNAPVM_VNC_SRV_SWITCH_LOG: deduplicate strictly by (w, h, stride, format, pageflip) */\n"
             "#ifdef __ANDROID__\n"
             "    snapvm_crash_breadcrumb = \"ui/vnc.c:vnc_dpy_switch\";\n"
             "#endif\n"
             "    if (surface != NULL && surface->image != NULL) {\n"
-            "        fprintf(stderr, \"[SNAPVM-VNC-SRV] vnc_dpy_switch %dx%d stride=%d format=0x%x pageflip=%d\\n\",\n"
-            "                surface_width(surface), surface_height(surface),\n"
-            "                surface_stride(surface), (unsigned)surface_format(surface),\n"
-            "                pageflip ? 1 : 0);\n"
+            "        static int snapvm_vnc_last_w = -1;\n"
+            "        static int snapvm_vnc_last_h = -1;\n"
+            "        static int snapvm_vnc_last_stride = -1;\n"
+            "        static unsigned snapvm_vnc_last_fmt = 0;\n"
+            "        static int snapvm_vnc_last_pf = -1;\n"
+            "        int snap_w = surface_width(surface);\n"
+            "        int snap_h = surface_height(surface);\n"
+            "        int snap_s = surface_stride(surface);\n"
+            "        unsigned snap_f = (unsigned)surface_format(surface);\n"
+            "        int snap_pf = pageflip ? 1 : 0;\n"
+            "        if (snap_w != snapvm_vnc_last_w || snap_h != snapvm_vnc_last_h ||\n"
+            "            snap_s != snapvm_vnc_last_stride || snap_f != snapvm_vnc_last_fmt ||\n"
+            "            snap_pf != snapvm_vnc_last_pf) {\n"
+            "            snapvm_vnc_last_w = snap_w;\n"
+            "            snapvm_vnc_last_h = snap_h;\n"
+            "            snapvm_vnc_last_stride = snap_s;\n"
+            "            snapvm_vnc_last_fmt = snap_f;\n"
+            "            snapvm_vnc_last_pf = snap_pf;\n"
+            "            fprintf(stderr, \"[SNAPVM-VNC-SRV] vnc_dpy_switch %dx%d stride=%d format=0x%x pageflip=%d\\n\",\n"
+            "                    snap_w, snap_h, snap_s, snap_f, snap_pf);\n"
+            "        }\n"
             "    }\n"
             "    vnc_abort_display_jobs(vd);"
         )

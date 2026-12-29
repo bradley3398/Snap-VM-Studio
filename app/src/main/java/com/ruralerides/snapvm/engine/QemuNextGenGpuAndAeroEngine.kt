@@ -82,13 +82,29 @@ object QemuNextGenGpuAndAeroEngine {
         "std"
     )
 
+    /**
+     * Maximum safe 32-bit PCI BAR1 `vgamem_mb` for `vmvga` (`qemus/qemu-vmvga`).
+     * `vmware_vga.c` registers BAR1 as a 32-bit prefetchable PCI BAR (`VMSVGA_DEFAULT_VRAM_SIZE=32`)
+     * and ALWAYS adds `VMSVGA_SURFACE_MEMORY_SIZE` (512 MiB) on top of `vgamem_mb` for 3D surfaces.
+     * Passing `vgamem_mb=512` on a 3–4 GB `-M pc` Windows 7 guest crowds the 32-bit PCI hole
+     * (`0xC0000000..0xFE000000`) and can break Win7 `vm3d` WDDM scanout mapping (`nonZero=0`).
+     * Capping BAR1 at 256 MB (Auto = 128 MB) still provides 640–768 MB total SVGA memory safely.
+     */
+    const val VMVGA_MAX_SAFE_BAR1_VRAM_MB = 256
+
     fun resolveEffectiveVramMb(
         vgaCard: String,
         requestedVramMb: Int,
         isAero3dActive: Boolean
     ): Int {
         val normalized = normalizeVramMb(requestedVramMb)
-        if (normalized > 0) return normalized
+        if (normalized > 0) {
+            return if (vgaCard == CARD_VMVGA_AERO_DXVK) {
+                normalized.coerceAtMost(VMVGA_MAX_SAFE_BAR1_VRAM_MB)
+            } else {
+                normalized
+            }
+        }
         return when (vgaCard) {
             CARD_VMVGA_AERO_DXVK, "vmware-svga-3d", "win7-aero-svga3d" -> 128
             "vmware-svga", "intel-hd-graphics" -> if (isAero3dActive) 128 else 64

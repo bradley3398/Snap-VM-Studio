@@ -5,7 +5,9 @@ import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.LiveDisplayPathMode
 import com.ruralerides.snapvm.engine.PointerAcceleration
 import com.ruralerides.snapvm.engine.PreLaunchRamReclaimEngine
+import com.ruralerides.snapvm.engine.QemuCapabilities
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
+import com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine
 import com.ruralerides.snapvm.engine.QemuProcessManager
 import com.ruralerides.snapvm.engine.SnapVmAdbBridge
 import com.ruralerides.snapvm.engine.TouchCalibrationConfig
@@ -512,6 +514,142 @@ class PreLaunchRamReclaimAndLiveTunerTest {
             "Real fatal QEMU error must still trigger runtime error reporting",
             QemuProcessManager.isRuntimeErrorOrWarningLine("STDERR", "qemu-system-x86_64: failed to initialize device vmvga")
         )
+    }
+
+    @Test
+    fun testWddmDxvkHeadlessFixesPageflipDedupVramCapAndCleanVmvgaEnv() {
+        // 1. DXVK headless WSI & Adreno 830 compatibility fixes
+        val dxvkScript = File("../scripts/phase2/build_dxvk_native_android.sh").readText()
+        assertTrue(
+            "build_dxvk_native_android.sh must disable required khrSwapchain and optionalize khrSurface on Android HEADLESS",
+            dxvkScript.contains("SNAPVM_ANDROID_HEADLESS_EXTS") &&
+                dxvkScript.contains("DxvkExtMode::Disabled") &&
+                dxvkScript.contains("DxvkExtMode::Optional")
+        )
+        assertFalse(
+            "SnapVM Vulkan Filter must NOT block VK_KHR_shader_float_controls on Adreno (0x5143)",
+            dxvkScript.contains("""vendorId == 0x5143u && std::strcmp(name, "VK_KHR_shader_float_controls") == 0""")
+        )
+
+        // 2. One-shot 3s [SNAPVM-VMVGA-DIAG] stdout telemetry + strict pageflip=1 log deduplication
+        val vmvgaScript = File("../scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        assertTrue(
+            "build_qemu_vmvga_android.sh must print one-shot [SNAPVM-VMVGA-DIAG] to stdout ~3s after SVGA_REG_ENABLE=1",
+            vmvgaScript.contains("SNAPVM_VMVGA_DIAG_ONESHOT") &&
+                vmvgaScript.contains("fprintf(stdout,") &&
+                vmvgaScript.contains("[SNAPVM-VMVGA-DIAG] presents=%llu blits=%llu readbackOk=%llu readbackFail=%llu ") &&
+                vmvgaScript.contains("wsiAcquireOk=%llu wsiAcquireErr=%llu ahbSent=%llu vramMb=%u ")
+        )
+        assertTrue(
+            "ui/console.c must strictly deduplicate [SNAPVM-DPY] dpy_gfx_switch by (w, h, stride, format, path)",
+            vmvgaScript.contains("SNAPVM_DPY_DEDUP_STATE") &&
+                vmvgaScript.contains("snap_w != snapvm_dpy_last_w || snap_h != snapvm_dpy_last_h")
+        )
+        assertTrue(
+            "ui/vnc.c must strictly deduplicate [SNAPVM-VNC-SRV] vnc_dpy_switch by (w, h, stride, format, pageflip)",
+            vmvgaScript.contains("snap_pf != snapvm_vnc_last_pf")
+        )
+
+        // 3. Safe 32-bit BAR1 VRAM cap for VMVGA (512 MB -> 256 MB, Auto -> 128 MB) + Win7 UHCI preserved
+        assertEquals(
+            128,
+            QemuNextGenGpuAndAeroEngine.resolveEffectiveVramMb(
+                QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+                0,
+                true
+            )
+        )
+        assertEquals(
+            256,
+            QemuNextGenGpuAndAeroEngine.resolveEffectiveVramMb(
+                QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+                512,
+                true
+            )
+        )
+        val win7Vm = VirtualMachineEntity(
+            id = 919,
+            name = "Win7 Aero SP1",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            primaryImageUri = "file:///tmp/win7_sp1_x64.qcow2",
+            primaryImageName = "win7_sp1_x64.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32L * 1024L * 1024L * 1024L,
+            ramLimitMb = 3072,
+            cpuCores = 4,
+            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+            gpuAccelMode = "VIRGL_OPENGL_ES",
+            displayBackend = QemuCommandBuilder.DISPLAY_QGE,
+            enable3dAcceleration = true,
+            vramMb = 512,
+            tcgTbSizeMb = 512
+        )
+        val caps = QemuCapabilities(
+            supportedDisplayBackends = setOf("none", "vnc"),
+            supportedAudioBackends = setOf("none", "aaudio"),
+            supportedAccelerators = setOf("tcg"),
+            supportedDevices = setOf(
+                "vmvga", "vmware-svga", "qxl-vga", "qxl", "VGA",
+                "intel-hda", "hda-duplex", "piix3-usb-uhci", "usb-tablet", "usb-kbd"
+            ),
+            probedBinaryName = QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY,
+            probeSucceeded = true
+        )
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = win7Vm,
+            nativeLibraryDir = "/tmp/nonexistent",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7_sp1_x64.qcow2",
+            qemuCapabilities = caps
+        )
+        assertTrue("512 MB VMVGA request must be safely clamped to vmvga.vgamem_mb=256: $cmd", cmd.contains("vmvga.vgamem_mb=256"))
+        assertFalse("512 MB BAR1 must never be emitted for VMVGA: $cmd", cmd.contains("vmvga.vgamem_mb=512"))
+        assertTrue("Win7 piix3-usb-uhci must remain intact: $cmd", cmd.any { it.contains("piix3-usb-uhci") })
+        assertTrue("tb-size=512 must remain intact: $cmd", cmd.any { it.contains("tb-size=512") })
+
+        // 4. Clean VMVGA environment (zero VirGL env leakage) & accurate GPU label (no stale VIRGL_OPENGL_ES)
+        val tmpDir = java.nio.file.Files.createTempDirectory("snapvm_vmvga_env_test").toFile()
+        try {
+            val attempt = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = tmpDir.absolutePath,
+                cacheDir = tmpDir,
+                vmSessionDir = tmpDir,
+                filesDir = tmpDir,
+                extraEnv = mapOf(
+                    "VIRGL_RENDER_SERVER_PATH" to "/data/app/lib/arm64/libvirgl_render_server.so",
+                    "GALLIUM_DRIVER" to "zink",
+                    "MESA_GL_VERSION_OVERRIDE" to "4.3",
+                    "EGL_PLATFORM" to "surfaceless",
+                    "SNAPVM_QGE_SOCK" to "/tmp/qge.sock"
+                )
+            )
+            assertFalse("VMVGA env must NOT leak VIRGL_RENDER_SERVER_PATH", attempt.cleanEnv.containsKey("VIRGL_RENDER_SERVER_PATH"))
+            assertFalse("VMVGA env must NOT leak GALLIUM_DRIVER", attempt.cleanEnv.containsKey("GALLIUM_DRIVER"))
+            assertFalse("VMVGA env must NOT leak MESA_GL_VERSION_OVERRIDE", attempt.cleanEnv.containsKey("MESA_GL_VERSION_OVERRIDE"))
+            assertFalse("VMVGA env must NOT leak EGL_PLATFORM", attempt.cleanEnv.containsKey("EGL_PLATFORM"))
+            assertEquals("/tmp/qge.sock", attempt.cleanEnv["SNAPVM_QGE_SOCK"])
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        val gpuLabel = QemuProcessManager.resolveLoggedGpuModeLabel(
+            effectiveVm = win7Vm,
+            commandArgs = cmd,
+            usesVmvgaSideBySideBinary = true
+        )
+        assertTrue(
+            "VMVGA Env log must report AERO_VGPU* or VMVGA_DXVK (never stale VIRGL_OPENGL_ES): $gpuLabel",
+            (gpuLabel.startsWith("AERO_VGPU") || gpuLabel == "VMVGA_DXVK") && gpuLabel != "VIRGL_OPENGL_ES"
+        )
+        assertTrue(
+            "[SNAPVM-VMVGA-DIAG] must be treated as benign diagnostic telemetry",
+            QemuProcessManager.isBenignStderrWarning("[SNAPVM-VMVGA-DIAG] presents=10 blits=4 readbackOk=10 readbackFail=0 wsiAcquireOk=0 wsiAcquireErr=0 ahbSent=0 vramMb=256")
+        )
+
+        // 5. Working SnapQGE 2D-memfd & input path remains untouched
+        val qgeC = File("../scripts/phase2/snapvm_qge.c").readText()
+        assertTrue("snapvm_qge.c 2D-memfd opaque alpha path must stay intact", qgeC.contains("0xFF000000U"))
     }
 
     private class InMemorySharedPreferences : SharedPreferences {

@@ -1651,7 +1651,7 @@ class QemuProcessManager(
                             put(k, v)
                         }
                     }
-                    if (virglRenderServerFile.exists()) {
+                    if (!usesVmvgaSideBySideBinary && virglRenderServerFile.exists()) {
                         put("VIRGL_RENDER_SERVER_PATH", virglRenderServerFile.absolutePath)
                     }
                     if (!activeQgeSocketPathForEnv.isNullOrBlank()) {
@@ -1687,9 +1687,14 @@ class QemuProcessManager(
                 val env = pb.environment()
                 env.clear()
                 env.putAll(cleanQemuEnv)
+                val loggedGpuMode = resolveLoggedGpuModeLabel(
+                    effectiveVm = effectiveVmForPlan,
+                    commandArgs = plan.commandArgs,
+                    usesVmvgaSideBySideBinary = usesVmvgaSideBySideBinary
+                )
                 appendLog(
                     "SYSTEM",
-                    "Env: LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]} GPU=${effectiveVm.gpuAccelMode} BOOT=${effectiveVm.bootloaderMode}"
+                    "Env: LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]} GPU=$loggedGpuMode BOOT=${effectiveVm.bootloaderMode}"
                 )
                 val gpuProfile = QemuCommandBuilder.gpuFirmwareDriverProfile(effectiveVm.vgaCard, effectiveVm.bootloaderMode)
                 val romFile = File(preFlight.qemuShareDir, gpuProfile.romFileName)
@@ -4106,6 +4111,7 @@ class QemuProcessManager(
                 trimmed.startsWith("[SNAPVM-VNC-SRV]") ||
                 trimmed.startsWith("[SNAPVM-DPY]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-DIAG]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-WSI]") ||
                 trimmed.startsWith("[SNAPVM-WSI]") ||
                 trimmed.startsWith("[SNAPVM-QGE]") ||
@@ -4372,6 +4378,44 @@ class QemuProcessManager(
          * - Always sets `DXVK_LOG_LEVEL=warn` (unless explicitly overridden) strictly for VMVGA
          *   while non-VMVGA QEMU VMs keep `EngineModeRouter` stripping `DXVK_*`.
          */
+        /**
+         * Resolves the accurate active GPU mode label for the `Env:` diagnostic banner so VMVGA
+         * launches report `AERO_VGPU9`/`AERO_VGPU10`/`AERO_VGPU11`/`VMVGA_DXVK` instead of a stale
+         * `VIRGL_OPENGL_ES` value left over from a previous VirtIO-GL configuration.
+         */
+        fun resolveLoggedGpuModeLabel(
+            effectiveVm: VirtualMachineEntity,
+            commandArgs: List<String>,
+            usesVmvgaSideBySideBinary: Boolean
+        ): String {
+            if (!usesVmvgaSideBySideBinary) {
+                return effectiveVm.gpuAccelMode
+            }
+            val vgpuArg = commandArgs.firstOrNull { it.startsWith("vmvga.vgpu=") }
+                ?.substringAfter("vmvga.vgpu=")
+                ?.trim()
+                ?.toIntOrNull()
+            return if (vgpuArg != null && vgpuArg > 0) {
+                "AERO_VGPU$vgpuArg"
+            } else {
+                "VMVGA_DXVK"
+            }
+        }
+
+        private val VMVGA_BLOCKED_VIRGL_ENV_PREFIXES = listOf(
+            "VIRGL_",
+            "MESA_GL",
+            "MESA_GLES",
+            "MESA_LOADER_",
+            "EGL_"
+        )
+
+        private val VMVGA_BLOCKED_VIRGL_ENV_KEYS = setOf(
+            "VIRGL_RENDER_SERVER_PATH",
+            "GALLIUM_DRIVER",
+            "LIBGL_ALWAYS_SOFTWARE"
+        )
+
         fun buildVmvgaAttemptEnvironment(
             nativeLibraryDir: String,
             cacheDir: File,
@@ -4384,7 +4428,10 @@ class QemuProcessManager(
         ): VmvgaVulkanAttemptConfig {
             val vmvgaExtra = linkedMapOf<String, String>()
             extraEnv.forEach { (k, v) ->
-                if (EngineModeRouter.isAllowedQemuEnvEntry(k, v)) {
+                val upper = k.uppercase()
+                val isVirglOnlyVar = upper in VMVGA_BLOCKED_VIRGL_ENV_KEYS ||
+                    VMVGA_BLOCKED_VIRGL_ENV_PREFIXES.any { upper.startsWith(it) }
+                if (!isVirglOnlyVar && EngineModeRouter.isAllowedQemuEnvEntry(k, v)) {
                     vmvgaExtra[k] = v
                 }
             }
@@ -4393,6 +4440,13 @@ class QemuProcessManager(
                 ?.takeIf { it.isNotEmpty() && it.matches(Regex("[a-zA-Z0-9_-]+")) }
                 ?: "warn"
             val applyVmvgaDxvkEnv: (MutableMap<String, String>) -> Unit = { envMap ->
+                VMVGA_BLOCKED_VIRGL_ENV_KEYS.forEach { envMap.remove(it) }
+                envMap.keys.toList().forEach { key ->
+                    val upper = key.uppercase()
+                    if (VMVGA_BLOCKED_VIRGL_ENV_PREFIXES.any { upper.startsWith(it) }) {
+                        envMap.remove(key)
+                    }
+                }
                 envMap["DXVK_LOG_LEVEL"] = requestedDxvkLogLevel
                 listOf("DXVK_STATE_CACHE_PATH", "DXVK_SHADER_CACHE_PATH").forEach { key ->
                     val candidate = extraEnv[key]?.trim()
