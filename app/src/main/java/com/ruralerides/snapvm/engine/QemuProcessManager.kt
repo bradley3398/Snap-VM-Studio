@@ -2194,11 +2194,18 @@ class QemuProcessManager(
                                         initialAttemptCrashSignalLine = text
                                     }
                                     if (text.contains("[SNAPVM-VMVGA-WATCHDOG]") || text.contains("[SNAPVM-QGE-WATCHDOG]")) {
-                                        VmRuntimeTunerStore.recordAutoHealAhbFallback(
-                                            context,
-                                            effectiveVmForPlan.id,
-                                            text.trim().take(160)
-                                        )
+                                        if (launchAhbEnabled) {
+                                            VmRuntimeTunerStore.recordAutoHealAhbFallback(
+                                                context,
+                                                effectiveVmForPlan.id,
+                                                text.trim().take(160)
+                                            )
+                                        } else {
+                                            appendLog(
+                                                "SYSTEM",
+                                                "[SNAPVM-QGE] Skipping Auto-Heal AHB quirk persistence (SNAPVM_QGE_AHB=0 already active, source=stderr_watchdog)"
+                                            )
+                                        }
                                         _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
                                     }
                                     when {

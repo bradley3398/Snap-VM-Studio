@@ -201,6 +201,35 @@ if old_d3d11_check in patched and "snapvm_d3d11_last_hr" not in patched:
         "static bool vmsvga3d_dxvk_create_d3d11(",
         "static uint32_t snapvm_d3d11_last_hr = 0;\n"
         "static uint32_t snapvm_d3d11_feature_level = 0;\n"
+        "static const char *snapvm_d3d9_first_fail_stage = \"none\";\n"
+        "static uint32_t snapvm_d3d9_first_fail_hr = 0;\n"
+        "static uint32_t snapvm_d3d9_fail_logs = 0;\n"
+        "static void snapvm_dxvk_log_d3d9_fail(const char *stage, uint32_t sid, int32_t hr)\n"
+        "{\n"
+        "    const char *safe_stage = stage != NULL ? stage : \"unknown\";\n"
+        "    uint32_t uhr = (uint32_t)hr;\n"
+        "    if (__atomic_load_n(&snapvm_d3d9_first_fail_hr, __ATOMIC_ACQUIRE) == 0u &&\n"
+        "        (hr < 0 || strcmp(__atomic_load_n(&snapvm_d3d9_first_fail_stage, __ATOMIC_ACQUIRE), \"none\") == 0)) {\n"
+        "        __atomic_store_n(&snapvm_d3d9_first_fail_stage, safe_stage, __ATOMIC_RELEASE);\n"
+        "        __atomic_store_n(&snapvm_d3d9_first_fail_hr, uhr, __ATOMIC_RELEASE);\n"
+        "    }\n"
+        "    uint32_t count = __atomic_fetch_add(&snapvm_d3d9_fail_logs, 1u, __ATOMIC_RELAXED);\n"
+        "    if (count < 24u) {\n"
+        "        fprintf(stderr,\n"
+        "                \"[SNAPVM-VMVGA-D3D9] fail stage=%s sid=%u hr=0x%08x\\n\",\n"
+        "                safe_stage, sid, uhr);\n"
+        "    }\n"
+        "}\n"
+        "void snapvm_vmvga_dxvk_get_d3d9_diag(const char **stage_out, uint32_t *hr_out)\n"
+        "{\n"
+        "    if (stage_out != NULL) {\n"
+        "        const char *st = __atomic_load_n(&snapvm_d3d9_first_fail_stage, __ATOMIC_ACQUIRE);\n"
+        "        *stage_out = st != NULL ? st : \"none\";\n"
+        "    }\n"
+        "    if (hr_out != NULL) {\n"
+        "        *hr_out = __atomic_load_n(&snapvm_d3d9_first_fail_hr, __ATOMIC_ACQUIRE);\n"
+        "    }\n"
+        "}\n"
         "void snapvm_vmvga_dxvk_get_d3d11_diag(uint32_t *hr_out, uint32_t *fl_out)\n"
         "{\n"
         "    if (hr_out != NULL) { *hr_out = snapvm_d3d11_last_hr; }\n"
@@ -426,6 +455,789 @@ new_d3d9_rects_out = '''out:
 if old_d3d9_rects_out in patched and "d3d9 readback_rects failed stage=" not in patched:
     patched = patched.replace(old_d3d9_rects_out, new_d3d9_rects_out, 1)
     applied += 1
+
+# Wire capped [SNAPVM-VMVGA-D3D9] fail stage=<...> sid=<...> hr=0x... logging into all D3D9 failure paths
+d3d9_fail_patches = [
+    (
+        "create_device_hw",
+        '''    if (result < 0 || dxvk->d3d9_device == NULL) {
+        if (dxvk->d3d9_device != NULL) {
+            vmsvga3d_dxvk_release(dxvk->d3d9_device,
+                                  VMSVGA3D_DXVK_IDIRECT3DDEVICE9_RELEASE);
+            dxvk->d3d9_device = NULL;
+        }
+        behavior_flags = VMSVGA3D_DXVK_D3DCREATE_MULTITHREADED |
+                         VMSVGA3D_DXVK_D3DCREATE_SOFTWARE_VERTEXPROCESSING;''',
+        '''    if (result < 0 || dxvk->d3d9_device == NULL) {
+        snapvm_dxvk_log_d3d9_fail("create_device_hw", 0u, result);
+        if (dxvk->d3d9_device != NULL) {
+            vmsvga3d_dxvk_release(dxvk->d3d9_device,
+                                  VMSVGA3D_DXVK_IDIRECT3DDEVICE9_RELEASE);
+            dxvk->d3d9_device = NULL;
+        }
+        behavior_flags = VMSVGA3D_DXVK_D3DCREATE_MULTITHREADED |
+                         VMSVGA3D_DXVK_D3DCREATE_SOFTWARE_VERTEXPROCESSING;''',
+    ),
+    (
+        "create_device_sw",
+        '''    if (result < 0 || dxvk->d3d9_device == NULL) {
+        if (dxvk->d3d9_device != NULL) {
+            vmsvga3d_dxvk_release(dxvk->d3d9_device,
+                                  VMSVGA3D_DXVK_IDIRECT3DDEVICE9_RELEASE);
+            dxvk->d3d9_device = NULL;
+        }
+        error_setg(errp, "DXVK D3D9 device creation failed (HRESULT 0x%08x)",''',
+        '''    if (result < 0 || dxvk->d3d9_device == NULL) {
+        snapvm_dxvk_log_d3d9_fail("create_device_sw", 0u, result);
+        if (dxvk->d3d9_device != NULL) {
+            vmsvga3d_dxvk_release(dxvk->d3d9_device,
+                                  VMSVGA3D_DXVK_IDIRECT3DDEVICE9_RELEASE);
+            dxvk->d3d9_device = NULL;
+        }
+        error_setg(errp, "DXVK D3D9 device creation failed (HRESULT 0x%08x)",''',
+    ),
+    (
+        "trace_d3d9_create_failure",
+        '''    if (operation == NULL || surface == NULL || desc == NULL) {
+        return;
+    }
+
+    VMVGA_TRACE_LOCAL(''',
+        '''    if (operation == NULL || surface == NULL || desc == NULL) {
+        return;
+    }
+
+    snapvm_dxvk_log_d3d9_fail(operation, surface->sid, result);
+    VMVGA_TRACE_LOCAL(''',
+    ),
+    (
+        "d3d9_gb_query_create",
+        '''    result = create_query(dxvk->d3d9_device, query_type, &query->query);
+    if (result != 0 || query->query == NULL) {''',
+        '''    result = create_query(dxvk->d3d9_device, query_type, &query->query);
+    if (result != 0 || query->query == NULL) {
+        snapvm_dxvk_log_d3d9_fail("gb_query_create", query_type, result);''',
+    ),
+    (
+        "surface_upload_video_lock",
+        '''    result = lock_rect(source_surface, &locked, NULL, 0);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        goto out;
+    }''',
+        '''    result = lock_rect(source_surface, &locked, NULL, 0);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("upload_video_lock", surface != NULL ? surface->sid : 0u, result);
+        goto out;
+    }''',
+    ),
+    (
+        "surface_upload_video_update",
+        '''    result = unlock_rect(source_surface);
+    if (!copied || !vmsvga3d_dxvk_succeeded(result)) {
+        goto out;
+    }
+    result = update_surface(dxvk->d3d9_device, source_surface, NULL,
+                            destination_surface, NULL);
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = unlock_rect(source_surface);
+    if (!copied || !vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("upload_video_unlock", surface != NULL ? surface->sid : 0u, result);
+        goto out;
+    }
+    result = update_surface(dxvk->d3d9_device, source_surface, NULL,
+                            destination_surface, NULL);
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("upload_video_update", surface != NULL ? surface->sid : 0u, result);
+    }''',
+    ),
+    (
+        "surface_upload_level_direct",
+        '''        result = lock_rect(source_surface, &locked, NULL, 0);
+        if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
+            locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+            if (vmsvga3d_dxvk_succeeded(result)) {
+                unlock_rect(source_surface);
+            }
+            goto out;
+        }''',
+        '''        result = lock_rect(source_surface, &locked, NULL, 0);
+        if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
+            locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+            snapvm_dxvk_log_d3d9_fail("upload_level_lock_direct", surface != NULL ? surface->sid : 0u, result);
+            if (vmsvga3d_dxvk_succeeded(result)) {
+                unlock_rect(source_surface);
+            }
+            goto out;
+        }''',
+    ),
+    (
+        "surface_upload_level_cube",
+        '''        result = cube_lock_rect(surface->d3d9_bounce, face, mip, &locked,
+                                NULL, 0);
+        if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
+            locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+            if (vmsvga3d_dxvk_succeeded(result)) {
+                cube_unlock_rect(surface->d3d9_bounce, face, mip);
+            }
+            return false;
+        }''',
+        '''        result = cube_lock_rect(surface->d3d9_bounce, face, mip, &locked,
+                                NULL, 0);
+        if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
+            locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+            snapvm_dxvk_log_d3d9_fail("upload_level_cube_lock", surface != NULL ? surface->sid : 0u, result);
+            if (vmsvga3d_dxvk_succeeded(result)) {
+                cube_unlock_rect(surface->d3d9_bounce, face, mip);
+            }
+            return false;
+        }''',
+    ),
+    (
+        "surface_upload_level_cube_update",
+        '''        result = update_texture(dxvk->d3d9_device, surface->d3d9_bounce,
+                                surface->d3d9_resource);
+        return vmsvga3d_dxvk_succeeded(result);
+    }
+
+    if (surface->d3d9_resource_type ==''',
+        '''        result = update_texture(dxvk->d3d9_device, surface->d3d9_bounce,
+                                surface->d3d9_resource);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("upload_level_cube_update", surface != NULL ? surface->sid : 0u, result);
+            return false;
+        }
+        return true;
+    }
+
+    if (surface->d3d9_resource_type ==''',
+    ),
+    (
+        "surface_upload_level_vol",
+        '''        result = volume_lock_box(surface->d3d9_bounce, level, &locked_box,
+                                 NULL, 0);
+        if (!vmsvga3d_dxvk_succeeded(result) || locked_box.bits == NULL ||
+            locked_box.row_pitch < 0 || locked_box.slice_pitch < 0 ||
+            (uint32_t)locked_box.row_pitch < row_bytes ||
+            (uint32_t)locked_box.slice_pitch < row_bytes * (uint64_t)rows) {
+            if (vmsvga3d_dxvk_succeeded(result)) {
+                volume_unlock_box(surface->d3d9_bounce, level);
+            }
+            return false;
+        }''',
+        '''        result = volume_lock_box(surface->d3d9_bounce, level, &locked_box,
+                                 NULL, 0);
+        if (!vmsvga3d_dxvk_succeeded(result) || locked_box.bits == NULL ||
+            locked_box.row_pitch < 0 || locked_box.slice_pitch < 0 ||
+            (uint32_t)locked_box.row_pitch < row_bytes ||
+            (uint32_t)locked_box.slice_pitch < row_bytes * (uint64_t)rows) {
+            snapvm_dxvk_log_d3d9_fail("upload_level_vol_lock", surface != NULL ? surface->sid : 0u, result);
+            if (vmsvga3d_dxvk_succeeded(result)) {
+                volume_unlock_box(surface->d3d9_bounce, level);
+            }
+            return false;
+        }''',
+    ),
+    (
+        "surface_upload_level_vol_update",
+        '''        result = volume_unlock_box(surface->d3d9_bounce, level);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            return false;
+        }
+        result = update_texture(dxvk->d3d9_device, surface->d3d9_bounce,
+                                surface->d3d9_resource);
+        return vmsvga3d_dxvk_succeeded(result);''',
+        '''        result = volume_unlock_box(surface->d3d9_bounce, level);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("upload_level_vol_unlock", surface != NULL ? surface->sid : 0u, result);
+            return false;
+        }
+        result = update_texture(dxvk->d3d9_device, surface->d3d9_bounce,
+                                surface->d3d9_resource);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("upload_level_vol_update", surface != NULL ? surface->sid : 0u, result);
+            return false;
+        }
+        return true;''',
+    ),
+    (
+        "surface_upload_level_2d",
+        '''    result = lock_rect(source_surface, &locked, NULL, 0);
+    if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
+        locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+        if (vmsvga3d_dxvk_succeeded(result)) {
+            unlock_rect(source_surface);
+        }
+        goto out;
+    }''',
+        '''    result = lock_rect(source_surface, &locked, NULL, 0);
+    if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
+        locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+        snapvm_dxvk_log_d3d9_fail("upload_level_lock_2d", surface != NULL ? surface->sid : 0u, result);
+        if (vmsvga3d_dxvk_succeeded(result)) {
+            unlock_rect(source_surface);
+        }
+        goto out;
+    }''',
+    ),
+    (
+        "surface_upload_level_2d_update",
+        '''    result = unlock_rect(source_surface);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        goto out;
+    }
+
+    result = update_surface(dxvk->d3d9_device, source_surface, NULL,
+                            destination_surface, NULL);
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = unlock_rect(source_surface);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("upload_level_unlock_2d", surface != NULL ? surface->sid : 0u, result);
+        goto out;
+    }
+
+    result = update_surface(dxvk->d3d9_device, source_surface, NULL,
+                            destination_surface, NULL);
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("upload_level_update_2d", surface != NULL ? surface->sid : 0u, result);
+    }''',
+    ),
+    (
+        "surface_readback_level_rtd",
+        '''        result = get_render_target_data(dxvk->d3d9_device, source_surface,
+                                        bounce_surface);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            goto out;
+        }''',
+        '''        result = get_render_target_data(dxvk->d3d9_device, source_surface,
+                                        bounce_surface);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("readback_level_rtd", surface != NULL ? surface->sid : 0u, result);
+            goto out;
+        }''',
+    ),
+    (
+        "surface_readback_level_lock",
+        '''    result = lock_rect(lock_surface, &locked, NULL,
+                       VMSVGA3D_DXVK_D3DLOCK_READONLY);
+
+    if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
+        locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+        if (vmsvga3d_dxvk_succeeded(result)) {
+            unlock_rect(lock_surface);
+        }
+        goto out;
+    }''',
+        '''    result = lock_rect(lock_surface, &locked, NULL,
+                       VMSVGA3D_DXVK_D3DLOCK_READONLY);
+
+    if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
+        locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+        snapvm_dxvk_log_d3d9_fail("readback_level_lock", surface != NULL ? surface->sid : 0u, result);
+        if (vmsvga3d_dxvk_succeeded(result)) {
+            unlock_rect(lock_surface);
+        }
+        goto out;
+    }''',
+    ),
+    (
+        "surface_readback_level_unlock",
+        '''    result = unlock_rect(lock_surface);
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = unlock_rect(lock_surface);
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("readback_level_unlock", surface != NULL ? surface->sid : 0u, result);
+    }''',
+    ),
+    (
+        "screen_readback_staging_rtd",
+        '''        result = get_render_target_data(dxvk->d3d9_device, slot->render_target,
+                                        slot->staging);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+        }
+        result = issue(slot->query, VMSVGA3D_DXVK_D3DISSUE_END);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+        }''',
+        '''        result = get_render_target_data(dxvk->d3d9_device, slot->render_target,
+                                        slot->staging);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("screen_rb_staging_rtd", 0u, result);
+            return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+        }
+        result = issue(slot->query, VMSVGA3D_DXVK_D3DISSUE_END);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("screen_rb_staging_issue", 0u, result);
+            return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+        }''',
+    ),
+    (
+        "screen_readback_submit_rt",
+        '''        result = create_render_target(
+            dxvk->d3d9_device, width, height, surface->d3d9_format,
+            0, 0, 0, &slot->render_target, NULL);
+        if (!vmsvga3d_dxvk_succeeded(result) || slot->render_target == NULL) {
+            goto fail;
+        }
+        result = create_offscreen(
+            dxvk->d3d9_device, width, height, surface->d3d9_format,
+            VMSVGA3D_DXVK_D3DPOOL_SYSTEMMEM, &slot->staging, NULL);
+        if (!vmsvga3d_dxvk_succeeded(result) || slot->staging == NULL) {
+            goto fail;
+        }''',
+        '''        result = create_render_target(
+            dxvk->d3d9_device, width, height, surface->d3d9_format,
+            0, 0, 0, &slot->render_target, NULL);
+        if (!vmsvga3d_dxvk_succeeded(result) || slot->render_target == NULL) {
+            snapvm_dxvk_log_d3d9_fail("screen_rb_create_rt", surface != NULL ? surface->sid : 0u, result);
+            goto fail;
+        }
+        result = create_offscreen(
+            dxvk->d3d9_device, width, height, surface->d3d9_format,
+            VMSVGA3D_DXVK_D3DPOOL_SYSTEMMEM, &slot->staging, NULL);
+        if (!vmsvga3d_dxvk_succeeded(result) || slot->staging == NULL) {
+            snapvm_dxvk_log_d3d9_fail("screen_rb_create_staging", surface != NULL ? surface->sid : 0u, result);
+            goto fail;
+        }''',
+    ),
+    (
+        "screen_readback_submit_query",
+        '''        result = create_query(dxvk->d3d9_device,
+                              VMSVGA3D_DXVK_D3DQUERYTYPE_EVENT,
+                              &slot->query);
+        if (!vmsvga3d_dxvk_succeeded(result) || slot->query == NULL) {
+            goto fail;
+        }''',
+        '''        result = create_query(dxvk->d3d9_device,
+                              VMSVGA3D_DXVK_D3DQUERYTYPE_EVENT,
+                              &slot->query);
+        if (!vmsvga3d_dxvk_succeeded(result) || slot->query == NULL) {
+            snapvm_dxvk_log_d3d9_fail("screen_rb_create_query", surface != NULL ? surface->sid : 0u, result);
+            goto fail;
+        }''',
+    ),
+    (
+        "screen_readback_submit_stretch",
+        '''        result = stretch_rect(dxvk->d3d9_device, source_surface, source_rect,
+                              slot->render_target, &destination_rect,
+                              VMSVGA3D_DXVK_D3DTEXF_NONE);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            goto fail;
+        }''',
+        '''        result = stretch_rect(dxvk->d3d9_device, source_surface, source_rect,
+                              slot->render_target, &destination_rect,
+                              VMSVGA3D_DXVK_D3DTEXF_NONE);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("screen_rb_stretch_rect", surface != NULL ? surface->sid : 0u, result);
+            goto fail;
+        }''',
+    ),
+    (
+        "screen_readback_submit_issue",
+        '''    result = issue(slot->query, VMSVGA3D_DXVK_D3DISSUE_END);
+    if (!vmsvga3d_dxvk_succeeded(result) ||
+        !vmsvga3d_dxvk_get_method(
+            slot->query, VMSVGA3D_DXVK_IDIRECT3DQUERY9_GET_DATA,
+            &get_data, sizeof(get_data))) {
+        goto fail;
+    }''',
+        '''    result = issue(slot->query, VMSVGA3D_DXVK_D3DISSUE_END);
+    if (!vmsvga3d_dxvk_succeeded(result) ||
+        !vmsvga3d_dxvk_get_method(
+            slot->query, VMSVGA3D_DXVK_IDIRECT3DQUERY9_GET_DATA,
+            &get_data, sizeof(get_data))) {
+        snapvm_dxvk_log_d3d9_fail("screen_rb_issue", surface != NULL ? surface->sid : 0u, result);
+        goto fail;
+    }''',
+    ),
+    (
+        "screen_readback_submit_getdata",
+        '''    result = get_data(slot->query, &query_data, sizeof(query_data),
+                      VMSVGA3D_DXVK_D3DGETDATA_FLUSH);
+    if (result != VMSVGA3D_DXVK_D3D_S_FALSE &&
+        !vmsvga3d_dxvk_succeeded(result)) {
+        goto fail;
+    }''',
+        '''    result = get_data(slot->query, &query_data, sizeof(query_data),
+                      VMSVGA3D_DXVK_D3DGETDATA_FLUSH);
+    if (result != VMSVGA3D_DXVK_D3D_S_FALSE &&
+        !vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("screen_rb_submit_getdata", surface != NULL ? surface->sid : 0u, result);
+        goto fail;
+    }''',
+    ),
+    (
+        "screen_readback_poll_lock",
+        '''    result = lock_rect(slot->staging, &locked, NULL,
+                       VMSVGA3D_DXVK_D3DLOCK_READONLY);
+    if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||''',
+        '''    result = lock_rect(slot->staging, &locked, NULL,
+                       VMSVGA3D_DXVK_D3DLOCK_READONLY);
+    if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||''',
+    ),
+    (
+        "screen_readback_poll_lock_log",
+        '''        if (vmsvga3d_dxvk_succeeded(result)) {
+            unlock_rect(slot->staging);
+        }
+        return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;''',
+        '''        snapvm_dxvk_log_d3d9_fail("screen_rb_poll_lock", surface != NULL ? surface->sid : 0u, result);
+        if (vmsvga3d_dxvk_succeeded(result)) {
+            unlock_rect(slot->staging);
+        }
+        return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;''',
+    ),
+    (
+        "screen_readback_poll_unlock",
+        '''    result = unlock_rect(slot->staging);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+    }''',
+        '''    result = unlock_rect(slot->staging);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("screen_rb_poll_unlock", surface != NULL ? surface->sid : 0u, result);
+        return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+    }''',
+    ),
+    (
+        "screen_readback_poll_getdata_cand",
+        '''            if (!vmsvga3d_dxvk_succeeded(result)) {
+                return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+            }''',
+        '''            if (!vmsvga3d_dxvk_succeeded(result)) {
+                snapvm_dxvk_log_d3d9_fail("screen_rb_poll_cand_getdata", surface != NULL ? surface->sid : 0u, result);
+                return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+            }''',
+    ),
+    (
+        "screen_readback_poll_wait_getdata",
+        '''        if (!vmsvga3d_dxvk_succeeded(result)) {
+            return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+        }
+    }
+
+    staging_poll =''',
+        '''        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("screen_rb_poll_wait_getdata", surface != NULL ? surface->sid : 0u, result);
+            return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+        }
+    }
+
+    staging_poll =''',
+    ),
+    (
+        "screen_readback_reap_newest_getdata",
+        '''    result = get_data(newest->query, &query_data, sizeof(query_data),
+                      VMSVGA3D_DXVK_D3DGETDATA_FLUSH);
+    if (result == VMSVGA3D_DXVK_D3D_S_FALSE) {
+        return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_PENDING;
+    }
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+    }''',
+        '''    result = get_data(newest->query, &query_data, sizeof(query_data),
+                      VMSVGA3D_DXVK_D3DGETDATA_FLUSH);
+    if (result == VMSVGA3D_DXVK_D3D_S_FALSE) {
+        return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_PENDING;
+    }
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("screen_rb_reap_newest_getdata", surface != NULL ? surface->sid : 0u, result);
+        return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+    }''',
+    ),
+    (
+        "screen_readback_reap_staging_getdata",
+        '''        result = staging_get_data(
+            slot->query, &query_data, sizeof(query_data),
+            VMSVGA3D_DXVK_D3DGETDATA_FLUSH);
+        if (result == VMSVGA3D_DXVK_D3D_S_FALSE) {
+            return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_PENDING;
+        }
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+        }''',
+        '''        result = staging_get_data(
+            slot->query, &query_data, sizeof(query_data),
+            VMSVGA3D_DXVK_D3DGETDATA_FLUSH);
+        if (result == VMSVGA3D_DXVK_D3D_S_FALSE) {
+            return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_PENDING;
+        }
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("screen_rb_reap_staging_getdata", surface != NULL ? surface->sid : 0u, result);
+            return VMSVGA3D_DXVK_SCREEN_READBACK_POLL_FAILED;
+        }''',
+    ),
+    (
+        "surface_upload_buffer",
+        '''    result = lock(surface->d3d9_resource, 0, size, &destination,
+                  VMSVGA3D_DXVK_D3DLOCK_DISCARD);
+
+    if (!vmsvga3d_dxvk_succeeded(result) || destination == NULL) {
+        return false;
+    }
+
+    memcpy(destination, data, size);
+    result = unlock(surface->d3d9_resource);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = lock(surface->d3d9_resource, 0, size, &destination,
+                  VMSVGA3D_DXVK_D3DLOCK_DISCARD);
+
+    if (!vmsvga3d_dxvk_succeeded(result) || destination == NULL) {
+        snapvm_dxvk_log_d3d9_fail("upload_buffer_lock", surface != NULL ? surface->sid : 0u, result);
+        return false;
+    }
+
+    memcpy(destination, data, size);
+    result = unlock(surface->d3d9_resource);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("upload_buffer_unlock", surface != NULL ? surface->sid : 0u, result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "surface_upload_buffer_range",
+        '''    result = lock(surface->d3d9_resource, offset, size, &destination, 0);
+    if (!vmsvga3d_dxvk_succeeded(result) || destination == NULL) {
+        return false;
+    }
+
+    memcpy(destination, data, size);
+    result = unlock(surface->d3d9_resource);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = lock(surface->d3d9_resource, offset, size, &destination, 0);
+    if (!vmsvga3d_dxvk_succeeded(result) || destination == NULL) {
+        snapvm_dxvk_log_d3d9_fail("upload_buffer_range_lock", surface != NULL ? surface->sid : 0u, result);
+        return false;
+    }
+
+    memcpy(destination, data, size);
+    result = unlock(surface->d3d9_resource);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("upload_buffer_range_unlock", surface != NULL ? surface->sid : 0u, result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "legacy_present_ensure",
+        '''    result = create_render_target(
+        dxvk->d3d9_device, width, height, format,
+        VMSVGA3D_DXVK_D3DMULTISAMPLE_NONE, 0, 0, &render_target, NULL);
+    if (!vmsvga3d_dxvk_succeeded(result) || render_target == NULL) {''',
+        '''    result = create_render_target(
+        dxvk->d3d9_device, width, height, format,
+        VMSVGA3D_DXVK_D3DMULTISAMPLE_NONE, 0, 0, &render_target, NULL);
+    if (!vmsvga3d_dxvk_succeeded(result) || render_target == NULL) {
+        snapvm_dxvk_log_d3d9_fail("legacy_present_ensure_rt", format, result);''',
+    ),
+    (
+        "legacy_present_copy",
+        '''    result = stretch_rect(
+        dxvk->d3d9_device, source_surface, source_rect,
+        dxvk->d3d9_legacy_present_render_target, destination_rect,
+        VMSVGA3D_DXVK_D3DTEXF_NONE);
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = stretch_rect(
+        dxvk->d3d9_device, source_surface, source_rect,
+        dxvk->d3d9_legacy_present_render_target, destination_rect,
+        VMSVGA3D_DXVK_D3DTEXF_NONE);
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("legacy_present_copy_stretch", source != NULL ? source->sid : 0u, result);
+    }''',
+    ),
+    (
+        "legacy_present_readback_offscreen",
+        '''        if (!vmsvga3d_dxvk_succeeded(result) ||
+            dxvk->d3d9_legacy_present_staging == NULL) {''',
+        '''        if (!vmsvga3d_dxvk_succeeded(result) ||
+            dxvk->d3d9_legacy_present_staging == NULL) {
+            snapvm_dxvk_log_d3d9_fail("legacy_present_create_staging", dxvk->d3d9_legacy_present_format, result);''',
+    ),
+    (
+        "legacy_present_readback_rtd",
+        '''    result = get_render_target_data(
+        dxvk->d3d9_device, dxvk->d3d9_legacy_present_render_target,
+        dxvk->d3d9_legacy_present_staging);
+    if (!vmsvga3d_dxvk_succeeded(result) ||''',
+        '''    result = get_render_target_data(
+        dxvk->d3d9_device, dxvk->d3d9_legacy_present_render_target,
+        dxvk->d3d9_legacy_present_staging);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("legacy_present_rtd", dxvk->d3d9_legacy_present_format, result);
+        return false;
+    }
+    if (''',
+    ),
+    (
+        "legacy_present_readback_lock",
+        '''    result = lock_rect(dxvk->d3d9_legacy_present_staging, &locked, NULL,
+                       VMSVGA3D_DXVK_D3DLOCK_READONLY);
+    if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
+        locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+        if (vmsvga3d_dxvk_succeeded(result)) {
+            unlock_rect(dxvk->d3d9_legacy_present_staging);
+        }
+        return false;
+    }''',
+        '''    result = lock_rect(dxvk->d3d9_legacy_present_staging, &locked, NULL,
+                       VMSVGA3D_DXVK_D3DLOCK_READONLY);
+    if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
+        locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+        snapvm_dxvk_log_d3d9_fail("legacy_present_lock", dxvk->d3d9_legacy_present_format, result);
+        if (vmsvga3d_dxvk_succeeded(result)) {
+            unlock_rect(dxvk->d3d9_legacy_present_staging);
+        }
+        return false;
+    }''',
+    ),
+    (
+        "legacy_present_readback_unlock",
+        '''    result = unlock_rect(dxvk->d3d9_legacy_present_staging);
+    locked_staging = false;
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = unlock_rect(dxvk->d3d9_legacy_present_staging);
+    locked_staging = false;
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("legacy_present_unlock", dxvk->d3d9_legacy_present_format, result);
+    }''',
+    ),
+    (
+        "surface_stretch_rect",
+        '''    result = stretch_rect(dxvk->d3d9_device, source_surface, source_rect,
+                          destination_surface, destination_rect, filter);
+
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = stretch_rect(dxvk->d3d9_device, source_surface, source_rect,
+                          destination_surface, destination_rect, filter);
+
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("surface_stretch_rect", destination != NULL ? destination->sid : 0u, result);
+    }''',
+    ),
+    (
+        "clear_get_viewport",
+        '''        result = get_viewport(dxvk->d3d9_device, &saved_viewport);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            return false;
+        }''',
+        '''        result = get_viewport(dxvk->d3d9_device, &saved_viewport);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("clear_get_viewport", 0u, result);
+            return false;
+        }''',
+    ),
+    (
+        "clear_get_scissor",
+        '''        result = get_scissor(dxvk->d3d9_device, &saved_scissor);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            return false;
+        }''',
+        '''        result = get_scissor(dxvk->d3d9_device, &saved_scissor);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("clear_get_scissor", 0u, result);
+            return false;
+        }''',
+    ),
+    (
+        "clear_get_rt",
+        '''        result = get_render_target(dxvk->d3d9_device, 0, &current_target);
+        if (!vmsvga3d_dxvk_succeeded(result) || current_target == NULL) {''',
+        '''        result = get_render_target(dxvk->d3d9_device, 0, &current_target);
+        if (!vmsvga3d_dxvk_succeeded(result) || current_target == NULL) {
+            snapvm_dxvk_log_d3d9_fail("clear_get_rt", 0u, result);''',
+    ),
+    (
+        "clear_set_rt",
+        '''        result = set_render_target(dxvk->d3d9_device, 0, current_target);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            vmsvga3d_dxvk_d3d9_target_cache_invalidate(dxvk);''',
+        '''        result = set_render_target(dxvk->d3d9_device, 0, current_target);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("clear_set_rt", 0u, result);
+            vmsvga3d_dxvk_d3d9_target_cache_invalidate(dxvk);''',
+    ),
+    (
+        "clear_set_scissor",
+        '''        result = set_scissor(dxvk->d3d9_device, clear_scissor);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            bool scissor_restored = vmsvga3d_dxvk_succeeded(''',
+        '''        result = set_scissor(dxvk->d3d9_device, clear_scissor);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            snapvm_dxvk_log_d3d9_fail("clear_set_scissor", 0u, result);
+            bool scissor_restored = vmsvga3d_dxvk_succeeded(''',
+    ),
+    (
+        "clear_exec",
+        '''        result = clear(dxvk->d3d9_device, rect_count, rects, flags, color,
+                       depth, stencil);
+        success = vmsvga3d_dxvk_succeeded(result);''',
+        '''        result = clear(dxvk->d3d9_device, rect_count, rects, flags, color,
+                       depth, stencil);
+        success = vmsvga3d_dxvk_succeeded(result);
+        if (!success) {
+            snapvm_dxvk_log_d3d9_fail("clear_exec", flags, result);
+        }''',
+    ),
+    (
+        "shader_create",
+        '''    result = create_shader(dxvk->d3d9_device, bytecode, &shader);
+
+    return vmsvga3d_dxvk_succeeded(result) ? shader : NULL;''',
+        '''    result = create_shader(dxvk->d3d9_device, bytecode, &shader);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail(
+            stage == VMSVGA3D_D3D9_SHADER_STAGE_VERTEX ? "create_vs" : "create_ps",
+            (uint32_t)stage, result);
+        return NULL;
+    }
+    return shader;''',
+    ),
+    (
+        "draw_primitive",
+        '''    result = draw(dxvk->d3d9_device, primitive_type, start_vertex, primitive_count);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = draw(dxvk->d3d9_device, primitive_type, start_vertex, primitive_count);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("draw_primitive", primitive_count, result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "draw_indexed_primitive",
+        '''    result = draw(dxvk->d3d9_device, primitive_type, base_vertex_index,
+                  min_vertex_index, num_vertices, start_index,
+                  primitive_count);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = draw(dxvk->d3d9_device, primitive_type, base_vertex_index,
+                  min_vertex_index, num_vertices, start_index,
+                  primitive_count);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("draw_indexed_primitive", primitive_count, result);
+        return false;
+    }
+    return true;''',
+    ),
+]
+for _name, _old, _new in d3d9_fail_patches:
+    if _name == "screen_readback_poll_lock":
+        continue
+    if _old in patched:
+        patched = patched.replace(_old, _new, 1)
+        applied += 1
+    else:
+        raise SystemExit(f"ERROR: d3d9_fail_patch anchor did not match: {_name}")
 
 if "vmsvga3d_dxvk_resize_wsi(" not in patched:
     patched = patched + '''
@@ -1841,7 +2653,10 @@ if vmvga_c.is_file():
             "extern void snapvm_vmvga_wsi_get_diag(uint64_t *acquire_ok, uint64_t *acquire_err, uint64_t *ahb_sent);\n"
             "extern void snapvm_vmvga_wsi_get_last_errors(int32_t *vk_res_out, int32_t *media_rc_out);\n"
             "extern void snapvm_vmvga_dxvk_get_d3d11_diag(uint32_t *hr_out, uint32_t *fl_out);\n"
+            "extern void snapvm_vmvga_dxvk_get_d3d9_diag(const char **stage_out, uint32_t *hr_out);\n"
             "#endif\n"
+            "__attribute__((visibility(\"default\"), used))\n"
+            "void snapvm_vmvga_on_qge_black(void);\n"
             "extern void snapqge_on_vm_reset(void) __attribute__((weak));\n"
             "#ifndef SNAPVM_QGE_MODE_SWITCH_DECLARED\n"
             "#define SNAPVM_QGE_MODE_SWITCH_DECLARED 1\n"
@@ -1871,11 +2686,19 @@ if vmvga_c.is_file():
             "static uint32_t snapvm_diag_last_screen_rgb = 0;\n"
             "static uint64_t snapvm_diag_enable_ns = 0;\n"
             "static uint64_t snapvm_diag_followup_due_ns = 0;\n"
+            "static uint64_t snapvm_diag_qge_black_last_ns = 0;\n"
+            "static uint32_t snapvm_diag_qge_black_count = 0;\n"
+            "static bool snapvm_diag_qge_black_requested = false;\n"
             "static bool snapvm_diag_armed = false;\n"
             "static bool snapvm_diag_emitted = false;\n"
             "static bool snapvm_diag_followup_emitted = false;\n"
             "static bool snapvm_watchdog_tripped = false;\n"
             "static bool snapvm_force_cpu_readback = false;\n"
+            "__attribute__((visibility(\"default\"), used))\n"
+            "void snapvm_vmvga_on_qge_black(void)\n"
+            "{\n"
+            "    __atomic_store_n(&snapvm_diag_qge_black_requested, true, __ATOMIC_RELEASE);\n"
+            "}\n"
             "static uint32_t snapvm_sample_rgb_stats(const uint8_t *buf, size_t size, uint32_t w, uint32_t h, uint32_t stride, uint32_t *first_rgb_out)\n"
             "{\n"
             "    uint32_t nz = 0;\n"
@@ -1971,6 +2794,9 @@ if vmvga_c.is_file():
             '              if (s->enable) {\n'
             '                  snapvm_diag_enable_ns = snapvm_diag_now_ns();\n'
             '                  snapvm_diag_followup_due_ns = 0;\n'
+            '                  snapvm_diag_qge_black_last_ns = 0;\n'
+            '                  snapvm_diag_qge_black_count = 0;\n'
+            '                  __atomic_store_n(&snapvm_diag_qge_black_requested, false, __ATOMIC_RELEASE);\n'
             '                  snapvm_diag_armed = true;\n'
             '                  snapvm_diag_emitted = false;\n'
             '                  snapvm_diag_followup_emitted = false;\n'
@@ -2091,17 +2917,24 @@ if vmvga_c.is_file():
             "        uint64_t delay_ns = snapvm_watchdog_delay_ns();\n"
             "        if (now_ns > snapvm_diag_enable_ns && (now_ns - snapvm_diag_enable_ns) >= delay_ns) {\n"
             "            uint64_t wsi_ok = 0, wsi_err = 0, ahb_sent = 0;\n"
-            "            uint32_t d3d11_hr = 0, d3d11_fl = 0;\n"
+            "            uint32_t d3d11_hr = 0, d3d11_fl = 0, d3d9_fail_hr = 0;\n"
+            "            const char *d3d9_fail_stage = \"none\";\n"
             "            int32_t last_vk_res = 0, last_wsi_rc = 0;\n"
             "            bool followup_due = snapvm_watchdog_tripped && !snapvm_diag_followup_emitted &&\n"
             "                                snapvm_diag_followup_due_ns != 0 && now_ns >= snapvm_diag_followup_due_ns;\n"
+            "            bool qge_black_req = __atomic_load_n(&snapvm_diag_qge_black_requested, __ATOMIC_ACQUIRE);\n"
+            "            bool qge_black_due = qge_black_req && snapvm_diag_qge_black_count < 5U &&\n"
+            "                                 (snapvm_diag_qge_black_last_ns == 0 ||\n"
+            "                                  (now_ns > snapvm_diag_qge_black_last_ns &&\n"
+            "                                   (now_ns - snapvm_diag_qge_black_last_ns) >= 5000000000ULL));\n"
             "#if defined(__ANDROID__) && defined(CONFIG_LINUX) && defined(__ELF__)\n"
             "            snapvm_vmvga_wsi_get_diag(&wsi_ok, &wsi_err, &ahb_sent);\n"
             "            snapvm_vmvga_wsi_get_last_errors(&last_vk_res, &last_wsi_rc);\n"
             "            snapvm_vmvga_dxvk_get_d3d11_diag(&d3d11_hr, &d3d11_fl);\n"
+            "            snapvm_vmvga_dxvk_get_d3d9_diag(&d3d9_fail_stage, &d3d9_fail_hr);\n"
             "#endif\n"
-            "            if (!snapvm_diag_emitted || followup_due) {\n"
-            "                const char *diag_phase = !snapvm_diag_emitted ? \"initial\" : \"post_watchdog\";\n"
+            "            if (!snapvm_diag_emitted || followup_due || qge_black_due) {\n"
+            "                const char *diag_phase = !snapvm_diag_emitted ? \"initial\" : (followup_due ? \"post_watchdog\" : \"qge_black\");\n"
             "                uint8_t *diag_scr_base = NULL;\n"
             "                size_t diag_scr_size = 0;\n"
             "                uint32_t diag_scr_stride = 0;\n"
@@ -2115,6 +2948,10 @@ if vmvga_c.is_file():
             "                void *diag_qge_con = (&snapqge_get_console != NULL) ? snapqge_get_console() : NULL;\n"
             "                if (followup_due) {\n"
             "                    snapvm_diag_followup_emitted = true;\n"
+            "                } else if (qge_black_due && snapvm_diag_emitted) {\n"
+            "                    __atomic_store_n(&snapvm_diag_qge_black_requested, false, __ATOMIC_RELEASE);\n"
+            "                    snapvm_diag_qge_black_last_ns = now_ns;\n"
+            "                    snapvm_diag_qge_black_count++;\n"
             "                }\n"
             "                snapvm_diag_emitted = true;\n"
             "                fprintf(stdout,\n"
@@ -2126,7 +2963,7 @@ if vmvga_c.is_file():
             "                        \"d3d9Resident=%u d3d11Resident=%u deferred=%u holdFrames=%u directActive=%u activeSid=%u \"\n"
             "                        \"shadowNonZero=%u screenNonZero=%u shadowFirstRgb=0x%06x screenFirstRgb=0x%06x \"\n"
             "                        \"con=%p qgeCon=%p conMatch=%u frontData=%p scrBase=%p frontMatch=%u backingValid=%u \"\n"
-            "                        \"d3d11Hr=0x%08x d3d11Fl=0x%x lastVkResult=%d lastWsiRc=%d\\n\",\n"
+            "                        \"d3d11Hr=0x%08x d3d11Fl=0x%x d3d9FailStage=%s d3d9FailHr=0x%08x lastVkResult=%d lastWsiRc=%d\\n\",\n"
             "                        diag_phase,\n"
             "                        (unsigned long long)snapvm_diag_presents,\n"
             "                        (unsigned long long)snapvm_diag_blits,\n"
@@ -2166,6 +3003,8 @@ if vmvga_c.is_file():
             "                        (unsigned)(s->screen_backing_valid ? 1U : 0U),\n"
             "                        d3d11_hr,\n"
             "                        d3d11_fl,\n"
+            "                        d3d9_fail_stage != NULL ? d3d9_fail_stage : \"none\",\n"
+            "                        d3d9_fail_hr,\n"
             "                        last_vk_res,\n"
             "                        last_wsi_rc);\n"
             "                fflush(stdout);\n"
@@ -2234,6 +3073,9 @@ if vmvga_c.is_file():
             "    snapvm_diag_emitted = false;\n"
             "    snapvm_diag_followup_emitted = false;\n"
             "    snapvm_diag_followup_due_ns = 0;\n"
+            "    snapvm_diag_qge_black_last_ns = 0;\n"
+            "    snapvm_diag_qge_black_count = 0;\n"
+            "    __atomic_store_n(&snapvm_diag_qge_black_requested, false, __ATOMIC_RELEASE);\n"
             "    snapvm_watchdog_tripped = false;\n"
             "    snapvm_force_cpu_readback = false;\n"
             "    if (s->dxvk != NULL) {\n"

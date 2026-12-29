@@ -468,4 +468,54 @@ class Win7WddmResetAndLaunchSafetyAuditTest {
                 !qemuBuildSh.contains("snapvm_count_nonzero_sample")
         )
     }
+
+    @Test
+    fun `stderr ahb guard, qge_black on-demand diag hook, and capped d3d9 failure logging are wired`() {
+        val repoRoot = resolveRepoRoot()
+        val qpm = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuProcessManager.kt").readText()
+        val qgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
+        val qemuBuildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+
+        // (A) Kotlin: stderr watchdog loop must guard recordAutoHealAhbFallback with launchAhbEnabled
+        assertTrue(
+            "stderr watchdog listener must guard recordAutoHealAhbFallback with launchAhbEnabled",
+            qpm.contains("if (launchAhbEnabled) {\n                                            VmRuntimeTunerStore.recordAutoHealAhbFallback") &&
+                qpm.contains("source=stderr_watchdog")
+        )
+
+        // (B1) snapvm_qge.c: declare weak snapvm_vmvga_on_qge_black and invoke it on sustained_all_black
+        assertTrue(
+            "snapvm_qge.c must declare weak snapvm_vmvga_on_qge_black and invoke it on sustained_all_black",
+            qgeC.contains("extern void snapvm_vmvga_on_qge_black(void) __attribute__((weak));") &&
+                qgeC.contains("if (&snapvm_vmvga_on_qge_black != NULL) {\n                    snapvm_vmvga_on_qge_black();\n                }")
+        )
+
+        // (B2) build_qemu_vmvga_android.sh: strong atomic snapvm_vmvga_on_qge_black(), phase=qge_black, and D3D9 failure logging
+        assertTrue(
+            "build_qemu_vmvga_android.sh must export snapvm_vmvga_on_qge_black(), drain phase=qge_black, and wire capped D3D9 failure logs",
+            qemuBuildSh.contains("void snapvm_vmvga_on_qge_black(void)") &&
+                qemuBuildSh.contains("__atomic_store_n(&snapvm_diag_qge_black_requested, true, __ATOMIC_RELEASE);") &&
+                qemuBuildSh.contains("\\\"qge_black\\\"") &&
+                qemuBuildSh.contains("d3d9FailStage=%s d3d9FailHr=0x%08x") &&
+                qemuBuildSh.contains("static void snapvm_dxvk_log_d3d9_fail(const char *stage, uint32_t sid, int32_t hr)") &&
+                qemuBuildSh.contains("void snapvm_vmvga_dxvk_get_d3d9_diag(const char **stage_out, uint32_t *hr_out)") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-D3D9] fail stage=%s sid=%u hr=0x%08x") &&
+                qemuBuildSh.contains("snapvm_dxvk_log_d3d9_fail(operation, surface->sid, result);") &&
+                qemuBuildSh.contains("\"create_device_hw\"") &&
+                qemuBuildSh.contains("\"create_device_sw\"") &&
+                qemuBuildSh.contains("\"create_vs\"") &&
+                qemuBuildSh.contains("\"create_ps\"") &&
+                qemuBuildSh.contains("\"draw_primitive\"") &&
+                qemuBuildSh.contains("\"draw_indexed_primitive\"") &&
+                qemuBuildSh.contains("\"upload_video_update\"") &&
+                qemuBuildSh.contains("\"upload_level_update_2d\"") &&
+                qemuBuildSh.contains("\"upload_buffer_lock\"") &&
+                qemuBuildSh.contains("\"upload_buffer_range_lock\"") &&
+                qemuBuildSh.contains("\"legacy_present_ensure_rt\"") &&
+                qemuBuildSh.contains("\"legacy_present_lock\"") &&
+                qemuBuildSh.contains("\"surface_stretch_rect\"") &&
+                qemuBuildSh.contains("\"clear_exec\"") &&
+                qemuBuildSh.contains("\"gb_query_create\"")
+        )
+    }
 }

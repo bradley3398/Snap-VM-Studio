@@ -41,6 +41,7 @@ __attribute__((visibility("default")))
 void *snapqge_get_console(void);
 
 #ifdef __ANDROID__
+extern void snapvm_vmvga_on_qge_black(void) __attribute__((weak));
 #include "keymaps.h"
 #include "vnc_keysym.h"
 #include <dlfcn.h>
@@ -857,6 +858,9 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
                         (unsigned)fmt, bpp, src_stride,
                         src_non_zero, sampled, non_zero, sampled,
                         first_src_rgb, first_dst_rgb);
+                if (&snapvm_vmvga_on_qge_black != NULL) {
+                    snapvm_vmvga_on_qge_black();
+                }
             }
         }
         if (mode_sample_due) {
