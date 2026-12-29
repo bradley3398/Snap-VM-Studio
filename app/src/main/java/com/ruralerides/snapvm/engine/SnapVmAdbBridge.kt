@@ -1473,6 +1473,83 @@ object SnapVmAdbBridge {
         }
     }
 
+    data class AdbRamReclaimResult(
+        val adbExecuted: Boolean,
+        val killAllRan: Boolean = false,
+        val trimmedPackages: Int = 0,
+        val endpoint: String? = null,
+        val summary: String = ""
+    )
+
+    /**
+     * Runs Android's built-in non-destructive memory reclaim over Wireless ADB (`am kill-all` +
+     * `am send-trim-memory <pkg> COMPLETE` on explicitly safe non-system cached packages ONLY).
+     *
+     * Hard safety guarantees:
+     * - NEVER runs `am force-stop`
+     * - NEVER disables or modifies `lmkd`
+     * - NEVER touches any package in [protectedPackages] or any `android`/`system`/`com.android.*` prefix
+     * - Hard wall-clock timeout <= 1500 ms so VM launch is NEVER blocked when ADB is unavailable
+     */
+    suspend fun reclaimBackgroundRamSafely(
+        context: Context,
+        candidateNonSystemPackages: List<String>,
+        protectedPackages: Set<String>,
+        timeoutMs: Long = 1400L
+    ): AdbRamReclaimResult = withContext(Dispatchers.IO) {
+        val clampedTimeout = timeoutMs.coerceIn(300L, 1500L)
+        val pkgRegex = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")
+        val safePackages = candidateNonSystemPackages
+            .asSequence()
+            .map { it.trim() }
+            .filter { pkg ->
+                pkg.isNotEmpty() &&
+                    pkgRegex.matches(pkg) &&
+                    pkg !in protectedPackages &&
+                    !PreLaunchRamReclaimEngine.isPackageProtected(pkg, context.packageName)
+            }
+            .distinct()
+            .take(12)
+            .toList()
+
+        val cmd = buildString {
+            append("if am kill-all >/dev/null 2>&1; then echo KILLALL_OK; fi; ")
+            append("TRIM_CNT=0; ")
+            for (pkg in safePackages) {
+                append("if am send-trim-memory '$pkg' COMPLETE >/dev/null 2>&1; then TRIM_CNT=\$((TRIM_CNT+1)); fi; ")
+            }
+            append("echo TRIM_CNT=\$TRIM_CNT")
+        }
+
+        val res = runCatching {
+            executeShellCommand(context, cmd, timeoutMs = clampedTimeout.toInt())
+        }.getOrNull() ?: return@withContext AdbRamReclaimResult(
+            adbExecuted = false,
+            summary = "Wireless ADB unavailable"
+        )
+
+        if (!res.success) {
+            return@withContext AdbRamReclaimResult(
+                adbExecuted = false,
+                endpoint = res.endpoint,
+                summary = res.error ?: "Wireless ADB reclaim skipped"
+            )
+        }
+        val lines = res.output.lines().map { it.trim() }
+        val killAllOk = lines.any { it == "KILLALL_OK" }
+        val trimmed = lines.firstOrNull { it.startsWith("TRIM_CNT=") }
+            ?.substringAfter("TRIM_CNT=")
+            ?.toIntOrNull()
+            ?: 0
+        AdbRamReclaimResult(
+            adbExecuted = true,
+            killAllRan = killAllOk,
+            trimmedPackages = trimmed,
+            endpoint = res.endpoint,
+            summary = "am kill-all=${if (killAllOk) "ok" else "skip"}, send-trim-memory=$trimmed"
+        )
+    }
+
     data class AdbFilePushResult(
         val success: Boolean,
         val remotePath: String,

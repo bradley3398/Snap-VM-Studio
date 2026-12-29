@@ -210,6 +210,8 @@ old_wsi_globals = 'static const char *vmsvga3d_dxvk_wsi_error = "";'
 new_wsi_globals = '''static const char *vmsvga3d_dxvk_wsi_error = "";
 
 #ifdef __ANDROID__
+#include <poll.h>
+#include <unistd.h>
 typedef struct vmsvga3d_dxvk_vk_android_surface_create_info_s {
     uint32_t sType;
     const void *pNext;
@@ -236,6 +238,7 @@ typedef int32_t (*VMSVGA3DAImageReaderNewWithUsage)(
 typedef int32_t (*VMSVGA3DAImageReaderGetWindow)(void *reader, void **window);
 typedef void (*VMSVGA3DAImageReaderDelete)(void *reader);
 typedef int32_t (*VMSVGA3DAImageReaderAcquireLatest)(void *reader, void **image);
+typedef int32_t (*VMSVGA3DAImageReaderAcquireLatestAsync)(void *reader, void **image, int *acquireFenceFd);
 typedef void (*VMSVGA3DAImageDelete)(void *image);
 typedef int32_t (*VMSVGA3DAImageGetHardwareBuffer)(const void *image, void **buffer);
 typedef int32_t (*VMSVGA3DAImageGetDim)(const void *image, int32_t *dim);
@@ -246,6 +249,7 @@ typedef struct vmsvga3d_aireader_listener_s {
 typedef int32_t (*VMSVGA3DAImageReaderSetListener)(void *reader, VMSVGA3DAImageReaderListener *listener);
 
 extern void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height) __attribute__((weak));
+extern void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd) __attribute__((weak));
 
 static void *vmsvga3d_dxvk_mediandk;
 static VMSVGA3DAImageReaderNew vmsvga3d_aireader_new;
@@ -253,26 +257,57 @@ static VMSVGA3DAImageReaderNewWithUsage vmsvga3d_aireader_new_with_usage;
 static VMSVGA3DAImageReaderGetWindow vmsvga3d_aireader_get_window;
 static VMSVGA3DAImageReaderDelete vmsvga3d_aireader_delete;
 static VMSVGA3DAImageReaderAcquireLatest vmsvga3d_aireader_acquire_latest;
+static VMSVGA3DAImageReaderAcquireLatestAsync vmsvga3d_aireader_acquire_latest_async;
 static VMSVGA3DAImageDelete vmsvga3d_aimage_delete;
 static VMSVGA3DAImageGetHardwareBuffer vmsvga3d_aimage_get_ahb;
 static VMSVGA3DAImageGetDim vmsvga3d_aimage_get_width;
 static VMSVGA3DAImageGetDim vmsvga3d_aimage_get_height;
 static VMSVGA3DAImageReaderSetListener vmsvga3d_aireader_set_listener;
 static int vmsvga3d_dxvk_android_surface_mode = -1; /* -1=unprobed, 1=android_surface, 0=headless */
+static bool vmsvga3d_dxvk_ahb_drain_err_logged = false;
+
+#ifndef SNAPVM_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE
+#define SNAPVM_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE 0x100ULL
+#endif
+#ifndef SNAPVM_AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT
+#define SNAPVM_AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT  0x200ULL
+#endif
+#ifndef SNAPVM_AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY
+#define SNAPVM_AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY  0x800ULL
+#endif
+#define SNAPVM_AHARDWAREBUFFER_USAGE_ZERO_COPY \
+    (SNAPVM_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | \
+     SNAPVM_AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT | \
+     SNAPVM_AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY)
 
 static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
 {
     void *img = NULL;
+    int acquire_fence_fd = -1;
+    int acq_rc = -1;
+    const char *ahb_env;
+    bool ahb_allowed;
     (void)context;
-    if (reader == NULL || vmsvga3d_aireader_acquire_latest == NULL || vmsvga3d_aimage_delete == NULL) {
+    if (reader == NULL || vmsvga3d_aimage_delete == NULL ||
+        (vmsvga3d_aireader_acquire_latest_async == NULL && vmsvga3d_aireader_acquire_latest == NULL)) {
         return;
     }
-    if (vmsvga3d_aireader_acquire_latest(reader, &img) == 0 && img != NULL) {
-        if (snapqge_submit_ahb != NULL && vmsvga3d_aimage_get_ahb != NULL) {
+    if (vmsvga3d_aireader_acquire_latest_async != NULL) {
+        acq_rc = vmsvga3d_aireader_acquire_latest_async(reader, &img, &acquire_fence_fd);
+    } else {
+        acq_rc = vmsvga3d_aireader_acquire_latest(reader, &img);
+    }
+    if (acq_rc == 0 && img != NULL) {
+        ahb_env = getenv("SNAPVM_QGE_AHB");
+        ahb_allowed = (ahb_env == NULL || ahb_env[0] != '0');
+        if (ahb_allowed &&
+            (snapqge_submit_ahb_fence != NULL || snapqge_submit_ahb != NULL) &&
+            vmsvga3d_aimage_get_ahb != NULL) {
             void *ahb = NULL;
             int32_t iw = 0;
             int32_t ih = 0;
-            if (vmsvga3d_aimage_get_ahb(img, &ahb) == 0 && ahb != NULL) {
+            int ahb_rc = vmsvga3d_aimage_get_ahb(img, &ahb);
+            if (ahb_rc == 0 && ahb != NULL) {
                 if (vmsvga3d_aimage_get_width != NULL) {
                     vmsvga3d_aimage_get_width(img, &iw);
                 }
@@ -280,11 +315,36 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
                     vmsvga3d_aimage_get_height(img, &ih);
                 }
                 if (iw > 0 && ih > 0) {
-                    snapqge_submit_ahb(ahb, (uint32_t)iw, (uint32_t)ih);
+                    if (snapqge_submit_ahb_fence != NULL) {
+                        snapqge_submit_ahb_fence(ahb, (uint32_t)iw, (uint32_t)ih, acquire_fence_fd);
+                        acquire_fence_fd = -1; /* ownership transferred */
+                    } else {
+                        if (acquire_fence_fd >= 0) {
+                            struct pollfd pfd;
+                            pfd.fd = acquire_fence_fd;
+                            pfd.events = POLLIN;
+                            pfd.revents = 0;
+                            (void)poll(&pfd, 1, 50);
+                            close(acquire_fence_fd);
+                            acquire_fence_fd = -1;
+                        }
+                        snapqge_submit_ahb(ahb, (uint32_t)iw, (uint32_t)ih);
+                    }
                 }
+            } else if (!vmsvga3d_dxvk_ahb_drain_err_logged) {
+                vmsvga3d_dxvk_ahb_drain_err_logged = true;
+                fprintf(stderr,
+                        "[SNAPVM-VMVGA-WSI] AImage_getHardwareBuffer failed rc=%d (staying on 2D-memfd-ZeroCopy)\\n",
+                        ahb_rc);
             }
         }
+        if (acquire_fence_fd >= 0) {
+            close(acquire_fence_fd);
+            acquire_fence_fd = -1;
+        }
         vmsvga3d_aimage_delete(img);
+    } else if (acquire_fence_fd >= 0) {
+        close(acquire_fence_fd);
     }
 }
 
@@ -311,6 +371,7 @@ static bool vmsvga3d_dxvk_load_mediandk(void)
     vmsvga3d_aireader_get_window = (VMSVGA3DAImageReaderGetWindow)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_getWindow");
     vmsvga3d_aireader_delete = (VMSVGA3DAImageReaderDelete)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_delete");
     vmsvga3d_aireader_acquire_latest = (VMSVGA3DAImageReaderAcquireLatest)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_acquireLatestImage");
+    vmsvga3d_aireader_acquire_latest_async = (VMSVGA3DAImageReaderAcquireLatestAsync)dlsym(vmsvga3d_dxvk_mediandk, "AImageReader_acquireLatestImageAsync");
     vmsvga3d_aimage_delete = (VMSVGA3DAImageDelete)dlsym(vmsvga3d_dxvk_mediandk, "AImage_delete");
     vmsvga3d_aimage_get_ahb = (VMSVGA3DAImageGetHardwareBuffer)dlsym(vmsvga3d_dxvk_mediandk, "AImage_getHardwareBuffer");
     vmsvga3d_aimage_get_width = (VMSVGA3DAImageGetDim)dlsym(vmsvga3d_dxvk_mediandk, "AImage_getWidth");
@@ -360,9 +421,30 @@ static bool vmsvga3d_dxvk_ensure_android_window(VMSVGA3DDxvkWsi *wsi)
     if (!vmsvga3d_dxvk_load_mediandk()) {
         return false;
     }
-    /* AIMAGE_FORMAT_RGBA_8888 = 1; AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE (0x100) | GPU_FRAMEBUFFER (0x200) */
+    /*
+     * AIMAGE_FORMAT_RGBA_8888 = 1.
+     * Request GPU_SAMPLED_IMAGE (0x100) | GPU_COLOR_OUTPUT (0x200) | COMPOSER_OVERLAY (0x800)
+     * so Android's ASurfaceTransaction_setBuffer() accepts the AHardwareBuffer directly without
+     * silent drops or black frames; fall back to 0x300 then AImageReader_new if gralloc rejects.
+     */
+    uint64_t active_usage = 0;
     if (vmsvga3d_aireader_new_with_usage != NULL) {
-        rc = vmsvga3d_aireader_new_with_usage(w, h, 1, 0x300ULL, 4, &wsi->android_image_reader);
+        rc = vmsvga3d_aireader_new_with_usage(
+            w, h, 1, SNAPVM_AHARDWAREBUFFER_USAGE_ZERO_COPY, 4, &wsi->android_image_reader);
+        if (rc == 0 && wsi->android_image_reader != NULL) {
+            active_usage = SNAPVM_AHARDWAREBUFFER_USAGE_ZERO_COPY;
+        } else {
+            wsi->android_image_reader = NULL;
+            rc = vmsvga3d_aireader_new_with_usage(
+                w, h, 1,
+                (SNAPVM_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                 SNAPVM_AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT),
+                4, &wsi->android_image_reader);
+            if (rc == 0 && wsi->android_image_reader != NULL) {
+                active_usage = SNAPVM_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                               SNAPVM_AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+            }
+        }
     } else {
         rc = -1;
     }
@@ -392,8 +474,8 @@ static bool vmsvga3d_dxvk_ensure_android_window(VMSVGA3DDxvkWsi *wsi)
     wsi->android_window_width = (uint32_t)w;
     wsi->android_window_height = (uint32_t)h;
     fprintf(stderr,
-            "[SNAPVM-VMVGA-WSI] ready AImageReader/ANativeWindow %dx%d format=RGBA_8888 (drain=on)\\n",
-            w, h);
+            "[SNAPVM-VMVGA-WSI] ready AImageReader/ANativeWindow %dx%d format=RGBA_8888 usage=0x%llx (drain=on)\\n",
+            w, h, (unsigned long long)active_usage);
     return true;
 }
 
@@ -801,8 +883,10 @@ if vl_c.is_file():
     if "android_disable_tags" not in src:
         helper = """#ifdef __ANDROID__
 #include <dlfcn.h>
+#include <errno.h>
 #include <malloc.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <ucontext.h>
 #include <unistd.h>
 #include <android/api-level.h>
@@ -810,6 +894,21 @@ if vl_c.is_file():
 #define M_BIONIC_SET_HEAP_TAGGING_LEVEL (-204)
 #endif
 __attribute__((visibility("default"))) const char *volatile snapvm_crash_breadcrumb = NULL;
+static void snapvm_apply_high_priority_emulation(void)
+{
+    const char *hp = getenv("SNAPVM_HIGH_PRIORITY");
+    if (hp == NULL || hp[0] != '1') {
+        return;
+    }
+    errno = 0;
+    if (setpriority(PRIO_PROCESS, 0, -4) == 0) {
+        fprintf(stderr, "[SNAPVM-PRIO] High-priority emulation active (nice=-4)\\n");
+    } else if (errno == EACCES || errno == EPERM) {
+        fprintf(stderr, "[SNAPVM-PRIO] High-priority boost skipped by Android SELinux (errno=%d)\\n", errno);
+    } else {
+        fprintf(stderr, "[SNAPVM-PRIO] High-priority boost unavailable (errno=%d)\\n", errno);
+    }
+}
 static void snapvm_fatal_signal_handler(int sig, siginfo_t *info, void *uctx)
 {
     uintptr_t pc = 0;
@@ -893,6 +992,7 @@ static void android_disable_tags(void)
     dlclose(lib_handle);
 }
 #else
+static void snapvm_apply_high_priority_emulation(void) {}
 static void snapvm_install_crash_logger(void) {}
 static void android_disable_tags(void) {}
 #endif
@@ -905,7 +1005,7 @@ extern void snapqge_auto_init(void) __attribute__((weak));
         if "qemu_add_opts(&qemu_drive_opts);" in out:
             out = out.replace(
                 "qemu_add_opts(&qemu_drive_opts);",
-                "android_disable_tags();\n    snapvm_install_crash_logger();\n    qemu_add_opts(&qemu_drive_opts);",
+                "android_disable_tags();\n    snapvm_install_crash_logger();\n    snapvm_apply_high_priority_emulation();\n    qemu_add_opts(&qemu_drive_opts);",
                 1,
             )
         if "    qemu_init_displays();" in out and "snapqge_auto_init();" not in out:

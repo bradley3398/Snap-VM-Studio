@@ -217,7 +217,9 @@ data class CreateVmRequest(
     val customDriverIso: PickedSafFile? = null,
     val rememberCustomDriverDefault: Boolean = true,
     val vramMb: Int = 0,
-    val targetGuestRefreshRateHz: Int = 60
+    val targetGuestRefreshRateHz: Int = 60,
+    val highPriorityEmulation: Boolean = false,
+    val preLaunchRamBoostEnabled: Boolean = true
 )
 
 private data class VmHardwareTab(
@@ -391,7 +393,7 @@ fun CreateVmBottomSheet(
     var kernelCmdline by remember { mutableStateOf("console=ttyAMA0 root=/dev/vda1 rw") }
 
     var performancePreset by remember { mutableStateOf("TURBO_MAX") }
-    var tcgTbSizeMb by remember { mutableIntStateOf(512) }
+    var tcgTbSizeMb by remember { mutableIntStateOf(0) }
     var diskCacheMode by remember { mutableStateOf("unsafe") }
     var diskAioMode by remember { mutableStateOf("threads") }
     var ioThreadEnabled by remember { mutableStateOf(true) }
@@ -404,8 +406,12 @@ fun CreateVmBottomSheet(
     var gicVersion by remember { mutableIntStateOf(3) }
     var rtcHostClock by remember { mutableStateOf(true) }
     var pinPerformanceCores by remember { mutableStateOf(true) }
+    var highPriorityEmulation by remember { mutableStateOf(false) }
     var fastTrimDiscard by remember { mutableStateOf(true) }
     var ramPreallocEnabled by remember { mutableStateOf(false) }
+    var preLaunchRamBoostEnabled by remember {
+        mutableStateOf(com.ruralerides.snapvm.engine.VmRuntimeTunerStore.getDefaultPreLaunchRamBoost(createSheetCtx))
+    }
     var noHpetOnX86 by remember { mutableStateOf(true) }
     var hyperVEnlightenments by remember { mutableStateOf(true) }
     var cpuExtraFlags by remember { mutableStateOf("pmu=off") }
@@ -631,7 +637,9 @@ fun CreateVmBottomSheet(
         customDriverIso = effectiveCustomDriverIso,
         rememberCustomDriverDefault = rememberCustomDriverDefault,
         vramMb = vramMb,
-        targetGuestRefreshRateHz = targetGuestRefreshRateHz
+        targetGuestRefreshRateHz = targetGuestRefreshRateHz,
+        highPriorityEmulation = highPriorityEmulation,
+        preLaunchRamBoostEnabled = preLaunchRamBoostEnabled
     )
 
     Dialog(
@@ -1491,6 +1499,30 @@ fun CreateVmBottomSheet(
                                         ToggleRow("Native Speed Engine (pauth-impdef + OOM Governor)", nativeSpeedMode) { nativeSpeedMode = it }
                                         ToggleRow("Use KVM if /dev/kvm accessible (${preFlight.kvmAccessible})", useKvm) { useKvm = it }
                                         ToggleRow("Pin QEMU to Big/Prime CPU Cores (taskset)", pinPerformanceCores) { pinPerformanceCores = it }
+                                        ToggleRow(
+                                            label = "High-Priority Emulation (nice boost, SELinux-safe)",
+                                            checked = highPriorityEmulation,
+                                            testTag = "create_vm_high_priority_toggle"
+                                        ) { highPriorityEmulation = it }
+                                        Text(
+                                            "TCG Translation Block Cache (tb-size, Auto clamps safely to free RAM):",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.TCG_TB_SIZE_OPTIONS.forEach { (tbMb, tbLabel) ->
+                                                val selected = tcgTbSizeMb == tbMb
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { tcgTbSizeMb = tbMb },
+                                                    label = { Text(tbLabel, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("create_cpu_tb_size_chip_$tbMb")
+                                                )
+                                            }
+                                        }
                                         if (architecture == QemuCommandBuilder.ARCH_AARCH64) {
                                             ToggleRow("ARM64 GICv3 Interrupt Controller", gicVersion == 3) { gicVersion = if (it) 3 else 2 }
                                         } else {
@@ -1574,7 +1606,16 @@ fun CreateVmBottomSheet(
                                                 activeTrackColor = tokens.secondaryAccent
                                             )
                                         )
-                                        ToggleRow("Preallocate Guest RAM (-mem-prealloc)", ramPreallocEnabled) { ramPreallocEnabled = it }
+                                        ToggleRow(
+                                            label = "Pre-Launch RAM Boost (Safe Cache Trim)",
+                                            checked = preLaunchRamBoostEnabled,
+                                            testTag = "create_pre_launch_ram_boost_toggle"
+                                        ) { preLaunchRamBoostEnabled = it }
+                                        Text(
+                                            text = "Trims safe non-system background caches & UI heap pages before launch (keeps -overcommit mem-lock=off & lazy memfd paging, never -mem-prealloc). Never touches SystemUI, keyboard, launcher, or OS services.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.textSecondary
+                                        )
                                         ToggleRow("VirtIO Dynamic Memory Balloon", virtioBalloonEnabled) { virtioBalloonEnabled = it }
                                     }
 
@@ -1584,13 +1625,13 @@ fun CreateVmBottomSheet(
                                         accentSecondary = true
                                     ) {
                                         Text("MTTCG JIT Translation Cache (tb-size):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            listOf(128, 256, 512, 1024, 2048).forEach { tbMb ->
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.TCG_TB_SIZE_OPTIONS.forEach { (tbMb, tbLabel) ->
                                                 val selected = tcgTbSizeMb == tbMb
                                                 FilterChip(
                                                     selected = selected,
                                                     onClick = { tcgTbSizeMb = tbMb },
-                                                    label = { Text("$tbMb MB", style = MaterialTheme.typography.labelSmall) },
+                                                    label = { Text(tbLabel, style = MaterialTheme.typography.labelSmall) },
                                                     colors = snapVmFilterChipColors(tokens),
                                                     border = snapVmFilterChipBorder(tokens, selected),
                                                     shape = tokens.buttonShape(),
@@ -1803,7 +1844,7 @@ fun CreateVmBottomSheet(
                                         icon = Icons.Default.FolderOpen
                                     ) {
                                         Text(
-                                            "Older OSes: pick IDE (DOS/Win95/98/XP) or LSI SCSI (Win7). Modern OSes: NVMe or VirtIO.",
+                                            "Auto keeps Windows 7/Vista on AHCI/SATA (avoids 0x7B BSOD). Linux & Win 10/11 can opt into VirtIO-SCSI or NVMe.",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = tokens.secondaryAccent
                                         )

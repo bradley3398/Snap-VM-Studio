@@ -649,6 +649,17 @@ object QemuCommandBuilder {
     }
 
     /**
+     * Selectable TCG Translation Block cache sizes (`0` = Auto).
+     */
+    val TCG_TB_SIZE_OPTIONS: List<Pair<Int, String>> = listOf(
+        0 to "Auto",
+        128 to "128 MB",
+        256 to "256 MB",
+        512 to "512 MB",
+        1024 to "1024 MB"
+    )
+
+    /**
      * Dynamically scales QEMU's MTTCG JIT Translation Block cache (`tb-size`) to host device RAM
      * so 8–12 GB+ phones stop thrashing JIT blocks during OS boot/desktop use (256–512 MiB)
      * while lower-RAM devices stay safely at 128 MiB without triggering Android's LMKD.
@@ -658,6 +669,92 @@ object QemuCommandBuilder {
         availableHostRamMb >= 7_168 -> 384
         availableHostRamMb >= 5_120 -> 256
         else -> 128
+    }
+
+    /**
+     * Resolves the effective MTTCG `tb-size` (in MiB) with Android LMK safety clamping so
+     * `guestRamMb + tbSizeMb` always leaves comfortable host headroom:
+     * - In `Auto` mode (`configuredTbSizeMb <= 0`): picks `512 MB` for 64-bit Windows 7–11 when
+     *   host `MemAvailable` headroom is high, stepping down cleanly to `256 MB` or `128 MB`.
+     * - When explicitly configured (`128`, `256`, `512`, `1024 MB`): honors the user's choice up to
+     *   the LMK-safe ceiling derived from live `availableHostRamMb - guestRamMb`.
+     */
+    fun resolveEffectiveTcgTbSizeMb(
+        configuredTbSizeMb: Int,
+        guestRamMb: Int,
+        availableHostRamMb: Int?,
+        is64BitWindows: Boolean,
+        is39BitHost: Boolean = false
+    ): Int {
+        val headroomAfterGuestMb = if (availableHostRamMb != null && availableHostRamMb > 0) {
+            (availableHostRamMb - guestRamMb.coerceAtLeast(256)).coerceAtLeast(0)
+        } else {
+            2_560
+        }
+        val safeMaxTb = when {
+            headroomAfterGuestMb >= 6_144 -> if (is39BitHost) 512 else 1_536
+            headroomAfterGuestMb >= 2_048 -> if (is39BitHost) 512 else 1_024
+            headroomAfterGuestMb >= 1_280 -> 512
+            headroomAfterGuestMb >= 768 -> 256
+            else -> 128
+        }
+        val requested = if (configuredTbSizeMb <= 0) {
+            when {
+                is64BitWindows -> 512
+                headroomAfterGuestMb >= 2_560 -> if (is39BitHost) 256 else 512
+                headroomAfterGuestMb >= 1_280 -> 256
+                else -> 128
+            }
+        } else {
+            configuredTbSizeMb.coerceIn(128, 2_048)
+        }
+        return requested.coerceIn(128, safeMaxTb)
+    }
+
+    /**
+     * Extracts the effective `tb-size=<N>` value from a built QEMU command argument list, if present.
+     */
+    fun extractLaunchedTcgTbSizeMb(commandArgs: List<String>): Int? {
+        val accelIdx = commandArgs.indexOf("-accel")
+        if (accelIdx >= 0 && accelIdx + 1 < commandArgs.size) {
+            val match = Regex("""tb-size=(\d+)""").find(commandArgs[accelIdx + 1])
+            return match?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
+        return null
+    }
+
+    /**
+     * Clamps the `-accel tcg,...,tb-size=<N>` token inside an existing command list against
+     * live host `MemAvailable` and returns `(updatedArgs, effectiveTbSizeMb)`.
+     */
+    fun clampCommandTcgTbSizeToHeadroom(
+        commandArgs: List<String>,
+        configuredTbSizeMb: Int,
+        launchedRamMb: Int,
+        availableHostRamMb: Int,
+        is64BitWindows: Boolean,
+        is39BitHost: Boolean = false
+    ): Pair<List<String>, Int?> {
+        val accelIdx = commandArgs.indexOf("-accel")
+        if (accelIdx < 0 || accelIdx + 1 >= commandArgs.size) return commandArgs to null
+        val accelVal = commandArgs[accelIdx + 1]
+        if (!accelVal.startsWith("tcg")) return commandArgs to null
+        val targetTb = resolveEffectiveTcgTbSizeMb(
+            configuredTbSizeMb = configuredTbSizeMb,
+            guestRamMb = launchedRamMb,
+            availableHostRamMb = availableHostRamMb,
+            is64BitWindows = is64BitWindows,
+            is39BitHost = is39BitHost
+        )
+        val updatedAccel = if (accelVal.contains("tb-size=")) {
+            accelVal.replace(Regex("""tb-size=\d+"""), "tb-size=$targetTb")
+        } else {
+            "$accelVal,tb-size=$targetTb"
+        }
+        if (updatedAccel == accelVal) return commandArgs to targetTb
+        val mutable = commandArgs.toMutableList()
+        mutable[accelIdx + 1] = updatedAccel
+        return mutable to targetTb
     }
 
     data class QemuSmpTopology(
@@ -1059,9 +1156,12 @@ object QemuCommandBuilder {
     )
 
     val STORAGE_CONTROLLER_OPTIONS = listOf(
+        "auto" to "Auto (OS-Safe: AHCI Win7 / VirtIO Linux)",
+        "ahci" to "AHCI / SATA (Intel ICH9 • Win7/Vista/10/11)",
+        "virtio-scsi" to "VirtIO-SCSI (Multi-Queue + TRIM • Linux/Win10+)",
+        "ide" to "IDE / PATA (Intel PIIX4 • XP/9x/DOS)",
+        "nvme" to "NVMe (PCIe 1.4 SSD • Win10/11/Linux)",
         "virtio-blk" to "VirtIO-Block IOThread (viostor Fastest)",
-        "nvme" to "PCIe NVMe 1.4 SSD (stornvme Win7KB/10/11)",
-        "ahci" to "Intel ICH9 SATA / AHCI 6Gbps (msahci Win7/Vista)",
         "pvscsi" to "VMware Paravirtual SCSI HBA (ESXi/Linux/Win)",
         "lsi-scsi" to "LSI Logic 53C895A Ultra2 SCSI (Win7/XP/2000)",
         "lsi53c810" to "LSI Logic 53C810A Fast-SCSI (Legacy NT/DOS/BSD)",
@@ -1069,8 +1169,6 @@ object QemuCommandBuilder {
         "megasas-gen2" to "LSI MegaRAID SAS 2108 Gen2 RAID (Win7+)",
         "am53c974" to "AMD PCscsi AM53C974 (NT/98/2000/XP)",
         "dc390" to "Tekram DC-390 PCI Fast SCSI",
-        "virtio-scsi" to "VirtIO-SCSI Multi-Queue + TRIM (vioscsi)",
-        "ide" to "Intel PIIX4 Dual-Channel IDE / PATA",
         "ufs" to "QEMU 11.1 UFS 4.1 Flash Storage (Write Booster)",
         "sdhci-pci" to "SDHCI PCI SD/eMMC Card Reader",
         "usb-storage" to "USB 3.0 Mass Storage Bot/UASP"
@@ -1243,12 +1341,65 @@ object QemuCommandBuilder {
     fun storageControllerOptionsForArch(architecture: String): List<Pair<String, String>> {
         val allowed = when (architecture) {
             ARCH_AARCH64 -> setOf(
-                "nvme", "virtio-blk", "virtio-scsi", "pvscsi",
+                "auto", "nvme", "virtio-blk", "virtio-scsi", "pvscsi",
                 "ufs", "usb-storage", "sdhci-pci"
             )
             else -> STORAGE_CONTROLLER_OPTIONS.map { it.first }.toSet()
         }
         return STORAGE_CONTROLLER_OPTIONS.filter { it.first in allowed }
+    }
+
+    /**
+     * Resolves `"auto"` (or blank) primary storage bus to the safest inbox-supported controller
+     * per guest OS & architecture, while honoring explicit user choices (`ahci`, `virtio-scsi`,
+     * `ide`, `nvme`, `virtio-blk`, etc.):
+     * - Windows 7 / Vista (x86/x64): `ahci` (`ich9-ahci`, inbox `msahci.sys`, prevents 0x0000007B)
+     * - Legacy XP / 9x / DOS: `ide`
+     * - Windows 10/11 ARM64: `nvme` (inbox `stornvme.sys`)
+     * - Windows 10/11 x86_64: `ahci` (inbox `storahci.sys`; users can opt into `virtio-scsi` or `nvme`)
+     * - Linux & modern POSIX guests: `virtio-scsi` (or `virtio-blk` in MAX_PERF_MINIMAL)
+     */
+    fun resolveEffectiveStorageController(
+        vm: VirtualMachineEntity,
+        isLegacyXpCompat: Boolean,
+        isWindowsArm64: Boolean,
+        isArm64: Boolean,
+        isMaxPerfMinimal: Boolean,
+        legacyXpUnconfiguredEntityDefaults: Boolean,
+        primaryImagePath: String = vm.primaryImageUri,
+        driverIsoPath: String? = vm.driverIsoUri
+    ): String {
+        val raw = vm.storageController.trim().lowercase()
+        val isAuto = raw.isBlank() || raw == "auto"
+        val hintLower = "${vm.name} ${vm.osFamily} ${vm.primaryImageName} $primaryImagePath ${driverIsoPath.orEmpty()}".lowercase()
+        val isWin7OrVista = !isLegacyXpCompat && (
+            hintLower.contains("win7") || hintLower.contains("win 7") || hintLower.contains("windows 7") ||
+                hintLower.contains("vista") || hintLower.contains("server 2008")
+            )
+        val isWindowsGuest = vm.osFamily.contains("Windows", ignoreCase = true) ||
+            hintLower.contains("windows") || hintLower.contains("win10") || hintLower.contains("win11") || isWin7OrVista
+
+        if (isAuto) {
+            return when {
+                isLegacyXpCompat -> "ide"
+                isWindowsArm64 -> "nvme"
+                isWin7OrVista -> "ahci"
+                isWindowsGuest && !isArm64 -> "ahci"
+                isMaxPerfMinimal -> "virtio-blk"
+                else -> "virtio-scsi"
+            }
+        }
+        return when {
+            isMaxPerfMinimal && raw in setOf("virtio-blk", "virtio-scsi") -> "virtio-blk"
+            isLegacyXpCompat && (
+                raw in setOf("nvme", "ufs") ||
+                    (legacyXpUnconfiguredEntityDefaults && raw == "virtio-blk")
+                ) -> "ide"
+            isWindowsArm64 && !vm.fastRdpMode && raw in setOf("virtio-blk", "virtio-scsi", "ahci", "ide") -> "nvme"
+            isWindowsArm64 && vm.fastRdpMode && raw == "virtio-blk" -> "virtio-blk"
+            isArm64 && raw in setOf("ide", "ahci") -> "virtio-blk"
+            else -> raw
+        }
     }
 
     fun usbControllerOptionsForArch(architecture: String): List<Pair<String, String>> {
@@ -2823,22 +2974,6 @@ object QemuCommandBuilder {
             baseSafeRam
         }
 
-        val maxSafeTbMb = if (availableHostRamMb != null && availableHostRamMb > 768) {
-            val ceiling = when {
-                availableHostRamMb >= 10240 -> 1536
-                availableHostRamMb >= 4096 -> 1024
-                else -> 512
-            }
-            ((availableHostRamMb * 0.18).toInt()).coerceIn(256, ceiling)
-        } else {
-            1024
-        }
-        val effectiveMaxTb = if (is39BitHost) {
-            val ramLimit = availableHostRamMb ?: 8192
-            if (ramLimit <= 6144) 128 else 256.coerceAtMost(maxSafeTbMb)
-        } else {
-            maxSafeTbMb
-        }
         val isArm64 = vm.architecture == ARCH_AARCH64
         val isX86Family = vm.architecture == ARCH_X86_64 || vm.architecture == ARCH_I386
         val isWindowsArm64 = isArm64 && (
@@ -2848,18 +2983,19 @@ object QemuCommandBuilder {
                 primaryImagePath.contains("win", ignoreCase = true)
             )
         val isMaxPerfMinimal = vm.performancePreset.equals("MAX_PERF_MINIMAL", ignoreCase = true)
-
         val isVmvgaAeroRequested = vm.vgaCard == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK
-        val autoDynamicTb = computeDynamicTcgTbSizeMb(availableHostRamMb ?: 6144)
-        val requestedTbMb = when {
-            isVmvgaAeroRequested -> vm.tcgTbSizeMb.coerceAtLeast(if (effectiveMaxTb >= 1024) 1024 else 768)
-            vm.tcgTbSizeMb <= 0 -> autoDynamicTb
-            (isWindowsArm64 || (isX86Family && vm.osFamily.equals("Windows", ignoreCase = true))) && vm.nativeSpeedMode ->
-                vm.tcgTbSizeMb.coerceAtLeast(if (effectiveMaxTb >= 1024) 1024 else 768)
-            vm.nativeSpeedMode -> vm.tcgTbSizeMb.coerceAtLeast(maxOf(384, autoDynamicTb))
-            else -> vm.tcgTbSizeMb
-        }
-        val tbSize = requestedTbMb.coerceIn(128, effectiveMaxTb)
+        val is64BitWindows = (vm.architecture == ARCH_X86_64 || isWindowsArm64) && (
+            vm.osFamily.contains("Windows", ignoreCase = true) ||
+                vm.name.contains("win", ignoreCase = true) ||
+                isVmvgaAeroRequested
+            )
+        val tbSize = resolveEffectiveTcgTbSizeMb(
+            configuredTbSizeMb = vm.tcgTbSizeMb,
+            guestRamMb = safeRamMb,
+            availableHostRamMb = availableHostRamMb,
+            is64BitWindows = is64BitWindows,
+            is39BitHost = is39BitHost
+        )
 
         val gunyahNodeReadable = try {
             val gFile = File("/dev/gunyah")
@@ -3219,23 +3355,18 @@ object QemuCommandBuilder {
                 }
         }.joinToString(",")
 
-        // Resolve effective storage controller up front so legacy IDE on x86_64 selects i440FX (`pc`)
-        // and ARM64 EDK2 (which lacks an AHCI/SATA DXE driver) never attaches an invisible `ich9-ahci` disk.
-        val preStorageCtrl = when {
-            isMaxPerfMinimal && vm.storageController in setOf("", "virtio-blk", "virtio-scsi") -> "virtio-blk"
-            isLegacyXpCompat && (
-                vm.storageController.isBlank() ||
-                    vm.storageController in setOf("nvme", "ufs") ||
-                    (legacyXpUnconfiguredEntityDefaults && vm.storageController == "virtio-blk")
-                ) -> "ide"
-            isWindowsArm64 && !vm.fastRdpMode && (
-                vm.storageController.isBlank() ||
-                    vm.storageController in setOf("virtio-blk", "virtio-scsi", "ahci", "ide")
-                ) -> "nvme"
-            isWindowsArm64 && vm.fastRdpMode && vm.storageController == "virtio-blk" -> "virtio-blk"
-            isArm64 && vm.storageController in setOf("ide", "ahci") -> "virtio-blk"
-            else -> vm.storageController.ifBlank { if (isLegacyXpCompat) "ide" else "virtio-blk" }
-        }
+        // Resolve effective storage controller up front so legacy IDE on x86_64 selects i440FX (`pc`),
+        // Windows 7/Vista Auto stays on `ich9-ahci` (preventing 0x0000007B), and ARM64 EDK2 never binds AHCI.
+        val preStorageCtrl = resolveEffectiveStorageController(
+            vm = vm,
+            isLegacyXpCompat = isLegacyXpCompat,
+            isWindowsArm64 = isWindowsArm64,
+            isArm64 = isArm64,
+            isMaxPerfMinimal = isMaxPerfMinimal,
+            legacyXpUnconfiguredEntityDefaults = legacyXpUnconfiguredEntityDefaults,
+            primaryImagePath = primaryImagePath,
+            driverIsoPath = driverIsoPath
+        )
         val useLegacyPcMachine = (vm.architecture == ARCH_I386) ||
             (vm.architecture == ARCH_X86_64 && (preStorageCtrl == "ide" || forceLegacyPcForXpOrAcpi))
 
@@ -3357,10 +3488,8 @@ object QemuCommandBuilder {
         args.add("-m")
         args.add("${safeRamMb}M")
 
-        if (vm.ramPreallocEnabled && !VirtualAddressSpaceProber.is39BitKernel()) {
-            args.add("-mem-prealloc")
-        }
-
+        // Android LMK safety: NEVER emit `-mem-prealloc` (keep `-overcommit mem-lock=off` and lazy
+        // `memory-backend-memfd` demand paging so guest RAM faults in smoothly without RSS spikes).
         if (usesMemfdBacking) {
             args.add("-object")
             args.add("memory-backend-memfd,id=mem0,size=${safeRamMb}M")

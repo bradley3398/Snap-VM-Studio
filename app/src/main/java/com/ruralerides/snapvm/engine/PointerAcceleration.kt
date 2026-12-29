@@ -26,6 +26,8 @@ class PointerAcceleration(initialScale: Float = 1.4f) {
 
     var accelerationEnabled: Boolean = true
 
+    var accelerationLevel: TrackpadAccelerationLevel = TrackpadAccelerationLevel.MEDIUM
+
     private var accumX = 0f
     private var accumY = 0f
 
@@ -49,13 +51,11 @@ class PointerAcceleration(initialScale: Float = 1.4f) {
     }
 
     /**
-     * Smooth ballistic (or 1:1 raw linear when [accelerationEnabled] is false) 2D trackpad glide step:
+     * Smooth ballistic (or 1:1 raw linear when [accelerationEnabled] is false or [accelerationLevel] is OFF)
+     * 2D trackpad glide step:
      * - Converts Android raw touch pixels into density-independent dp (`dxPx / density`)
-     * - Scales smoothly with VM framebuffer resolution (`fbWidth / 960f`)
-     * - When acceleration is enabled, applies a 3-zone smoothstep velocity curve based on finger speed in dp/ms:
-     *   * Micro precision (< 0.25 dp/ms): ~0.62x gain for steady small-target clicking
-     *   * Normal glide (0.25 .. 1.20 dp/ms): smooth ramp from 0.62x -> 1.45x
-     *   * Fast flick (> 1.20 dp/ms): smooth ramp up to 2.35x for effortless corner-to-corner traversal
+     * - Scales smoothly with VM framebuffer resolution (`fbWidth / 1024f`)
+     * - Applies a 4-level (`OFF`, `LOW`, `MEDIUM`, `HIGH`) velocity curve based on finger speed in dp/ms
      */
     fun updateTrackpadDelta(
         dxPx: Float,
@@ -72,7 +72,8 @@ class PointerAcceleration(initialScale: Float = 1.4f) {
         val distDp = hypot(dxDp, dyDp)
         val speedDpPerMs = distDp / clampedDt
 
-        val gain = if (accelerationEnabled) ballisticGain(speedDpPerMs) else 1.0f
+        val effectiveLevel = if (!accelerationEnabled) TrackpadAccelerationLevel.OFF else accelerationLevel
+        val gain = ballisticGain(speedDpPerMs, effectiveLevel)
         val resScale = ((maxOf(fbWidth, fbHeight).coerceIn(640, 3840)) / 1024f).coerceIn(0.85f, 2.0f)
         // Convert screen touch displacement into guest framebuffer pixels.
         // Base scale delivers ~1.4 guest pixels per dp at 1.0x speed, giving natural 1:1 desktop glide.
@@ -88,9 +89,13 @@ class PointerAcceleration(initialScale: Float = 1.4f) {
     }
 
     companion object {
-        fun ballisticGain(speedDpPerMs: Float): Float {
+        fun ballisticGain(
+            speedDpPerMs: Float,
+            level: TrackpadAccelerationLevel = TrackpadAccelerationLevel.MEDIUM
+        ): Float {
+            if (level == TrackpadAccelerationLevel.OFF) return 1.0f
             val v = speedDpPerMs.coerceAtLeast(0f)
-            return when {
+            val baseGain = when {
                 v <= 0.20f -> 0.85f // Responsive anti-jitter floor for pixel-perfect small clicks
                 v <= 1.20f -> {
                     val t = (v - 0.20f) / (1.20f - 0.20f)
@@ -102,6 +107,12 @@ class PointerAcceleration(initialScale: Float = 1.4f) {
                     val smooth = t * t * (3f - 2f * t)
                     1.50f + smooth * (2.40f - 1.50f)
                 }
+            }
+            return when (level) {
+                TrackpadAccelerationLevel.OFF -> 1.0f
+                TrackpadAccelerationLevel.LOW -> (1.0f + (baseGain - 1.0f) * 0.55f).coerceIn(0.82f, 1.85f)
+                TrackpadAccelerationLevel.MEDIUM -> baseGain
+                TrackpadAccelerationLevel.HIGH -> (1.0f + (baseGain - 1.0f) * 1.45f).coerceIn(0.78f, 3.25f)
             }
         }
     }

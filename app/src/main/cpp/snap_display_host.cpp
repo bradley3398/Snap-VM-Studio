@@ -5,12 +5,18 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <poll.h>
 #include <errno.h>
+#include <malloc.h>
+#ifndef M_PURGE
+#define M_PURGE (-101)
+#endif
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -132,6 +138,7 @@ constexpr uint32_t SNAPQGE_MSG_INPUT_POINTER = 10u;
 constexpr uint32_t SNAPQGE_MSG_INPUT_KEY = 11u;
 constexpr uint32_t SNAPQGE_MSG_SET_REFRESH = 12u;
 constexpr uint32_t SNAPQGE_AHB_FLAG_HANDLE_ATTACHED = 1u;
+constexpr uint32_t SNAPQGE_AHB_FLAG_FENCE_ATTACHED = 2u;
 constexpr int SNAPQGE_AHB_SLOTS = 8;
 
 struct __attribute__((packed)) SnapQgePacket {
@@ -148,6 +155,34 @@ struct __attribute__((packed)) SnapQgePacket {
     int32_t g;
     int32_t h;
 };
+static_assert(sizeof(SnapQgePacket) == 48, "SnapQgePacket must be 48 bytes");
+static_assert(offsetof(SnapQgePacket, magic) == 0,  "SnapQgePacket.magic offset mismatch");
+static_assert(offsetof(SnapQgePacket, type)  == 4,  "SnapQgePacket.type offset mismatch");
+static_assert(offsetof(SnapQgePacket, flags) == 8,  "SnapQgePacket.flags offset mismatch");
+static_assert(offsetof(SnapQgePacket, seq)   == 12, "SnapQgePacket.seq offset mismatch");
+static_assert(offsetof(SnapQgePacket, a)     == 16, "SnapQgePacket.a offset mismatch");
+static_assert(offsetof(SnapQgePacket, b)     == 20, "SnapQgePacket.b offset mismatch");
+static_assert(offsetof(SnapQgePacket, c)     == 24, "SnapQgePacket.c offset mismatch");
+static_assert(offsetof(SnapQgePacket, d)     == 28, "SnapQgePacket.d offset mismatch");
+static_assert(offsetof(SnapQgePacket, e)     == 32, "SnapQgePacket.e offset mismatch");
+static_assert(offsetof(SnapQgePacket, f)     == 36, "SnapQgePacket.f offset mismatch");
+static_assert(offsetof(SnapQgePacket, g)     == 40, "SnapQgePacket.g offset mismatch");
+static_assert(offsetof(SnapQgePacket, h)     == 44, "SnapQgePacket.h offset mismatch");
+
+static inline bool isSupportedAhbDisplayFormat(uint32_t fmt) {
+    switch (fmt) {
+        case 1u:  // AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+        case 2u:  // AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM
+        case 3u:  // AHARDWAREBUFFER_FORMAT_R8G8B8_UNORM
+        case 4u:  // AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM
+        case 5u:  // HAL_PIXEL_FORMAT_BGRA_8888
+        case 22u: // AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT
+        case 43u: // AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
+            return true;
+        default:
+            return false;
+    }
+}
 
 struct NativeDisplayContext {
     std::mutex lock;
@@ -176,7 +211,11 @@ struct NativeDisplayContext {
     int qgeLatestSlot = 0;
     SnapAHardwareBuffer* qgeAhbSlots[SNAPQGE_AHB_SLOTS] = {};
     int qgeLatestAhbSlot = -1;
+    int qgeAhbAcquireFenceFd = -1;
     bool qgeLatestIsAhb = false;
+    bool qgeAhbEnabled = true;
+    bool qgeAhbWatchdogTripped = false;
+    std::string qgePendingFallbackReason;
     int qgeFbW = 0;
     int qgeFbH = 0;
     uint32_t qgeFrameSeq = 0;
@@ -246,8 +285,32 @@ struct NativeDisplayContext {
             }
             qgeAhbSlots[i] = nullptr;
         }
+        if (qgeAhbAcquireFenceFd >= 0) {
+            close(qgeAhbAcquireFenceFd);
+            qgeAhbAcquireFenceFd = -1;
+        }
         qgeLatestAhbSlot = -1;
         qgeLatestIsAhb = false;
+        qgeAhbFallbackLogged = false;
+        qgeAhbWatchdogTripped = false;
+        qgePendingFallbackReason.clear();
+    }
+
+    bool qgeAhbFallbackLogged = false;
+
+    void tripAhbWatchdogLocked(const char* reason) {
+        if (qgeAhbAcquireFenceFd >= 0) {
+            close(qgeAhbAcquireFenceFd);
+            qgeAhbAcquireFenceFd = -1;
+        }
+        qgeLatestIsAhb = false;
+        qgeAhbWatchdogTripped = true;
+        releaseSurfaceControlLocked();
+        if (!qgeAhbFallbackLogged) {
+            qgeAhbFallbackLogged = true;
+            qgePendingFallbackReason = reason ? reason : "unknown";
+            LOGI("[SNAPVM-QGE] AHB fallback -> 2D-memfd (reason=%s)", qgePendingFallbackReason.c_str());
+        }
     }
 
     bool sendQgePacket(const SnapQgePacket& pkt) {
@@ -311,6 +374,13 @@ struct NativeDisplayContext {
     }
 
     void qgeServerLoop() {
+        /* Elevate SnapQGE frame-receiver loop to THREAD_PRIORITY_URGENT_DISPLAY (-8) for smooth 120 Hz pacing */
+        errno = 0;
+        if (setpriority(PRIO_PROCESS, 0, -8) == 0) {
+            LOGI("[SNAPVM-QGE] receiver thread priority elevated to THREAD_PRIORITY_URGENT_DISPLAY (nice=-8)");
+        } else {
+            LOGI("[SNAPVM-QGE] receiver thread priority unchanged (errno=%d)", errno);
+        }
         gAhbApi.initOnce();
         gScApi.initOnce();
         while (qgeRunning.load()) {
@@ -362,6 +432,10 @@ struct NativeDisplayContext {
                             qgeFbW = w;
                             qgeFbH = h;
                             qgeLatestIsAhb = false;
+                            if (qgeAhbAcquireFenceFd >= 0) {
+                                close(qgeAhbAcquireFenceFd);
+                                qgeAhbAcquireFenceFd = -1;
+                            }
                             LOGI("[SNAPVM-QGE] host mapped 2x memfd %dx%d stride=%d", w, h, stride);
                             rfd = -1;
                         }
@@ -375,33 +449,87 @@ struct NativeDisplayContext {
                         qgeFbW = pkt.a;
                         qgeFbH = pkt.b;
                         qgeLatestIsAhb = false;
+                        if (qgeAhbAcquireFenceFd >= 0) {
+                            close(qgeAhbAcquireFenceFd);
+                            qgeAhbAcquireFenceFd = -1;
+                        }
                         qgeFrameSeq = pkt.seq;
                     }
                 } else if (pkt.type == SNAPQGE_MSG_AHB_FRAME) {
-                    if (rfd >= 0) close(rfd);
                     const int slot = pkt.d;
-                    if (slot >= 0 && slot < SNAPQGE_AHB_SLOTS) {
-                        SnapAHardwareBuffer* incoming = nullptr;
-                        const bool hasHandle = (pkt.flags & SNAPQGE_AHB_FLAG_HANDLE_ATTACHED) != 0u;
-                        if (hasHandle) {
-                            if (gAhbApi.recvHandleFromUnixSocket &&
-                                gAhbApi.recvHandleFromUnixSocket(cfd, &incoming) != 0) {
-                                incoming = nullptr;
-                            }
+                    const bool hasHandle = (pkt.flags & SNAPQGE_AHB_FLAG_HANDLE_ATTACHED) != 0u;
+                    const bool hasFence = (pkt.flags & SNAPQGE_AHB_FLAG_FENCE_ATTACHED) != 0u;
+                    int incomingFenceFd = (hasFence && rfd >= 0) ? rfd : -1;
+                    if (!hasFence && rfd >= 0) {
+                        close(rfd);
+                    }
+                    rfd = -1;
+                    SnapAHardwareBuffer* incoming = nullptr;
+                    if (hasHandle) {
+                        if (gAhbApi.recvHandleFromUnixSocket &&
+                            gAhbApi.recvHandleFromUnixSocket(cfd, &incoming) != 0) {
+                            incoming = nullptr;
                         }
-                        std::lock_guard<std::mutex> g(lock);
-                        if (hasHandle && incoming != nullptr) {
+                    }
+                    std::lock_guard<std::mutex> g(lock);
+                    if (!qgeAhbEnabled || qgeAhbWatchdogTripped) {
+                        if (incoming && gAhbApi.release) {
+                            gAhbApi.release(incoming);
+                        }
+                        if (incomingFenceFd >= 0) {
+                            close(incomingFenceFd);
+                        }
+                    } else if (slot < 0 || slot >= SNAPQGE_AHB_SLOTS) {
+                        if (incoming && gAhbApi.release) {
+                            gAhbApi.release(incoming);
+                        }
+                        if (incomingFenceFd >= 0) {
+                            close(incomingFenceFd);
+                        }
+                        tripAhbWatchdogLocked("invalid_ahb_slot");
+                    } else {
+                        if (hasHandle) {
+                            if (incoming == nullptr) {
+                                if (incomingFenceFd >= 0) {
+                                    close(incomingFenceFd);
+                                    incomingFenceFd = -1;
+                                }
+                                tripAhbWatchdogLocked("ahb_recv_handle_failed");
+                                continue;
+                            }
+                            if (gAhbApi.describe) {
+                                SnapAHardwareBufferDesc desc{};
+                                gAhbApi.describe(incoming, &desc);
+                                if (desc.width == 0 || desc.height == 0 ||
+                                    desc.width > 8192 || desc.height > 8192 ||
+                                    !isSupportedAhbDisplayFormat(desc.format)) {
+                                    if (gAhbApi.release) gAhbApi.release(incoming);
+                                    if (incomingFenceFd >= 0) {
+                                        close(incomingFenceFd);
+                                        incomingFenceFd = -1;
+                                    }
+                                    tripAhbWatchdogLocked("unsupported_ahb_format");
+                                    continue;
+                                }
+                            }
                             if (qgeAhbSlots[slot] && gAhbApi.release) {
                                 gAhbApi.release(qgeAhbSlots[slot]);
                             }
                             qgeAhbSlots[slot] = incoming;
                         }
                         if (qgeAhbSlots[slot] != nullptr && pkt.a > 0 && pkt.b > 0) {
+                            if (qgeAhbAcquireFenceFd >= 0) {
+                                close(qgeAhbAcquireFenceFd);
+                            }
+                            qgeAhbAcquireFenceFd = incomingFenceFd;
+                            incomingFenceFd = -1;
                             qgeLatestAhbSlot = slot;
                             qgeFbW = pkt.a;
                             qgeFbH = pkt.b;
                             qgeLatestIsAhb = true;
                             qgeFrameSeq = pkt.seq;
+                        } else if (incomingFenceFd >= 0) {
+                            close(incomingFenceFd);
                         }
                     }
                 } else if (rfd >= 0) {
@@ -457,35 +585,77 @@ struct NativeDisplayContext {
         if (!window || qgeFrameSeq == 0 || qgeFrameSeq == qgePresentedSeq) {
             return 0;
         }
-        if (qgeLatestIsAhb && qgeLatestAhbSlot >= 0 && qgeLatestAhbSlot < SNAPQGE_AHB_SLOTS &&
+        if (qgeLatestIsAhb && qgeAhbEnabled && !qgeAhbWatchdogTripped &&
+            qgeLatestAhbSlot >= 0 && qgeLatestAhbSlot < SNAPQGE_AHB_SLOTS &&
             qgeAhbSlots[qgeLatestAhbSlot] != nullptr) {
             SnapAHardwareBuffer* ahb = qgeAhbSlots[qgeLatestAhbSlot];
-            gScApi.initOnce();
-            if (gScApi.ready) {
-                if (!surfaceControl) {
-                    surfaceControl = gScApi.createFromWindow(window, "SnapQGE");
+            int acquireFenceFd = qgeAhbAcquireFenceFd;
+            qgeAhbAcquireFenceFd = -1;
+
+            bool ahbHealthy = true;
+            if (gAhbApi.describe) {
+                SnapAHardwareBufferDesc desc{};
+                gAhbApi.describe(ahb, &desc);
+                if (desc.width == 0 || desc.height == 0 || !isSupportedAhbDisplayFormat(desc.format)) {
+                    ahbHealthy = false;
+                    if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
+                    tripAhbWatchdogLocked("unsupported_ahb_format");
                 }
-                if (surfaceControl) {
-                    SnapASurfaceTransaction* tx = gScApi.createTx();
-                    if (tx) {
-                        ARect srcR{0, 0, qgeFbW, qgeFbH};
-                        ARect dstR{
-                            dstLeft, dstTop,
-                            std::max(dstLeft + 1, dstRight),
-                            std::max(dstTop + 1, dstBottom)
-                        };
-                        gScApi.setVisibility(tx, surfaceControl, 1);
-                        gScApi.setBuffer(tx, surfaceControl, ahb, -1);
-                        gScApi.setGeometry(tx, surfaceControl, srcR, dstR, 0);
-                        gScApi.applyTx(tx);
-                        gScApi.deleteTx(tx);
-                        qgePresentedSeq = qgeFrameSeq;
-                        return static_cast<int>(qgePresentedSeq);
+            }
+            if (ahbHealthy && acquireFenceFd >= 0) {
+                struct pollfd fp{acquireFenceFd, POLLIN, 0};
+                const int pr = poll(&fp, 1, 0);
+                if (pr < 0 || (fp.revents & (POLLERR | POLLNVAL)) != 0) {
+                    ahbHealthy = false;
+                    close(acquireFenceFd);
+                    acquireFenceFd = -1;
+                    tripAhbWatchdogLocked("invalid_acquire_fence");
+                }
+            }
+            if (ahbHealthy) {
+                gScApi.initOnce();
+                if (gScApi.ready) {
+                    if (!surfaceControl) {
+                        surfaceControl = gScApi.createFromWindow(window, "SnapQGE");
+                    }
+                    if (surfaceControl) {
+                        SnapASurfaceTransaction* tx = gScApi.createTx();
+                        if (tx) {
+                            ARect srcR{0, 0, qgeFbW, qgeFbH};
+                            ARect dstR{
+                                dstLeft, dstTop,
+                                std::max(dstLeft + 1, dstRight),
+                                std::max(dstTop + 1, dstBottom)
+                            };
+                            gScApi.setVisibility(tx, surfaceControl, 1);
+                            /* ASurfaceTransaction_setBuffer takes ownership of acquireFenceFd */
+                            gScApi.setBuffer(tx, surfaceControl, ahb, acquireFenceFd);
+                            acquireFenceFd = -1;
+                            gScApi.setGeometry(tx, surfaceControl, srcR, dstR, 0);
+                            gScApi.applyTx(tx);
+                            gScApi.deleteTx(tx);
+                            qgePresentedSeq = qgeFrameSeq;
+                            return static_cast<int>(qgePresentedSeq);
+                        } else {
+                            if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
+                            tripAhbWatchdogLocked("surface_tx_create_failed");
+                            ahbHealthy = false;
+                        }
+                    } else {
+                        if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
+                        tripAhbWatchdogLocked("surface_control_create_failed");
+                        ahbHealthy = false;
                     }
                 }
             }
-            // Fallback for API < 29: lock AHardwareBuffer and blit into ANativeWindow
-            if (gAhbApi.ready) {
+            // Fallback for API < 29: wait on GPU acquire fence, lock AHardwareBuffer, and blit
+            if (ahbHealthy && gAhbApi.ready) {
+                if (acquireFenceFd >= 0) {
+                    struct pollfd fp{acquireFenceFd, POLLIN, 0};
+                    (void)poll(&fp, 1, 50);
+                    close(acquireFenceFd);
+                    acquireFenceFd = -1;
+                }
                 SnapAHardwareBufferDesc desc{};
                 gAhbApi.describe(ahb, &desc);
                 void* bits = nullptr;
@@ -501,7 +671,14 @@ struct NativeDisplayContext {
                     return static_cast<int>(qgePresentedSeq);
                 }
             }
-            return 0;
+            if (acquireFenceFd >= 0) {
+                close(acquireFenceFd);
+                acquireFenceFd = -1;
+            }
+            if (!qgeAhbWatchdogTripped) {
+                tripAhbWatchdogLocked("surface_transaction_unavailable");
+            }
+            /* Fall through directly to 2D memfd so the user never sees a black frame */
         }
         // 2D / SeaBIOS / VGA / WDDM cpu-shadow memfd zero-copy path
         if (surfaceControl) {
@@ -1367,6 +1544,57 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetRefr
     pkt.type = SNAPQGE_MSG_SET_REFRESH;
     pkt.a = std::clamp<int>(hz, 15, 144);
     return ctx->sendQgePacket(pkt) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetAhbEnabled(
+    JNIEnv*, jclass, jlong handle, jboolean enabled
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return;
+    std::lock_guard<std::mutex> guard(ctx->lock);
+    ctx->qgeAhbEnabled = (enabled == JNI_TRUE);
+    if (!ctx->qgeAhbEnabled) {
+        ctx->qgeLatestIsAhb = false;
+        if (ctx->qgeAhbAcquireFenceFd >= 0) {
+            close(ctx->qgeAhbAcquireFenceFd);
+            ctx->qgeAhbAcquireFenceFd = -1;
+        }
+        ctx->releaseSurfaceControlLocked();
+    } else {
+        ctx->qgeAhbWatchdogTripped = false;
+        ctx->qgeAhbFallbackLogged = false;
+        ctx->qgePendingFallbackReason.clear();
+    }
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeConsumeFallbackReason(
+    JNIEnv* env, jclass, jlong handle
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return nullptr;
+    std::string reason;
+    {
+        std::lock_guard<std::mutex> guard(ctx->lock);
+        if (!ctx->qgePendingFallbackReason.empty()) {
+            reason.swap(ctx->qgePendingFallbackReason);
+        }
+    }
+    if (reason.empty()) return nullptr;
+    return env->NewStringUTF(reason.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePurgeUiHeapPages(
+    JNIEnv*, jclass
+) {
+#if defined(__ANDROID__)
+    const int rc = mallopt(M_PURGE, 0);
+    return (rc == 1) ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
 }
 
 } // extern "C"

@@ -131,6 +131,12 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     private var qgeChoreographerRunning: Boolean = false
     @Volatile
     private var lastQgePresentNs: Long = 0L
+    @Volatile
+    private var lastQgeFbW: Int = 0
+    @Volatile
+    private var lastQgeFbH: Int = 0
+    @Volatile
+    var onFramebufferSizeChanged: ((Int, Int) -> Unit)? = null
     private val renderScheduled = AtomicBoolean(false)
     @Volatile
     private var renderReleased = false
@@ -169,6 +175,12 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 )
                 if (presented > 0) {
                     lastQgePresentNs = frameTimeNanos
+                    val (liveW, liveH) = qge.currentFramebufferSize()
+                    if (liveW > 0 && liveH > 0 && (liveW != lastQgeFbW || liveH != lastQgeFbH)) {
+                        lastQgeFbW = liveW
+                        lastQgeFbH = liveH
+                        onFramebufferSizeChanged?.invoke(liveW, liveH)
+                    }
                 }
             }
             if (qgeChoreographerRunning && !renderReleased) {

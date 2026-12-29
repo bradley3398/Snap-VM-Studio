@@ -63,6 +63,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.filled.DisplaySettings
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -786,6 +787,7 @@ private fun DisplayConsoleBody(
     var showShaderPickerDialog by remember { mutableStateOf(false) }
     var showControlCenterDialog by remember { mutableStateOf(false) }
     var showDisplayHelpDialog by remember { mutableStateOf(false) }
+    var showLiveTunerDialog by remember { mutableStateOf(false) }
     var showCalibrationDialog by remember { mutableStateOf(false) }
     var showQuickComboBar by remember { mutableStateOf(false) }
     var showPerfHud by remember(showPerfHudDefault) { mutableStateOf(showPerfHudDefault) }
@@ -878,14 +880,69 @@ private fun DisplayConsoleBody(
     val pointerCoroutineScope = rememberCoroutineScope()
     val densityPx = LocalDensity.current.density
 
-    LaunchedEffect(pointerSpeedScale, touchCalibration.trackpadAcceleration) {
+    LaunchedEffect(pointerSpeedScale, touchCalibration.trackpadAcceleration, touchCalibration.trackpadAccelerationLevel) {
         pointerAcceleration.speedScale = pointerSpeedScale
         pointerAcceleration.accelerationEnabled = touchCalibration.trackpadAcceleration
+        pointerAcceleration.accelerationLevel = touchCalibration.trackpadAccelerationLevel
     }
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
-    val connectedFbDims = (vncConnectionState as? VncConnectionState.Connected)?.let { it.width to it.height }
+    val runtimeProcessManager = remember(context) {
+        com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(context.applicationContext)
+    }
+    val runtimeWineProcessManager = remember(context) {
+        com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(context.applicationContext)
+    }
+    val activeQgeClient by runtimeProcessManager.activeQgeDisplayClient.collectAsStateWithLifecycle()
+    val emptyQgeStateFlow = remember {
+        kotlinx.coroutines.flow.MutableStateFlow(com.ruralerides.snapvm.engine.SnapQgeDisplayState())
+    }
+    val activeQgeState by remember(activeQgeClient) {
+        activeQgeClient?.state ?: emptyQgeStateFlow
+    }.collectAsStateWithLifecycle()
+    val activeLaunchedRamMb by runtimeProcessManager.activeLaunchedRamMbFlow.collectAsStateWithLifecycle()
+    val activeEffectiveTbSizeMb by runtimeProcessManager.activeEffectiveTbSizeMb.collectAsStateWithLifecycle()
+    val activeUsbController by runtimeProcessManager.activeUsbController.collectAsStateWithLifecycle()
+    val lastPreLaunchReclaim by runtimeProcessManager.lastPreLaunchRamReclaim.collectAsStateWithLifecycle()
+    val liveDisplayPathMode by runtimeProcessManager.liveDisplayPathMode.collectAsStateWithLifecycle()
+    var liveTunerConfig by remember(activeVm?.id) {
+        mutableStateOf(
+            com.ruralerides.snapvm.engine.VmRuntimeTunerStore.load(
+                context = context,
+                vmId = activeVm?.id ?: 0,
+                fallbackRefreshHz = activeVm?.targetGuestRefreshRateHz ?: 60
+            )
+        )
+    }
+    // Load per-VM saved Live Tuner config whenever the active VM changes or Auto-Heal updates it
+    LaunchedEffect(activeVm?.id, liveDisplayPathMode) {
+        val vmId = activeVm?.id ?: return@LaunchedEffect
+        val loaded = com.ruralerides.snapvm.engine.VmRuntimeTunerStore.load(
+            context = context,
+            vmId = vmId,
+            fallbackRefreshHz = activeVm.targetGuestRefreshRateHz
+        )
+        liveTunerConfig = loaded
+        pointerSpeedScale = loaded.trackpadSpeed
+        props.onUpdateTouchCalibration { base -> loaded.applyToTouchCalibration(base) }
+    }
+    val wineX11Frame by runtimeWineProcessManager.wineX11Framebuffer.collectAsStateWithLifecycle()
+    val latestWineFrame by rememberUpdatedState(wineX11Frame)
+
+    val connectedFbDims = run {
+        val vncPair = (vncConnectionState as? VncConnectionState.Connected)?.let { it.width to it.height }
+        val (resolvedW, resolvedH) = com.ruralerides.snapvm.engine.SnapQgeDisplayClient.resolveActiveFramebufferSize(
+            wineWidth = 0,
+            wineHeight = 0,
+            qgeConnected = activeQgeState.connected,
+            qgeWidth = activeQgeState.fbWidth,
+            qgeHeight = activeQgeState.fbHeight,
+            vncWidth = vncPair?.first ?: 0,
+            vncHeight = vncPair?.second ?: 0
+        )
+        if (resolvedW > 0 && resolvedH > 0) resolvedW to resolvedH else null
+    }
     LaunchedEffect(connectedFbDims) {
         val (fbW, fbH) = connectedFbDims ?: return@LaunchedEffect
         if (fbW > 0 && fbH > 0 && connectedFbDims != lastSyncedFbDims) {
@@ -903,15 +960,6 @@ private fun DisplayConsoleBody(
             }
         }
     }
-
-    val runtimeProcessManager = remember(context) {
-        com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(context.applicationContext)
-    }
-    val runtimeWineProcessManager = remember(context) {
-        com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(context.applicationContext)
-    }
-    val wineX11Frame by runtimeWineProcessManager.wineX11Framebuffer.collectAsStateWithLifecycle()
-    val latestWineFrame by rememberUpdatedState(wineX11Frame)
 
     LaunchedEffect(canvasSize, connectedFbDims, wineX11Frame?.width, wineX11Frame?.height, viewportZoom, scalingMode) {
         val activeFb = wineX11Frame?.let { it.width to it.height } ?: connectedFbDims
@@ -1016,6 +1064,16 @@ private fun DisplayConsoleBody(
                     onCaptureScreenshotPng(shot)
                 },
                 onOpenSnappyClick = { showSnappyDialog = true },
+                onOpenLiveTunerClick = {
+                    val vmId = activeVm?.id ?: 0
+                    liveTunerConfig = com.ruralerides.snapvm.engine.VmRuntimeTunerStore.load(
+                        context = context,
+                        vmId = vmId,
+                        fallbackRefreshHz = activeVm?.targetGuestRefreshRateHz ?: 60
+                    )
+                    showLiveTunerDialog = true
+                },
+                showLiveTunerDialog = showLiveTunerDialog,
                 onOpenDisplayHelpClick = { showDisplayHelpDialog = true },
                 softKeyboardActive = softKeyboardActive,
                 showProKeyboardToolbar = showProKeyboardToolbar,
@@ -1063,7 +1121,7 @@ private fun DisplayConsoleBody(
             if (showDisplayView) {
                 val hasActiveFrame = (vncConnectionState is VncConnectionState.Connected &&
                     vncConnectionState.width > 0 &&
-                    vncConnectionState.height > 0) || wineX11Frame != null
+                    vncConnectionState.height > 0) || activeQgeState.connected || wineX11Frame != null
                 val isH264HardwareActive = runtimeProcessManager.activeH264DisplayBridge
                     .collectAsStateWithLifecycle().value?.isHardwareDecodingActive == true
 
@@ -1400,6 +1458,72 @@ private fun DisplayConsoleBody(
             onDismiss = { showDisplayHelpDialog = false }
         )
     }
+    if (showLiveTunerDialog) {
+        val vmId = activeVm?.id ?: 0
+        val currentDisplayPathLabel = when {
+            activeQgeState.connected && activeQgeState.isZeroCopyAhb -> "3D-AHB-ZeroCopy"
+            activeQgeState.connected -> "2D-memfd-ZeroCopy"
+            vncConnectionState is VncConnectionState.Connected -> "VNC"
+            else -> liveDisplayPathMode.label
+        }
+        val (fbW, fbH) = connectedFbDims ?: (0 to 0)
+        val initialHeadroom = remember(showLiveTunerDialog) {
+            runCatching { com.ruralerides.snapvm.engine.SnapResourceFocusEngine.readHostMemoryHeadroom() }
+                .getOrDefault(com.ruralerides.snapvm.engine.SnapResourceFocusEngine.HostMemoryHeadroom(0, 0))
+        }
+        com.ruralerides.snapvm.ui.components.LiveDisplayInputTunerDialog(
+            vmName = activeVm?.name ?: "Active VM",
+            config = liveTunerConfig,
+            health = com.ruralerides.snapvm.ui.components.LiveVmHealthSnapshot(
+                activeDisplayPathLabel = currentDisplayPathLabel,
+                framebufferWidth = fbW,
+                framebufferHeight = fbH,
+                usbController = activeUsbController.ifBlank { activeVm?.usbController ?: "qemu-xhci" },
+                activeTbSizeMb = activeEffectiveTbSizeMb,
+                guestRamMb = activeLaunchedRamMb.takeIf { it > 0 } ?: (activeVm?.ramLimitMb ?: 0),
+                hostMemAvailableMb = initialHeadroom.memAvailableMb,
+                hostMemTotalMb = initialHeadroom.memTotalMb,
+                lastReclaim = lastPreLaunchReclaim
+            ),
+            onSelectDisplayPath = { mode ->
+                liveTunerConfig = runtimeProcessManager.applyLiveDisplayPathMode(vmId, mode)
+                if (mode == com.ruralerides.snapvm.engine.LiveDisplayPathMode.VNC_FALLBACK) {
+                    onConnectVnc(displayPort)
+                }
+            },
+            onSelectRefreshRate = { hz ->
+                liveTunerConfig = runtimeProcessManager.applyLiveRefreshRate(vmId, hz)
+            },
+            onUpdateConfig = { updated ->
+                val saved = com.ruralerides.snapvm.engine.VmRuntimeTunerStore.save(context, vmId, updated)
+                liveTunerConfig = saved
+                pointerSpeedScale = saved.trackpadSpeed
+                props.onUpdateTouchCalibration { base -> saved.applyToTouchCalibration(base) }
+                onPointerSpeedScaleChange(saved.trackpadSpeed)
+            },
+            onResyncGeometryNow = {
+                val qgeDims = runtimeProcessManager.resyncLiveFramebufferGeometry()
+                val synced = qgeDims?.takeIf { it.first > 0 && it.second > 0 } ?: connectedFbDims
+                if (synced != null && synced.first > 0 && synced.second > 0) {
+                    val cx = synced.first / 2
+                    val cy = synced.second / 2
+                    trackpadX = cx.toFloat()
+                    trackpadY = cy.toFloat()
+                    lastSyncedFbDims = synced
+                    viewportZoom = TouchInputCalibration.MIN_ZOOM
+                    viewportPan = Offset.Zero
+                    onSendVncPointer(0, cx, cy)
+                    "Synced ${synced.first}x${synced.second} • cursor centered ($cx, $cy)"
+                } else {
+                    "Display geometry pending first guest frame"
+                }
+            },
+            onResetAutoHealAndRetest = {
+                liveTunerConfig = runtimeProcessManager.resetAutoHealAndRetest(vmId)
+            },
+            onDismiss = { showLiveTunerDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -1701,6 +1825,8 @@ private fun DisplayConsoleHeaderAndStatusCard(
     onDismissErrorCountChange: (Int) -> Unit,
     onCaptureScreenshotClick: () -> Unit,
     onOpenSnappyClick: () -> Unit,
+    onOpenLiveTunerClick: () -> Unit,
+    showLiveTunerDialog: Boolean,
     onOpenDisplayHelpClick: () -> Unit,
     softKeyboardActive: Boolean,
     showProKeyboardToolbar: Boolean,
@@ -1868,6 +1994,18 @@ private fun DisplayConsoleHeaderAndStatusCard(
                                 imageVector = Icons.Default.AutoAwesome,
                                 contentDescription = "Ask Snappy AI Co-Pilot",
                                 tint = Color(0xFF2DD4BF)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenLiveTunerClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_live_tuner_sheet_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DisplaySettings,
+                                contentDescription = "Live Display & Input Tuner",
+                                tint = if (showLiveTunerDialog) tokens.primaryAccent else tokens.secondaryAccent
                             )
                         }
                         IconButton(
@@ -2276,6 +2414,10 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
     onOpenFullLogcat: () -> Unit
 ) {
     val context = LocalContext.current
+    val activeQgeClientForInput by remember(context) {
+        com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(context.applicationContext).activeQgeDisplayClient
+    }.collectAsStateWithLifecycle()
+    val curQgeClient by rememberUpdatedState(activeQgeClientForInput)
     val curSoftKeyboardActive by rememberUpdatedState(latestSoftKeyboardActive)
     val curWineFrame by rememberUpdatedState(latestWineFrame)
     val curVncClient by rememberUpdatedState(latestVncClient)
@@ -2384,11 +2526,19 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
 
                     fun currentActiveFbDims(): Pair<Int, Int> {
                         val activeWineImg = curWineFrame
-                        return if (activeWineImg != null && activeWineImg.width > 0 && activeWineImg.height > 0) {
-                            activeWineImg.width to activeWineImg.height
-                        } else {
-                            curVncClient.currentFramebufferSize()
-                        }
+                        val qge = curQgeClient
+                        val qgeConnected = qge != null && qge.isConnected
+                        val (qgeW, qgeH) = if (qgeConnected) qge!!.currentFramebufferSize() else (0 to 0)
+                        val (vncW, vncH) = curVncClient.currentFramebufferSize()
+                        return com.ruralerides.snapvm.engine.SnapQgeDisplayClient.resolveActiveFramebufferSize(
+                            wineWidth = activeWineImg?.width ?: 0,
+                            wineHeight = activeWineImg?.height ?: 0,
+                            qgeConnected = qgeConnected,
+                            qgeWidth = qgeW,
+                            qgeHeight = qgeH,
+                            vncWidth = vncW,
+                            vncHeight = vncH
+                        )
                     }
 
                     val (initialFbWidth, initialFbHeight) = currentActiveFbDims()
@@ -2507,7 +2657,7 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                         } else {
                             curSendPointer(0, lastVx, lastVy)
                             longPressJob = pointerCoroutineScope.launch {
-                                delay(420L)
+                                delay(cal.longPressRightClickDelayMs.toLong().coerceIn(200L, 800L))
                                 if (!longPressTriggered && !isMultiTouch && totalTravelPx < 9.5f * curDensity) {
                                     longPressTriggered = true
                                     if (curHapticsEnabled) curTriggerHaptic()
@@ -2665,6 +2815,7 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                                     totalTravelPx += hypot(delta.x, delta.y)
                                     pointerAcceleration.speedScale = curTouchCal.pointerSpeedScale
                                     pointerAcceleration.accelerationEnabled = curTouchCal.trackpadAcceleration
+                                    pointerAcceleration.accelerationLevel = curTouchCal.trackpadAccelerationLevel
                                     val (liveFbW, liveFbH) = currentActiveFbDims().let {
                                         if (it.first > 0 && it.second > 0) it else initialFbWidth to initialFbHeight
                                     }
@@ -5256,8 +5407,28 @@ private fun DisplayConsoleDialogsHost(
     }
 
     if (showCalibrationDialog) {
-        val (curFbW, curFbH) = remember(vncConnectionState) {
-            (vncConnectionState as? VncConnectionState.Connected)?.let { it.width to it.height } ?: (1280 to 720)
+        val dlgCtx = LocalContext.current
+        val dlgQgeClient by remember(dlgCtx) {
+            com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(dlgCtx.applicationContext).activeQgeDisplayClient
+        }.collectAsStateWithLifecycle()
+        val emptyDlgQgeFlow = remember {
+            kotlinx.coroutines.flow.MutableStateFlow(com.ruralerides.snapvm.engine.SnapQgeDisplayState())
+        }
+        val dlgQgeState by remember(dlgQgeClient) {
+            dlgQgeClient?.state ?: emptyDlgQgeFlow
+        }.collectAsStateWithLifecycle()
+        val (curFbW, curFbH) = remember(vncConnectionState, dlgQgeState.connected, dlgQgeState.fbWidth, dlgQgeState.fbHeight) {
+            val vncPair = (vncConnectionState as? VncConnectionState.Connected)?.let { it.width to it.height }
+            val (w, h) = com.ruralerides.snapvm.engine.SnapQgeDisplayClient.resolveActiveFramebufferSize(
+                wineWidth = 0,
+                wineHeight = 0,
+                qgeConnected = dlgQgeState.connected,
+                qgeWidth = dlgQgeState.fbWidth,
+                qgeHeight = dlgQgeState.fbHeight,
+                vncWidth = vncPair?.first ?: 0,
+                vncHeight = vncPair?.second ?: 0
+            )
+            if (w > 0 && h > 0) w to h else (1280 to 720)
         }
         TouchAndTrackpadCalibrationDialog(
             calibration = touchCalibration,
@@ -5292,6 +5463,7 @@ private fun DisplayConsoleDialogsHost(
                 val maxY = (curFbH - 1).coerceAtLeast(1).toFloat()
                 pointerAcceleration.speedScale = touchCalibration.pointerSpeedScale
                 pointerAcceleration.accelerationEnabled = touchCalibration.trackpadAcceleration
+                pointerAcceleration.accelerationLevel = touchCalibration.trackpadAccelerationLevel
                 val (sx, sy) = pointerAcceleration.updateTrackpadDelta(dx, dy, densityPx, curFbW, curFbH, 16L)
                 val nx = (trackpadX + sx).coerceIn(0f, maxX)
                 val ny = (trackpadY + sy).coerceIn(0f, maxY)

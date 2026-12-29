@@ -13,9 +13,11 @@ import kotlin.math.truncate
 data class TouchCalibrationConfig(
     val pointerSpeedScale: Float = 1.4f,
     val trackpadAcceleration: Boolean = true,
+    val trackpadAccelerationLevel: TrackpadAccelerationLevel = TrackpadAccelerationLevel.MEDIUM,
     val trackpadTapToClick: Boolean = true,
     val naturalScrolling: Boolean = false,
     val scrollSpeedMultiplier: Float = 1.0f,
+    val longPressRightClickDelayMs: Int = 420,
     val directTouchOffsetX: Float = 0f,
     val directTouchOffsetY: Float = 0f,
     val directTouchLongPressRightClick: Boolean = true,
@@ -24,7 +26,9 @@ data class TouchCalibrationConfig(
 ) {
     fun clamped(): TouchCalibrationConfig = copy(
         pointerSpeedScale = pointerSpeedScale.coerceIn(0.4f, 3.0f),
-        scrollSpeedMultiplier = scrollSpeedMultiplier.coerceIn(0.5f, 2.5f),
+        trackpadAcceleration = trackpadAcceleration && trackpadAccelerationLevel != TrackpadAccelerationLevel.OFF,
+        scrollSpeedMultiplier = scrollSpeedMultiplier.coerceIn(0.5f, 3.0f),
+        longPressRightClickDelayMs = longPressRightClickDelayMs.coerceIn(200, 800),
         directTouchOffsetX = directTouchOffsetX.coerceIn(-48f, 48f),
         directTouchOffsetY = directTouchOffsetY.coerceIn(-48f, 48f)
     )
@@ -232,7 +236,7 @@ object TouchInputCalibration {
         naturalScrolling: Boolean
     ): Pair<Int, Float> {
         val safeDensity = density.coerceAtLeast(1f)
-        val mult = scrollSpeedMultiplier.coerceIn(0.5f, 2.5f)
+        val mult = scrollSpeedMultiplier.coerceIn(0.5f, 3.0f)
         val stepPx = (20f * safeDensity) / mult
         val effectiveDelta = if (naturalScrolling) -deltaPx else deltaPx
         val total = accumulatedPx + effectiveDelta

@@ -228,6 +228,13 @@ fun EditVmBottomSheet(
     var pinPerformanceCores by remember(vm.id) { mutableStateOf(vm.pinPerformanceCores) }
     var fastTrimDiscard by remember(vm.id) { mutableStateOf(vm.fastTrimDiscard) }
     var ramPreallocEnabled by remember(vm.id) { mutableStateOf(vm.ramPreallocEnabled) }
+    var preLaunchRamBoostEnabled by remember(vm.id) {
+        mutableStateOf(
+            com.ruralerides.snapvm.engine.VmRuntimeTunerStore
+                .load(pointerSpeedCtx, vm.id, vm.targetGuestRefreshRateHz)
+                .preLaunchRamBoostEnabled
+        )
+    }
     var noHpetOnX86 by remember(vm.id) { mutableStateOf(vm.noHpetOnX86) }
     var hyperVEnlightenments by remember(vm.id) { mutableStateOf(vm.hyperVEnlightenments) }
     var cpuExtraFlags by remember(vm.id) { mutableStateOf(vm.cpuExtraFlags) }
@@ -280,6 +287,8 @@ fun EditVmBottomSheet(
     var scheduleStopHour by remember(vm.id) { mutableIntStateOf(vm.scheduledStopHour) }
     var scheduleChargerOnly by remember(vm.id) { mutableStateOf(vm.chargerOnlyMode) }
     var pinnedForWidget by remember(vm.id) { mutableStateOf(vm.pinnedForWidget) }
+    var highPriorityEmulation by remember(vm.id) { mutableStateOf(vm.highPriorityEmulation) }
+    var snapQgeAhbEnabled by remember(vm.id) { mutableStateOf(vm.snapQgeAhbEnabled) }
     var showWindowsUnattendedDialog by remember { mutableStateOf(false) }
     var showLinuxCloudInitDialog by remember { mutableStateOf(false) }
 
@@ -539,6 +548,8 @@ fun EditVmBottomSheet(
         scheduledStopHour = scheduleStopHour,
         chargerOnlyMode = scheduleChargerOnly,
         pinnedForWidget = pinnedForWidget,
+        highPriorityEmulation = highPriorityEmulation,
+        snapQgeAhbEnabled = snapQgeAhbEnabled,
         legacyXpAcpiMode = legacyXpAcpiMode,
         disableAcpi = disableAcpi
     )
@@ -615,7 +626,14 @@ fun EditVmBottomSheet(
                                 )
                             }
                             Button(
-                                onClick = { onSave(buildUpdatedVm()) },
+                                onClick = {
+                                    com.ruralerides.snapvm.engine.VmRuntimeTunerStore.setPreLaunchRamBoost(
+                                        pointerSpeedCtx,
+                                        vm.id,
+                                        preLaunchRamBoostEnabled
+                                    )
+                                    onSave(buildUpdatedVm())
+                                },
                                 colors = snapVmPrimaryButtonColors(tokens),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 shape = tokens.buttonShape(),
@@ -1235,6 +1253,30 @@ fun EditVmBottomSheet(
                                         ToggleRow("Native Speed Engine (pauth-impdef + OOM Governor)", nativeSpeedMode) { nativeSpeedMode = it }
                                         ToggleRow("Use KVM (/dev/kvm: ${preFlight.kvmAccessible})", useKvm) { useKvm = it }
                                         ToggleRow("Pin QEMU to Big/Prime CPU Cores", pinPerformanceCores) { pinPerformanceCores = it }
+                                        ToggleRow(
+                                            label = "High-Priority Emulation (nice boost, SELinux-safe)",
+                                            checked = highPriorityEmulation,
+                                            testTag = "edit_vm_high_priority_toggle"
+                                        ) { highPriorityEmulation = it }
+                                        Text(
+                                            "TCG Translation Block Cache (tb-size, Auto clamps safely to free RAM):",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.TCG_TB_SIZE_OPTIONS.forEach { (tb, lbl) ->
+                                                val selected = tcgTbSizeMb == tb
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { tcgTbSizeMb = tb },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("edit_cpu_tb_size_chip_$tb")
+                                                )
+                                            }
+                                        }
                                         if (architecture == QemuCommandBuilder.ARCH_AARCH64) {
                                             ToggleRow("ARM64 GICv3 Interrupt Controller", gicVersion == 3) { gicVersion = if (it) 3 else 2 }
                                             ToggleRow("Experimental QEMU 11.1 GICv5 (gic-version=5)", experimentalGicV5) { experimentalGicV5 = it }
@@ -1326,23 +1368,33 @@ fun EditVmBottomSheet(
                                                 activeTrackColor = tokens.secondaryAccent
                                             )
                                         )
-                                        ToggleRow("Preallocate Guest RAM (-mem-prealloc)", ramPreallocEnabled) { ramPreallocEnabled = it }
-                                        ToggleRow("Memory Backend Memfd (memory-backend-memfd)", useMemfdBackend) { useMemfdBackend = it }
+                                        ToggleRow(
+                                            label = "Pre-Launch RAM Boost (Safe Cache Trim)",
+                                            checked = preLaunchRamBoostEnabled,
+                                            testTag = "edit_pre_launch_ram_boost_toggle"
+                                        ) { preLaunchRamBoostEnabled = it }
+                                        Text(
+                                            text = "Trims safe non-system background caches & UI heap pages before launch so more host RAM is available. Never touches SystemUI, keyboard, launcher, or Android OS services.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.textSecondary
+                                        )
+                                        ToggleRow("Memory Backend Memfd (Lazy Paging — No -mem-prealloc)", useMemfdBackend) { useMemfdBackend = it }
                                         ToggleRow("VirtIO Dynamic Memory Balloon", virtioBalloonEnabled) { virtioBalloonEnabled = it }
                                     }
 
                                     CategorySectionCard("JIT Translation Cache, Clock & Entropy", Icons.Default.Bolt, accentSecondary = true) {
                                         Text("MTTCG JIT Translation Cache (tb-size):", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            listOf(128, 256, 512, 1024, 2048).forEach { tb ->
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            QemuCommandBuilder.TCG_TB_SIZE_OPTIONS.forEach { (tb, lbl) ->
                                                 val selected = tcgTbSizeMb == tb
                                                 FilterChip(
                                                     selected = selected,
                                                     onClick = { tcgTbSizeMb = tb },
-                                                    label = { Text("${tb}MB", style = MaterialTheme.typography.labelSmall) },
+                                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
                                                     colors = snapVmFilterChipColors(tokens),
                                                     border = snapVmFilterChipBorder(tokens, selected),
-                                                    shape = tokens.buttonShape()
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("edit_tb_size_chip_$tb")
                                                 )
                                             }
                                         }
@@ -1495,7 +1547,8 @@ fun EditVmBottomSheet(
                                                     label = { Text("cache=$cm", style = MaterialTheme.typography.labelSmall) },
                                                     colors = snapVmFilterChipColors(tokens),
                                                     border = snapVmFilterChipBorder(tokens, selected),
-                                                    shape = tokens.buttonShape()
+                                                    shape = tokens.buttonShape(),
+                                                    modifier = Modifier.testTag("edit_cache_mode_chip_$cm")
                                                 )
                                             }
                                             listOf("threads", "io_uring", "native").forEach { aio ->
@@ -1978,6 +2031,15 @@ fun EditVmBottomSheet(
                                                 )
                                             }
                                         }
+                                        ToggleRow(
+                                            label = if (snapQgeAhbEnabled) {
+                                                "SnapQGE 3D Direct (AHB) — Active (zero-copy GPU handoff)"
+                                            } else {
+                                                "SnapQGE 3D Direct (AHB) — Off (2D-memfd Safe mode)"
+                                            },
+                                            checked = snapQgeAhbEnabled,
+                                            testTag = "edit_vm_snapqge_ahb_toggle"
+                                        ) { snapQgeAhbEnabled = it }
                                         Text(
                                             "VM Refresh Rate (${targetGuestRefreshRateHz} Hz — QGE & Display Pacing):",
                                             style = MaterialTheme.typography.labelSmall,
@@ -2488,7 +2550,14 @@ fun EditVmBottomSheet(
 
                         Button(
                             enabled = !isEditEngineBinaryMissing,
-                            onClick = { onSave(buildUpdatedVm()) },
+                            onClick = {
+                                com.ruralerides.snapvm.engine.VmRuntimeTunerStore.setPreLaunchRamBoost(
+                                    pointerSpeedCtx,
+                                    vm.id,
+                                    preLaunchRamBoostEnabled
+                                )
+                                onSave(buildUpdatedVm())
+                            },
                             colors = snapVmPrimaryButtonColors(tokens),
                             shape = tokens.buttonShape(),
                             modifier = Modifier

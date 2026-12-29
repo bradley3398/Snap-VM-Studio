@@ -1877,6 +1877,8 @@ fun SnapVmStudioApp(
                                         unattendedIsoPath = req.unattendedIsoPath,
                                         customDriverIso = req.customDriverIso,
                                         rememberCustomDriverDefault = req.rememberCustomDriverDefault,
+                                        highPriorityEmulation = req.highPriorityEmulation,
+                                        preLaunchRamBoostEnabled = req.preLaunchRamBoostEnabled,
                                         customCliFlags = req.customCliFlags,
                                         launchImmediately = req.launchNow
                                     )

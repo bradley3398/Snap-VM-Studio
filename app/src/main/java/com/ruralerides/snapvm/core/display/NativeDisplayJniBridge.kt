@@ -214,4 +214,13 @@ object NativeDisplayJniBridge {
 
     @JvmStatic
     external fun nativeQgeSetRefreshRate(handle: Long, hz: Int): Boolean
+
+    @JvmStatic
+    external fun nativeQgeSetAhbEnabled(handle: Long, enabled: Boolean)
+
+    @JvmStatic
+    external fun nativeQgeConsumeFallbackReason(handle: Long): String?
+
+    @JvmStatic
+    external fun nativePurgeUiHeapPages(): Boolean
 }

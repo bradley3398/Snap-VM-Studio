@@ -1,0 +1,226 @@
+package com.ruralerides.snapvm.engine
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/**
+ * Live runtime display path modes switchable on the fly without restarting QEMU.
+ */
+enum class LiveDisplayPathMode(val storageKey: String, val label: String) {
+    AUTO_AHB_TO_MEMFD("AUTO_AHB_TO_MEMFD", "Auto (3D-AHB -> 2D-memfd)"),
+    MEMFD_2D_SAFE("MEMFD_2D_SAFE", "2D-memfd Safe"),
+    VNC_FALLBACK("VNC_FALLBACK", "VNC Fallback");
+
+    companion object {
+        fun fromKey(raw: String?): LiveDisplayPathMode =
+            entries.firstOrNull { it.storageKey.equals(raw, ignoreCase = true) } ?: AUTO_AHB_TO_MEMFD
+    }
+}
+
+/**
+ * 4-level trackpad ballistic acceleration profile applied immediately at runtime.
+ */
+enum class TrackpadAccelerationLevel(val storageKey: String, val label: String, val curveMultiplier: Float) {
+    OFF("OFF", "Off", 0f),
+    LOW("LOW", "Low", 0.55f),
+    MEDIUM("MEDIUM", "Medium", 1.0f),
+    HIGH("HIGH", "High", 1.45f);
+
+    companion object {
+        fun fromKey(raw: String?): TrackpadAccelerationLevel =
+            entries.firstOrNull { it.storageKey.equals(raw, ignoreCase = true) } ?: MEDIUM
+    }
+}
+
+/**
+ * Per-VM runtime tuner & auto-heal configuration persisted in SharedPreferences
+ * (zero Room schema migration required).
+ */
+data class VmRuntimeTunerConfig(
+    val preLaunchRamBoostEnabled: Boolean = true,
+    val displayPathMode: LiveDisplayPathMode = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD,
+    val refreshRateHz: Int = 60,
+    val trackpadSpeed: Float = 1.4f,
+    val trackpadAccelerationLevel: TrackpadAccelerationLevel = TrackpadAccelerationLevel.MEDIUM,
+    val scrollSpeedMultiplier: Float = 1.0f,
+    val longPressRightClickDelayMs: Int = 420,
+    val directTouchOffsetX: Int = 0,
+    val directTouchOffsetY: Int = 0,
+    val autoHealAhbFallback: Boolean = false,
+    val autoHealAhbReason: String? = null,
+    val autoHealVncFallback: Boolean = false,
+    val autoHealVncReason: String? = null
+) {
+    val hasActiveAutoHealQuirk: Boolean
+        get() = autoHealAhbFallback || autoHealVncFallback
+
+    fun clamped(): VmRuntimeTunerConfig = copy(
+        refreshRateHz = SnapQgeDisplayClient.normalizeRefreshRateHz(refreshRateHz),
+        trackpadSpeed = trackpadSpeed.coerceIn(MIN_TRACKPAD_SPEED, MAX_TRACKPAD_SPEED),
+        scrollSpeedMultiplier = scrollSpeedMultiplier.coerceIn(MIN_SCROLL_SPEED, MAX_SCROLL_SPEED),
+        longPressRightClickDelayMs = longPressRightClickDelayMs.coerceIn(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS),
+        directTouchOffsetX = directTouchOffsetX.coerceIn(MIN_DIRECT_TOUCH_OFFSET_PX, MAX_DIRECT_TOUCH_OFFSET_PX),
+        directTouchOffsetY = directTouchOffsetY.coerceIn(MIN_DIRECT_TOUCH_OFFSET_PX, MAX_DIRECT_TOUCH_OFFSET_PX)
+    )
+
+    /**
+     * Resolves the effective display path for launch, honoring any non-destructive per-VM
+     * Auto-Heal quirk saved after a previous compositor/socket fallback.
+     */
+    fun effectiveLaunchDisplayPath(): LiveDisplayPathMode {
+        return when {
+            displayPathMode == LiveDisplayPathMode.VNC_FALLBACK -> LiveDisplayPathMode.VNC_FALLBACK
+            autoHealVncFallback -> LiveDisplayPathMode.VNC_FALLBACK
+            displayPathMode == LiveDisplayPathMode.MEMFD_2D_SAFE -> LiveDisplayPathMode.MEMFD_2D_SAFE
+            autoHealAhbFallback -> LiveDisplayPathMode.MEMFD_2D_SAFE
+            else -> LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
+        }
+    }
+
+    /**
+     * Merges live tuner touch/trackpad settings onto a [TouchCalibrationConfig] immediately.
+     */
+    fun applyToTouchCalibration(base: TouchCalibrationConfig): TouchCalibrationConfig {
+        val c = clamped()
+        return base.copy(
+            pointerSpeedScale = c.trackpadSpeed,
+            trackpadAcceleration = c.trackpadAccelerationLevel != TrackpadAccelerationLevel.OFF,
+            trackpadAccelerationLevel = c.trackpadAccelerationLevel,
+            scrollSpeedMultiplier = c.scrollSpeedMultiplier,
+            longPressRightClickDelayMs = c.longPressRightClickDelayMs,
+            directTouchOffsetX = c.directTouchOffsetX.toFloat(),
+            directTouchOffsetY = c.directTouchOffsetY.toFloat()
+        ).clamped()
+    }
+
+    companion object {
+        const val MIN_TRACKPAD_SPEED = 0.4f
+        const val MAX_TRACKPAD_SPEED = 3.0f
+        const val MIN_SCROLL_SPEED = 0.5f
+        const val MAX_SCROLL_SPEED = 3.0f
+        const val MIN_LONG_PRESS_MS = 200
+        const val MAX_LONG_PRESS_MS = 800
+        const val MIN_DIRECT_TOUCH_OFFSET_PX = -20
+        const val MAX_DIRECT_TOUCH_OFFSET_PX = 20
+    }
+}
+
+/**
+ * Lightweight SharedPreferences store backing per-VM Live Display & Input Tuner controls,
+ * Pre-Launch RAM Boost toggle, and Per-VM Auto-Heal Quirk Memory.
+ */
+object VmRuntimeTunerStore {
+
+    private const val PREFS_NAME = "snapvm_runtime_tuner_v1"
+    private const val KEY_DEFAULT_RAM_BOOST = "default_pre_launch_ram_boost"
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun prefix(vmId: Int): String = "vm_${vmId}_"
+
+    fun getDefaultPreLaunchRamBoost(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_DEFAULT_RAM_BOOST, true)
+
+    fun setDefaultPreLaunchRamBoost(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DEFAULT_RAM_BOOST, enabled).apply()
+    }
+
+    fun load(context: Context, vmId: Int, fallbackRefreshHz: Int = 60): VmRuntimeTunerConfig {
+        val sp = prefs(context)
+        return loadFromPrefs(sp, vmId, fallbackRefreshHz)
+    }
+
+    fun loadFromPrefs(sp: SharedPreferences, vmId: Int, fallbackRefreshHz: Int = 60): VmRuntimeTunerConfig {
+        val p = prefix(vmId)
+        val defaultBoost = sp.getBoolean(KEY_DEFAULT_RAM_BOOST, true)
+        return VmRuntimeTunerConfig(
+            preLaunchRamBoostEnabled = sp.getBoolean("${p}ram_boost", defaultBoost),
+            displayPathMode = LiveDisplayPathMode.fromKey(sp.getString("${p}display_path", null)),
+            refreshRateHz = sp.getInt("${p}refresh_hz", SnapQgeDisplayClient.normalizeRefreshRateHz(fallbackRefreshHz)),
+            trackpadSpeed = sp.getFloat("${p}tp_speed", 1.4f),
+            trackpadAccelerationLevel = TrackpadAccelerationLevel.fromKey(sp.getString("${p}tp_accel", null)),
+            scrollSpeedMultiplier = sp.getFloat("${p}scroll_speed", 1.0f),
+            longPressRightClickDelayMs = sp.getInt("${p}long_press_ms", 420),
+            directTouchOffsetX = sp.getInt("${p}dt_off_x", 0),
+            directTouchOffsetY = sp.getInt("${p}dt_off_y", 0),
+            autoHealAhbFallback = sp.getBoolean("${p}quirk_ahb_fb", false),
+            autoHealAhbReason = sp.getString("${p}quirk_ahb_reason", null),
+            autoHealVncFallback = sp.getBoolean("${p}quirk_vnc_fb", false),
+            autoHealVncReason = sp.getString("${p}quirk_vnc_reason", null)
+        ).clamped()
+    }
+
+    fun save(context: Context, vmId: Int, config: VmRuntimeTunerConfig): VmRuntimeTunerConfig {
+        return saveToPrefs(prefs(context), vmId, config)
+    }
+
+    fun saveToPrefs(sp: SharedPreferences, vmId: Int, config: VmRuntimeTunerConfig): VmRuntimeTunerConfig {
+        val c = config.clamped()
+        val p = prefix(vmId)
+        sp.edit()
+            .putBoolean("${p}ram_boost", c.preLaunchRamBoostEnabled)
+            .putString("${p}display_path", c.displayPathMode.storageKey)
+            .putInt("${p}refresh_hz", c.refreshRateHz)
+            .putFloat("${p}tp_speed", c.trackpadSpeed)
+            .putString("${p}tp_accel", c.trackpadAccelerationLevel.storageKey)
+            .putFloat("${p}scroll_speed", c.scrollSpeedMultiplier)
+            .putInt("${p}long_press_ms", c.longPressRightClickDelayMs)
+            .putInt("${p}dt_off_x", c.directTouchOffsetX)
+            .putInt("${p}dt_off_y", c.directTouchOffsetY)
+            .putBoolean("${p}quirk_ahb_fb", c.autoHealAhbFallback)
+            .putString("${p}quirk_ahb_reason", c.autoHealAhbReason)
+            .putBoolean("${p}quirk_vnc_fb", c.autoHealVncFallback)
+            .putString("${p}quirk_vnc_reason", c.autoHealVncReason)
+            .apply()
+        return c
+    }
+
+    fun setPreLaunchRamBoost(context: Context, vmId: Int, enabled: Boolean) {
+        val current = load(context, vmId)
+        save(context, vmId, current.copy(preLaunchRamBoostEnabled = enabled))
+    }
+
+    fun recordAutoHealAhbFallback(context: Context, vmId: Int, reason: String): VmRuntimeTunerConfig {
+        val current = load(context, vmId)
+        return save(
+            context,
+            vmId,
+            current.copy(
+                autoHealAhbFallback = true,
+                autoHealAhbReason = reason.take(120)
+            )
+        )
+    }
+
+    fun recordAutoHealVncFallback(context: Context, vmId: Int, reason: String): VmRuntimeTunerConfig {
+        val current = load(context, vmId)
+        return save(
+            context,
+            vmId,
+            current.copy(
+                autoHealVncFallback = true,
+                autoHealVncReason = reason.take(120)
+            )
+        )
+    }
+
+    fun resetAutoHeal(context: Context, vmId: Int): VmRuntimeTunerConfig {
+        return resetAutoHealInPrefs(prefs(context), vmId)
+    }
+
+    fun resetAutoHealInPrefs(sp: SharedPreferences, vmId: Int): VmRuntimeTunerConfig {
+        val current = loadFromPrefs(sp, vmId)
+        return saveToPrefs(
+            sp,
+            vmId,
+            current.copy(
+                displayPathMode = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD,
+                autoHealAhbFallback = false,
+                autoHealAhbReason = null,
+                autoHealVncFallback = false,
+                autoHealVncReason = null
+            )
+        )
+    }
+}

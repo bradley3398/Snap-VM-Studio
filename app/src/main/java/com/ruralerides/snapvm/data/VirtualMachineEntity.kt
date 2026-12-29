@@ -50,7 +50,7 @@ data class VirtualMachineEntity(
     val kernelCmdline: String = "console=ttyAMA0 root=/dev/vda1 rw",
     // Super-Fast Turbo Hypervisor Performance & Extended QEMU Features
     val performancePreset: String = "TURBO_MAX", // "TURBO_MAX", "BALANCED", "LOW_LATENCY_3D"
-    val tcgTbSizeMb: Int = 1024, // 256, 512, 1024, 2048 MB JIT translation block cache
+    val tcgTbSizeMb: Int = 0, // 0 = Auto (RAM-aware 512/256/128 MB), or explicit 128, 256, 512, 1024 MB JIT cache
     val diskCacheMode: String = "unsafe", // "unsafe" (fastest RAM-buffered), "writeback", "none", "writethrough"
     val diskAioMode: String = "threads", // "threads", "io_uring", "native"
     val ioThreadEnabled: Boolean = true, // -object iothread,id=iothread0 + virtio-blk-pci/virtio-scsi-pci data-plane
@@ -175,6 +175,8 @@ data class VirtualMachineEntity(
     val disableAcpi: Boolean = false,
     val customDriverIsoUri: String? = null,
     val customDriverIsoName: String? = null,
+    val highPriorityEmulation: Boolean = false, // Best-effort QEMU child nice boost (silent no-op on SELinux EACCES/EPERM)
+    val snapQgeAhbEnabled: Boolean = true, // SnapQGE 3D Direct (AHardwareBuffer) vs 2D-memfd Safe override
     val createdAt: Long = System.currentTimeMillis()
 )
 

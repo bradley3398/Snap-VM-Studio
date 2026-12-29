@@ -306,7 +306,8 @@ class ExampleUnitTest {
             kvmAccessible = false,
             primaryImagePath = "/sdcard/win10.qcow2"
         )
-        assertTrue(winCmd.contains("-mem-prealloc"))
+        assertFalse(winCmd.contains("-mem-prealloc"))
+        assertTrue(winCmd.contains("mem-lock=off"))
         assertTrue(winCmd.contains("q35,hpet=off"))
         assertFalse(winCmd.contains("-no-hpet"))
         assertTrue(winCmd.any { it.contains("max,l3-cache=on,migratable=off,hv-relaxed,hv-spinlocks=0x1fff,hv-vapic,hv-time") })

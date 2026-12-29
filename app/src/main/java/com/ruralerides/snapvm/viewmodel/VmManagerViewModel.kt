@@ -4291,7 +4291,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         dtbFile: PickedSafFile? = null,
         kernelCmdline: String = "console=ttyAMA0 root=/dev/vda1 rw",
         performancePreset: String = "TURBO_MAX",
-        tcgTbSizeMb: Int = 1024,
+        tcgTbSizeMb: Int = 0,
         diskCacheMode: String = "unsafe",
         diskAioMode: String = "threads",
         ioThreadEnabled: Boolean = true,
@@ -4337,6 +4337,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         unattendedIsoPath: String? = null,
         customDriverIso: PickedSafFile? = null,
         rememberCustomDriverDefault: Boolean = true,
+        highPriorityEmulation: Boolean = false,
+        preLaunchRamBoostEnabled: Boolean = true,
         customCliFlags: String,
         launchImmediately: Boolean
     ) {
@@ -4463,9 +4465,15 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 unattendedIsoPath = unattendedIsoPath,
                 customDriverIsoUri = resolvedCustomDriver.first,
                 customDriverIsoName = resolvedCustomDriver.second,
+                highPriorityEmulation = highPriorityEmulation,
                 customCliFlags = customCliFlags
             )
             val insertedId = repository.insertVm(entity).toInt()
+            com.ruralerides.snapvm.engine.VmRuntimeTunerStore.setPreLaunchRamBoost(
+                getApplication(),
+                insertedId,
+                preLaunchRamBoostEnabled
+            )
             val savedVm = entity.copy(id = insertedId)
             runCatching {
                 QemuVmBundleManager.writeManifestAtomic(getApplication<Application>().filesDir, savedVm)
@@ -8004,7 +8012,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendRelativePointerDelta(dx: Float, dy: Float, buttonMask: Int) {
-        val (fbW, fbH) = vncClient.currentFramebufferSize()
+        val qgeClient = processManager.activeQgeDisplayClient.value
+        val useQge = qgeClient != null && qgeClient.isConnected
+        val (fbW, fbH) = if (useQge) qgeClient!!.currentFramebufferSize() else vncClient.currentFramebufferSize()
         if (fbW <= 0 || fbH <= 0) return
         val cal = _touchCalibration.value
         externalTouchpadAccel.speedScale = cal.pointerSpeedScale
@@ -8023,7 +8033,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         )
         capturedCursorX = (capturedCursorX + stepX).coerceIn(0f, (fbW - 1).toFloat())
         capturedCursorY = (capturedCursorY + stepY).coerceIn(0f, (fbH - 1).toFloat())
-        vncClient.sendPointerEvent(buttonMask, capturedCursorX.toInt(), capturedCursorY.toInt())
+        if (useQge) {
+            qgeClient!!.sendPointerEvent(buttonMask, capturedCursorX.toInt(), capturedCursorY.toInt())
+        } else {
+            vncClient.sendPointerEvent(buttonMask, capturedCursorX.toInt(), capturedCursorY.toInt())
+        }
     }
 
     fun addCustomMacro(label: String, rawCombo: String) {

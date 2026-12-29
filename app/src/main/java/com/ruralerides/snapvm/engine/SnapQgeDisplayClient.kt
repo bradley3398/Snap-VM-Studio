@@ -41,8 +41,11 @@ data class SnapQgeDisplayState(
 class SnapQgeDisplayClient(
     private val socketPath: String,
     initialRefreshHz: Int = 60,
+    private val ahbDirectEnabled: Boolean = true,
     private val connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
     private val onStatusLog: (String) -> Unit = {},
+    private val onFramebufferResized: ((Int, Int) -> Unit)? = null,
+    private val onAhbWatchdogFallback: (String) -> Unit = {},
     private val onFallbackToVnc: (String) -> Unit = {}
 ) {
     companion object {
@@ -55,6 +58,28 @@ class SnapQgeDisplayClient(
                 hz <= 75 -> 60
                 hz <= 105 -> 90
                 else -> 120
+            }
+        }
+
+        /**
+         * Resolves the active framebuffer dimensions for touch/trackpad coordinate calibration,
+         * prioritizing Wine X11, then live SnapQGE (even across 640x480 -> 720x400 -> 1024x768 -> 1280x720
+         * mode switches), and finally VNC.
+         */
+        fun resolveActiveFramebufferSize(
+            wineWidth: Int,
+            wineHeight: Int,
+            qgeConnected: Boolean,
+            qgeWidth: Int,
+            qgeHeight: Int,
+            vncWidth: Int,
+            vncHeight: Int
+        ): Pair<Int, Int> {
+            return when {
+                wineWidth > 0 && wineHeight > 0 -> wineWidth to wineHeight
+                qgeConnected && qgeWidth > 0 && qgeHeight > 0 -> qgeWidth to qgeHeight
+                vncWidth > 0 && vncHeight > 0 -> vncWidth to vncHeight
+                else -> 0 to 0
             }
         }
     }
@@ -76,6 +101,13 @@ class SnapQgeDisplayClient(
     private var lastButtonMask: Int = 0
     @Volatile
     private var surfaceBound: Boolean = false
+    @Volatile
+    private var lastReportedFbW: Int = 0
+    @Volatile
+    private var lastReportedFbH: Int = 0
+    @Volatile
+    private var lastLoggedPathAhb: Boolean? = null
+    private val announcedConnect = AtomicBoolean(false)
     private val fallbackFired = AtomicBoolean(false)
     private var monitorJob: Job? = null
 
@@ -104,6 +136,9 @@ class SnapQgeDisplayClient(
                 triggerFallback("nativeCreateHost failed — falling back to VNC")
                 return false
             }
+            runCatching {
+                NativeDisplayJniBridge.nativeQgeSetAhbEnabled(handle, ahbDirectEnabled)
+            }
             val started = runCatching {
                 NativeDisplayJniBridge.nativeQgeStartServer(handle, socketPath)
             }.getOrDefault(false)
@@ -115,14 +150,73 @@ class SnapQgeDisplayClient(
             nativeHandle = handle
         }
         fallbackFired.set(false)
+        announcedConnect.set(false)
+        lastReportedFbW = 0
+        lastReportedFbH = 0
+        lastLoggedPathAhb = null
         _state.value = _state.value.copy(
             active = true,
             connected = false,
             fallbackTriggered = false,
             fallbackReason = null
         )
-        onStatusLog("[SNAPVM-QGE] Listening for zero-copy frames on $socketPath (${_state.value.targetRefreshHz} Hz)")
+        val ahbLabel = if (ahbDirectEnabled) "3D Direct (AHB) + 2D-memfd" else "2D-memfd Safe"
+        onStatusLog("[SNAPVM-QGE] Listening for zero-copy frames on $socketPath (${_state.value.targetRefreshHz} Hz, mode=$ahbLabel)")
         startMonitorLoop()
+        return true
+    }
+
+    private fun pollAndPublishNativeState(handle: Long, pollBuf: IntArray): Boolean {
+        val ok = runCatching {
+            NativeDisplayJniBridge.nativeQgePollState(handle, pollBuf)
+        }.getOrDefault(false)
+        if (!ok) return false
+
+        val conn = pollBuf[0] != 0
+        val w = pollBuf[1]
+        val h = pollBuf[2]
+        val seq = pollBuf[3]
+        val isAhb = pollBuf[4] != 0
+
+        if (conn && announcedConnect.compareAndSet(false, true)) {
+            onStatusLog("[SNAPVM-QGE] Zero-copy native display connected (QEMU child process isolated)")
+            setRefreshRate(_state.value.targetRefreshHz)
+        }
+        val watchdogReason = runCatching {
+            NativeDisplayJniBridge.nativeQgeConsumeFallbackReason(handle)
+        }.getOrNull()
+        if (!watchdogReason.isNullOrBlank()) {
+            onStatusLog("[SNAPVM-QGE] AHB fallback -> 2D-memfd (reason=$watchdogReason)")
+            onAhbWatchdogFallback(watchdogReason)
+        }
+        val resized = w > 0 && h > 0 && (w != lastReportedFbW || h != lastReportedFbH)
+        val pathChanged = w > 0 && h > 0 && isAhb != lastLoggedPathAhb
+        if (resized || pathChanged) {
+            val modeLabel = if (isAhb) "3D-AHB-ZeroCopy" else "2D-memfd-ZeroCopy"
+            if (pathChanged) {
+                onStatusLog("[SNAPVM-QGE] Active frame path -> $modeLabel (${w}x${h})")
+            } else {
+                onStatusLog("[SNAPVM-QGE] Active frame geometry ${w}x${h} path=$modeLabel")
+            }
+            lastReportedFbW = w
+            lastReportedFbH = h
+            lastLoggedPathAhb = isAhb
+        }
+        val prev = _state.value
+        if (prev.connected != conn || prev.fbWidth != w || prev.fbHeight != h ||
+            prev.frameSeq != seq || prev.isZeroCopyAhb != isAhb
+        ) {
+            _state.value = prev.copy(
+                connected = conn,
+                fbWidth = w,
+                fbHeight = h,
+                frameSeq = seq,
+                isZeroCopyAhb = isAhb
+            )
+        }
+        if (resized) {
+            onFramebufferResized?.invoke(w, h)
+        }
         return true
     }
 
@@ -130,44 +224,17 @@ class SnapQgeDisplayClient(
         monitorJob?.cancel()
         val startedAtMs = System.currentTimeMillis()
         monitorJob = scope.launch {
+            runCatching {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            }
             val pollBuf = IntArray(5)
-            var lastLoggedW = 0
-            var lastLoggedH = 0
-            var lastLoggedAhb = false
-            var announcedConnect = false
 
             while (isActive && nativeHandle != 0L) {
                 val handle = nativeHandle
                 if (handle == 0L) break
-                val ok = runCatching {
-                    NativeDisplayJniBridge.nativeQgePollState(handle, pollBuf)
-                }.getOrDefault(false)
-                if (ok) {
+                if (pollAndPublishNativeState(handle, pollBuf)) {
                     val conn = pollBuf[0] != 0
-                    val w = pollBuf[1]
-                    val h = pollBuf[2]
-                    val seq = pollBuf[3]
-                    val isAhb = pollBuf[4] != 0
-                    if (conn && !announcedConnect) {
-                        announcedConnect = true
-                        onStatusLog("[SNAPVM-QGE] Zero-copy native display connected (QEMU child process isolated)")
-                        setRefreshRate(_state.value.targetRefreshHz)
-                    }
-                    if (w > 0 && h > 0 && (w != lastLoggedW || h != lastLoggedH || isAhb != lastLoggedAhb)) {
-                        val modeLabel = if (isAhb) "3D-AHB-ZeroCopy" else "2D-memfd-ZeroCopy"
-                        onStatusLog("[SNAPVM-QGE] Active frame geometry ${w}x${h} path=$modeLabel")
-                        lastLoggedW = w
-                        lastLoggedH = h
-                        lastLoggedAhb = isAhb
-                    }
-                    _state.value = _state.value.copy(
-                        connected = conn,
-                        fbWidth = w,
-                        fbHeight = h,
-                        frameSeq = seq,
-                        isZeroCopyAhb = isAhb
-                    )
-                    if (!conn && !announcedConnect &&
+                    if (!conn && !announcedConnect.get() &&
                         System.currentTimeMillis() - startedAtMs >= connectTimeoutMs
                     ) {
                         triggerFallback(
@@ -214,9 +281,13 @@ class SnapQgeDisplayClient(
     fun presentPendingFrame(dstLeft: Int, dstTop: Int, dstRight: Int, dstBottom: Int): Int {
         val handle = nativeHandle
         if (handle == 0L || !surfaceBound || !isConnected) return 0
-        return runCatching {
+        val presented = runCatching {
             NativeDisplayJniBridge.nativeQgePresentPending(handle, dstLeft, dstTop, dstRight, dstBottom)
         }.getOrDefault(0)
+        if (presented > 0) {
+            pollAndPublishNativeState(handle, IntArray(5))
+        }
+        return presented
     }
 
     fun currentFramebufferSize(): Pair<Int, Int> {
@@ -269,6 +340,46 @@ class SnapQgeDisplayClient(
         if (handle != 0L && isConnected) {
             runCatching { NativeDisplayJniBridge.nativeQgeSetRefreshRate(handle, normalized) }
         }
+    }
+
+    /**
+     * Switches between `3D-AHB -> 2D-memfd` (auto) and `2D-memfd Safe` live at runtime
+     * without restarting the isolated QEMU child process.
+     */
+    fun setAhbDirectEnabledLive(enabled: Boolean): Boolean {
+        val handle = nativeHandle
+        if (handle == 0L) return false
+        val ok = runCatching {
+            NativeDisplayJniBridge.nativeQgeSetAhbEnabled(handle, enabled)
+            true
+        }.getOrDefault(false)
+        if (ok) {
+            lastLoggedPathAhb = null
+            onStatusLog(
+                "[SNAPVM-QGE] Live display path switched -> " +
+                    if (enabled) "Auto (3D-AHB -> 2D-memfd)" else "2D-memfd Safe"
+            )
+            pollAndPublishNativeState(handle, IntArray(5))
+        }
+        return ok
+    }
+
+    /**
+     * Immediately re-polls native framebuffer dimensions and dispatches [onFramebufferResized]
+     * so Direct Touch / Trackpad coordinate calibration snaps into alignment right away.
+     */
+    fun resyncFramebufferGeometry(): Pair<Int, Int> {
+        val handle = nativeHandle
+        if (handle != 0L) {
+            lastReportedFbW = 0
+            lastReportedFbH = 0
+            pollAndPublishNativeState(handle, IntArray(5))
+        }
+        val size = currentFramebufferSize()
+        if (size.first > 0 && size.second > 0) {
+            onFramebufferResized?.invoke(size.first, size.second)
+        }
+        return size
     }
 
     fun stop() {

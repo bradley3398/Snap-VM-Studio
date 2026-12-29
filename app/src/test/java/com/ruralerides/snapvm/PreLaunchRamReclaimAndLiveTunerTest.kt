@@ -1,0 +1,353 @@
+package com.ruralerides.snapvm
+
+import android.content.SharedPreferences
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.LiveDisplayPathMode
+import com.ruralerides.snapvm.engine.PointerAcceleration
+import com.ruralerides.snapvm.engine.PreLaunchRamReclaimEngine
+import com.ruralerides.snapvm.engine.QemuCommandBuilder
+import com.ruralerides.snapvm.engine.SnapVmAdbBridge
+import com.ruralerides.snapvm.engine.TouchCalibrationConfig
+import com.ruralerides.snapvm.engine.TrackpadAccelerationLevel
+import com.ruralerides.snapvm.engine.VirtualizationEngineType
+import com.ruralerides.snapvm.engine.VmRuntimeTunerConfig
+import com.ruralerides.snapvm.engine.VmRuntimeTunerStore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class PreLaunchRamReclaimAndLiveTunerTest {
+
+    @Test
+    fun strictAllowlistNeverTargetsSystemUiLauncherKeyboardGmsImeAccessibilityOrSelf() {
+        val selfPkg = "com.aistudio.snapvmstudio.kxmpzq"
+        val activeImes = PreLaunchRamReclaimEngine.extractComponentPackages(
+            "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME"
+        )
+        val activeA11y = PreLaunchRamReclaimEngine.extractComponentPackages(
+            "com.example.a11y/.Service"
+        )
+        val activeVpns = setOf("com.wireguard.android")
+
+        val mustBeProtected = listOf(
+            "android",
+            "system",
+            "com.android.systemui",
+            "com.android.phone",
+            "com.android.settings",
+            "com.android.bluetooth",
+            "com.android.networkstack",
+            "com.android.networkstack.tethering",
+            "com.android.providers.media.module",
+            "com.android.providers.contacts",
+            "com.google.android.gms",
+            "com.sec.android.app.launcher",
+            "com.samsung.android.honeyboard",
+            "com.samsung.android.incallui",
+            "com.samsung.android.messaging",
+            "com.android.shell",
+            "com.google.android.inputmethod.latin",
+            "com.example.a11y",
+            "com.wireguard.android",
+            selfPkg
+        )
+
+        mustBeProtected.forEach { pkg ->
+            assertTrue(
+                "Package '$pkg' MUST be strictly protected by hard allowlist",
+                PreLaunchRamReclaimEngine.isPackageProtected(
+                    packageName = pkg,
+                    selfPackageName = selfPkg,
+                    activeImePackages = activeImes,
+                    activeAccessibilityPackages = activeA11y,
+                    activeVpnPackages = activeVpns
+                )
+            )
+        }
+
+        val candidates = mustBeProtected + listOf(
+            "com.spotify.music",
+            "com.reddit.frontpage",
+            "com.example.cachedgame"
+        )
+        val safeTargets = PreLaunchRamReclaimEngine.filterSafeBackgroundCandidates(
+            candidates = candidates,
+            selfPackageName = selfPkg,
+            activeImePackages = activeImes,
+            activeAccessibilityPackages = activeA11y,
+            activeVpnPackages = activeVpns,
+            isSystemAppLookup = { pkg -> pkg.startsWith("com.android.") || pkg == "android" }
+        )
+
+        assertEquals(
+            listOf("com.spotify.music", "com.reddit.frontpage", "com.example.cachedgame"),
+            safeTargets
+        )
+    }
+
+    @Test
+    fun preLaunchReclaimRunsBeforeRamAlignAndUpgradesAutoTbSize() = runBlocking {
+        val events = mutableListOf<String>()
+        var memReadCount = 0
+
+        val result = PreLaunchRamReclaimEngine.reclaimBeforeLaunch(
+            context = null,
+            enabled = true,
+            settleDelayMs = 0L,
+            adbTimeoutMs = 9999L, // must clamp internally to <= 1500 ms
+            readMemAvailableMb = {
+                memReadCount++
+                events += "readMem#$memReadCount"
+                if (memReadCount == 1) 2400L else 3600L
+            },
+            purgeUiHeap = {
+                events += "stepA_mallopt"
+                true
+            },
+            runAdbTrim = { _, protectedSet, timeoutMs ->
+                events += "stepC_adb:t=$timeoutMs"
+                assertTrue("ADB timeout must be clamped <= 1500ms", timeoutMs <= 1500L)
+                assertTrue(protectedSet.contains("com.android.systemui"))
+                assertTrue(protectedSet.contains("com.samsung.android.honeyboard"))
+                SnapVmAdbBridge.AdbRamReclaimResult(
+                    adbExecuted = true,
+                    killAllRan = true,
+                    trimmedPackages = 3,
+                    summary = "trimmed"
+                )
+            }
+        )
+
+        assertEquals(2400L, result.beforeMb)
+        assertEquals(3600L, result.afterMb)
+        assertEquals(1200L, result.freedMb)
+        assertTrue(result.usedAdb)
+        assertTrue(result.uiHeapPurged)
+        assertEquals(
+            "[RAM-RECLAIM] MemAvailable 2400MB -> 3600MB (+1200MB reclaimed | adb=true)",
+            result.formatLogLine()
+        )
+        assertEquals("readMem#1", events.first())
+        assertEquals("readMem#2", events.last())
+        assertTrue(events.indexOf("stepA_mallopt") < events.indexOf("readMem#2"))
+
+        // Verify reclaimed RAM directly upgrades [RAM-ALIGN] auto tb-size for 64-bit Windows
+        val baseCmd = listOf("qemu", "-accel", "tcg,thread=multi,tb-size=128", "-m", "2048M")
+        val (_, tbBefore) = QemuCommandBuilder.clampCommandTcgTbSizeToHeadroom(
+            commandArgs = baseCmd,
+            configuredTbSizeMb = 0,
+            launchedRamMb = 2048,
+            availableHostRamMb = result.beforeMb.toInt(),
+            is64BitWindows = true,
+            is39BitHost = false
+        )
+        val (_, tbAfter) = QemuCommandBuilder.clampCommandTcgTbSizeToHeadroom(
+            commandArgs = baseCmd,
+            configuredTbSizeMb = 0,
+            launchedRamMb = 2048,
+            availableHostRamMb = result.afterMb.toInt(),
+            is64BitWindows = true,
+            is39BitHost = false
+        )
+        assertTrue("Reclaimed RAM should increase or keep auto tb-size ($tbBefore -> $tbAfter)", (tbAfter ?: 0) >= (tbBefore ?: 0))
+        assertEquals(512, tbAfter)
+    }
+
+    @Test
+    fun preLaunchReclaimHandlesAdbTimeoutErrorAndDisabledGracefully() = runBlocking {
+        val adbError = PreLaunchRamReclaimEngine.reclaimBeforeLaunch(
+            context = null,
+            enabled = true,
+            settleDelayMs = 0L,
+            readMemAvailableMb = { 2800L },
+            purgeUiHeap = { true },
+            runAdbTrim = { _, _, _ -> throw IllegalStateException("ADB disconnected") }
+        )
+        assertFalse(adbError.usedAdb)
+        assertEquals(0L, adbError.freedMb)
+        assertEquals("[RAM-RECLAIM] MemAvailable 2800MB -> 2800MB (+0MB reclaimed | adb=false)", adbError.formatLogLine())
+
+        val adbTimeout = PreLaunchRamReclaimEngine.reclaimBeforeLaunch(
+            context = null,
+            enabled = true,
+            settleDelayMs = 0L,
+            adbTimeoutMs = 200L,
+            readMemAvailableMb = { 2800L },
+            purgeUiHeap = { true },
+            runAdbTrim = { _, _, _ ->
+                delay(2000L)
+                SnapVmAdbBridge.AdbRamReclaimResult(adbExecuted = true)
+            }
+        )
+        assertFalse(adbTimeout.usedAdb)
+        assertTrue(adbTimeout.adbTimedOut)
+
+        var ranAnyStep = false
+        val disabled = PreLaunchRamReclaimEngine.reclaimBeforeLaunch(
+            context = null,
+            enabled = false,
+            settleDelayMs = 0L,
+            readMemAvailableMb = { 3000L },
+            purgeUiHeap = { ranAnyStep = true; true },
+            runAdbTrim = { _, _, _ -> ranAnyStep = true; SnapVmAdbBridge.AdbRamReclaimResult(adbExecuted = true) }
+        )
+        assertFalse(disabled.enabled)
+        assertFalse(ranAnyStep)
+        assertEquals(3000L, disabled.afterMb)
+    }
+
+    @Test
+    fun qemuProcessManagerRunsPreLaunchRamReclaimBeforeRamAlignAndNeverEmitsMemPrealloc() {
+        val managerSrc = File("src/main/java/com/ruralerides/snapvm/engine/QemuProcessManager.kt").readText()
+        val reclaimIdx = managerSrc.indexOf("PreLaunchRamReclaimEngine.reclaimBeforeLaunch")
+        val ramAlignIdx = managerSrc.indexOf("[RAM-ALIGN] Launched guest")
+        assertTrue("QemuProcessManager must call PreLaunchRamReclaimEngine.reclaimBeforeLaunch", reclaimIdx > 0)
+        assertTrue("Pre-launch RAM reclaim must execute BEFORE [RAM-ALIGN]", reclaimIdx < ramAlignIdx)
+
+        val vm = VirtualMachineEntity(
+            name = "Windows 7 Aero",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 3072,
+            primaryImageUri = "/sdcard/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32_000_000_000L,
+            ramPreallocEnabled = true,
+            useMemfdBackend = true
+        )
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win7.qcow2"
+        )
+        assertFalse("QEMU must NEVER emit -mem-prealloc on Android", cmd.contains("-mem-prealloc"))
+        assertTrue("QEMU must preserve -overcommit mem-lock=off", cmd.contains("mem-lock=off"))
+    }
+
+    @Test
+    fun liveTunerStorePersistsClampsAppliesCalibrationAndManagesAutoHeal() {
+        val prefs = InMemorySharedPreferences()
+
+        val saved = VmRuntimeTunerStore.saveToPrefs(
+            sp = prefs,
+            vmId = 42,
+            config = VmRuntimeTunerConfig(
+                preLaunchRamBoostEnabled = false,
+                displayPathMode = LiveDisplayPathMode.MEMFD_2D_SAFE,
+                refreshRateHz = 144,
+                trackpadSpeed = 9.9f,
+                trackpadAccelerationLevel = TrackpadAccelerationLevel.HIGH,
+                scrollSpeedMultiplier = 5.5f,
+                longPressRightClickDelayMs = 50,
+                directTouchOffsetX = 99,
+                directTouchOffsetY = -88
+            )
+        )
+        assertEquals(120, saved.refreshRateHz)
+        assertEquals(3.0f, saved.trackpadSpeed, 0.001f)
+        assertEquals(3.0f, saved.scrollSpeedMultiplier, 0.001f)
+        assertEquals(200, saved.longPressRightClickDelayMs)
+        assertEquals(20, saved.directTouchOffsetX)
+        assertEquals(-20, saved.directTouchOffsetY)
+
+        val reloaded = VmRuntimeTunerStore.loadFromPrefs(prefs, vmId = 42)
+        assertEquals(saved, reloaded)
+        assertFalse(reloaded.preLaunchRamBoostEnabled)
+        assertEquals(LiveDisplayPathMode.MEMFD_2D_SAFE, reloaded.displayPathMode)
+        assertEquals(TrackpadAccelerationLevel.HIGH, reloaded.trackpadAccelerationLevel)
+
+        val applied = reloaded.applyToTouchCalibration(TouchCalibrationConfig())
+        assertEquals(3.0f, applied.pointerSpeedScale, 0.001f)
+        assertTrue(applied.trackpadAcceleration)
+        assertEquals(TrackpadAccelerationLevel.HIGH, applied.trackpadAccelerationLevel)
+        assertEquals(3.0f, applied.scrollSpeedMultiplier, 0.001f)
+        assertEquals(200, applied.longPressRightClickDelayMs)
+        assertEquals(20f, applied.directTouchOffsetX, 0.001f)
+        assertEquals(-20f, applied.directTouchOffsetY, 0.001f)
+
+        // PointerAcceleration 4-level gain ordering
+        val offGain = PointerAcceleration.ballisticGain(2.0f, TrackpadAccelerationLevel.OFF)
+        val lowGain = PointerAcceleration.ballisticGain(2.0f, TrackpadAccelerationLevel.LOW)
+        val medGain = PointerAcceleration.ballisticGain(2.0f, TrackpadAccelerationLevel.MEDIUM)
+        val highGain = PointerAcceleration.ballisticGain(2.0f, TrackpadAccelerationLevel.HIGH)
+        assertEquals(1.0f, offGain, 0.0001f)
+        assertTrue(
+            "Expected OFF < LOW < MEDIUM < HIGH ($offGain < $lowGain < $medGain < $highGain)",
+            offGain < lowGain && lowGain < medGain && medGain < highGain
+        )
+
+        // Per-VM Auto-Heal memory save & reset
+        val ahbQuirk = VmRuntimeTunerStore.saveToPrefs(
+            prefs,
+            vmId = 7,
+            VmRuntimeTunerConfig(
+                displayPathMode = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD,
+                autoHealAhbFallback = true,
+                autoHealAhbReason = "SurfaceFlinger rejected AHB format"
+            )
+        )
+        assertTrue(ahbQuirk.hasActiveAutoHealQuirk)
+        assertEquals(LiveDisplayPathMode.MEMFD_2D_SAFE, ahbQuirk.effectiveLaunchDisplayPath())
+
+        val vncQuirk = VmRuntimeTunerStore.saveToPrefs(
+            prefs,
+            vmId = 7,
+            ahbQuirk.copy(
+                autoHealVncFallback = true,
+                autoHealVncReason = "QGE socket timeout"
+            )
+        )
+        assertEquals(LiveDisplayPathMode.VNC_FALLBACK, vncQuirk.effectiveLaunchDisplayPath())
+
+        val reset = VmRuntimeTunerStore.resetAutoHealInPrefs(prefs, vmId = 7)
+        assertFalse(reset.hasActiveAutoHealQuirk)
+        assertNull(reset.autoHealAhbReason)
+        assertNull(reset.autoHealVncReason)
+        assertEquals(LiveDisplayPathMode.AUTO_AHB_TO_MEMFD, reset.effectiveLaunchDisplayPath())
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val map = linkedMapOf<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = map.toMutableMap()
+        override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            (map[key] as? MutableSet<String>) ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int = (map[key] as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = (map[key] as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = (map[key] as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (map[key] as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = map.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = linkedMapOf<String, Any?>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { if (key != null) pending[key] = values }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                if (clearAll) map.clear()
+                pending.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }
+            }
+        }
+    }
+}

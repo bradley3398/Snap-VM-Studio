@@ -26,6 +26,8 @@
 __attribute__((visibility("default")))
 void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height);
 __attribute__((visibility("default")))
+void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd);
+__attribute__((visibility("default")))
 void snapqge_auto_init(void);
 
 #ifdef __ANDROID__
@@ -35,6 +37,8 @@ void snapqge_auto_init(void);
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/memfd.h>
+#include <poll.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +47,7 @@ void snapqge_auto_init(void);
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
@@ -69,6 +74,7 @@ void snapqge_auto_init(void);
 #define SNAPQGE_MSG_SET_REFRESH   12u
 
 #define SNAPQGE_AHB_FLAG_HANDLE_ATTACHED 1u
+#define SNAPQGE_AHB_FLAG_FENCE_ATTACHED  2u
 #define SNAPQGE_AHB_CACHE_SLOTS          8
 
 typedef struct SnapQgePacket {
@@ -86,12 +92,25 @@ typedef struct SnapQgePacket {
     int32_t  h; /* dirtyH | 0        | 0      | 0          */
 } SnapQgePacket;
 _Static_assert(sizeof(SnapQgePacket) == 48, "SnapQgePacket must be 48 bytes");
+_Static_assert(offsetof(SnapQgePacket, magic) == 0,  "SnapQgePacket.magic offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, type)  == 4,  "SnapQgePacket.type offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, flags) == 8,  "SnapQgePacket.flags offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, seq)   == 12, "SnapQgePacket.seq offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, a)     == 16, "SnapQgePacket.a offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, b)     == 20, "SnapQgePacket.b offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, c)     == 24, "SnapQgePacket.c offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, d)     == 28, "SnapQgePacket.d offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, e)     == 32, "SnapQgePacket.e offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, f)     == 36, "SnapQgePacket.f offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, g)     == 40, "SnapQgePacket.g offset mismatch");
+_Static_assert(offsetof(SnapQgePacket, h)     == 44, "SnapQgePacket.h offset mismatch");
 
 typedef int (*SnapAhbSendHandleFn)(const void *buffer, int socket_fd);
 
 static QemuMutex g_qge_lock;
 static bool g_qge_initialized = false;
 static bool g_qge_enabled = false;
+static bool g_qge_ahb_enabled = true;
 static char g_qge_sock_path[256];
 static int g_qge_fd = -1;
 
@@ -128,6 +147,22 @@ static void *g_ahb_cache[SNAPQGE_AHB_CACHE_SLOTS];
 static uint32_t g_ahb_cache_w = 0;
 static uint32_t g_ahb_cache_h = 0;
 
+/* 2D-memfd <-> 3D-AHB arbitration state (prevents stale 2D refresh from clobbering active 3D AHB) */
+static bool g_qge_3d_ahb_active = false;
+static uint64_t g_qge_last_ahb_ns = 0;
+static int g_qge_active_path = 0; /* 0=none, 1=2D-memfd-ZeroCopy, 2=3D-AHB-ZeroCopy */
+static bool g_qge_ahb_unavail_logged = false;
+#define SNAPQGE_AHB_HOLD_WINDOW_NS (500000000ULL) /* 500 ms */
+
+static uint64_t snapqge_now_ns(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
 /* Input keymap & stream reassembly buffer (accessed on QEMU main loop under BQL) */
 static kbd_layout_t *g_qge_kbd_layout = NULL;
 static bool g_qge_shift_held = false;
@@ -139,6 +174,8 @@ static void snapqge_reset_ahb_cache_locked(void)
     memset(g_ahb_cache, 0, sizeof(g_ahb_cache));
     g_ahb_cache_w = 0;
     g_ahb_cache_h = 0;
+    g_qge_3d_ahb_active = false;
+    g_qge_last_ahb_ns = 0;
 }
 
 static void snapqge_release_shm_locked(void)
@@ -178,6 +215,7 @@ static bool snapqge_send_all_locked(const void *buf, size_t len, int attach_fd)
     const uint8_t *ptr = (const uint8_t *)buf;
     size_t sent = 0;
     bool fd_pending = (attach_fd >= 0);
+    int eagain_retries = 0;
 
     while (sent < len) {
         struct msghdr msg;
@@ -214,6 +252,15 @@ static bool snapqge_send_all_locked(const void *buf, size_t len, int attach_fd)
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 /* Drop non-critical frame instead of stalling QEMU's BQL */
                 if (sent == 0 && !fd_pending) {
+                    return false;
+                }
+                eagain_retries++;
+                if (sent == 0 && eagain_retries > 25) {
+                    return false;
+                }
+                if (eagain_retries > 250) {
+                    fprintf(stderr, "[SNAPVM-QGE] socket send stalled mid-packet, disconnecting\n");
+                    snapqge_disconnect_locked();
                     return false;
                 }
                 g_usleep(200);
@@ -573,7 +620,12 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
     frame_pkt.f = y0;
     frame_pkt.g = x1 - x0;
     frame_pkt.h = y1 - y0;
-    snapqge_send_all_locked(&frame_pkt, sizeof(frame_pkt), -1);
+    if (snapqge_send_all_locked(&frame_pkt, sizeof(frame_pkt), -1)) {
+        if (g_qge_active_path != 1) {
+            g_qge_active_path = 1;
+            fprintf(stderr, "[SNAPVM-QGE] Active frame path -> 2D-memfd-ZeroCopy (%dx%d)\n", w, h);
+        }
+    }
 }
 
 static void snapqge_dpy_update(DisplayChangeListener *dcl, int x, int y, int w, int h)
@@ -606,8 +658,29 @@ static void snapqge_dpy_switch(DisplayChangeListener *dcl, DisplaySurface *new_s
     if (new_surface != NULL && new_surface->image != NULL) {
         int w = surface_width(new_surface);
         int h = surface_height(new_surface);
+        /* Mode switch (e.g., SeaBIOS/VGA/desktop resize) transitions cleanly to 2D until next 3D AHB present */
+        if (g_qge_3d_ahb_active && ((uint32_t)w != g_ahb_cache_w || (uint32_t)h != g_ahb_cache_h)) {
+            g_qge_3d_ahb_active = false;
+        }
         g_qge_dirty = false;
-        snapqge_push_surface_locked(new_surface, 0, 0, w, h);
+        if (!g_qge_3d_ahb_active) {
+            snapqge_push_surface_locked(new_surface, 0, 0, w, h);
+        }
+    }
+    qemu_mutex_unlock(&g_qge_lock);
+}
+
+static void snapqge_dpy_gl_scanout_disable(DisplayChangeListener *dcl)
+{
+    (void)dcl;
+    qemu_mutex_lock(&g_qge_lock);
+    g_qge_3d_ahb_active = false;
+    g_qge_last_ahb_ns = 0;
+    if (g_qge_surface != NULL && g_qge_surface->image != NULL) {
+        int w = surface_width(g_qge_surface);
+        int h = surface_height(g_qge_surface);
+        g_qge_dirty = false;
+        snapqge_push_surface_locked(g_qge_surface, 0, 0, w, h);
     }
     qemu_mutex_unlock(&g_qge_lock);
 }
@@ -618,6 +691,24 @@ static void snapqge_dpy_refresh(DisplayChangeListener *dcl)
         qemu_console_hw_update(dcl->con);
     }
     qemu_mutex_lock(&g_qge_lock);
+    if (g_qge_3d_ahb_active) {
+        uint64_t now = snapqge_now_ns();
+        if (now > 0 && g_qge_last_ahb_ns > 0 && (now - g_qge_last_ahb_ns) < SNAPQGE_AHB_HOLD_WINDOW_NS) {
+            /* Keep active 3D-AHB-ZeroCopy stream intact without 2D clobbering */
+            g_qge_dirty = false;
+            qemu_mutex_unlock(&g_qge_lock);
+            return;
+        }
+        /* 3D AHB stream went idle: smoothly transition back to 2D-memfd-ZeroCopy with full frame */
+        g_qge_3d_ahb_active = false;
+        if (g_qge_surface != NULL && g_qge_surface->image != NULL) {
+            g_qge_dirty = true;
+            g_qge_dirty_x0 = 0;
+            g_qge_dirty_y0 = 0;
+            g_qge_dirty_x1 = surface_width(g_qge_surface);
+            g_qge_dirty_y1 = surface_height(g_qge_surface);
+        }
+    }
     if (g_qge_dirty && g_qge_surface != NULL && g_qge_surface->image != NULL) {
         int x0 = g_qge_dirty_x0;
         int y0 = g_qge_dirty_y0;
@@ -669,22 +760,28 @@ static void snapqge_dpy_cursor_define(DisplayChangeListener *dcl, QEMUCursor *cu
 }
 
 static const DisplayChangeListenerOps g_qge_ops = {
-    .dpy_name          = "snapqge",
-    .dpy_gfx_update    = snapqge_dpy_update,
-    .dpy_gfx_switch    = snapqge_dpy_switch,
-    .dpy_refresh       = snapqge_dpy_refresh,
-    .dpy_mouse_set     = snapqge_dpy_mouse_set,
-    .dpy_cursor_define = snapqge_dpy_cursor_define,
+    .dpy_name               = "snapqge",
+    .dpy_gfx_update         = snapqge_dpy_update,
+    .dpy_gfx_switch         = snapqge_dpy_switch,
+    .dpy_refresh            = snapqge_dpy_refresh,
+    .dpy_mouse_set          = snapqge_dpy_mouse_set,
+    .dpy_cursor_define      = snapqge_dpy_cursor_define,
+    .dpy_gl_scanout_disable = snapqge_dpy_gl_scanout_disable,
 };
 
 /*
- * Zero-copy GPU AHardwareBuffer submission hook called from vmware_vga_dxvk_wsi.c
- * whenever DXVK presents a live Vulkan swapchain frame to AImageReader.
+ * Zero-copy GPU AHardwareBuffer submission hook (with GPU acquire sync fence fd) called
+ * from vmware_vga_dxvk_wsi.c whenever DXVK presents a live Vulkan swapchain frame.
+ * Always takes ownership of acquire_fence_fd and closes it before returning.
  */
 __attribute__((visibility("default")))
-void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height)
+void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd)
 {
-    if (!g_qge_initialized || !g_qge_enabled || ahb_ptr == NULL || width == 0 || height == 0) {
+    if (!g_qge_initialized || !g_qge_enabled || !g_qge_ahb_enabled ||
+        ahb_ptr == NULL || width == 0 || height == 0) {
+        if (acquire_fence_fd >= 0) {
+            close(acquire_fence_fd);
+        }
         return;
     }
     qemu_mutex_lock(&g_qge_lock);
@@ -695,7 +792,21 @@ void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height)
             g_ahb_send_fn = (SnapAhbSendHandleFn)dlsym(lib, "AHardwareBuffer_sendHandleToUnixSocket");
         }
     }
-    if (g_ahb_send_fn == NULL || g_qge_fd < 0) {
+    if (g_ahb_send_fn == NULL) {
+        if (!g_qge_ahb_unavail_logged) {
+            g_qge_ahb_unavail_logged = true;
+            fprintf(stderr, "[SNAPVM-QGE] AHardwareBuffer_sendHandleToUnixSocket unavailable — staying on 2D-memfd-ZeroCopy\n");
+        }
+        if (acquire_fence_fd >= 0) {
+            close(acquire_fence_fd);
+        }
+        qemu_mutex_unlock(&g_qge_lock);
+        return;
+    }
+    if (g_qge_fd < 0 && !snapqge_try_connect_locked()) {
+        if (acquire_fence_fd >= 0) {
+            close(acquire_fence_fd);
+        }
         qemu_mutex_unlock(&g_qge_lock);
         return;
     }
@@ -730,18 +841,42 @@ void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height)
     memset(&pkt, 0, sizeof(pkt));
     pkt.magic = SNAPQGE_MAGIC;
     pkt.type = SNAPQGE_MSG_AHB_FRAME;
-    pkt.flags = need_send_handle ? SNAPQGE_AHB_FLAG_HANDLE_ATTACHED : 0u;
+    pkt.flags = (need_send_handle ? SNAPQGE_AHB_FLAG_HANDLE_ATTACHED : 0u) |
+                (acquire_fence_fd >= 0 ? SNAPQGE_AHB_FLAG_FENCE_ATTACHED : 0u);
     pkt.seq = ++g_qge_seq;
     pkt.a = (int32_t)width;
     pkt.b = (int32_t)height;
     pkt.d = slot;
-    if (snapqge_send_all_locked(&pkt, sizeof(pkt), -1) && need_send_handle) {
+    bool ok = snapqge_send_all_locked(&pkt, sizeof(pkt), acquire_fence_fd);
+    if (acquire_fence_fd >= 0) {
+        close(acquire_fence_fd);
+        acquire_fence_fd = -1;
+    }
+    if (!ok && need_send_handle) {
+        g_ahb_cache[slot] = NULL;
+    }
+    if (ok && need_send_handle) {
         if (g_ahb_send_fn(ahb_ptr, g_qge_fd) != 0) {
-            fprintf(stderr, "[SNAPVM-QGE] AHardwareBuffer_sendHandleToUnixSocket failed\n");
+            fprintf(stderr, "[SNAPVM-QGE] AHardwareBuffer_sendHandleToUnixSocket failed (falling back to 2D-memfd-ZeroCopy)\n");
             g_ahb_cache[slot] = NULL;
+            ok = false;
+        }
+    }
+    if (ok) {
+        g_qge_3d_ahb_active = true;
+        g_qge_last_ahb_ns = snapqge_now_ns();
+        if (g_qge_active_path != 2) {
+            g_qge_active_path = 2;
+            fprintf(stderr, "[SNAPVM-QGE] Active frame path -> 3D-AHB-ZeroCopy (%ux%u)\n", width, height);
         }
     }
     qemu_mutex_unlock(&g_qge_lock);
+}
+
+__attribute__((visibility("default")))
+void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height)
+{
+    snapqge_submit_ahb_fence(ahb_ptr, width, height, -1);
 }
 
 __attribute__((visibility("default")))
@@ -754,6 +889,8 @@ void snapqge_auto_init(void)
     if (sock == NULL || sock[0] == '\0') {
         return;
     }
+    const char *ahb_env = getenv("SNAPVM_QGE_AHB");
+    g_qge_ahb_enabled = (ahb_env == NULL || ahb_env[0] != '0');
     qemu_mutex_init(&g_qge_lock);
     snprintf(g_qge_sock_path, sizeof(g_qge_sock_path), "%s", sock);
     g_qge_enabled = true;
@@ -774,14 +911,19 @@ void snapqge_auto_init(void)
     memset(&g_qge_dcl, 0, sizeof(g_qge_dcl));
     qemu_console_register_listener(g_qge_con, &g_qge_dcl, &g_qge_ops);
     qemu_console_listener_set_refresh(&g_qge_dcl, (uint64_t)ms);
-    fprintf(stderr, "[SNAPVM-QGE] initialized zero-copy display bridge sock=%s refresh=%dHz (%dms)\n",
-            g_qge_sock_path, hz, ms);
+    fprintf(stderr, "[SNAPVM-QGE] initialized zero-copy display bridge sock=%s refresh=%dHz (%dms) ahb=%s\n",
+            g_qge_sock_path, hz, ms, g_qge_ahb_enabled ? "on" : "off(2D-memfd-Safe)");
 }
 #else
 __attribute__((visibility("default")))
 void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height)
 {
     (void)ahb_ptr; (void)width; (void)height;
+}
+__attribute__((visibility("default")))
+void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd)
+{
+    (void)ahb_ptr; (void)width; (void)height; (void)acquire_fence_fd;
 }
 __attribute__((visibility("default")))
 void snapqge_auto_init(void) {}

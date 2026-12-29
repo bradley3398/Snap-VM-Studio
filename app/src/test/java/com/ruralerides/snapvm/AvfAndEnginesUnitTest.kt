@@ -290,7 +290,33 @@ class AvfAndEnginesUnitTest {
         assertTrue("Win11 ARM64 requires acpi=on on virt machine (got $machineArg)", machineArg.contains("acpi=on"))
         assertTrue("Win11 ARM64 must attach NVMe namespace (got $fullCmd)", fullCmd.contains("nvme-ns"))
         assertTrue("Win11 ARM64 ISO must attach scsi-cd (got $fullCmd)", fullCmd.contains("scsi-cd"))
-        assertTrue("Win11 ARM64 TCG should allocate 1024 MB TB cache on 12GB host (got $accelArg)", accelArg.contains("tb-size=1024"))
+        assertTrue("Win11 ARM64 TCG should honor explicit tcgTbSizeMb=384 when configured (got $accelArg)", accelArg.contains("tb-size=384"))
+        val autoTbCmd = QemuCommandBuilder.buildCommand(
+            vm = win11Vm.copy(tcgTbSizeMb = 0),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/files/disks/win11_arm64_root.qcow2",
+            uefiBiosPath = "/data/files/qemu-share/edk2-aarch64-code.fd",
+            qemuShareDirPath = "/data/files/qemu-share",
+            availableHostRamMb = 12288
+        )
+        assertTrue(
+            "Win11 ARM64 TCG Auto mode should select 512 MB TB cache on 12GB host",
+            autoTbCmd[autoTbCmd.indexOf("-accel") + 1].contains("tb-size=512")
+        )
+        val maxTbCmd = QemuCommandBuilder.buildCommand(
+            vm = win11Vm.copy(tcgTbSizeMb = 1024),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/data/files/disks/win11_arm64_root.qcow2",
+            uefiBiosPath = "/data/files/qemu-share/edk2-aarch64-code.fd",
+            qemuShareDirPath = "/data/files/qemu-share",
+            availableHostRamMb = 12288
+        )
+        assertTrue(
+            "Win11 ARM64 TCG should allocate 1024 MB TB cache when explicitly selected on 12GB host",
+            maxTbCmd[maxTbCmd.indexOf("-accel") + 1].contains("tb-size=1024")
+        )
 
         // Even if an older saved VM had stale pauth-impdef=on, no duplicate flags are emitted
         val legacyCmd = QemuCommandBuilder.buildCommand(

@@ -202,6 +202,8 @@ class QemuProcessManager(
     val activeH264DisplayBridge: StateFlow<HardwareH264DisplayBridge?> = _activeH264DisplayBridge.asStateFlow()
     private val _activeQgeDisplayClient = MutableStateFlow<SnapQgeDisplayClient?>(null)
     val activeQgeDisplayClient: StateFlow<SnapQgeDisplayClient?> = _activeQgeDisplayClient.asStateFlow()
+    @Volatile
+    private var sessionQgeDisplayClient: SnapQgeDisplayClient? = null
     private val _qgeFallbackEvent = MutableStateFlow<String?>(null)
     val qgeFallbackEvent: StateFlow<String?> = _qgeFallbackEvent.asStateFlow()
     private var activeVirglTag: String? = null
@@ -214,6 +216,16 @@ class QemuProcessManager(
     private var processLaunchedAtMs: Long = 0L
     @Volatile
     private var activeLaunchedRamMb: Int = 0
+    private val _activeLaunchedRamMbFlow = MutableStateFlow(0)
+    val activeLaunchedRamMbFlow: StateFlow<Int> = _activeLaunchedRamMbFlow.asStateFlow()
+    private val _activeEffectiveTbSizeMb = MutableStateFlow<Int?>(null)
+    val activeEffectiveTbSizeMb: StateFlow<Int?> = _activeEffectiveTbSizeMb.asStateFlow()
+    private val _activeUsbController = MutableStateFlow("qemu-xhci")
+    val activeUsbController: StateFlow<String> = _activeUsbController.asStateFlow()
+    private val _lastPreLaunchRamReclaim = MutableStateFlow<PreLaunchRamReclaimResult?>(null)
+    val lastPreLaunchRamReclaim: StateFlow<PreLaunchRamReclaimResult?> = _lastPreLaunchRamReclaim.asStateFlow()
+    private val _liveDisplayPathMode = MutableStateFlow(LiveDisplayPathMode.AUTO_AHB_TO_MEMFD)
+    val liveDisplayPathMode: StateFlow<LiveDisplayPathMode> = _liveDisplayPathMode.asStateFlow()
     private val cachedCapabilitiesByBinary = java.util.concurrent.ConcurrentHashMap<String, QemuCapabilities>()
 
     private fun extractLaunchedRamMb(commandArgs: List<String>, fallbackMb: Int): Int {
@@ -233,6 +245,26 @@ class QemuProcessManager(
             }
         }
         return fallbackMb.coerceAtLeast(64)
+    }
+
+    private fun extractActiveUsbController(commandArgs: List<String>, fallback: String): String {
+        val known = listOf(
+            "piix3-usb-uhci",
+            "ich9-usb-uhci1",
+            "qemu-xhci",
+            "nec-usb-xhci",
+            "ich9-usb-ehci1",
+            "usb-ehci",
+            "pci-ohci"
+        )
+        for (i in 0 until commandArgs.size - 1) {
+            if (commandArgs[i] == "-device") {
+                val dev = commandArgs[i + 1]
+                val match = known.firstOrNull { dev.startsWith(it, ignoreCase = true) }
+                if (match != null) return match
+            }
+        }
+        return fallback.ifBlank { "qemu-xhci" }
     }
 
     init {
@@ -1163,7 +1195,29 @@ class QemuProcessManager(
                 return@launch
             }
 
-            val hostHeadroomNow = SnapResourceFocusEngine.readHostMemoryHeadroom()
+            // Run OS-safe Pre-Launch RAM Reclaim BEFORE reading /proc/meminfo for [RAM-ALIGN]
+            // so guest `-m` and `tb-size` immediately benefit from reclaimed background caches.
+            val launchTunerConfig = VmRuntimeTunerStore.load(
+                context = context,
+                vmId = effectiveVm.id,
+                fallbackRefreshHz = effectiveVm.targetGuestRefreshRateHz
+            )
+            val reclaimResult = runCatching {
+                PreLaunchRamReclaimEngine.reclaimBeforeLaunch(
+                    context = context,
+                    enabled = launchTunerConfig.preLaunchRamBoostEnabled
+                )
+            }.getOrNull()
+            if (reclaimResult != null) {
+                _lastPreLaunchRamReclaim.value = reclaimResult
+                appendLog("SYSTEM", reclaimResult.formatLogLine())
+            }
+            val freshHeadroom = SnapResourceFocusEngine.readHostMemoryHeadroom()
+            val hostHeadroomNow = if (reclaimResult != null && reclaimResult.afterMb > 0L) {
+                freshHeadroom.copy(memAvailableMb = maxOf(freshHeadroom.memAvailableMb, reclaimResult.afterMb.toInt()))
+            } else {
+                freshHeadroom
+            }
             val (repairedVmForLaunch, repairNotes) = QemuCommandBuilder.autoRepairLaunchConfig(
                 vm = effectiveVm,
                 isSoftwareTcg = !preFlight.kvmAccessible && !preFlight.gunyahAccessible,
@@ -1317,7 +1371,33 @@ class QemuProcessManager(
             }
             _activeRdpHostPort.value = extractLiveRdpHostPort(plan.commandArgs)
             activeLaunchedRamMb = extractLaunchedRamMb(plan.commandArgs, effectiveVmForPlan.ramLimitMb)
-            appendLog("SYSTEM", "[RAM-ALIGN] Launched guest -m=${activeLaunchedRamMb}MB (host MemAvailable=${hostHeadroomNow.memAvailableMb}MB, configured=${effectiveVm.ramLimitMb}MB)")
+            val is64BitWinForTb = (effectiveVmForPlan.architecture == QemuCommandBuilder.ARCH_X86_64 ||
+                effectiveVmForPlan.architecture == QemuCommandBuilder.ARCH_AARCH64) && (
+                effectiveVmForPlan.osFamily.contains("Windows", ignoreCase = true) ||
+                    effectiveVmForPlan.name.contains("win", ignoreCase = true) ||
+                    effectiveVmForPlan.vgaCard == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK
+                )
+            val (tbClampedArgs, effectiveTbMb) = QemuCommandBuilder.clampCommandTcgTbSizeToHeadroom(
+                commandArgs = plan.commandArgs,
+                configuredTbSizeMb = effectiveVmForPlan.tcgTbSizeMb,
+                launchedRamMb = activeLaunchedRamMb,
+                availableHostRamMb = hostHeadroomNow.memAvailableMb,
+                is64BitWindows = is64BitWinForTb,
+                is39BitHost = VirtualAddressSpaceProber.is39BitKernel()
+            )
+            if (tbClampedArgs !== plan.commandArgs) {
+                plan = plan.copy(commandArgs = tbClampedArgs)
+            }
+            val resolvedTbMb = effectiveTbMb ?: QemuCommandBuilder.extractLaunchedTcgTbSizeMb(plan.commandArgs)
+            _activeLaunchedRamMbFlow.value = activeLaunchedRamMb
+            _activeEffectiveTbSizeMb.value = resolvedTbMb
+            _activeUsbController.value = extractActiveUsbController(plan.commandArgs, effectiveVmForPlan.usbController)
+            val tbLabel = resolvedTbMb?.let { "${it}MB" } ?: "KVM/auto"
+            val tbCfgLabel = if (effectiveVmForPlan.tcgTbSizeMb <= 0) "Auto" else "${effectiveVmForPlan.tcgTbSizeMb}MB"
+            appendLog(
+                "SYSTEM",
+                "[RAM-ALIGN] Launched guest -m=${activeLaunchedRamMb}MB, tb-size=$tbLabel (configured=$tbCfgLabel, host MemAvailable=${hostHeadroomNow.memAvailableMb}MB, configuredRam=${effectiveVm.ramLimitMb}MB)"
+            )
 
             val cmdString = plan.commandArgs.joinToString(" ")
             _activeCommandLine.value = cmdString
@@ -1487,29 +1567,62 @@ class QemuProcessManager(
                 }
                 // Start crash-isolated SnapQGE zero-copy display bridge when DISPLAY_QGE is selected
                 // (never on Safe SeaBIOS minimal fallback, which uses stock VNC).
-                _activeQgeDisplayClient.value?.let { oldQge ->
-                    _activeQgeDisplayClient.value = null
+                _activeQgeDisplayClient.value = null
+                sessionQgeDisplayClient?.let { oldQge ->
+                    sessionQgeDisplayClient = null
                     runCatching { oldQge.stop() }
                 }
                 _qgeFallbackEvent.value = null
                 var activeQgeSocketPathForEnv: String? = null
+                val effectiveLaunchDisplayPath = launchTunerConfig.effectiveLaunchDisplayPath()
+                _liveDisplayPathMode.value = effectiveLaunchDisplayPath
                 val wantsSnapQge = !safeSeaBiosMinimalFallback &&
-                    effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true)
+                    effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
+                    effectiveLaunchDisplayPath != LiveDisplayPathMode.VNC_FALLBACK
+                val launchAhbEnabled = effectiveVmForPlan.snapQgeAhbEnabled &&
+                    effectiveLaunchDisplayPath == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
+                val launchRefreshHz = SnapQgeDisplayClient.normalizeRefreshRateHz(launchTunerConfig.refreshRateHz)
+                if (!safeSeaBiosMinimalFallback &&
+                    effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
+                    effectiveLaunchDisplayPath == LiveDisplayPathMode.VNC_FALLBACK
+                ) {
+                    val autoNote = if (launchTunerConfig.autoHealVncFallback) {
+                        "Auto-Heal quirk (${launchTunerConfig.autoHealVncReason ?: "previous QGE fallback"})"
+                    } else {
+                        "Live Tuner preference"
+                    }
+                    appendLog("SYSTEM", "[SNAPVM-QGE] Starting directly on VNC Fallback ($autoNote — zero flicker)")
+                    _qgeFallbackEvent.value = "VNC Fallback ($autoNote)"
+                }
                 if (wantsSnapQge) {
+                    if (launchTunerConfig.autoHealAhbFallback && effectiveLaunchDisplayPath == LiveDisplayPathMode.MEMFD_2D_SAFE) {
+                        appendLog(
+                            "SYSTEM",
+                            "[SNAPVM-QGE] Auto-Heal quirk active -> launching directly on 2D-memfd Safe (${launchTunerConfig.autoHealAhbReason ?: "previous AHB fallback"})"
+                        )
+                    }
                     val qgeDir = File(context.filesDir, "qge").apply { mkdirs() }
                     val qgeSockFile = File(qgeDir, "qge_vm_${effectiveVmForPlan.id}.sock")
                     val (resW, resH) = QemuCommandBuilder.parseResolution(effectiveVmForPlan.displayResolution)
-                    val qgeHz = SnapQgeDisplayClient.normalizeRefreshRateHz(effectiveVmForPlan.targetGuestRefreshRateHz)
                     val qgeClient = SnapQgeDisplayClient(
                         socketPath = qgeSockFile.absolutePath,
-                        initialRefreshHz = qgeHz,
+                        initialRefreshHz = launchRefreshHz,
+                        ahbDirectEnabled = launchAhbEnabled,
                         onStatusLog = { msg -> appendLog("SYSTEM", msg) },
+                        onAhbWatchdogFallback = { reason ->
+                            VmRuntimeTunerStore.recordAutoHealAhbFallback(context, effectiveVmForPlan.id, reason)
+                            _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
+                        },
                         onFallbackToVnc = { reason ->
+                            VmRuntimeTunerStore.recordAutoHealVncFallback(context, effectiveVmForPlan.id, reason)
+                            _liveDisplayPathMode.value = LiveDisplayPathMode.VNC_FALLBACK
                             _activeQgeDisplayClient.value = null
+                            sessionQgeDisplayClient = null
                             _qgeFallbackEvent.value = reason
                         }
                     )
                     if (qgeClient.start(resW, resH)) {
+                        sessionQgeDisplayClient = qgeClient
                         _activeQgeDisplayClient.value = qgeClient
                         activeQgeSocketPathForEnv = qgeSockFile.absolutePath
                     }
@@ -1526,10 +1639,11 @@ class QemuProcessManager(
                     }
                     if (!activeQgeSocketPathForEnv.isNullOrBlank()) {
                         put("SNAPVM_QGE_SOCK", activeQgeSocketPathForEnv)
-                        put(
-                            "SNAPVM_QGE_REFRESH_HZ",
-                            SnapQgeDisplayClient.normalizeRefreshRateHz(effectiveVmForPlan.targetGuestRefreshRateHz).toString()
-                        )
+                        put("SNAPVM_QGE_REFRESH_HZ", launchRefreshHz.toString())
+                        put("SNAPVM_QGE_AHB", if (launchAhbEnabled) "1" else "0")
+                    }
+                    if (effectiveVmForPlan.highPriorityEmulation) {
+                        put("SNAPVM_HIGH_PRIORITY", "1")
                     }
                 }
                 val cleanQemuEnv = if (usesVmvgaSideBySideBinary) {
@@ -3241,8 +3355,9 @@ class QemuProcessManager(
             _activeH264DisplayBridge.value = null
             runCatching { bridge.stop() }
         }
-        _activeQgeDisplayClient.value?.let { qge ->
-            _activeQgeDisplayClient.value = null
+        _activeQgeDisplayClient.value = null
+        sessionQgeDisplayClient?.let { qge ->
+            sessionQgeDisplayClient = null
             runCatching { qge.stop() }
         }
         activeAvfSession?.let { session ->
@@ -3825,8 +3940,9 @@ class QemuProcessManager(
             _activeH264DisplayBridge.value = null
             runCatching { bridge.stop() }
         }
-        _activeQgeDisplayClient.value?.let { qge ->
-            _activeQgeDisplayClient.value = null
+        _activeQgeDisplayClient.value = null
+        sessionQgeDisplayClient?.let { qge ->
+            sessionQgeDisplayClient = null
             runCatching { qge.stop() }
         }
         activeAvfSession?.let { session ->
@@ -3843,6 +3959,93 @@ class QemuProcessManager(
             }
         }
         cleanupAfterExit()
+    }
+
+    /**
+     * Switches the active display path (`AUTO_AHB_TO_MEMFD`, `MEMFD_2D_SAFE`, or `VNC_FALLBACK`)
+     * live at runtime without restarting the isolated QEMU child process, and persists the choice
+     * per-VM in [VmRuntimeTunerStore].
+     */
+    fun applyLiveDisplayPathMode(vmId: Int, mode: LiveDisplayPathMode): VmRuntimeTunerConfig {
+        val current = VmRuntimeTunerStore.load(context, vmId)
+        val updated = VmRuntimeTunerStore.save(
+            context = context,
+            vmId = vmId,
+            config = current.copy(displayPathMode = mode)
+        )
+        _liveDisplayPathMode.value = mode
+        val qge = _activeQgeDisplayClient.value ?: sessionQgeDisplayClient
+        when (mode) {
+            LiveDisplayPathMode.VNC_FALLBACK -> {
+                if (_activeQgeDisplayClient.value != null) {
+                    _activeQgeDisplayClient.value = null
+                }
+                appendLog("SYSTEM", "[LIVE-TUNER] Switched display path -> VNC Fallback (no QEMU restart)")
+                _qgeFallbackEvent.value = "Live Tuner switched to VNC Fallback"
+            }
+            LiveDisplayPathMode.MEMFD_2D_SAFE -> {
+                _qgeFallbackEvent.value = null
+                if (qge != null) {
+                    _activeQgeDisplayClient.value = qge
+                    qge.setAhbDirectEnabledLive(false)
+                } else {
+                    appendLog("SYSTEM", "[LIVE-TUNER] Saved 2D-memfd Safe mode (applies immediately when SnapQGE is active)")
+                }
+            }
+            LiveDisplayPathMode.AUTO_AHB_TO_MEMFD -> {
+                _qgeFallbackEvent.value = null
+                if (qge != null) {
+                    _activeQgeDisplayClient.value = qge
+                    qge.setAhbDirectEnabledLive(true)
+                } else {
+                    appendLog("SYSTEM", "[LIVE-TUNER] Saved Auto (3D-AHB -> 2D-memfd) mode")
+                }
+            }
+        }
+        return updated
+    }
+
+    /**
+     * Updates target SnapQGE refresh rate (`30/60/90/120 Hz`) live without restarting QEMU.
+     */
+    fun applyLiveRefreshRate(vmId: Int, hz: Int): VmRuntimeTunerConfig {
+        val normalized = SnapQgeDisplayClient.normalizeRefreshRateHz(hz)
+        val current = VmRuntimeTunerStore.load(context, vmId)
+        val updated = VmRuntimeTunerStore.save(
+            context = context,
+            vmId = vmId,
+            config = current.copy(refreshRateHz = normalized)
+        )
+        (_activeQgeDisplayClient.value ?: sessionQgeDisplayClient)?.setRefreshRate(normalized)
+        appendLog("SYSTEM", "[LIVE-TUNER] Target refresh rate -> ${normalized}Hz")
+        return updated
+    }
+
+    /**
+     * Forces an immediate framebuffer geometry re-sync on the active SnapQGE client.
+     */
+    fun resyncLiveFramebufferGeometry(): Pair<Int, Int>? {
+        val size = _activeQgeDisplayClient.value?.resyncFramebufferGeometry()
+        if (size != null && size.first > 0 && size.second > 0) {
+            appendLog("SYSTEM", "[LIVE-TUNER] Re-synced display geometry -> ${size.first}x${size.second}")
+        }
+        return size
+    }
+
+    /**
+     * Clears any saved per-VM Auto-Heal quirk flags so the VM retests 3D-AHB / SnapQGE cleanly.
+     */
+    fun resetAutoHealAndRetest(vmId: Int): VmRuntimeTunerConfig {
+        val updated = VmRuntimeTunerStore.resetAutoHeal(context, vmId)
+        _liveDisplayPathMode.value = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
+        _qgeFallbackEvent.value = null
+        val qge = _activeQgeDisplayClient.value ?: sessionQgeDisplayClient
+        if (qge != null) {
+            _activeQgeDisplayClient.value = qge
+            qge.setAhbDirectEnabledLive(true)
+        }
+        appendLog("SYSTEM", "[AUTO-HEAL] Reset saved quirk flags for VM #$vmId — retesting Auto (3D-AHB -> 2D-memfd)")
+        return updated
     }
 
     fun shutdown() {
@@ -3908,7 +4111,9 @@ class QemuProcessManager(
                 trimmed.startsWith("[SNAPVM-DPY]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-WSI]") ||
+                trimmed.startsWith("[SNAPVM-WSI]") ||
                 trimmed.startsWith("[SNAPVM-QGE]") ||
+                trimmed.startsWith("[SNAPVM-PRIO]") ||
                 low.contains("warning: tcg doesn't support requested feature") ||
                 low.contains("vd_interface_removing unsupported") ||
                 low.contains("spice_server_remove_interface") ||

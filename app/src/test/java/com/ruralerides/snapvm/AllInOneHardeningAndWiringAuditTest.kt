@@ -2240,4 +2240,311 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue("build_qemu_vmvga_android.sh must call snapqge_auto_init in system/vl.c", buildSh.contains("snapqge_auto_init"))
         assertTrue("build_qemu_vmvga_android.sh must forward AImage AHardwareBuffer to snapqge_submit_ahb", buildSh.contains("snapqge_submit_ahb"))
     }
+
+    @Test
+    fun qubeVmParity_tcgTbSizeClamping_storageControllers_roomMigration17To18_and_3dAhbPriorityWiring() {
+        val repoRoot = generateSequence(File(".").canonicalFile) { it.parentFile }
+            .first { File(it, "scripts/phase2/build_qemu_vmvga_android.sh").isFile }
+
+        // 1. Room migration v17 -> v18 & VirtualMachineEntity defaults
+        val defaultVm = VirtualMachineEntity(
+            name = "Windows 7 Aero",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 3072,
+            primaryImageUri = "/tmp/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32L * 1024 * 1024 * 1024
+        )
+        assertEquals("Default tcgTbSizeMb must be 0 (Auto)", 0, defaultVm.tcgTbSizeMb)
+        assertFalse("Default highPriorityEmulation must be false", defaultVm.highPriorityEmulation)
+        assertEquals(
+            "TCG_TB_SIZE_OPTIONS must expose Auto, 128, 256, 512, 1024 MB",
+            listOf(0, 128, 256, 512, 1024),
+            QemuCommandBuilder.TCG_TB_SIZE_OPTIONS.map { it.first }
+        )
+
+        val appDbText = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/data/AppDatabase.kt").readText()
+        assertTrue("AppDatabase must be bumped to version = 19", appDbText.contains("version = 19"))
+        assertTrue(
+            "MIGRATION_17_18 must add highPriorityEmulation column",
+            appDbText.contains("MIGRATION_17_18") &&
+                appDbText.contains("ALTER TABLE virtual_machines ADD COLUMN highPriorityEmulation INTEGER NOT NULL DEFAULT 0")
+        )
+        assertTrue(
+            "MIGRATION_18_19 must add snapQgeAhbEnabled column with DEFAULT 1",
+            appDbText.contains("MIGRATION_18_19") &&
+                appDbText.contains("ALTER TABLE virtual_machines ADD COLUMN snapQgeAhbEnabled INTEGER NOT NULL DEFAULT 1")
+        )
+        assertEquals(17, com.ruralerides.snapvm.data.AppDatabase.MIGRATION_17_18.startVersion)
+        assertEquals(18, com.ruralerides.snapvm.data.AppDatabase.MIGRATION_17_18.endVersion)
+        assertEquals(18, com.ruralerides.snapvm.data.AppDatabase.MIGRATION_18_19.startVersion)
+        assertEquals(19, com.ruralerides.snapvm.data.AppDatabase.MIGRATION_18_19.endVersion)
+
+        // 2. TCG tb-size RAM-headroom clamping (Auto 512 -> 256 -> 128 & explicit bounds)
+        assertEquals(
+            "Auto mode with high MemAvailable must pick 512 MB for 64-bit Windows",
+            512,
+            QemuCommandBuilder.resolveEffectiveTcgTbSizeMb(
+                configuredTbSizeMb = 0,
+                guestRamMb = 3072,
+                availableHostRamMb = 7168,
+                is64BitWindows = true,
+                is39BitHost = false
+            )
+        )
+        assertEquals(
+            "Auto mode must step down to 256 MB when post-guest headroom is ~1024 MB",
+            256,
+            QemuCommandBuilder.resolveEffectiveTcgTbSizeMb(
+                configuredTbSizeMb = 0,
+                guestRamMb = 3072,
+                availableHostRamMb = 4096,
+                is64BitWindows = true,
+                is39BitHost = false
+            )
+        )
+        assertEquals(
+            "Auto mode must step down to 128 MB when post-guest headroom is tight (<896 MB)",
+            128,
+            QemuCommandBuilder.resolveEffectiveTcgTbSizeMb(
+                configuredTbSizeMb = 0,
+                guestRamMb = 3072,
+                availableHostRamMb = 3600,
+                is64BitWindows = true,
+                is39BitHost = false
+            )
+        )
+        assertEquals(
+            "Explicit 1024 MB must be honored on 48-bit host with ample headroom",
+            1024,
+            QemuCommandBuilder.resolveEffectiveTcgTbSizeMb(
+                configuredTbSizeMb = 1024,
+                guestRamMb = 3072,
+                availableHostRamMb = 8192,
+                is64BitWindows = true,
+                is39BitHost = false
+            )
+        )
+        assertEquals(
+            "Explicit 1024 MB must clamp to 256 MB when host headroom is only ~1024 MB",
+            256,
+            QemuCommandBuilder.resolveEffectiveTcgTbSizeMb(
+                configuredTbSizeMb = 1024,
+                guestRamMb = 3072,
+                availableHostRamMb = 4096,
+                is64BitWindows = true,
+                is39BitHost = false
+            )
+        )
+        val (clampedArgs, clampedTb) = QemuCommandBuilder.clampCommandTcgTbSizeToHeadroom(
+            commandArgs = listOf("qemu", "-accel", "tcg,thread=multi,tb-size=1024", "-m", "3072"),
+            configuredTbSizeMb = 0,
+            launchedRamMb = 3072,
+            availableHostRamMb = 7168,
+            is64BitWindows = true,
+            is39BitHost = true
+        )
+        assertEquals(512, clampedTb)
+        assertTrue(
+            "Clamped command must emit tb-size=512 (not hard-clamped to 128 on 39-bit kernel with 4GB headroom)",
+            clampedArgs.contains("tcg,thread=multi,tb-size=512")
+        )
+
+        // 3. Per-OS storage controller emission & bootindex preservation
+        val win7AutoArgs = QemuCommandBuilder.buildCommand(
+            vm = defaultVm.copy(
+                name = "Windows 7 SP1 x64",
+                storageController = "auto",
+                diskCacheMode = "writeback",
+                bootOrder = "dc"
+            ),
+            nativeLibraryDir = "/tmp/jni",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7.qcow2",
+            driverIsoPath = "/tmp/win7_setup.iso",
+            availableHostRamMb = 8192
+        )
+        assertTrue("Win7 Auto must attach ich9-ahci controller", win7AutoArgs.any { it.startsWith("ich9-ahci,id=ahci0") })
+        assertTrue("Win7 Auto HDD must bind to ahci0.0 with bootindex=2", win7AutoArgs.any { it == "ide-hd,drive=drive0,bus=ahci0.0,bootindex=2" })
+        assertTrue("Win7 Auto CD-ROM must bind to ahci0.1 with bootindex=1", win7AutoArgs.any { it.contains("ide-cd,drive=cdrom0,bus=ahci0.1") && it.contains("bootindex=1") })
+        assertTrue("Disk cache mode writeback must be emitted", win7AutoArgs.any { it.contains("id=drive0") && it.contains("cache=writeback") })
+
+        val linuxNvmeArgs = QemuCommandBuilder.buildCommand(
+            vm = defaultVm.copy(
+                name = "Ubuntu 24.04",
+                osFamily = "Linux",
+                storageController = "nvme",
+                diskCacheMode = "none",
+                primaryImageFormat = "RAW",
+                bootOrder = "cd"
+            ),
+            nativeLibraryDir = "/tmp/jni",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/ubuntu.raw",
+            availableHostRamMb = 8192
+        )
+        assertTrue("Explicit NVMe must emit nvme-ns with bootindex=1", linuxNvmeArgs.any { it == "nvme-ns,drive=drive0,bus=nvme0,bootindex=1" })
+        assertTrue("Explicit cache=none on raw disk must emit cache=none", linuxNvmeArgs.any { it.contains("id=drive0") && it.contains("cache=none") })
+
+        val linuxVirtioScsiArgs = QemuCommandBuilder.buildCommand(
+            vm = defaultVm.copy(
+                name = "Fedora Workstation",
+                osFamily = "Linux",
+                storageController = "virtio-scsi",
+                diskCacheMode = "unsafe",
+                bootOrder = "cd"
+            ),
+            nativeLibraryDir = "/tmp/jni",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/fedora.qcow2",
+            availableHostRamMb = 8192
+        )
+        assertTrue("Explicit VirtIO-SCSI must emit scsi-hd on scsi0.0 with bootindex=1", linuxVirtioScsiArgs.any { it == "scsi-hd,drive=drive0,bus=scsi0.0,bootindex=1" })
+        assertTrue("Explicit cache=unsafe must emit cache=unsafe", linuxVirtioScsiArgs.any { it.contains("id=drive0") && it.contains("cache=unsafe") })
+
+        // 4. 3D AHB COMPOSER_OVERLAY usage flags, smooth 2D<->3D transition, and thread/process priority tuning
+        val buildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        assertTrue(
+            "vmware_vga_dxvk_wsi.c must request AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY (0x800ULL) in AImageReader_newWithUsage",
+            buildSh.contains("SNAPVM_AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY  0x800ULL") &&
+                buildSh.contains("SNAPVM_AHARDWAREBUFFER_USAGE_ZERO_COPY")
+        )
+        assertTrue(
+            "system/vl.c must support best-effort SNAPVM_HIGH_PRIORITY nice boost with SELinux guard",
+            buildSh.contains("SNAPVM_HIGH_PRIORITY") &&
+                buildSh.contains("setpriority(PRIO_PROCESS, 0, -4)") &&
+                buildSh.contains("EACCES")
+        )
+
+        val qgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
+        assertTrue("snapvm_qge.c must log Active frame path -> 3D-AHB-ZeroCopy", qgeC.contains("Active frame path -> 3D-AHB-ZeroCopy"))
+        assertTrue("snapvm_qge.c must wire dpy_gl_scanout_disable for smooth 3D->2D transitions", qgeC.contains(".dpy_gl_scanout_disable = snapqge_dpy_gl_scanout_disable"))
+        assertTrue("snapvm_qge.c must prevent 2D refresh from clobbering active 3D AHB frames", qgeC.contains("SNAPQGE_AHB_HOLD_WINDOW_NS"))
+
+        val cppHost = File(repoRoot, "app/src/main/cpp/snap_display_host.cpp").readText()
+        assertTrue(
+            "snap_display_host.cpp must elevate qgeServerLoop to THREAD_PRIORITY_URGENT_DISPLAY (-8)",
+            cppHost.contains("setpriority(PRIO_PROCESS, 0, -8)") &&
+                cppHost.contains("THREAD_PRIORITY_URGENT_DISPLAY")
+        )
+        assertTrue(
+            "snap_display_host.cpp must log one-shot AHB watchdog fallback to 2D-memfd instead of returning black frame",
+            cppHost.contains("[SNAPVM-QGE] AHB fallback -> 2D-memfd (reason=%s)")
+        )
+
+        val pmKt = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuProcessManager.kt").readText()
+        assertTrue("[RAM-ALIGN] must log effective tb-size", pmKt.contains("[RAM-ALIGN] Launched guest -m=") && pmKt.contains("tb-size="))
+        assertTrue("QemuProcessManager must forward SNAPVM_HIGH_PRIORITY when enabled", pmKt.contains("SNAPVM_HIGH_PRIORITY"))
+        assertTrue("QemuProcessManager must forward SNAPVM_QGE_AHB toggle", pmKt.contains("SNAPVM_QGE_AHB"))
+    }
+
+    @Test
+    fun hardening_ahbFenceWatchdog_staticAssertPacketParity_resizeCalibration_and_nonDestructiveRoomMigration() {
+        val repoRoot = generateSequence(File(".").canonicalFile) { it.parentFile }
+            .first { File(it, "scripts/phase2/build_qemu_vmvga_android.sh").isFile }
+
+        // 1. AImageReader_newWithUsage COMPOSER_OVERLAY + AImageReader_acquireLatestImageAsync + fence forwarding
+        val buildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        assertTrue("vmware_vga_dxvk_wsi.c must resolve AImageReader_acquireLatestImageAsync via dlsym", buildSh.contains("AImageReader_acquireLatestImageAsync"))
+        assertTrue("vmware_vga_dxvk_wsi.c must forward acquire_fence_fd to snapqge_submit_ahb_fence", buildSh.contains("snapqge_submit_ahb_fence(ahb, (uint32_t)iw, (uint32_t)ih, acquire_fence_fd)"))
+        assertTrue("vmware_vga_dxvk_wsi.c must honor SNAPVM_QGE_AHB=0 override", buildSh.contains("getenv(\"SNAPVM_QGE_AHB\")"))
+
+        // 2. Compile-time _Static_assert / static_assert parity between snapvm_qge.c and snap_display_host.cpp
+        val qgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
+        val cppHost = File(repoRoot, "app/src/main/cpp/snap_display_host.cpp").readText()
+        assertTrue("snapvm_qge.c must _Static_assert sizeof(SnapQgePacket) == 48", qgeC.contains("_Static_assert(sizeof(SnapQgePacket) == 48"))
+        assertTrue("snap_display_host.cpp must static_assert sizeof(SnapQgePacket) == 48", cppHost.contains("static_assert(sizeof(SnapQgePacket) == 48"))
+        val expectedFieldOffsets = listOf(
+            "magic" to 0, "type" to 4, "flags" to 8, "seq" to 12,
+            "a" to 16, "b" to 20, "c" to 24, "d" to 28,
+            "e" to 32, "f" to 36, "g" to 40, "h" to 44
+        )
+        expectedFieldOffsets.forEach { (field, offset) ->
+            assertTrue(
+                "snapvm_qge.c missing _Static_assert offset for SnapQgePacket.$field == $offset",
+                qgeC.contains(Regex("""_Static_assert\(offsetof\(SnapQgePacket,\s*$field\)\s*==\s*$offset"""))
+            )
+            assertTrue(
+                "snap_display_host.cpp missing static_assert offset for SnapQgePacket.$field == $offset",
+                cppHost.contains(Regex("""static_assert\(offsetof\(SnapQgePacket,\s*$field\)\s*==\s*$offset"""))
+            )
+        }
+        assertTrue("snapvm_qge.c must attach GPU acquire fence via SNAPQGE_AHB_FLAG_FENCE_ATTACHED", qgeC.contains("SNAPQGE_AHB_FLAG_FENCE_ATTACHED"))
+        assertTrue("snap_display_host.cpp must pass acquireFenceFd to ASurfaceTransaction_setBuffer", cppHost.contains("gScApi.setBuffer(tx, surfaceControl, ahb, acquireFenceFd)"))
+        assertTrue("snap_display_host.cpp must include automatic AHB frame-health watchdog", cppHost.contains("tripAhbWatchdogLocked(\"unsupported_ahb_format\")") && cppHost.contains("tripAhbWatchdogLocked(\"invalid_acquire_fence\")"))
+
+        // 3. SnapQGE 3D Direct (AHB) default & Edit VM toggle wiring
+        val defaultVm = VirtualMachineEntity(
+            name = "Windows 7 Aero",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 3072,
+            primaryImageUri = "/tmp/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32L * 1024 * 1024 * 1024
+        )
+        assertTrue("snapQgeAhbEnabled must default to true", defaultVm.snapQgeAhbEnabled)
+        val editVmKt = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/ui/screens/EditVmSheet.kt").readText()
+        assertTrue("EditVmSheet must expose edit_vm_snapqge_ahb_toggle", editVmKt.contains("edit_vm_snapqge_ahb_toggle") && editVmKt.contains("SnapQGE 3D Direct (AHB)"))
+
+        // 4. Live resize coordinate sync across Windows 7 boot transitions (640x480 -> 720x400 -> 1024x768 -> 1280x720)
+        val resolutions = listOf(640 to 480, 720 to 400, 1024 to 768, 1280 to 720)
+        val canvasW = 2400f
+        val canvasH = 1080f
+        resolutions.forEach { (w, h) ->
+            val (resolvedW, resolvedH) = com.ruralerides.snapvm.engine.SnapQgeDisplayClient.resolveActiveFramebufferSize(
+                wineWidth = 0,
+                wineHeight = 0,
+                qgeConnected = true,
+                qgeWidth = w,
+                qgeHeight = h,
+                vncWidth = 640, // stale VNC size must NOT override active SnapQGE resolution
+                vncHeight = 480
+            )
+            assertEquals("Active QGE width must win over stale VNC width", w, resolvedW)
+            assertEquals("Active QGE height must win over stale VNC height", h, resolvedH)
+            val mappedCenter = com.ruralerides.snapvm.engine.TouchInputCalibration.mapCanvasPointToFramebuffer(
+                touchX = canvasW / 2f,
+                touchY = canvasH / 2f,
+                canvasWidth = canvasW,
+                canvasHeight = canvasH,
+                fbWidth = resolvedW,
+                fbHeight = resolvedH,
+                scalingMode = com.ruralerides.snapvm.viewmodel.ResolutionScalingMode.FIT_ASPECT
+            )
+            assertTrue(
+                "Direct touch center at ${w}x${h} must map within 1px of (${w / 2}, ${h / 2}), got $mappedCenter",
+                kotlin.math.abs(mappedCenter.first - (w / 2)) <= 1 &&
+                    kotlin.math.abs(mappedCenter.second - (h / 2)) <= 1
+            )
+        }
+        val displayScreenKt = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/ui/screens/DisplayAndConsoleScreen.kt").readText()
+        assertTrue(
+            "DisplayAndConsoleScreen must use SnapQgeDisplayClient.resolveActiveFramebufferSize for live touch/calibration sync",
+            displayScreenKt.contains("SnapQgeDisplayClient.resolveActiveFramebufferSize")
+        )
+
+        // 5. Non-destructive Room migration audit: v17 -> v18 -> v19 executes strictly additive ALTER TABLE statements
+        val recordedSql = mutableListOf<String>()
+        val fakeDb = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.sqlite.db.SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(androidx.sqlite.db.SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                recordedSql.add(args[0].toString())
+            }
+            null
+        } as androidx.sqlite.db.SupportSQLiteDatabase
+        com.ruralerides.snapvm.data.AppDatabase.MIGRATION_17_18.migrate(fakeDb)
+        com.ruralerides.snapvm.data.AppDatabase.MIGRATION_18_19.migrate(fakeDb)
+        assertEquals(2, recordedSql.size)
+        assertTrue("MIGRATION_17_18 must be non-destructive ALTER TABLE", recordedSql[0].startsWith("ALTER TABLE virtual_machines ADD COLUMN highPriorityEmulation"))
+        assertTrue("MIGRATION_18_19 must be non-destructive ALTER TABLE", recordedSql[1].startsWith("ALTER TABLE virtual_machines ADD COLUMN snapQgeAhbEnabled"))
+        assertFalse("Migrations must never DROP or DELETE existing Windows 7 VMs", recordedSql.any { it.contains("DROP", ignoreCase = true) || it.contains("DELETE", ignoreCase = true) })
+    }
 }
