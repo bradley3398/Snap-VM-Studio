@@ -427,4 +427,45 @@ class Win7WddmResetAndLaunchSafetyAuditTest {
             aeroSrc.contains("if (isWin10Or11) 10 else 9")
         )
     }
+
+    @Test
+    fun `qge and vmvga pixel handoff diagnostics, full-frame rebinds, active_depth, and ahb quirk guard are wired`() {
+        val repoRoot = resolveRepoRoot()
+        val qpm = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuProcessManager.kt").readText()
+        val qgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
+        val qemuBuildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+
+        // (A) Kotlin: do not re-persist AHB Auto-Heal quirk when SNAPVM_QGE_AHB=0 is already active
+        assertTrue(
+            "onAhbWatchdogFallback must guard recordAutoHealAhbFallback with launchAhbEnabled",
+            qpm.contains("if (launchAhbEnabled) {\n                                VmRuntimeTunerStore.recordAutoHealAhbFallback") &&
+                qpm.contains("Skipping Auto-Heal AHB quirk persistence (SNAPVM_QGE_AHB=0 already active")
+        )
+
+        // (B1) snapvm_qge.c: console getter, full-frame dirty bounds on switch/rebind/force_2d, src+dst RGB logs
+        assertTrue(
+            "snapvm_qge.c must export snapqge_get_console, reset sample guards, enforce full-frame dirty bounds, and log src+dst RGB stats",
+            qgeC.contains("void *snapqge_get_console(void)") &&
+                qgeC.contains("snapqge_set_full_dirty_locked(w, h)") &&
+                qgeC.contains("snapqge_set_full_dirty_locked(live_w, live_h)") &&
+                qgeC.contains("snapqge_set_full_dirty_locked(fw, fh)") &&
+                qgeC.contains("srcNz=%d/%d dstNz=%d/%d") &&
+                qgeC.contains("firstSrcRgb=0x%06x firstDstRgb=0x%06x") &&
+                qgeC.contains("qemu_console_lookup_default() returned NULL at auto_init") &&
+                qgeC.contains("dpy_switch %dx%d fmt=0x%x stride=%d con=%p ds=%p oldSrc=%p newSrc=%p")
+        )
+
+        // (B2) build_qemu_vmvga_android.sh: active_depth-aware rebind, immediate update, con/frontData/scrBase/firstRgb diag, GMR clear log
+        assertTrue(
+            "build_qemu_vmvga_android.sh must bind with active_depth, call vmvga_console_update immediately, and log con/surface/RGB diagnostics",
+            qemuBuildSh.contains("extern void *snapqge_get_console(void) __attribute__((weak));") &&
+                qemuBuildSh.contains("s->active_depth ? s->active_depth : 32U") &&
+                qemuBuildSh.contains("vmvga_console_update(s->vga.con, 0, 0, (int)s->screen_width, (int)s->screen_height);") &&
+                qemuBuildSh.contains("oldData=%p newData=%p con=%p depth=%u") &&
+                qemuBuildSh.contains("shadowFirstRgb=0x%06x screenFirstRgb=0x%06x") &&
+                qemuBuildSh.contains("con=%p qgeCon=%p conMatch=%u frontData=%p scrBase=%p frontMatch=%u backingValid=%u") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-GMR] screen_base_clear detached") &&
+                !qemuBuildSh.contains("snapvm_count_nonzero_sample")
+        )
+    }
 }

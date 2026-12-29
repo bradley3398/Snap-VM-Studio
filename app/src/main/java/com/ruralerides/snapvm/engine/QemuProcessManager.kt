@@ -1678,7 +1678,14 @@ class QemuProcessManager(
                         ahbDirectEnabled = launchAhbEnabled,
                         onStatusLog = { msg -> appendLog("SYSTEM", msg) },
                         onAhbWatchdogFallback = { reason ->
-                            VmRuntimeTunerStore.recordAutoHealAhbFallback(context, effectiveVmForPlan.id, reason)
+                            if (launchAhbEnabled) {
+                                VmRuntimeTunerStore.recordAutoHealAhbFallback(context, effectiveVmForPlan.id, reason)
+                            } else {
+                                appendLog(
+                                    "SYSTEM",
+                                    "[SNAPVM-QGE] Skipping Auto-Heal AHB quirk persistence (SNAPVM_QGE_AHB=0 already active, reason=$reason)"
+                                )
+                            }
                             _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
                         },
                         onFallbackToVnc = { reason ->
