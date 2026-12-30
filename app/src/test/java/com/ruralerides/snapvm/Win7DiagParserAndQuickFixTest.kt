@@ -1,0 +1,228 @@
+package com.ruralerides.snapvm
+
+import android.content.SharedPreferences
+import com.ruralerides.snapvm.engine.DebugBundleExporter
+import com.ruralerides.snapvm.engine.DeviceHardwareProfiler
+import com.ruralerides.snapvm.engine.LiveDisplayPathMode
+import com.ruralerides.snapvm.engine.NativeBinaryAuditor
+import com.ruralerides.snapvm.engine.VmRuntimeTunerConfig
+import com.ruralerides.snapvm.engine.VmRuntimeTunerStore
+import com.ruralerides.snapvm.engine.Win7VmvgaDiagParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class Win7DiagParserAndQuickFixTest {
+
+    private class FakeSharedPreferences : SharedPreferences {
+        private val map = linkedMapOf<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = map.toMutableMap()
+        override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            (map[key] as? MutableSet<String>) ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int = (map[key] as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = (map[key] as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = (map[key] as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (map[key] as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = map.containsKey(key)
+        override fun edit(): SharedPreferences.Editor = EditorImpl()
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+        private inner class EditorImpl : SharedPreferences.Editor {
+            private val pending = linkedMapOf<String, Any?>()
+            private var clearAll = false
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { if (key != null) pending[key] = values }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean {
+                apply()
+                return true
+            }
+            override fun apply() {
+                if (clearAll) map.clear()
+                for ((k, v) in pending) {
+                    if (v == null) map.remove(k) else map[k] = v
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `parser extracts qge_black diag, d3d9 failures, and avoids fabricated zeros when empty`() {
+        val empty = Win7VmvgaDiagParser.parse(emptyList())
+        assertFalse(empty.hasAnySignal)
+        assertNull(empty.latestDiag)
+        assertNull(empty.firstD3d9FailureSummary)
+        assertTrue(empty.toFormattedSummary().contains("not reported"))
+
+        val sampleLogs = listOf(
+            "[SNAPVM-VMVGA-D3D11] initialized OK (d3d11Ready=1 featureLevel=0xb000 hr=0x00000000)",
+            "[SNAPVM-VMVGA] SVGA_REG_ENABLE=1 w=1024 h=768 bpp=32 stride=4096 vramMb=256 dxvkReady=1 dxvkD3d11Ready=1 dxCapable=0",
+            "[SNAPVM-VMVGA-D3D9] fail stage=create_ps sid=2 hr=0x8876086c",
+            "[SNAPVM-VMVGA-D3D9] fail stage=create_ps sid=2 hr=0x8876086c",
+            "[SNAPVM-VMVGA-DIAG] phase=post_watchdog presents=0 blits=0 readbackOk=0 readbackFail=0 wsiAcquireOk=0 wsiAcquireErr=0 ahbSent=0 vramMb=256 dxvkReady=1 dxvkD3d11Ready=1 dxCapable=0 screenDef=1 gmrfbBlits=0 gbUpdates=38 syncRbOk=0 syncRbFail=0 d3d9RbOk=0 d3d11RbOk=0 cpuShadowOnly=35 d3d9Resident=0 d3d11Resident=0 deferred=0 holdFrames=0 directActive=0 activeSid=1 shadowNonZero=256 screenNonZero=256 shadowFirstRgb=0x093c7b screenFirstRgb=0x093c7b con=0x1 qgeCon=0x1 conMatch=1 frontData=0x2 scrBase=0x2 frontMatch=1 backingValid=0 d3d11Hr=0x00000000 d3d11Fl=0xb000 d3d9FailStage=create_ps d3d9FailHr=0x8876086c lastVkResult=0 lastWsiRc=0",
+            "[SNAPVM-QGE-WATCHDOG] sustained_all_black samples=2 w=1024 h=768 ahbFrames=0 dpyUpdates=1482 srcNz=0/256 dstNz=0/256 firstSrcRgb=0x000000 firstDstRgb=0x000000",
+            "[SNAPVM-VMVGA-DIAG] phase=qge_black presents=0 blits=0 readbackOk=0 readbackFail=0 wsiAcquireOk=0 wsiAcquireErr=0 ahbSent=0 vramMb=256 dxvkReady=1 dxvkD3d11Ready=1 dxCapable=0 screenDef=1 gmrfbBlits=0 gbUpdates=42 syncRbOk=0 syncRbFail=0 d3d9RbOk=0 d3d11RbOk=0 cpuShadowOnly=39 d3d9Resident=0 d3d11Resident=0 deferred=0 holdFrames=0 directActive=0 activeSid=1 shadowNonZero=0 screenNonZero=0 shadowFirstRgb=0x000000 screenFirstRgb=0x000000 con=0x1 qgeCon=0x1 conMatch=1 frontData=0x2 scrBase=0x2 frontMatch=1 backingValid=0 d3d11Hr=0x00000000 d3d11Fl=0xb000 d3d9FailStage=create_ps d3d9FailHr=0x8876086c lastVkResult=0 lastWsiRc=0"
+        )
+
+        val report = Win7VmvgaDiagParser.parse(sampleLogs)
+        assertTrue(report.hasAnySignal)
+        assertEquals(listOf("post_watchdog", "qge_black"), report.diagPhasesSeen)
+        assertEquals("qge_black", report.latestDiag?.phase)
+        assertEquals("create_ps", report.latestDiag?.d3d9FailStage)
+        assertEquals("0x8876086c", report.latestDiag?.d3d9FailHr)
+        assertEquals(0, report.latestDiag?.screenNonZero)
+        assertEquals(true, report.latestDiag?.conMatch)
+        assertEquals(true, report.latestDiag?.frontMatch)
+        assertEquals(2, report.d3d9Failures.size)
+        assertEquals(1, report.watchdogEvents.size)
+        assertTrue(report.buildRootCauseHeadline().contains("create_ps"))
+        assertTrue(report.buildRootCauseHeadline().contains("0x8876086c"))
+
+        val formatted = report.toFormattedSummary(
+            vmName = "Windows 7 Ultimate",
+            tunerConfig = VmRuntimeTunerConfig(
+                autoHealAhbFallback = true,
+                autoHealAhbReason = "sustained_all_black"
+            )
+        )
+        assertTrue(formatted.contains("count=2"))
+        assertTrue(formatted.contains("Auto-Heal AHB Quirk: ACTIVE (sustained_all_black)"))
+        assertTrue(formatted.contains("post_watchdog -> qge_black"))
+    }
+
+    @Test
+    fun `debug bundle exporter includes parsed d3d9 summary and sanitizes secrets`() {
+        val profile = com.ruralerides.snapvm.engine.DeviceHardwareProfile(
+            deviceModel = "SM-S936U",
+            socModel = "Snapdragon 8 Elite",
+            primaryAbi = "arm64-v8a",
+            supportedAbis = listOf("arm64-v8a"),
+            coreCount = 8,
+            bigCoreIndices = listOf(6, 7),
+            littleCoreIndices = listOf(0, 1, 2, 3, 4, 5),
+            clusterMaxFreqKhz = listOf(3_530_000L, 4_470_000L),
+            cpuTopology = com.ruralerides.snapvm.engine.HostCpuTopologyClass.BIG_LITTLE,
+            cpuFeatures = com.ruralerides.snapvm.engine.HostCpuFeatureFlags(hasAsimd = true, hasAtomicsLse = true),
+            glRenderer = "Adreno 830",
+            glVendor = "Qualcomm",
+            gpuFamily = com.ruralerides.snapvm.engine.HostGpuFamily.ADRENO_8XX,
+            vulkanApiVersion = "1.3",
+            supportsAhbExternalMemory = true,
+            supportsNativeBcnCompression = true,
+            totalRamMb = 12288L,
+            availableRamMb = 6144L,
+            ramTier = com.ruralerides.snapvm.engine.HostRamTier.FLAGSHIP_12GB,
+            virtualizationTier = com.ruralerides.snapvm.engine.HostVirtualizationTier.TIER_3_PROTECTED_AVF_ONLY,
+            supportedRefreshRatesHz = listOf(60, 120),
+            supportsLtpoVariableRefresh = true,
+            nativeAudioSampleRateHz = 48000,
+            nativeAudioFramesPerBurst = 192,
+            supportsLowLatencyAAudioMmap = true
+        )
+        val text = DebugBundleExporter.buildSanitizedReportText(
+            profile = profile,
+            binaryReport = NativeBinaryAuditor.NativeBinaryAuditReport(components = emptyMap()),
+            vm = null,
+            rawLaunchCommandArgs = listOf("-drive", "file=/storage/emulated/0/ISOs/win7.iso", "token=supersecret123"),
+            recentLogLines = listOf(
+                "[SNAPVM-VMVGA-D3D9] fail stage=draw_primitive sid=10 hr=0x88760868"
+            ),
+            tunerConfig = VmRuntimeTunerConfig(displayPathMode = LiveDisplayPathMode.MEMFD_2D_SAFE)
+        )
+        assertTrue(text.contains("Win7 / VMVGA / D3D9 / QGE Forensic Summary"))
+        assertTrue(text.contains("stage=draw_primitive"))
+        assertTrue(text.contains("0x88760868"))
+        assertTrue(text.contains("token=<REDACTED>"))
+        assertFalse(text.contains("supersecret123"))
+        assertTrue(text.contains("<redacted_path>/win7.iso"))
+    }
+
+    @Test
+    fun `tuner store clears ahb and vnc quirks independently and toggles display mode`() {
+        val prefs = FakeSharedPreferences()
+        VmRuntimeTunerStore.saveToPrefs(
+            prefs,
+            vmId = 7,
+            config = VmRuntimeTunerConfig(
+                displayPathMode = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD,
+                autoHealAhbFallback = true,
+                autoHealAhbReason = "zero_presents",
+                autoHealVncFallback = true,
+                autoHealVncReason = "socket_reset"
+            )
+        )
+
+        val afterClearAhb = VmRuntimeTunerStore.clearAhbQuirkInPrefs(prefs, 7)
+        assertFalse(afterClearAhb.autoHealAhbFallback)
+        assertNull(afterClearAhb.autoHealAhbReason)
+        assertTrue(afterClearAhb.autoHealVncFallback)
+        assertEquals("socket_reset", afterClearAhb.autoHealVncReason)
+
+        val afterSafe2d = VmRuntimeTunerStore.setDisplayPathModeInPrefs(prefs, 7, LiveDisplayPathMode.MEMFD_2D_SAFE)
+        assertEquals(LiveDisplayPathMode.MEMFD_2D_SAFE, afterSafe2d.displayPathMode)
+        assertTrue(afterSafe2d.autoHealVncFallback)
+
+        val afterClearVnc = VmRuntimeTunerStore.clearVncQuirkInPrefs(prefs, 7)
+        assertFalse(afterClearVnc.autoHealVncFallback)
+        assertNull(afterClearVnc.autoHealVncReason)
+        assertEquals(LiveDisplayPathMode.MEMFD_2D_SAFE, afterClearVnc.displayPathMode)
+    }
+
+    @Test
+    fun `watchdog banner, quick fix panel, and one-tap diag export are wired in ui`() {
+        val root = if (File("app").exists()) File(".") else File("..")
+        val display = File(root, "app/src/main/java/com/ruralerides/snapvm/ui/screens/DisplayAndConsoleScreen.kt").readText()
+        val editSheet = File(root, "app/src/main/java/com/ruralerides/snapvm/ui/screens/EditVmSheet.kt").readText()
+        val tunerSheet = File(root, "app/src/main/java/com/ruralerides/snapvm/ui/components/LiveDisplayInputTunerSheet.kt").readText()
+
+        assertTrue(display.contains("WatchdogRecoveryBanner("))
+        assertTrue(display.contains("Win7VmvgaDiagParser.parse("))
+        assertTrue(display.contains("launchSanitizedDiagBundleShare("))
+        assertTrue(editSheet.contains("VmQuickFixAndQuirkPanel("))
+        assertTrue(editSheet.contains("VmRuntimeTunerStore"))
+        assertTrue(editSheet.contains(".clearAhbQuirk("))
+        assertTrue(editSheet.contains(".clearVncQuirk("))
+        assertTrue(tunerSheet.contains("live_tuner_export_diag_button"))
+    }
+
+    @Test
+    fun `parser extracts sid transitions, zero-surface, and evict events`() {
+        val sidOnly = Win7VmvgaDiagParser.parse(
+            listOf("[SNAPVM-VMVGA-SID] event=bind path=2d oldSid=1 newSid=8 flags=0x400 fmt=1 1024x768 mobid=42 contentValid=1 d3d9Res=0 d3d11Res=0 mip0=0x1000 mobAuth=0")
+        )
+        assertTrue(sidOnly.hasAnySignal)
+        assertEquals(1, sidOnly.sidTransitions.size)
+        assertTrue(sidOnly.zeroSurfaceEvents.isEmpty())
+        assertTrue(sidOnly.evictEvents.isEmpty())
+
+        val combined = Win7VmvgaDiagParser.parse(
+            listOf(
+                "[SNAPVM-VMVGA-SID] event=bind path=3d oldSid=1 newSid=8 flags=0x400 fmt=1 1024x768 mobid=42 contentValid=1 d3d9Res=0 d3d11Res=0 mip0=0x1000 mobAuth=0",
+                "[SNAPVM-VMVGA-SID] event=suppress_black_overwrite sid=8 mobid=42 mobReadOk=1 mobPitch=4096 hostPitch=4096 shadowNz=0 screenNz=256 screenRgb=0x093c7b d3d9Res=0 d3d11Res=0 contentValid=1 backingValid=0",
+                "[SNAPVM-VMVGA-ZERO] path=3d sid=8 sub=0 backend=cpu flags=0x400 fmt=1 1024x768 mobid=42 d3d9Res=0 d3d11Res=0",
+                "[SNAPVM-VMVGA-EVICT] sid=8 activeSid=8 flags=0x400 fmt=1 1024x768 mobid=42 d3d9Res=0 d3d11Res=0"
+            )
+        )
+        assertTrue(combined.hasAnySignal)
+        assertEquals(2, combined.sidTransitions.size)
+        assertEquals(1, combined.zeroSurfaceEvents.size)
+        assertEquals(1, combined.evictEvents.size)
+        val summary = combined.toFormattedSummary()
+        assertTrue(summary.contains("SID / GB-Update / Overwrite Events (2):"))
+        assertTrue(summary.contains("suppress_black_overwrite"))
+        assertTrue(summary.contains("Zero-Surface Events (1):"))
+        assertTrue(summary.contains("Surface Evict Events (1):"))
+    }
+}

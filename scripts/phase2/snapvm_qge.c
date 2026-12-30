@@ -1144,7 +1144,6 @@ static void snapqge_dpy_mouse_set(DisplayChangeListener *dcl, int x, int y, bool
 
 static void snapqge_dpy_cursor_define(DisplayChangeListener *dcl, QEMUCursor *cursor)
 {
-    (void)dcl;
     snapqge_lock();
     if (g_qge_cursor != NULL) {
         cursor_unref(g_qge_cursor);
@@ -1153,6 +1152,10 @@ static void snapqge_dpy_cursor_define(DisplayChangeListener *dcl, QEMUCursor *cu
     if (cursor != NULL) {
         cursor_ref(cursor);
         g_qge_cursor = cursor;
+    }
+    DisplaySurface *ds = snapqge_live_surface_locked(dcl);
+    if (ds != NULL && ds->image != NULL) {
+        snapqge_set_full_dirty_locked(surface_width(ds), surface_height(ds));
     }
     snapqge_unlock();
 }

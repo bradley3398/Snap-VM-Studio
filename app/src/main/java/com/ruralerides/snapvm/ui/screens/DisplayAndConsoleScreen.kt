@@ -915,6 +915,11 @@ private fun DisplayConsoleBody(
     val activeUsbController by runtimeProcessManager.activeUsbController.collectAsStateWithLifecycle()
     val lastPreLaunchReclaim by runtimeProcessManager.lastPreLaunchRamReclaim.collectAsStateWithLifecycle()
     val liveDisplayPathMode by runtimeProcessManager.liveDisplayPathMode.collectAsStateWithLifecycle()
+    val qgeFallbackEvent by runtimeProcessManager.qgeFallbackEvent.collectAsStateWithLifecycle()
+    var dismissedWatchdogKey by remember(activeVm?.id) { mutableStateOf<String?>(null) }
+    val liveWin7DiagReport = remember(consoleLogs.size) {
+        com.ruralerides.snapvm.engine.Win7VmvgaDiagParser.parse(consoleLogs.map { it.text })
+    }
     var liveTunerConfig by remember(activeVm?.id) {
         mutableStateOf(
             com.ruralerides.snapvm.engine.VmRuntimeTunerStore.load(
@@ -1329,6 +1334,74 @@ private fun DisplayConsoleBody(
                         onSendVncPointer = onSendVncPointer,
                         onSendCtrlAltDel = onSendCtrlAltDel
                     )
+
+                    val latestWatchdogLine = liveWin7DiagReport.watchdogEvents.lastOrNull()
+                    val watchdogTriggerKey = qgeFallbackEvent?.let { "qge_fb:$it" }
+                        ?: latestWatchdogLine?.let { "wd:$it" }
+                    val showWatchdogBanner = activeVm != null &&
+                        !isSandboxSession &&
+                        watchdogTriggerKey != null &&
+                        watchdogTriggerKey != dismissedWatchdogKey
+                    val watchdogTitle = when {
+                        qgeFallbackEvent != null -> "Display Fallback Active"
+                        latestWatchdogLine?.contains("[SNAPVM-QGE-WATCHDOG]") == true -> "Black-Screen Watchdog Triggered"
+                        else -> "VMVGA Watchdog Switched to 2D Safe"
+                    }
+                    val watchdogReason = qgeFallbackEvent
+                        ?: liveWin7DiagReport.buildRootCauseHeadline()
+                    val watchdogDiagHint = liveWin7DiagReport.firstD3d9FailureSummary
+                        ?: liveWin7DiagReport.latestDiag?.let { d ->
+                            val screenInfo = d.screenNonZero?.let { "screen=${it}/256" }
+                            val d3dInfo = d.d3d11Hr?.let { "d3d11Hr=$it" }
+                            val vkInfo = d.lastVkResult?.takeIf { it != 0 }?.let { "vk=$it" }
+                            listOfNotNull(d.phase?.let { "phase=$it" }, screenInfo, d3dInfo, vkInfo)
+                                .joinToString(" • ")
+                                .takeIf { it.isNotBlank() }
+                        }
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        com.ruralerides.snapvm.ui.components.WatchdogRecoveryBanner(
+                            visible = showWatchdogBanner,
+                            title = watchdogTitle,
+                            reasonSummary = watchdogReason,
+                            currentMode = liveDisplayPathMode,
+                            diagHint = watchdogDiagHint,
+                            onRetryAuto3d = {
+                                val vmId = activeVm?.id ?: return@WatchdogRecoveryBanner
+                                liveTunerConfig = runtimeProcessManager.resetAutoHealAndRetest(vmId)
+                                dismissedWatchdogKey = watchdogTriggerKey
+                            },
+                            onSwitchSafe2d = {
+                                val vmId = activeVm?.id ?: return@WatchdogRecoveryBanner
+                                liveTunerConfig = runtimeProcessManager.applyLiveDisplayPathMode(
+                                    vmId,
+                                    com.ruralerides.snapvm.engine.LiveDisplayPathMode.MEMFD_2D_SAFE
+                                )
+                                dismissedWatchdogKey = watchdogTriggerKey
+                            },
+                            onSwitchVnc = {
+                                val vmId = activeVm?.id ?: return@WatchdogRecoveryBanner
+                                liveTunerConfig = runtimeProcessManager.applyLiveDisplayPathMode(
+                                    vmId,
+                                    com.ruralerides.snapvm.engine.LiveDisplayPathMode.VNC_FALLBACK
+                                )
+                                onConnectVnc(displayPort)
+                                dismissedWatchdogKey = watchdogTriggerKey
+                            },
+                            onExportDiag = {
+                                com.ruralerides.snapvm.ui.components.launchSanitizedDiagBundleShare(
+                                    context = context,
+                                    vm = activeVm,
+                                    rawLaunchCommandArgs = activeCommandLine.split(Regex("\\s+")).filter { it.isNotBlank() },
+                                    recentLogLines = consoleLogs.map { it.text }
+                                )
+                            },
+                            onDismiss = { dismissedWatchdogKey = watchdogTriggerKey },
+                            modifier = Modifier.widthIn(max = 560.dp)
+                        )
+                    }
                 }
             } else {
                 DisplayConsoleSerialAndLogPane(
@@ -1534,6 +1607,14 @@ private fun DisplayConsoleBody(
                 { props.onRelaunchSafe2dBoot() }
             } else {
                 null
+            },
+            onExportDiagBundle = {
+                com.ruralerides.snapvm.ui.components.launchSanitizedDiagBundleShare(
+                    context = context,
+                    vm = activeVm,
+                    rawLaunchCommandArgs = activeCommandLine.split(Regex("\\s+")).filter { it.isNotBlank() },
+                    recentLogLines = consoleLogs.map { it.text }
+                )
             },
             onDismiss = { showLiveTunerDialog = false }
         )

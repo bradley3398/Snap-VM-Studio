@@ -235,6 +235,44 @@ object VmRuntimeTunerStore {
         )
     }
 
+    fun clearAhbQuirk(context: Context, vmId: Int): VmRuntimeTunerConfig =
+        clearAhbQuirkInPrefs(prefs(context), vmId)
+
+    fun clearAhbQuirkInPrefs(sp: SharedPreferences, vmId: Int): VmRuntimeTunerConfig {
+        val current = loadFromPrefs(sp, vmId)
+        return saveToPrefs(
+            sp,
+            vmId,
+            current.copy(
+                autoHealAhbFallback = false,
+                autoHealAhbReason = null
+            )
+        )
+    }
+
+    fun clearVncQuirk(context: Context, vmId: Int): VmRuntimeTunerConfig =
+        clearVncQuirkInPrefs(prefs(context), vmId)
+
+    fun clearVncQuirkInPrefs(sp: SharedPreferences, vmId: Int): VmRuntimeTunerConfig {
+        val current = loadFromPrefs(sp, vmId)
+        return saveToPrefs(
+            sp,
+            vmId,
+            current.copy(
+                autoHealVncFallback = false,
+                autoHealVncReason = null
+            )
+        )
+    }
+
+    fun setDisplayPathMode(context: Context, vmId: Int, mode: LiveDisplayPathMode): VmRuntimeTunerConfig =
+        setDisplayPathModeInPrefs(prefs(context), vmId, mode)
+
+    fun setDisplayPathModeInPrefs(sp: SharedPreferences, vmId: Int, mode: LiveDisplayPathMode): VmRuntimeTunerConfig {
+        val current = loadFromPrefs(sp, vmId)
+        return saveToPrefs(sp, vmId, current.copy(displayPathMode = mode))
+    }
+
     /**
      * Returns true when a saved Auto-Heal VNC fallback reason came from a stock QEMU binary
      * without embedded SnapQGE (should not trap QGE-capable `vmvga` launches on VNC).

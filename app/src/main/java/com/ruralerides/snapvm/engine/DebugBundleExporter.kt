@@ -42,11 +42,19 @@ object DebugBundleExporter {
         binaryReport: NativeBinaryAuditor.NativeBinaryAuditReport,
         vm: VirtualMachineEntity?,
         rawLaunchCommandArgs: List<String>,
-        recentLogLines: List<String>
+        recentLogLines: List<String>,
+        tunerConfig: VmRuntimeTunerConfig? = null
     ): String {
         val sb = StringBuilder()
+        val diagReport = Win7VmvgaDiagParser.parse(recentLogLines)
         sb.appendLine("=== SnapVM Studio Diagnostic Bundle (Sanitized) ===")
         sb.appendLine("GeneratedTimestampMs: ${System.currentTimeMillis()}")
+        sb.appendLine()
+        sb.appendLine(
+            sanitizeDiagnosticString(
+                diagReport.toFormattedSummary(vmName = vm?.name, tunerConfig = tunerConfig)
+            )
+        )
         sb.appendLine()
         sb.appendLine("--- 1. DeviceHardwareProfile ---")
         sb.appendLine("DeviceModel: ${profile.deviceModel}")
@@ -97,12 +105,16 @@ object DebugBundleExporter {
     ): Pair<File, File> {
         val profile = DeviceHardwareProfiler.getOrProbeProfile(context)
         val binaryReport = NativeBinaryAuditor.auditAllComponents(context)
+        val tunerConfig = vm?.let {
+            VmRuntimeTunerStore.load(context, it.id, it.targetGuestRefreshRateHz)
+        }
         val reportText = buildSanitizedReportText(
             profile = profile,
             binaryReport = binaryReport,
             vm = vm,
             rawLaunchCommandArgs = rawLaunchCommandArgs,
-            recentLogLines = recentLogLines
+            recentLogLines = recentLogLines,
+            tunerConfig = tunerConfig
         )
 
         val exportDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }

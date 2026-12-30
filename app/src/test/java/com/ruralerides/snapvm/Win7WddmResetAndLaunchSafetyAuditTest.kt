@@ -518,4 +518,55 @@ class Win7WddmResetAndLaunchSafetyAuditTest {
                 qemuBuildSh.contains("\"gb_query_create\"")
         )
     }
+
+    @Test
+    fun `vnc quirk guard, cursor dirty mark, sid zero evict diagnostics, overwrite guard, and qubevm patches are wired`() {
+        val repoRoot = resolveRepoRoot()
+        val qpm = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuProcessManager.kt").readText()
+        val qgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
+        val qemuBuildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        val aeroSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuNextGenGpuAndAeroEngine.kt").readText()
+
+        // (A) Kotlin: VNC fallback quirk guard matching launchAhbEnabled
+        assertTrue(
+            "onFallbackToVnc must guard recordAutoHealVncFallback against re-persisting when already in VNC fallback",
+            qpm.contains("val shouldPersistVncQuirk =") &&
+                qpm.contains("if (shouldPersistVncQuirk) {\n                                VmRuntimeTunerStore.recordAutoHealVncFallback") &&
+                qpm.contains("Skipping Auto-Heal VNC quirk persistence")
+        )
+
+        // (B1) snapvm_qge.c: cursor_define marks full dirty bounds under lock
+        val cursorDefineStart = qgeC.indexOf("static void snapqge_dpy_cursor_define(")
+        val cursorDefineEnd = qgeC.indexOf("static const DisplayChangeListenerOps", cursorDefineStart)
+        val cursorDefineBody = qgeC.substring(cursorDefineStart, cursorDefineEnd)
+        assertTrue(
+            "snapqge_dpy_cursor_define must mark full dirty bounds inside snapqge_lock()",
+            cursorDefineBody.contains("snapqge_lock();") &&
+                cursorDefineBody.contains("snapqge_live_surface_locked(dcl)") &&
+                cursorDefineBody.contains("snapqge_set_full_dirty_locked(surface_width(ds), surface_height(ds));") &&
+                cursorDefineBody.contains("snapqge_unlock();")
+        )
+
+        // (B2) build_qemu_vmvga_android.sh: SID/ZERO/EVICT/GB-UPDATE/cpuShadowOnly, overwrite guard, QubeVM cursor/FIFO
+        assertTrue(
+            "build_qemu_vmvga_android.sh must wire capped SID/ZERO/EVICT/GB-UPDATE/cpuShadowOnly hooks, black-overwrite guard, and QubeVM cursor/FIFO patches",
+            qemuBuildSh.contains("static void snapvm_log_sid_transition_fields(") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-SID] event=bind") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-SID] event=suppress_black_overwrite") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-SID] event=cpu_shadow_only") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-SID] event=gb_update path=2d-cpu") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-SID] event=gb_update path=3d") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-ZERO] path=2d") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-ZERO] path=3d") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-EVICT]") &&
+                qemuBuildSh.contains("vmsvga3d_d3d10_mob_subresource_layout_live(&snap_entry, snap_surf, 0, &snap_mob_layout)") &&
+                qemuBuildSh.contains("vmsvga3d_mob_read(s, snap_mob, snap_mob_layout.subresource_offset") &&
+                qemuBuildSh.contains("SNAPVM_QUBE_CURSOR_BYPASS3") &&
+                qemuBuildSh.contains("SNAPVM_QUBE_RGBA_CURSOR_BYPASS3") &&
+                qemuBuildSh.contains("SNAPVM_QUBE_EARLY_FIFO_CAPS")
+        )
+
+        // Win7 vmvga.vgpu=9 stays unchanged
+        assertTrue(aeroSrc.contains("if (isWin10Or11) 10 else 9"))
+    }
 }

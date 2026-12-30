@@ -228,12 +228,14 @@ fun EditVmBottomSheet(
     var pinPerformanceCores by remember(vm.id) { mutableStateOf(vm.pinPerformanceCores) }
     var fastTrimDiscard by remember(vm.id) { mutableStateOf(vm.fastTrimDiscard) }
     var ramPreallocEnabled by remember(vm.id) { mutableStateOf(vm.ramPreallocEnabled) }
-    var preLaunchRamBoostEnabled by remember(vm.id) {
+    var runtimeTunerConfig by remember(vm.id) {
         mutableStateOf(
             com.ruralerides.snapvm.engine.VmRuntimeTunerStore
                 .load(pointerSpeedCtx, vm.id, vm.targetGuestRefreshRateHz)
-                .preLaunchRamBoostEnabled
         )
+    }
+    var preLaunchRamBoostEnabled by remember(vm.id) {
+        mutableStateOf(runtimeTunerConfig.preLaunchRamBoostEnabled)
     }
     var noHpetOnX86 by remember(vm.id) { mutableStateOf(vm.noHpetOnX86) }
     var hyperVEnlightenments by remember(vm.id) { mutableStateOf(vm.hyperVEnlightenments) }
@@ -1582,6 +1584,50 @@ fun EditVmBottomSheet(
 
                                 // TAB 5: GPU & DISPLAY
                                 4 -> {
+                                    com.ruralerides.snapvm.ui.components.VmQuickFixAndQuirkPanel(
+                                        vmName = vm.name,
+                                        tunerConfig = runtimeTunerConfig,
+                                        onClearAhbQuirk = {
+                                            runtimeTunerConfig = com.ruralerides.snapvm.engine.VmRuntimeTunerStore
+                                                .clearAhbQuirk(pointerSpeedCtx, vm.id)
+                                        },
+                                        onClearVncQuirk = {
+                                            runtimeTunerConfig = com.ruralerides.snapvm.engine.VmRuntimeTunerStore
+                                                .clearVncQuirk(pointerSpeedCtx, vm.id)
+                                        },
+                                        onResetAllQuirks = {
+                                            runtimeTunerConfig = com.ruralerides.snapvm.engine.VmRuntimeTunerStore
+                                                .resetAutoHeal(pointerSpeedCtx, vm.id)
+                                        },
+                                        onSelectDisplayMode = { mode ->
+                                            runtimeTunerConfig = com.ruralerides.snapvm.engine.VmRuntimeTunerStore
+                                                .setDisplayPathMode(pointerSpeedCtx, vm.id, mode)
+                                        },
+                                        onExportDiagBundle = {
+                                            val crashLines = com.ruralerides.snapvm.CrashRecoveryStore
+                                                .peekLastCrashReport(pointerSpeedCtx)
+                                                ?.lines()
+                                                .orEmpty()
+                                            com.ruralerides.snapvm.ui.components.launchSanitizedDiagBundleShare(
+                                                context = pointerSpeedCtx,
+                                                vm = vm,
+                                                rawLaunchCommandArgs = customFlags.split(Regex("\\s+")).filter { it.isNotBlank() },
+                                                recentLogLines = crashLines
+                                            )
+                                        },
+                                        onCopyDiagSummary = {
+                                            val crashLines = com.ruralerides.snapvm.CrashRecoveryStore
+                                                .peekLastCrashReport(pointerSpeedCtx)
+                                                ?.lines()
+                                                .orEmpty()
+                                            com.ruralerides.snapvm.ui.components.copyParsedDiagSummaryToClipboard(
+                                                context = pointerSpeedCtx,
+                                                vmName = vm.name,
+                                                tunerConfig = runtimeTunerConfig,
+                                                recentLogLines = crashLines
+                                            )
+                                        }
+                                    )
                                     CategorySectionCard("Windows Real 3D GPU Profiles (Per Windows Version — No Code 43)", Icons.Default.Bolt, accentSecondary = true) {
                                         Text(
                                             text = "Pick the real hardware 3D GPU that matches your OS. Stock vmware-svga is 2D-only SVGA-II (PCI 15AD:0405, causes Code 43 with VMware WDDM vm3d). Use 'Win7/Vista Aero (VMVGA+DXVK)' for QEMU 11.2.0 VMVGA + standalone INF 8.17.03 Aero Glass (or Linux vmwgfx), or VirtIO-VGA VirGL / Vulkan Venus for VirtIO 3D.",

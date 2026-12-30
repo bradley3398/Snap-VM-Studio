@@ -107,6 +107,7 @@ fun LiveDisplayInputTunerDialog(
     onResyncGeometryNow: () -> String,
     onResetAutoHealAndRetest: () -> Unit,
     onRelaunchSafe2dBoot: (() -> Unit)? = null,
+    onExportDiagBundle: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
@@ -337,6 +338,21 @@ fun LiveDisplayInputTunerDialog(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "Relaunch Safe 2D Boot (-vga std)",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                            if (onExportDiagBundle != null) {
+                                OutlinedButton(
+                                    onClick = onExportDiagBundle,
+                                    shape = tokens.buttonShape(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("live_tuner_export_diag_button")
+                                ) {
+                                    Text(
+                                        text = "Export D3D9 / QGE Diagnostic Bundle",
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                 }

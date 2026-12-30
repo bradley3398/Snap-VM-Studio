@@ -1689,7 +1689,18 @@ class QemuProcessManager(
                             _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
                         },
                         onFallbackToVnc = { reason ->
-                            VmRuntimeTunerStore.recordAutoHealVncFallback(context, effectiveVmForPlan.id, reason)
+                            val shouldPersistVncQuirk =
+                                effectiveLaunchDisplayPath != LiveDisplayPathMode.VNC_FALLBACK &&
+                                    !resolvedTunerConfig.autoHealVncFallback &&
+                                    _liveDisplayPathMode.value != LiveDisplayPathMode.VNC_FALLBACK
+                            if (shouldPersistVncQuirk) {
+                                VmRuntimeTunerStore.recordAutoHealVncFallback(context, effectiveVmForPlan.id, reason)
+                            } else {
+                                appendLog(
+                                    "SYSTEM",
+                                    "[SNAPVM-QGE] Skipping Auto-Heal VNC quirk persistence (VNC fallback already active, reason=$reason)"
+                                )
+                            }
                             _liveDisplayPathMode.value = LiveDisplayPathMode.VNC_FALLBACK
                             _activeQgeDisplayClient.value = null
                             sessionQgeDisplayClient = null
