@@ -483,4 +483,24 @@ class Win7DiagParserAndQuickFixTest {
         assertEquals("[SNAPVM-VMVGA-DIAG] phase=post_d3d9_res screenNonZero=128", merged.last())
         assertEquals(1, merged.count { it == "session_line_3000" })
     }
+
+    @Test
+    fun `draw divisor expansion telemetry parses cleanly and Phase 2 rev_b invariants are present`() {
+        val line = "[SNAPVM-VMVGA-DRAW-DIV] expanded numDecls=10 numStreams=1 numDivisors=1 div0=0x00000001 rawStream0=0x80 resolvedStream0=0 vbSid0=14 cap_reached=0"
+        assertTrue(QemuProcessManager.isBenignStderrWarning(line))
+
+        val report = Win7VmvgaDiagParser.parse(listOf(line))
+        assertTrue(report.hasAnySignal)
+        assertEquals(1, report.drawDivisorEvents.size)
+        assertTrue(report.toFormattedSummary().contains("Draw Divisor Expansion Events (1):"))
+        assertTrue(report.toFormattedSummary().contains("rawStream0=0x80"))
+
+        val root = if (File("app").exists()) File(".") else File("..")
+        val vmvgaSh = File(root, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        assertTrue(vmvgaSh.contains("rev=vmvga_rev_2026_12_30_b"))
+        assertTrue(vmvgaSh.contains("SNAPVM_VMVGA_DRAW_DIVISOR_EXPANSION"))
+        assertTrue(vmvgaSh.contains("SVGA3D_VERTEX_ELEMENT_RESPECT_STREAM"))
+        assertTrue(vmvgaSh.contains("snapvm_build_per_decl_divisors"))
+        assertTrue(vmvgaSh.contains("SNAPVM_VMVGA_VGPU9_DIVISOR_SPLIT"))
+    }
 }

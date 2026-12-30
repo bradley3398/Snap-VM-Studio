@@ -765,6 +765,9 @@ namespace snapvm_vk_filter {
             "SnapVM Vulkan Filter: physicalDevice=%s vendor=0x%x device=0x%x driverVersion=0x%x",
             props.deviceName, props.vendorID, props.deviceID, props.driverVersion);
         dxvk::Logger::info(devBuf);
+        std::fprintf(stderr, "[SNAPVM-VMVGA-VK] physicalDevice=%s vendor=0x%x device=0x%x driverVersion=0x%x\n",
+            props.deviceName, props.vendorID, props.deviceID, props.driverVersion);
+        std::fflush(stderr);
       }
     }
     VkDeviceCreateInfo mod = *pCreateInfo;

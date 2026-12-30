@@ -134,6 +134,7 @@ object Win7VmvgaDiagParser {
         val d3d9ReadbackSamples: List<String> = emptyList(),
         val vkLoaderEvents: List<String> = emptyList(),
         val aaudioEvents: List<String> = emptyList(),
+        val drawDivisorEvents: List<String> = emptyList(),
         val cappedTags: Set<String> = emptySet(),
         val matchedRawLines: List<String> = emptyList()
     ) {
@@ -157,7 +158,8 @@ object Win7VmvgaDiagParser {
                 cmdEvents.isNotEmpty() ||
                 d3d9ReadbackSamples.isNotEmpty() ||
                 vkLoaderEvents.isNotEmpty() ||
-                aaudioEvents.isNotEmpty()
+                aaudioEvents.isNotEmpty() ||
+                drawDivisorEvents.isNotEmpty()
 
         val firstD3d9FailureSummary: String?
             get() {
@@ -341,6 +343,10 @@ object Win7VmvgaDiagParser {
                 appendLine("AAudio Events (${aaudioEvents.size}):")
                 aaudioEvents.takeLast(8).forEach { appendLine("  - $it") }
             }
+            if (drawDivisorEvents.isNotEmpty()) {
+                appendLine("Draw Divisor Expansion Events (${drawDivisorEvents.size}):")
+                drawDivisorEvents.takeLast(8).forEach { appendLine("  - $it") }
+            }
             if (cappedTags.isNotEmpty()) {
                 appendLine("Capped Diagnostic Streams (cap_reached=1): ${cappedTags.sorted().joinToString(", ")}")
             }
@@ -394,6 +400,7 @@ object Win7VmvgaDiagParser {
         val d3d9ReadbackSamples = mutableListOf<String>()
         val vkLoaderEvents = mutableListOf<String>()
         val aaudioEvents = mutableListOf<String>()
+        val drawDivisorEvents = mutableListOf<String>()
         val cappedTags = linkedSetOf<String>()
         val matchedRaw = mutableListOf<String>()
         val tagRegex = Regex("""\[(SNAPVM-[A-Z0-9-]+)\]""")
@@ -567,6 +574,10 @@ object Win7VmvgaDiagParser {
                 matched = true
                 aaudioEvents.add(line)
             }
+            if (line.contains("[SNAPVM-VMVGA-DRAW-DIV]")) {
+                matched = true
+                drawDivisorEvents.add(line)
+            }
             if (line.contains("cap_reached=1")) {
                 val tagName = tagRegex.find(line)?.groupValues?.get(1) ?: "DIAG"
                 cappedTags.add(tagName)
@@ -640,6 +651,7 @@ object Win7VmvgaDiagParser {
             d3d9ReadbackSamples = d3d9ReadbackSamples,
             vkLoaderEvents = vkLoaderEvents,
             aaudioEvents = aaudioEvents,
+            drawDivisorEvents = drawDivisorEvents,
             cappedTags = cappedTags,
             matchedRawLines = matchedRaw
         )

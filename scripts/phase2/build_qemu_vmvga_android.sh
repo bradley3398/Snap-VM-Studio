@@ -3276,7 +3276,7 @@ if vmvga_c.is_file():
             '              if (s->enable) {\n'
             '                  if (!snapvm_build_fp_logged) {\n'
             '                      snapvm_build_fp_logged = 1U;\n'
-            '                      fprintf(stderr, "[SNAPVM-VMVGA-BUILD] rev=vmvga_rev_2026_12_30_a qgeRev=qge_rev_2026_12_30_a w=%u h=%u vramMb=%u dxvkReady=%u dxvkD3d11Ready=%u dxCapable=%u\\n",\n'
+            '                      fprintf(stderr, "[SNAPVM-VMVGA-BUILD] rev=vmvga_rev_2026_12_30_b qgeRev=qge_rev_2026_12_30_a w=%u h=%u vramMb=%u dxvkReady=%u dxvkD3d11Ready=%u dxCapable=%u\\n",\n'
             '                              s->active_width, s->active_height,\n'
             '                              (unsigned)(s->vga.vram_size / (1024U * 1024U)),\n'
             '                              (unsigned)(s->svga3d_capable ? 1U : 0U),\n'
@@ -4931,9 +4931,228 @@ if vmvga_3d_c.is_file():
 
         if changed3_cmd < 13:
             raise SystemExit(f"ERROR: Expected 13 3D/FIFO cmd audit hooks in hw/display/vmware_vga_3d.c, applied {changed3_cmd}")
+    if "SNAPVM_VMVGA_DRAW_DIVISOR_EXPANSION" not in out3:
+        changed3_div = 0
+        build_decls_anchor = (
+            "static uint32_t vmsvga3d_build_vertex_decls(VMSVGA3DContext *context,\n"
+            "                                            SVGA3dVertexDecl *decls)\n"
+            "{\n"
+            "    uint32_t i;\n\n"
+            "    if (context == NULL) {\n"
+            "        return 0;\n"
+            "    }\n\n"
+            "    for (i = 0; i < MIN(context->num_vertex_decls,\n"
+            "                       SVGA3D_MAX_VERTEX_ARRAYS); i++) {\n"
+            "        SVGA3dVertexElement *element = &context->vertex_decls[i];\n\n"
+            "        memset(&decls[i], 0, sizeof(decls[i]));\n"
+            "        decls[i].identity.type = element->type;\n"
+            "        decls[i].identity.method = element->method;\n"
+            "        decls[i].identity.usage = element->usage;\n"
+            "        decls[i].identity.usageIndex = element->usageIndex;\n\n"
+            "        if (element->stream < MIN(context->num_vertex_streams,\n"
+            "                                      SVGA3D_MAX_VERTEX_ARRAYS)) {\n"
+            "            SVGA3dVertexStream *stream =\n"
+            "                &context->vertex_streams[element->stream];\n\n"
+            "            decls[i].array.surfaceId = stream->sid;\n"
+            "            decls[i].array.offset = stream->offset + element->streamOffset;\n"
+            "            decls[i].array.stride = stream->stride;\n"
+            "        } else {\n"
+            "            decls[i].array.surfaceId = SVGA3D_INVALID_ID;\n"
+            "        }\n"
+            "    }\n\n"
+            "    return context->num_vertex_decls;\n"
+            "}"
+        )
+        build_decls_new = (
+            "/* SNAPVM_VMVGA_DRAW_DIVISOR_EXPANSION */\n"
+            "static inline uint32_t snapvm_resolve_vertex_element_stream(uint8_t raw_stream)\n"
+            "{\n"
+            "    if ((raw_stream & SVGA3D_VERTEX_ELEMENT_RESPECT_STREAM) != 0) {\n"
+            "        return (uint32_t)(raw_stream & ~SVGA3D_VERTEX_ELEMENT_RESPECT_STREAM);\n"
+            "    }\n"
+            "    return (uint32_t)raw_stream;\n"
+            "}\n\n"
+            "static uint32_t vmsvga3d_build_vertex_decls(VMSVGA3DContext *context,\n"
+            "                                            SVGA3dVertexDecl *decls)\n"
+            "{\n"
+            "    uint32_t i;\n"
+            "    uint32_t decl_limit;\n"
+            "    uint32_t stream_limit;\n\n"
+            "    if (context == NULL) {\n"
+            "        return 0;\n"
+            "    }\n\n"
+            "    decl_limit = MIN(context->num_vertex_decls,\n"
+            "                     (uint32_t)SVGA3D_MAX_VERTEX_ARRAYS);\n"
+            "    stream_limit = MIN(context->num_vertex_streams,\n"
+            "                       (uint32_t)SVGA3D_MAX_VERTEX_ARRAYS);\n"
+            "    for (i = 0; i < decl_limit; i++) {\n"
+            "        SVGA3dVertexElement *element = &context->vertex_decls[i];\n"
+            "        uint32_t stream_idx = snapvm_resolve_vertex_element_stream(element->stream);\n\n"
+            "        memset(&decls[i], 0, sizeof(decls[i]));\n"
+            "        decls[i].identity.type = element->type;\n"
+            "        decls[i].identity.method = element->method;\n"
+            "        decls[i].identity.usage = element->usage;\n"
+            "        decls[i].identity.usageIndex = element->usageIndex;\n\n"
+            "        if (stream_idx < stream_limit) {\n"
+            "            SVGA3dVertexStream *stream =\n"
+            "                &context->vertex_streams[stream_idx];\n\n"
+            "            decls[i].array.surfaceId = stream->sid;\n"
+            "            decls[i].array.offset = stream->offset + element->streamOffset;\n"
+            "            decls[i].array.stride = stream->stride;\n"
+            "        } else {\n"
+            "            decls[i].array.surfaceId = SVGA3D_INVALID_ID;\n"
+            "        }\n"
+            "    }\n\n"
+            "    return decl_limit;\n"
+            "}\n\n"
+            "static uint32_t snapvm_build_per_decl_divisors(\n"
+            "    VMSVGA3DContext *context, uint32_t num_decls,\n"
+            "    const SVGA3dVertexDecl *decls, SVGA3dVertexDivisor *decl_divisors)\n"
+            "{\n"
+            "    static uint32_t snapvm_div_expand_log_count = 0;\n"
+            "    uint32_t i;\n"
+            "    uint32_t limit;\n"
+            "    uint32_t divisor_limit;\n\n"
+            "    if (context == NULL || num_decls == 0 || decl_divisors == NULL ||\n"
+            "        context->num_vertex_divisors == 0) {\n"
+            "        return 0;\n"
+            "    }\n\n"
+            "    limit = MIN(num_decls, (uint32_t)SVGA3D_MAX_VERTEX_ARRAYS);\n"
+            "    divisor_limit = MIN(context->num_vertex_divisors,\n"
+            "                        (uint32_t)SVGA3D_MAX_VERTEX_ARRAYS);\n"
+            "    for (i = 0; i < limit; i++) {\n"
+            "        uint32_t stream_idx =\n"
+            "            snapvm_resolve_vertex_element_stream(context->vertex_decls[i].stream);\n"
+            "        if (stream_idx < divisor_limit) {\n"
+            "            decl_divisors[i] = context->vertex_divisors[stream_idx];\n"
+            "        } else {\n"
+            "            decl_divisors[i].value = 0;\n"
+            "        }\n"
+            "    }\n"
+            "    if (snapvm_div_expand_log_count < 6U) {\n"
+            "        uint8_t raw0 = context->vertex_decls[0].stream;\n"
+            "        uint32_t res0 = snapvm_resolve_vertex_element_stream(raw0);\n"
+            "        uint32_t sid0 = (decls != NULL) ? decls[0].array.surfaceId : SVGA3D_INVALID_ID;\n"
+            "        snapvm_div_expand_log_count++;\n"
+            "        fprintf(stderr,\n"
+            "                \"[SNAPVM-VMVGA-DRAW-DIV] expanded numDecls=%u numStreams=%u \"\n"
+            "                \"numDivisors=%u div0=0x%08x rawStream0=0x%02x resolvedStream0=%u \"\n"
+            "                \"vbSid0=%u cap_reached=%u\\n\",\n"
+            "                limit, context->num_vertex_streams, context->num_vertex_divisors,\n"
+            "                context->vertex_divisors[0].value, (unsigned)raw0, res0, sid0,\n"
+            "                (unsigned)(snapvm_div_expand_log_count >= 6U ? 1U : 0U));\n"
+            "        fflush(stderr);\n"
+            "    }\n"
+            "    return limit;\n"
+            "}"
+        )
+        if build_decls_anchor in out3:
+            out3 = out3.replace(build_decls_anchor, build_decls_new, 1)
+            changed3_div += 1
+
+        handle_draw_div_anchor = (
+            "            numDecls = vmsvga3d_build_vertex_decls(context, decls);\n\n"
+            "            memset(&range, 0, sizeof(range));\n"
+            "            range.primType = body->primitiveType;\n"
+            "            range.primitiveCount = body->primitiveCount;\n"
+            "            range.indexArray.surfaceId = SVGA3D_INVALID_ID;\n"
+            "            range.indexBias = body->startVertexLocation;\n\n"
+            "            /* SNAPVM_VMVGA_3D_CMD_AUDIT */\n"
+            "            snapvm_cmd_draw++;\n"
+            "            if (vmsvga3d_state_draw_primitives(\n"
+            "                    s, body->cid, numDecls, decls, 1, &range,\n"
+            "                    context->num_vertex_divisors, context->vertex_divisors)) {\n"
+            "                vmsvga3d_screen_target_prepare_d3d9_draw_live(s, body->cid);\n"
+            "                if (vmsvga3d_d3d9_runtime_draw_primitives(\n"
+            "                        s, body->cid, numDecls, decls, 1, &range,\n"
+            "                        context->num_vertex_divisors,\n"
+            "                        context->vertex_divisors) ==\n"
+            "                    VMSVGA3D_D3D9_ACCEL_COMPLETE) {"
+        )
+        handle_draw_div_new = (
+            "            SVGA3dVertexDivisor decl_divisors[SVGA3D_MAX_VERTEX_ARRAYS];\n"
+            "            uint32_t decl_divisor_count;\n"
+            "            numDecls = vmsvga3d_build_vertex_decls(context, decls);\n"
+            "            decl_divisor_count = snapvm_build_per_decl_divisors(\n"
+            "                context, numDecls, decls, decl_divisors);\n\n"
+            "            memset(&range, 0, sizeof(range));\n"
+            "            range.primType = body->primitiveType;\n"
+            "            range.primitiveCount = body->primitiveCount;\n"
+            "            range.indexArray.surfaceId = SVGA3D_INVALID_ID;\n"
+            "            range.indexBias = body->startVertexLocation;\n\n"
+            "            /* SNAPVM_VMVGA_3D_CMD_AUDIT */\n"
+            "            snapvm_cmd_draw++;\n"
+            "            if (vmsvga3d_state_draw_primitives(\n"
+            "                    s, body->cid, numDecls, decls, 1, &range,\n"
+            "                    decl_divisor_count,\n"
+            "                    decl_divisor_count != 0 ? decl_divisors : NULL)) {\n"
+            "                vmsvga3d_screen_target_prepare_d3d9_draw_live(s, body->cid);\n"
+            "                if (vmsvga3d_d3d9_runtime_draw_primitives(\n"
+            "                        s, body->cid, numDecls, decls, 1, &range,\n"
+            "                        decl_divisor_count,\n"
+            "                        decl_divisor_count != 0 ? decl_divisors : NULL) ==\n"
+            "                    VMSVGA3D_D3D9_ACCEL_COMPLETE) {"
+        )
+        if handle_draw_div_anchor in out3:
+            out3 = out3.replace(handle_draw_div_anchor, handle_draw_div_new, 1)
+            changed3_div += 1
+
+        handle_draw_idx_div_anchor = (
+            "            numDecls = vmsvga3d_build_vertex_decls(context, decls);\n\n"
+            "            memset(&range, 0, sizeof(range));\n"
+            "            range.primType = body->primitiveType;\n"
+            "            range.primitiveCount = body->primitiveCount;\n"
+            "            range.indexArray.surfaceId = body->indexBufferSid;\n"
+            "            range.indexArray.offset = body->indexBufferOffset;\n"
+            "            range.indexArray.stride = body->indexBufferStride;\n"
+            "            range.indexWidth = body->indexBufferStride;\n"
+            "            range.indexBias = body->baseVertexLocation;\n\n"
+            "            snapvm_cmd_draw_idx++;\n"
+            "            if (vmsvga3d_state_draw_primitives(\n"
+            "                    s, body->cid, numDecls, decls, 1, &range,\n"
+            "                    context->num_vertex_divisors, context->vertex_divisors)) {\n"
+            "                vmsvga3d_screen_target_prepare_d3d9_draw_live(s, body->cid);\n"
+            "                if (vmsvga3d_d3d9_runtime_draw_primitives(\n"
+            "                        s, body->cid, numDecls, decls, 1, &range,\n"
+            "                        context->num_vertex_divisors,\n"
+            "                        context->vertex_divisors) ==\n"
+            "                    VMSVGA3D_D3D9_ACCEL_COMPLETE) {"
+        )
+        handle_draw_idx_div_new = (
+            "            SVGA3dVertexDivisor decl_divisors[SVGA3D_MAX_VERTEX_ARRAYS];\n"
+            "            uint32_t decl_divisor_count;\n"
+            "            numDecls = vmsvga3d_build_vertex_decls(context, decls);\n"
+            "            decl_divisor_count = snapvm_build_per_decl_divisors(\n"
+            "                context, numDecls, decls, decl_divisors);\n\n"
+            "            memset(&range, 0, sizeof(range));\n"
+            "            range.primType = body->primitiveType;\n"
+            "            range.primitiveCount = body->primitiveCount;\n"
+            "            range.indexArray.surfaceId = body->indexBufferSid;\n"
+            "            range.indexArray.offset = body->indexBufferOffset;\n"
+            "            range.indexArray.stride = body->indexBufferStride;\n"
+            "            range.indexWidth = body->indexBufferStride;\n"
+            "            range.indexBias = body->baseVertexLocation;\n\n"
+            "            snapvm_cmd_draw_idx++;\n"
+            "            if (vmsvga3d_state_draw_primitives(\n"
+            "                    s, body->cid, numDecls, decls, 1, &range,\n"
+            "                    decl_divisor_count,\n"
+            "                    decl_divisor_count != 0 ? decl_divisors : NULL)) {\n"
+            "                vmsvga3d_screen_target_prepare_d3d9_draw_live(s, body->cid);\n"
+            "                if (vmsvga3d_d3d9_runtime_draw_primitives(\n"
+            "                        s, body->cid, numDecls, decls, 1, &range,\n"
+            "                        decl_divisor_count,\n"
+            "                        decl_divisor_count != 0 ? decl_divisors : NULL) ==\n"
+            "                    VMSVGA3D_D3D9_ACCEL_COMPLETE) {"
+        )
+        if handle_draw_idx_div_anchor in out3:
+            out3 = out3.replace(handle_draw_idx_div_anchor, handle_draw_idx_div_new, 1)
+            changed3_div += 1
+
+        if changed3_div < 3:
+            raise SystemExit(f"ERROR: Expected 3 draw divisor/stream-mask hooks in hw/display/vmware_vga_3d.c, applied {changed3_div}")
     if out3 != src3:
         vmvga_3d_c.write_text(out3, encoding="utf-8")
-        print(f"Patched hw/display/vmware_vga_3d.c ({changed3} WDDM diag/sync-readback/sid/zero/mob/surf/guard + 3D/FIFO cmd audit & linear stretchblt fallback).")
+        print(f"Patched hw/display/vmware_vga_3d.c ({changed3} WDDM diag/sync-readback/sid/zero/mob/surf/guard + 3D/FIFO cmd audit + per-decl divisor expansion).")
 
 # A3) hw/display/vmware_vga_vgpu9.c: capped [SNAPVM-VMVGA-EVICT] on active/screentarget eviction
 #     + unconditional [SNAPVM-VMVGA-D3D9] logging across draw/copy/stretch/clear/materialize/bind failures
@@ -5182,9 +5401,28 @@ if vmvga_vgpu9_c.is_file():
 
         if changed9_f < 9:
             raise SystemExit(f"ERROR: Expected 9 vgpu9 failure audit hooks in hw/display/vmware_vga_vgpu9.c, applied {changed9_f}")
+    if "SNAPVM_VMVGA_VGPU9_DIVISOR_SPLIT" not in out9:
+        vlayout_split_anchor = (
+            "            if (decls[end].array.surfaceId != sid) {\n"
+            "                break;\n"
+            "            }\n"
+            "            offset = decls[end].array.offset;"
+        )
+        vlayout_split_new = (
+            "            /* SNAPVM_VMVGA_VGPU9_DIVISOR_SPLIT */\n"
+            "            if (decls[end].array.surfaceId != sid ||\n"
+            "                decls[end].array.stride != stride ||\n"
+            "                (divisor_count != 0 && divisors[end].value != divisors[current].value)) {\n"
+            "                break;\n"
+            "            }\n"
+            "            offset = decls[end].array.offset;"
+        )
+        if vlayout_split_anchor not in out9:
+            raise SystemExit("ERROR: Could not locate stream-coalescing loop in hw/display/vmware_vga_vgpu9.c")
+        out9 = out9.replace(vlayout_split_anchor, vlayout_split_new, 1)
     if out9 != src9:
         vmvga_vgpu9_c.write_text(out9, encoding="utf-8")
-        print(f"Patched hw/display/vmware_vga_vgpu9.c ({changed9} evict hook + vgpu9 draw/copy/stretch/clear/materialize failure audit).")
+        print(f"Patched hw/display/vmware_vga_vgpu9.c ({changed9} evict hook + vgpu9 failure audit + divisor/stride stream split).")
 
 # A4) hw/display/vmware_vga_vgpu10.c: SID transition log + capped GB-UPDATE log
 vmvga_vgpu10_c = root / "hw/display/vmware_vga_vgpu10.c"

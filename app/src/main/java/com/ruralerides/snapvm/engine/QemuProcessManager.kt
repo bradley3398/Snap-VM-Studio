@@ -4346,6 +4346,7 @@ class QemuProcessManager(
                 trimmed.startsWith("[SNAPVM-VMVGA-MOB]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-ZERO]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-EVICT]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-DRAW-DIV]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-VK]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-WSI]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-D3D11]") ||
@@ -4368,6 +4369,7 @@ class QemuProcessManager(
                     trimmed.startsWith("[SNAPVM-VMVGA-MOB]") ||
                     trimmed.startsWith("[SNAPVM-VMVGA-ZERO]") ||
                     trimmed.startsWith("[SNAPVM-VMVGA-EVICT]") ||
+                    trimmed.startsWith("[SNAPVM-VMVGA-DRAW-DIV]") ||
                     trimmed.startsWith("[RAM-RECLAIM")
                 ) {
                     return true
