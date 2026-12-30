@@ -411,13 +411,18 @@ class Win7WddmResetAndLaunchSafetyAuditTest {
                 qemuBuildSh.contains("scanout alias mismatch")
         )
 
-        // 4. Post-watchdog 5s follow-up DIAG with residency and pixel non-zero sampling
+        // 4. Post-watchdog 5s follow-up DIAG with residency, command/FIFO summary, and pixel non-zero sampling
         assertTrue(
             "Watchdog must schedule one follow-up post_watchdog DIAG 5s after triggering",
             qemuBuildSh.contains("snapvm_diag_followup_due_ns = now_ns + 5000000000ULL") &&
                 qemuBuildSh.contains("\\\"post_watchdog\\\"") &&
                 qemuBuildSh.contains("shadowNonZero=%u screenNonZero=%u") &&
-                qemuBuildSh.contains("d3d9Resident=%u d3d11Resident=%u deferred=%u")
+                qemuBuildSh.contains("d3d9Resident=%u d3d11Resident=%u d3d9ResTotal=%u d3d11ResTotal=%u") &&
+                qemuBuildSh.contains("lastRt0Sid=%u cbErr=%llu stalls=%llu") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-CMDS]") &&
+                qemuBuildSh.contains("[SNAPVM-VMVGA-CMD] fail") &&
+                qemuBuildSh.contains("linear_cpu_fallback") &&
+                qemuBuildSh.contains("vgpu9_draw_unknown")
         )
 
         // 5. Win7 vmvga.vgpu=9 stays unchanged

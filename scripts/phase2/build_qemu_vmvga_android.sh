@@ -1229,6 +1229,317 @@ d3d9_fail_patches = [
     }
     return true;''',
     ),
+    (
+        "reset_state_apply",
+        '''    result = apply(dxvk->d3d9_pristine_state);
+    vmsvga3d_dxvk_d3d9_binding_cache_reset(dxvk);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = apply(dxvk->d3d9_pristine_state);
+    vmsvga3d_dxvk_d3d9_binding_cache_reset(dxvk);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("reset_state_apply", 0u, result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "set_render_target_call",
+        '''    result = set_render_target(dxvk->d3d9_device, index, d3d_surface);
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = set_render_target(dxvk->d3d9_device, index, d3d_surface);
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("set_render_target", surface != NULL ? surface->sid : index, result);
+    }''',
+    ),
+    (
+        "set_depth_stencil_call",
+        '''    result = set_depth_stencil(dxvk->d3d9_device, d3d_surface);
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = set_depth_stencil(dxvk->d3d9_device, d3d_surface);
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("set_depth_stencil", surface != NULL ? surface->sid : 0u, result);
+    }''',
+    ),
+    (
+        "set_render_state_call",
+        '''    result = set_state(dxvk->d3d9_device, state, value);
+
+    if (!vmsvga3d_dxvk_succeeded(result)) {''',
+        '''    result = set_state(dxvk->d3d9_device, state, value);
+
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("set_render_state", state, result);''',
+    ),
+    (
+        "set_texture_call",
+        '''    result = set_texture(dxvk->d3d9_device, stage, texture);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = set_texture(dxvk->d3d9_device, stage, texture);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("set_texture", surface != NULL ? surface->sid : stage, result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "set_texture_stage_state_call",
+        '''    result = set_state(dxvk->d3d9_device, stage, state, value);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = set_state(dxvk->d3d9_device, stage, state, value);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("set_texture_stage_state", (stage << 16) | (state & 0xffffu), result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "set_sampler_state_call",
+        '''    result = set_state(dxvk->d3d9_device, sampler, state, value);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = set_state(dxvk->d3d9_device, sampler, state, value);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("set_sampler_state", (sampler << 16) | (state & 0xffffu), result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "set_transform_call",
+        '''    result = set_transform(dxvk->d3d9_device, type, matrix);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = set_transform(dxvk->d3d9_device, type, matrix);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("set_transform", type, result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "set_viewport_call",
+        '''    result = set_viewport(dxvk->d3d9_device, viewport);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = set_viewport(dxvk->d3d9_device, viewport);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("set_viewport", 0u, result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "set_scissor_call",
+        '''    result = set_scissor(dxvk->d3d9_device, rect);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = set_scissor(dxvk->d3d9_device, rect);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("set_scissor", 0u, result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "shader_bind_call",
+        '''    result = set_shader(dxvk->d3d9_device, shader);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = set_shader(dxvk->d3d9_device, shader);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail(
+            stage == VMSVGA3D_D3D9_SHADER_STAGE_VERTEX ? "shader_bind_vs" : "shader_bind_ps",
+            stage, result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "shader_constants_call",
+        '''        memcpy(&set_constant, &entry, sizeof(set_constant));
+        result = set_constant(dxvk->d3d9_device, reg, converted.f, count);
+    }
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''        memcpy(&set_constant, &entry, sizeof(set_constant));
+        result = set_constant(dxvk->d3d9_device, reg, converted.f, count);
+    }
+
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("shader_constants", (target << 16) | (reg & 0xffffu), result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "vertex_declaration_create_call",
+        '''    result = create_declaration(dxvk->d3d9_device, elements, &declaration);
+
+    return vmsvga3d_dxvk_succeeded(result) ? declaration : NULL;''',
+        '''    result = create_declaration(dxvk->d3d9_device, elements, &declaration);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("vertex_decl_create", 0u, result);
+        return NULL;
+    }
+    return declaration;''',
+    ),
+    (
+        "vertex_declaration_bind_call",
+        '''    dxvk->d3d9_bound_vertex_declaration = NULL;
+    dxvk->d3d9_bound_vertex_declaration_valid = false;
+    return false;''',
+        '''    snapvm_dxvk_log_d3d9_fail("vertex_decl_bind", 0u, result);
+    dxvk->d3d9_bound_vertex_declaration = NULL;
+    dxvk->d3d9_bound_vertex_declaration_valid = false;
+    return false;''',
+    ),
+    (
+        "set_stream_source_guard_and_call",
+        '''    if (surface != NULL) {
+        if (!surface->d3d9_resident || surface->d3d9_resource == NULL ||
+            surface->d3d9_resource_type !=
+                VMSVGA3D_D3D9_HOST_RESOURCE_VERTEX_BUFFER) {
+            return false;
+        }
+        buffer = surface->d3d9_resource;
+    }
+
+    cacheable = stream < G_N_ELEMENTS(dxvk->d3d9_bound_stream_sources);
+    if (cacheable && dxvk->d3d9_bound_stream_source_valid[stream] &&
+        dxvk->d3d9_bound_stream_sources[stream] == buffer &&
+        dxvk->d3d9_bound_stream_offsets[stream] == offset &&
+        dxvk->d3d9_bound_stream_strides[stream] == stride) {
+        return true;
+    }
+
+    if (!vmsvga3d_dxvk_get_method(
+            dxvk->d3d9_device, VMSVGA3D_DXVK_IDIRECT3DDEVICE9_SET_STREAM_SOURCE,
+            &set_stream, sizeof(set_stream))) {
+        return false;
+    }
+
+    result = set_stream(dxvk->d3d9_device, stream, buffer, offset, stride);
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    if (surface != NULL) {
+        if (!surface->d3d9_resident || surface->d3d9_resource == NULL ||
+            surface->d3d9_resource_type !=
+                VMSVGA3D_D3D9_HOST_RESOURCE_VERTEX_BUFFER) {
+            snapvm_dxvk_log_d3d9_fail("set_stream_source_guard", surface->sid, (int32_t)surface->d3d9_resource_type);
+            return false;
+        }
+        buffer = surface->d3d9_resource;
+    }
+
+    cacheable = stream < G_N_ELEMENTS(dxvk->d3d9_bound_stream_sources);
+    if (cacheable && dxvk->d3d9_bound_stream_source_valid[stream] &&
+        dxvk->d3d9_bound_stream_sources[stream] == buffer &&
+        dxvk->d3d9_bound_stream_offsets[stream] == offset &&
+        dxvk->d3d9_bound_stream_strides[stream] == stride) {
+        return true;
+    }
+
+    if (!vmsvga3d_dxvk_get_method(
+            dxvk->d3d9_device, VMSVGA3D_DXVK_IDIRECT3DDEVICE9_SET_STREAM_SOURCE,
+            &set_stream, sizeof(set_stream))) {
+        return false;
+    }
+
+    result = set_stream(dxvk->d3d9_device, stream, buffer, offset, stride);
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("set_stream_source", surface != NULL ? surface->sid : stream, result);
+    }''',
+    ),
+    (
+        "set_stream_frequency_call",
+        '''    result = set_frequency(dxvk->d3d9_device, stream, frequency);
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = set_frequency(dxvk->d3d9_device, stream, frequency);
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("set_stream_frequency", stream, result);
+    }''',
+    ),
+    (
+        "set_indices_guard_and_call",
+        '''    if (surface != NULL) {
+        if (!surface->d3d9_resident || surface->d3d9_resource == NULL ||
+            surface->d3d9_resource_type !=
+                VMSVGA3D_D3D9_HOST_RESOURCE_INDEX_BUFFER) {
+            return false;
+        }
+        buffer = surface->d3d9_resource;
+    }
+
+    if (dxvk->d3d9_bound_index_buffer_valid &&
+        dxvk->d3d9_bound_index_buffer == buffer) {
+        return true;
+    }
+
+    if (!vmsvga3d_dxvk_get_method(
+            dxvk->d3d9_device, VMSVGA3D_DXVK_IDIRECT3DDEVICE9_SET_INDICES,
+            &set_indices, sizeof(set_indices))) {
+        return false;
+    }
+
+    result = set_indices(dxvk->d3d9_device, buffer);
+    success = vmsvga3d_dxvk_succeeded(result);''',
+        '''    if (surface != NULL) {
+        if (!surface->d3d9_resident || surface->d3d9_resource == NULL ||
+            surface->d3d9_resource_type !=
+                VMSVGA3D_D3D9_HOST_RESOURCE_INDEX_BUFFER) {
+            snapvm_dxvk_log_d3d9_fail("set_indices_guard", surface->sid, (int32_t)surface->d3d9_resource_type);
+            return false;
+        }
+        buffer = surface->d3d9_resource;
+    }
+
+    if (dxvk->d3d9_bound_index_buffer_valid &&
+        dxvk->d3d9_bound_index_buffer == buffer) {
+        return true;
+    }
+
+    if (!vmsvga3d_dxvk_get_method(
+            dxvk->d3d9_device, VMSVGA3D_DXVK_IDIRECT3DDEVICE9_SET_INDICES,
+            &set_indices, sizeof(set_indices))) {
+        return false;
+    }
+
+    result = set_indices(dxvk->d3d9_device, buffer);
+    success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        snapvm_dxvk_log_d3d9_fail("set_indices", surface != NULL ? surface->sid : 0u, result);
+    }''',
+    ),
+    (
+        "begin_scene_call",
+        '''    result = begin_scene(dxvk->d3d9_device);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = begin_scene(dxvk->d3d9_device);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("begin_scene", 0u, result);
+        return false;
+    }
+    return true;''',
+    ),
+    (
+        "end_scene_call",
+        '''    result = end_scene(dxvk->d3d9_device);
+
+    return vmsvga3d_dxvk_succeeded(result);''',
+        '''    result = end_scene(dxvk->d3d9_device);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        snapvm_dxvk_log_d3d9_fail("end_scene", 0u, result);
+        return false;
+    }
+    return true;''',
+    ),
 ]
 for _name, _old, _new in d3d9_fail_patches:
     if _name == "screen_readback_poll_lock":
@@ -2702,11 +3013,44 @@ if vmvga_c.is_file():
             "static uint32_t snapvm_surf_life_log_count = 0;\n"
             "static uint32_t snapvm_build_fp_logged = 0;\n"
             "static uint32_t snapvm_last_cpu_shadow_sid = 0xffffffffU;\n"
+            "static uint64_t snapvm_cmd_draw_prim = 0;\n"
+            "static uint64_t snapvm_cmd_draw = 0;\n"
+            "static uint64_t snapvm_cmd_draw_idx = 0;\n"
+            "static uint64_t snapvm_cmd_clear = 0;\n"
+            "static uint64_t snapvm_cmd_surf_copy = 0;\n"
+            "static uint64_t snapvm_cmd_stretch_blt = 0;\n"
+            "static uint64_t snapvm_cmd_surf_dma = 0;\n"
+            "static uint64_t snapvm_cmd_intra_copy = 0;\n"
+            "static uint64_t snapvm_cmd_gb_up_img = 0;\n"
+            "static uint64_t snapvm_cmd_gb_up_surf = 0;\n"
+            "static uint64_t snapvm_cmd_gb_rb = 0;\n"
+            "static uint64_t snapvm_cmd_gb_zero = 0;\n"
+            "static uint64_t snapvm_cmd_2d_upd = 0;\n"
+            "static uint64_t snapvm_cmd_rect_copy = 0;\n"
+            "static uint64_t snapvm_cmd_discard_screen = 0;\n"
+            "static uint64_t snapvm_cmd_stalls = 0;\n"
+            "static uint64_t snapvm_cmd_cb_err = 0;\n"
+            "static uint32_t snapvm_cmd_last_rt0_sid = 0xffffffffU;\n"
+            "static uint32_t snapvm_cmd_fail_log_count = 0;\n"
             "static bool snapvm_diag_armed = false;\n"
             "static bool snapvm_diag_emitted = false;\n"
             "static bool snapvm_diag_followup_emitted = false;\n"
             "static bool snapvm_watchdog_tripped = false;\n"
             "static bool snapvm_force_cpu_readback = false;\n"
+            "static void snapvm_log_cmd_fail(\n"
+            "    const char *cmd_name, const char *stage, uint32_t sid,\n"
+            "    uint32_t arg, uint32_t err_code)\n"
+            "{\n"
+            "    if (snapvm_cmd_fail_log_count >= 24U) {\n"
+            "        return;\n"
+            "    }\n"
+            "    snapvm_cmd_fail_log_count++;\n"
+            "    fprintf(stderr,\n"
+            "            \"[SNAPVM-VMVGA-CMD] fail cmd=%s stage=%s sid=%u arg=0x%x err=0x%08x\\n\",\n"
+            "            cmd_name != NULL ? cmd_name : \"unknown\",\n"
+            "            stage != NULL ? stage : \"unknown\",\n"
+            "            sid, arg, err_code);\n"
+            "}\n"
             "static void snapvm_log_sid_transition_fields(\n"
             "    const char *path, uint32_t old_sid, uint32_t new_sid,\n"
             "    uint32_t flags, uint32_t fmt, uint32_t w, uint32_t h,\n"
@@ -2863,7 +3207,7 @@ if vmvga_c.is_file():
             '              if (s->enable) {\n'
             '                  if (!snapvm_build_fp_logged) {\n'
             '                      snapvm_build_fp_logged = 1U;\n'
-            '                      fprintf(stderr, "[SNAPVM-VMVGA-BUILD] rev=vmvga_rev_2026_12_29_b qgeRev=qge_rev_2026_12_29_b w=%u h=%u vramMb=%u dxvkReady=%u dxvkD3d11Ready=%u dxCapable=%u\\n",\n'
+            '                      fprintf(stderr, "[SNAPVM-VMVGA-BUILD] rev=vmvga_rev_2026_12_29_c qgeRev=qge_rev_2026_12_29_b w=%u h=%u vramMb=%u dxvkReady=%u dxvkD3d11Ready=%u dxCapable=%u\\n",\n'
             '                              s->active_width, s->active_height,\n'
             '                              (unsigned)(s->vga.vram_size / (1024U * 1024U)),\n'
             '                              (unsigned)(s->svga3d_capable ? 1U : 0U),\n'
@@ -3032,13 +3376,32 @@ if vmvga_c.is_file():
             "                    snapvm_diag_qge_black_count++;\n"
             "                }\n"
             "                snapvm_diag_emitted = true;\n"
+            "                uint32_t diag_d3d9_res_total = 0;\n"
+            "                uint32_t diag_d3d11_res_total = 0;\n"
+            "                if (s->svga3d != NULL) {\n"
+            "                    for (uint32_t rsid = 0; rsid < SVGA3D_MAX_SURFACE_IDS; rsid++) {\n"
+            "                        VMSVGA3DSurface *rsurf = s->svga3d->surfaces[rsid];\n"
+            "                        if (rsurf == NULL) {\n"
+            "                            continue;\n"
+            "                        }\n"
+            "                        VMSVGA3DD3D9TransferSurface rinfo;\n"
+            "                        if (vmsvga3d_d3d9_runtime_surface_info(s, rsurf, &rinfo) && rinfo.resident) {\n"
+            "                            diag_d3d9_res_total++;\n"
+            "                        }\n"
+            "                        if (rsurf->dxvk_surface != NULL && vmsvga3d_dxvk_d3d11_surface_resident(rsurf->dxvk_surface)) {\n"
+            "                            diag_d3d11_res_total++;\n"
+            "                        }\n"
+            "                    }\n"
+            "                }\n"
             "                fprintf(stdout,\n"
             "                        \"[SNAPVM-VMVGA-DIAG] phase=%s presents=%llu blits=%llu readbackOk=%llu readbackFail=%llu \"\n"
             "                        \"wsiAcquireOk=%llu wsiAcquireErr=%llu ahbSent=%llu vramMb=%u \"\n"
             "                        \"dxvkReady=%u dxvkD3d11Ready=%u dxCapable=%u screenDef=%u \"\n"
             "                        \"gmrfbBlits=%llu gbUpdates=%llu syncRbOk=%llu syncRbFail=%llu \"\n"
             "                        \"d3d9RbOk=%llu d3d11RbOk=%llu cpuShadowOnly=%llu \"\n"
-            "                        \"d3d9Resident=%u d3d11Resident=%u deferred=%u holdFrames=%u directActive=%u activeSid=%u \"\n"
+            "                        \"d3d9Resident=%u d3d11Resident=%u d3d9ResTotal=%u d3d11ResTotal=%u \"\n"
+            "                        \"lastRt0Sid=%u cbErr=%llu stalls=%llu \"\n"
+            "                        \"deferred=%u holdFrames=%u directActive=%u activeSid=%u \"\n"
             "                        \"shadowNonZero=%u screenNonZero=%u shadowFirstRgb=0x%06x screenFirstRgb=0x%06x \"\n"
             "                        \"con=%p qgeCon=%p conMatch=%u frontData=%p scrBase=%p frontMatch=%u backingValid=%u \"\n"
             "                        \"d3d11Hr=0x%08x d3d11Fl=0x%x d3d9FailStage=%s d3d9FailHr=0x%08x lastVkResult=%d lastWsiRc=%d\\n\",\n"
@@ -3064,6 +3427,11 @@ if vmvga_c.is_file():
             "                        (unsigned long long)snapvm_diag_cpu_shadow_only,\n"
             "                        snapvm_diag_last_d3d9_res,\n"
             "                        snapvm_diag_last_d3d11_res,\n"
+            "                        diag_d3d9_res_total,\n"
+            "                        diag_d3d11_res_total,\n"
+            "                        snapvm_cmd_last_rt0_sid,\n"
+            "                        (unsigned long long)snapvm_cmd_cb_err,\n"
+            "                        (unsigned long long)snapvm_cmd_stalls,\n"
             "                        (unsigned)(s->screen_frontend_deferred ? 1U : 0U),\n"
             "                        s->screen_frontend_hold_frames,\n"
             "                        (unsigned)(s->screen_direct_active ? 1U : 0U),\n"
@@ -3085,6 +3453,34 @@ if vmvga_c.is_file():
             "                        d3d9_fail_hr,\n"
             "                        last_vk_res,\n"
             "                        last_wsi_rc);\n"
+            "                fprintf(stdout,\n"
+            "                        \"[SNAPVM-VMVGA-CMDS] phase=%s drawPrim=%llu draw=%llu drawIdx=%llu clear=%llu \"\n"
+            "                        \"surfCopy=%llu stretchBlt=%llu surfDma=%llu intraCopy=%llu \"\n"
+            "                        \"gbUpImg=%llu gbUpSurf=%llu gbRb=%llu gbZero=%llu gmrfbBlit=%llu \"\n"
+            "                        \"cmd2dUpd=%llu rectCopy=%llu discardScreen=%llu stalls=%llu cbErr=%llu \"\n"
+            "                        \"d3d9ResTotal=%u d3d11ResTotal=%u lastRt0Sid=%u\\n\",\n"
+            "                        diag_phase,\n"
+            "                        (unsigned long long)snapvm_cmd_draw_prim,\n"
+            "                        (unsigned long long)snapvm_cmd_draw,\n"
+            "                        (unsigned long long)snapvm_cmd_draw_idx,\n"
+            "                        (unsigned long long)snapvm_cmd_clear,\n"
+            "                        (unsigned long long)snapvm_cmd_surf_copy,\n"
+            "                        (unsigned long long)snapvm_cmd_stretch_blt,\n"
+            "                        (unsigned long long)snapvm_cmd_surf_dma,\n"
+            "                        (unsigned long long)snapvm_cmd_intra_copy,\n"
+            "                        (unsigned long long)snapvm_cmd_gb_up_img,\n"
+            "                        (unsigned long long)snapvm_cmd_gb_up_surf,\n"
+            "                        (unsigned long long)snapvm_cmd_gb_rb,\n"
+            "                        (unsigned long long)snapvm_cmd_gb_zero,\n"
+            "                        (unsigned long long)snapvm_diag_gmrfb_blits,\n"
+            "                        (unsigned long long)snapvm_cmd_2d_upd,\n"
+            "                        (unsigned long long)snapvm_cmd_rect_copy,\n"
+            "                        (unsigned long long)snapvm_cmd_discard_screen,\n"
+            "                        (unsigned long long)snapvm_cmd_stalls,\n"
+            "                        (unsigned long long)snapvm_cmd_cb_err,\n"
+            "                        diag_d3d9_res_total,\n"
+            "                        diag_d3d11_res_total,\n"
+            "                        snapvm_cmd_last_rt0_sid);\n"
             "                fflush(stdout);\n"
             "            }\n"
             "            const bool qge_black = (&snapqge_is_blackscreen_tripped != NULL && snapqge_is_blackscreen_tripped());\n"
@@ -3166,6 +3562,25 @@ if vmvga_c.is_file():
             "    snapvm_surf_life_log_count = 0;\n"
             "    snapvm_build_fp_logged = 0;\n"
             "    snapvm_last_cpu_shadow_sid = 0xffffffffU;\n"
+            "    snapvm_cmd_draw_prim = 0;\n"
+            "    snapvm_cmd_draw = 0;\n"
+            "    snapvm_cmd_draw_idx = 0;\n"
+            "    snapvm_cmd_clear = 0;\n"
+            "    snapvm_cmd_surf_copy = 0;\n"
+            "    snapvm_cmd_stretch_blt = 0;\n"
+            "    snapvm_cmd_surf_dma = 0;\n"
+            "    snapvm_cmd_intra_copy = 0;\n"
+            "    snapvm_cmd_gb_up_img = 0;\n"
+            "    snapvm_cmd_gb_up_surf = 0;\n"
+            "    snapvm_cmd_gb_rb = 0;\n"
+            "    snapvm_cmd_gb_zero = 0;\n"
+            "    snapvm_cmd_2d_upd = 0;\n"
+            "    snapvm_cmd_rect_copy = 0;\n"
+            "    snapvm_cmd_discard_screen = 0;\n"
+            "    snapvm_cmd_stalls = 0;\n"
+            "    snapvm_cmd_cb_err = 0;\n"
+            "    snapvm_cmd_last_rt0_sid = 0xffffffffU;\n"
+            "    snapvm_cmd_fail_log_count = 0;\n"
             "    __atomic_store_n(&snapvm_diag_qge_black_requested, false, __ATOMIC_RELEASE);\n"
             "    snapvm_watchdog_tripped = false;\n"
             "    snapvm_force_cpu_readback = false;\n"
@@ -3315,9 +3730,132 @@ if vmvga_c.is_file():
 
         if changed < 11:
             raise SystemExit(f"ERROR: Expected 11 WDDM/WSI, safe-reset, cursor/FIFO & one-shot diag anchors in hw/display/vmware_vga.c, applied {changed}")
+    if "SNAPVM_VMVGA_CMD_AUDIT" not in out:
+        changed_cmd = 0
+        upd2d_anchor = (
+            '                if (!vmsvga_screen_update_from_legacy_gfb(s, x, y, w, h)) {\n'
+            '                    vmsvga_update_rect(s, x, y, w, h);\n'
+            '                }\n'
+            '            }\n'
+            '            VPRINT("SVGA_CMD_UPDATE command %u in SVGA command FIFO\\n", cmd);'
+        )
+        upd2d_new = (
+            '                /* SNAPVM_VMVGA_CMD_AUDIT */\n'
+            '                snapvm_cmd_2d_upd++;\n'
+            '                if (!vmsvga_screen_update_from_legacy_gfb(s, x, y, w, h)) {\n'
+            '                    vmsvga_update_rect(s, x, y, w, h);\n'
+            '                }\n'
+            '            }\n'
+            '            VPRINT("SVGA_CMD_UPDATE command %u in SVGA command FIFO\\n", cmd);'
+        )
+        if upd2d_anchor in out:
+            out = out.replace(upd2d_anchor, upd2d_new, 1)
+            changed_cmd += 1
+
+        updv_anchor = (
+            '                if (!vmsvga_screen_update_from_legacy_gfb(s, x, y, w, h)) {\n'
+            '                    vmsvga_update_rect(s, x, y, w, h);\n'
+            '                }\n'
+            '            }\n'
+            '            VPRINT("SVGA_CMD_UPDATE_VERBOSE command %u in SVGA command FIFO\\n", cmd);'
+        )
+        updv_new = (
+            '                snapvm_cmd_2d_upd++;\n'
+            '                if (!vmsvga_screen_update_from_legacy_gfb(s, x, y, w, h)) {\n'
+            '                    vmsvga_update_rect(s, x, y, w, h);\n'
+            '                }\n'
+            '            }\n'
+            '            VPRINT("SVGA_CMD_UPDATE_VERBOSE command %u in SVGA command FIFO\\n", cmd);'
+        )
+        if updv_anchor in out:
+            out = out.replace(updv_anchor, updv_new, 1)
+            changed_cmd += 1
+
+        rcopy_anchor = (
+            '                if (!vmsvga_copy_rect(s, x0, y0, x1, y1, w, h)) {\n'
+            '                    VPRINT("SVGA_CMD_RECT_COPY ignored invalid rectangle\\n");\n'
+            '                }\n'
+            '            }\n'
+            '            VPRINT("SVGA_CMD_RECT_COPY command %u in SVGA command FIFO\\n", cmd);'
+        )
+        rcopy_new = (
+            '                snapvm_cmd_rect_copy++;\n'
+            '                if (!vmsvga_copy_rect(s, x0, y0, x1, y1, w, h)) {\n'
+            '                    VPRINT("SVGA_CMD_RECT_COPY ignored invalid rectangle\\n");\n'
+            '                }\n'
+            '            }\n'
+            '            VPRINT("SVGA_CMD_RECT_COPY command %u in SVGA command FIFO\\n", cmd);'
+        )
+        if rcopy_anchor in out:
+            out = out.replace(rcopy_anchor, rcopy_new, 1)
+            changed_cmd += 1
+
+        cb_dx_cap_anchor = (
+            '    if (!s->svga3d_capable && dx_context != SVGA3D_INVALID_ID) {\n'
+            '        /* Pure 2D advertises command buffers but not SVGA_CAP_DX.  Reject\n'
+            '         * DX-context metadata rather than entering renderer context state. */\n'
+            '        status = SVGA_CB_STATUS_COMMAND_ERROR;\n'
+            '        goto restore;\n'
+            '    }\n'
+            '    if (dx_context != SVGA3D_INVALID_ID &&\n'
+            '        !vmsvga3d_d3d10_context_switch_live(s, dx_context)) {\n'
+            '        status = SVGA_CB_STATUS_COMMAND_ERROR;\n'
+            '        goto restore;\n'
+            '    }'
+        )
+        cb_dx_cap_new = (
+            '    if (!s->svga3d_capable && dx_context != SVGA3D_INVALID_ID) {\n'
+            '        /* Pure 2D advertises command buffers but not SVGA_CAP_DX.  Reject\n'
+            '         * DX-context metadata rather than entering renderer context state. */\n'
+            '        snapvm_cmd_cb_err++;\n'
+            '        snapvm_log_cmd_fail("cb_process", "dx_context_non3d", dx_context, size, (uint32_t)SVGA_CB_STATUS_COMMAND_ERROR);\n'
+            '        status = SVGA_CB_STATUS_COMMAND_ERROR;\n'
+            '        goto restore;\n'
+            '    }\n'
+            '    if (dx_context != SVGA3D_INVALID_ID &&\n'
+            '        !vmsvga3d_d3d10_context_switch_live(s, dx_context)) {\n'
+            '        snapvm_cmd_cb_err++;\n'
+            '        snapvm_log_cmd_fail("cb_process", "dx_context_switch", dx_context, size, (uint32_t)SVGA_CB_STATUS_COMMAND_ERROR);\n'
+            '        status = SVGA_CB_STATUS_COMMAND_ERROR;\n'
+            '        goto restore;\n'
+            '    }'
+        )
+        if cb_dx_cap_anchor in out:
+            out = out.replace(cb_dx_cap_anchor, cb_dx_cap_new, 1)
+            changed_cmd += 1
+
+        cb_stall_anchor = (
+            '        /* Any other rewind/stall or malformed command is a command error. */\n'
+            '        if (s->fifo_stop == previous_stop || consumed > size) {\n'
+            '            status = SVGA_CB_STATUS_COMMAND_ERROR;\n'
+            '            consumed = MIN(consumed, size);\n'
+            '            break;\n'
+            '        }'
+        )
+        cb_stall_new = (
+            '        /* Any other rewind/stall or malformed command is a command error. */\n'
+            '        if (s->fifo_stop == previous_stop || consumed > size) {\n'
+            '            uint32_t fail_cmd = 0;\n'
+            '            if (s->fifo != NULL && s->fifo_stop + sizeof(uint32_t) <= s->fifo_max) {\n'
+            '                memcpy(&fail_cmd, ((const uint8_t *)s->fifo) + s->fifo_stop, sizeof(fail_cmd));\n'
+            '                fail_cmd = le32_to_cpu(fail_cmd);\n'
+            '            }\n'
+            '            snapvm_cmd_cb_err++;\n'
+            '            snapvm_log_cmd_fail("cb_process", "rewind_or_malformed", fail_cmd, consumed, (uint32_t)SVGA_CB_STATUS_COMMAND_ERROR);\n'
+            '            status = SVGA_CB_STATUS_COMMAND_ERROR;\n'
+            '            consumed = MIN(consumed, size);\n'
+            '            break;\n'
+            '        }'
+        )
+        if cb_stall_anchor in out:
+            out = out.replace(cb_stall_anchor, cb_stall_new, 1)
+            changed_cmd += 1
+
+        if changed_cmd < 5:
+            raise SystemExit(f"ERROR: Expected 5 cmd/CB audit hooks in hw/display/vmware_vga.c, applied {changed_cmd}")
     if out != src:
         vmvga_c.write_text(out, encoding="utf-8")
-        print(f"Patched hw/display/vmware_vga.c ({changed} NULL-safe mode-switch, safe-reset, WDDM WSI sync, QubeVM cursor/FIFO & 3s/5s diag hooks).")
+        print(f"Patched hw/display/vmware_vga.c ({changed} NULL-safe mode-switch, safe-reset, WDDM WSI sync, QubeVM cursor/FIFO & 3s/5s diag hooks + cmd/CB audit).")
 
 # A2) hw/display/vmware_vga_gmr.c:
 #     - Defensively detach s->vga.con from s->screen_base / s->screen_retired_base before g_free()
@@ -3769,7 +4307,7 @@ if vmvga_3d_c.is_file():
             "                    surface->mip_count, layout.box.x, layout.box.y, layout.box.z,\n"
             "                    layout.box.w, layout.box.h, layout.box.d,\n"
             "                    (unsigned)(surface->vmsvga2d_mob_authoritative ? 1U : 0U),\n"
-            "                    image->data_size, gbu_nz_bytes, gbu_first_nz);\n"
+            "                    (size_t)image->data_size, gbu_nz_bytes, gbu_first_nz);\n"
             "        }\n"
             "    }\n"
             + gb2d_update_anchor
@@ -3962,11 +4500,322 @@ if vmvga_3d_c.is_file():
 
         if changed3 < 19:
             raise SystemExit(f"ERROR: Expected 19 WDDM diag/sync-readback/sid/zero/mob/surf/guard hooks in hw/display/vmware_vga_3d.c, applied {changed3}")
+    if "SNAPVM_VMVGA_3D_CMD_AUDIT" not in out3:
+        changed3_cmd = 0
+        draw_anchor = (
+            "            if (vmsvga3d_state_draw_primitives(\n"
+            "                    s, body->cid, numDecls, decls, 1, &range,\n"
+            "                    context->num_vertex_divisors, context->vertex_divisors)) {"
+        )
+        draw_new = (
+            "            /* SNAPVM_VMVGA_3D_CMD_AUDIT */\n"
+            "            snapvm_cmd_draw++;\n"
+            "            if (vmsvga3d_state_draw_primitives(\n"
+            "                    s, body->cid, numDecls, decls, 1, &range,\n"
+            "                    context->num_vertex_divisors, context->vertex_divisors)) {"
+        )
+        if draw_anchor in out3:
+            out3 = out3.replace(draw_anchor, draw_new, 1)
+            changed3_cmd += 1
+
+        draw_idx_anchor = (
+            "            range.indexBias = body->baseVertexLocation;\n\n"
+            "            if (vmsvga3d_state_draw_primitives(\n"
+            "                    s, body->cid, numDecls, decls, 1, &range,\n"
+            "                    context->num_vertex_divisors, context->vertex_divisors)) {"
+        )
+        draw_idx_new = (
+            "            range.indexBias = body->baseVertexLocation;\n\n"
+            "            snapvm_cmd_draw_idx++;\n"
+            "            if (vmsvga3d_state_draw_primitives(\n"
+            "                    s, body->cid, numDecls, decls, 1, &range,\n"
+            "                    context->num_vertex_divisors, context->vertex_divisors)) {"
+        )
+        if draw_idx_anchor in out3:
+            out3 = out3.replace(draw_idx_anchor, draw_idx_new, 1)
+            changed3_cmd += 1
+
+        draw_prim_anchor = (
+            "    if (vmsvga3d_state_draw_primitives(\n"
+            "            s, body->cid, body->numVertexDecls, decls, body->numRanges, ranges,\n"
+            "            divisor_count, divisors)) {"
+        )
+        draw_prim_new = (
+            "    snapvm_cmd_draw_prim++;\n"
+            "    if (vmsvga3d_state_draw_primitives(\n"
+            "            s, body->cid, body->numVertexDecls, decls, body->numRanges, ranges,\n"
+            "            divisor_count, divisors)) {"
+        )
+        if draw_prim_anchor in out3:
+            out3 = out3.replace(draw_prim_anchor, draw_prim_new, 1)
+            changed3_cmd += 1
+
+        clear_cmd_anchor = "    accel = vmsvga3d_d3d9_try_clear(s, body, rects, rect_count);"
+        clear_cmd_new = (
+            "    snapvm_cmd_clear++;\n"
+            "    accel = vmsvga3d_d3d9_try_clear(s, body, rects, rect_count);"
+        )
+        if clear_cmd_anchor in out3:
+            out3 = out3.replace(clear_cmd_anchor, clear_cmd_new, 1)
+            changed3_cmd += 1
+
+        clear_fail_anchor = (
+            "        if (vmsvga3d_clear_readback_targets(\n"
+            "                s, body->cid, body->clearFlag) &&\n"
+            "            vmsvga3d_state_clear(s, body->cid, body->clearFlag, body->color,\n"
+            "                                 body->depth, body->stencil, rect_count, rects)) {\n"
+            "            vmsvga3d_d3d9_runtime_sync_clear_targets_from_cpu(\n"
+            "                s, body->cid, body->clearFlag);\n"
+            "            wrote = true;\n"
+            "        }\n"
+            "    }"
+        )
+        clear_fail_new = (
+            "        if (vmsvga3d_clear_readback_targets(\n"
+            "                s, body->cid, body->clearFlag) &&\n"
+            "            vmsvga3d_state_clear(s, body->cid, body->clearFlag, body->color,\n"
+            "                                 body->depth, body->stencil, rect_count, rects)) {\n"
+            "            vmsvga3d_d3d9_runtime_sync_clear_targets_from_cpu(\n"
+            "                s, body->cid, body->clearFlag);\n"
+            "            wrote = true;\n"
+            "        }\n"
+            "    } else if (accel == VMSVGA3D_D3D9_ACCEL_FAILED) {\n"
+            "        snapvm_log_cmd_fail(\"clear\", \"d3d9_accel_failed\", body->cid, body->clearFlag, (uint32_t)accel);\n"
+            "    }"
+        )
+        if clear_fail_anchor in out3:
+            out3 = out3.replace(clear_fail_anchor, clear_fail_new, 1)
+            changed3_cmd += 1
+
+        copy_cmd_anchor = (
+            "    if (valid && !d3d11_copy) {\n"
+            "        accel = vmsvga3d_d3d9_try_surface_copy(s, body, boxes, box_count,"
+        )
+        copy_cmd_new = (
+            "    snapvm_cmd_surf_copy++;\n"
+            "    if (valid && !d3d11_copy) {\n"
+            "        accel = vmsvga3d_d3d9_try_surface_copy(s, body, boxes, box_count,"
+        )
+        if copy_cmd_anchor in out3:
+            out3 = out3.replace(copy_cmd_anchor, copy_cmd_new, 1)
+            changed3_cmd += 1
+
+        stretch_blt_anchor = (
+            "    if (valid && !d3d11_stretch) {\n"
+            "        accel = vmsvga3d_d3d9_try_stretch_blt(s, body, &transfer_plan);\n"
+            "        if (accel == VMSVGA3D_D3D9_ACCEL_FAILED) {\n"
+            "            valid = false;\n"
+            "        } else if (accel == VMSVGA3D_D3D9_ACCEL_UNAVAILABLE &&\n"
+            "                   body->mode != SVGA3D_STRETCH_BLT_POINT) {\n"
+            "            valid = false;\n"
+            "        }\n"
+            "    }"
+        )
+        stretch_blt_new = (
+            "    snapvm_cmd_stretch_blt++;\n"
+            "    if (!valid) {\n"
+            "        snapvm_log_cmd_fail(\"stretchblt\", d3d11_stretch ? \"d3d11_materialize\" : \"pre_accel_rejected\",\n"
+            "                            body->dest.sid, body->src.sid, (uint32_t)body->mode);\n"
+            "    }\n"
+            "    if (valid && !d3d11_stretch) {\n"
+            "        accel = vmsvga3d_d3d9_try_stretch_blt(s, body, &transfer_plan);\n"
+            "        if (accel == VMSVGA3D_D3D9_ACCEL_FAILED) {\n"
+            "            snapvm_log_cmd_fail(\"stretchblt\", \"d3d9_accel_failed\", body->dest.sid, body->src.sid, (uint32_t)body->mode);\n"
+            "            valid = false;\n"
+            "        } else if (accel == VMSVGA3D_D3D9_ACCEL_UNAVAILABLE &&\n"
+            "                   body->mode != SVGA3D_STRETCH_BLT_POINT) {\n"
+            "            snapvm_log_cmd_fail(\"stretchblt\", \"linear_cpu_fallback\", body->dest.sid, body->src.sid, (uint32_t)body->mode);\n"
+            "        }\n"
+            "    }"
+        )
+        if stretch_blt_anchor in out3:
+            out3 = out3.replace(stretch_blt_anchor, stretch_blt_new, 1)
+            changed3_cmd += 1
+
+        dma_cmd_anchor = (
+            "    body = payload;\n"
+            "    trailing = size - sizeof(*body);\n"
+            "    if (trailing % sizeof(SVGA3dCopyBox) == sizeof(SVGA3dCmdSurfaceDMASuffix)) {"
+        )
+        dma_cmd_new = (
+            "    body = payload;\n"
+            "    snapvm_cmd_surf_dma++;\n"
+            "    trailing = size - sizeof(*body);\n"
+            "    if (trailing % sizeof(SVGA3dCopyBox) == sizeof(SVGA3dCmdSurfaceDMASuffix)) {"
+        )
+        if dma_cmd_anchor in out3:
+            out3 = out3.replace(dma_cmd_anchor, dma_cmd_new, 1)
+            changed3_cmd += 1
+
+        intra3d_anchor = (
+            "    body = payload;\n"
+            "    surface = s->svga3d != NULL && body->surface.sid < SVGA3D_MAX_SURFACE_IDS\n"
+            "                  ? s->svga3d->surfaces[body->surface.sid]\n"
+            "                  : NULL;"
+        )
+        intra3d_new = (
+            "    body = payload;\n"
+            "    snapvm_cmd_intra_copy++;\n"
+            "    surface = s->svga3d != NULL && body->surface.sid < SVGA3D_MAX_SURFACE_IDS\n"
+            "                  ? s->svga3d->surfaces[body->surface.sid]\n"
+            "                  : NULL;"
+        )
+        if intra3d_anchor in out3:
+            out3 = out3.replace(intra3d_anchor, intra3d_new, 1)
+            changed3_cmd += 1
+
+        intra2d_anchor = (
+            "    if (size >= sizeof(SVGA3dCmdIntraSurfaceCopy)) {\n"
+            "        success = vmsvga2d_intra_surface_copy_live("
+        )
+        intra2d_new = (
+            "    snapvm_cmd_intra_copy++;\n"
+            "    if (size >= sizeof(SVGA3dCmdIntraSurfaceCopy)) {\n"
+            "        success = vmsvga2d_intra_surface_copy_live("
+        )
+        if intra2d_anchor in out3:
+            out3 = out3.replace(intra2d_anchor, intra2d_new, 1)
+            changed3_cmd += 1
+
+        zero_cmd_anchor = (
+            "    if (size >= sizeof(uint32_t)) {\n"
+            "        uint32_t sid = ldl_le_p(payload);\n"
+            "        bool success = vmsvga_gb_zero_surface_live(s, sid);"
+        )
+        zero_cmd_new = (
+            "    if (size >= sizeof(uint32_t)) {\n"
+            "        uint32_t sid = ldl_le_p(payload);\n"
+            "        snapvm_cmd_gb_zero++;\n"
+            "        bool success = vmsvga_gb_zero_surface_live(s, sid);"
+        )
+        if zero_cmd_anchor in out3:
+            out3 = out3.replace(zero_cmd_anchor, zero_cmd_new, 1)
+            changed3_cmd += 1
+
+        gb_sync_anchor = (
+            "    case SVGA_3D_CMD_UPDATE_GB_IMAGE:\n"
+            "        if (size >= sizeof(SVGA3dCmdUpdateGBImage)) {\n"
+            "            const SVGA3dCmdUpdateGBImage *body = payload;\n"
+            "            (void)vmsvga_gb_update_image_live(s, &body->image, &body->box);\n"
+            "        }\n"
+            "        break;\n"
+            "    case SVGA_3D_CMD_UPDATE_GB_SURFACE:\n"
+            "        if (size >= sizeof(SVGA3dCmdUpdateGBSurface)) {\n"
+            "            const SVGA3dCmdUpdateGBSurface *body = payload;\n"
+            "            (void)vmsvga_gb_surface_transfer_live(s, body->sid, false);\n"
+            "        }\n"
+            "        break;\n"
+            "    case SVGA_3D_CMD_READBACK_GB_IMAGE:\n"
+            "        if (size >= sizeof(SVGA3dCmdReadbackGBImage)) {\n"
+            "            const SVGA3dCmdReadbackGBImage *body = payload;\n"
+            "            (void)vmsvga_gb_readback_image_live(s, &body->image);\n"
+            "        }\n"
+            "        break;\n"
+            "    case SVGA_3D_CMD_READBACK_GB_SURFACE:\n"
+            "        if (size >= sizeof(SVGA3dCmdReadbackGBSurface)) {\n"
+            "            const SVGA3dCmdReadbackGBSurface *body = payload;\n"
+            "            (void)vmsvga_gb_surface_transfer_live(s, body->sid, true);\n"
+            "        }\n"
+            "        break;\n"
+            "    case SVGA_3D_CMD_READBACK_GB_IMAGE_PARTIAL:\n"
+            "        if (size >= sizeof(SVGA3dCmdReadbackGBImagePartial)) {\n"
+            "            const SVGA3dCmdReadbackGBImagePartial *body = payload;\n"
+            "            bool success = vmsvga_gb_readback_image_partial_live("
+        )
+        gb_sync_new = (
+            "    case SVGA_3D_CMD_UPDATE_GB_IMAGE:\n"
+            "        snapvm_cmd_gb_up_img++;\n"
+            "        if (size >= sizeof(SVGA3dCmdUpdateGBImage)) {\n"
+            "            const SVGA3dCmdUpdateGBImage *body = payload;\n"
+            "            if (!vmsvga_gb_update_image_live(s, &body->image, &body->box)) {\n"
+            "                snapvm_log_cmd_fail(\"gb_sync\", \"update_gb_image\", body->image.sid, body->image.mipmap, cmd);\n"
+            "            }\n"
+            "        }\n"
+            "        break;\n"
+            "    case SVGA_3D_CMD_UPDATE_GB_SURFACE:\n"
+            "        snapvm_cmd_gb_up_surf++;\n"
+            "        if (size >= sizeof(SVGA3dCmdUpdateGBSurface)) {\n"
+            "            const SVGA3dCmdUpdateGBSurface *body = payload;\n"
+            "            if (!vmsvga_gb_surface_transfer_live(s, body->sid, false)) {\n"
+            "                snapvm_log_cmd_fail(\"gb_sync\", \"update_gb_surface\", body->sid, 0u, cmd);\n"
+            "            }\n"
+            "        }\n"
+            "        break;\n"
+            "    case SVGA_3D_CMD_READBACK_GB_IMAGE:\n"
+            "        snapvm_cmd_gb_rb++;\n"
+            "        if (size >= sizeof(SVGA3dCmdReadbackGBImage)) {\n"
+            "            const SVGA3dCmdReadbackGBImage *body = payload;\n"
+            "            (void)vmsvga_gb_readback_image_live(s, &body->image);\n"
+            "        }\n"
+            "        break;\n"
+            "    case SVGA_3D_CMD_READBACK_GB_SURFACE:\n"
+            "        snapvm_cmd_gb_rb++;\n"
+            "        if (size >= sizeof(SVGA3dCmdReadbackGBSurface)) {\n"
+            "            const SVGA3dCmdReadbackGBSurface *body = payload;\n"
+            "            (void)vmsvga_gb_surface_transfer_live(s, body->sid, true);\n"
+            "        }\n"
+            "        break;\n"
+            "    case SVGA_3D_CMD_READBACK_GB_IMAGE_PARTIAL:\n"
+            "        snapvm_cmd_gb_rb++;\n"
+            "        if (size >= sizeof(SVGA3dCmdReadbackGBImagePartial)) {\n"
+            "            const SVGA3dCmdReadbackGBImagePartial *body = payload;\n"
+            "            bool success = vmsvga_gb_readback_image_partial_live("
+        )
+        if gb_sync_anchor in out3:
+            out3 = out3.replace(gb_sync_anchor, gb_sync_new, 1)
+            changed3_cmd += 1
+
+        stall_discard_anchor = (
+            "    if (info->action == VMSVGA3D_COMMAND_STALL) {\n"
+            "        if (trace_3d) {\n"
+            "            fprintf(stderr,\n"
+            "                    \"VMVGA-3D-STALL path=%s name=%s id=%u fifo=0x%08x\\n\",\n"
+            "                    vmsvga3d_trace_command_path(cmd), info->name, cmd, fifo_start);\n"
+            "        }\n"
+            "        vmsvga3d_fifo_rewind(s, len, fifo_start);\n"
+            "        VPRINT(\"%s command %u in SVGA command FIFO\\n\", info->name, cmd);\n"
+            "        return true;\n"
+            "    }\n\n"
+            "    if (!vmsvga3d_fifo_discard_packet(s, len, fifo_start)) {"
+        )
+        stall_discard_new = (
+            "    if (info->action == VMSVGA3D_COMMAND_STALL) {\n"
+            "        snapvm_cmd_stalls++;\n"
+            "        snapvm_log_cmd_fail(info->name != NULL ? info->name : \"3d_stall\", \"fifo_stall\", cmd, fifo_start, (uint32_t)*len);\n"
+            "        if (trace_3d) {\n"
+            "            fprintf(stderr,\n"
+            "                    \"VMVGA-3D-STALL path=%s name=%s id=%u fifo=0x%08x\\n\",\n"
+            "                    vmsvga3d_trace_command_path(cmd), info->name, cmd, fifo_start);\n"
+            "        }\n"
+            "        vmsvga3d_fifo_rewind(s, len, fifo_start);\n"
+            "        VPRINT(\"%s command %u in SVGA command FIFO\\n\", info->name, cmd);\n"
+            "        return true;\n"
+            "    }\n\n"
+            "    if (cmd == SVGA_3D_CMD_SCREEN_DMA ||\n"
+            "        cmd == SVGA_3D_CMD_GB_SCREEN_DMA ||\n"
+            "        cmd == SVGA_3D_CMD_LOGICOPS_BITBLT ||\n"
+            "        cmd == SVGA_3D_CMD_LOGICOPS_TRANSBLT ||\n"
+            "        cmd == SVGA_3D_CMD_LOGICOPS_STRETCHBLT ||\n"
+            "        cmd == SVGA_3D_CMD_LOGICOPS_COLORFILL ||\n"
+            "        cmd == SVGA_3D_CMD_LOGICOPS_ALPHABLEND ||\n"
+            "        cmd == SVGA_3D_CMD_LOGICOPS_CLEARTYPEBLEND) {\n"
+            "        snapvm_cmd_discard_screen++;\n"
+            "        snapvm_log_cmd_fail(info->name != NULL ? info->name : \"discarded_3d\", \"discarded_screen_or_logicop\", cmd, fifo_start, (uint32_t)*len);\n"
+            "    }\n"
+            "    if (!vmsvga3d_fifo_discard_packet(s, len, fifo_start)) {"
+        )
+        if stall_discard_anchor in out3:
+            out3 = out3.replace(stall_discard_anchor, stall_discard_new, 1)
+            changed3_cmd += 1
+
+        if changed3_cmd < 13:
+            raise SystemExit(f"ERROR: Expected 13 3D/FIFO cmd audit hooks in hw/display/vmware_vga_3d.c, applied {changed3_cmd}")
     if out3 != src3:
         vmvga_3d_c.write_text(out3, encoding="utf-8")
-        print(f"Patched hw/display/vmware_vga_3d.c ({changed3} WDDM present/blit/GB-update/zero/sid/forced-cpu-rb hooks).")
+        print(f"Patched hw/display/vmware_vga_3d.c ({changed3} WDDM diag/sync-readback/sid/zero/mob/surf/guard + 3D/FIFO cmd audit & linear stretchblt fallback).")
 
 # A3) hw/display/vmware_vga_vgpu9.c: capped [SNAPVM-VMVGA-EVICT] on active/screentarget eviction
+#     + unconditional [SNAPVM-VMVGA-D3D9] logging across draw/copy/stretch/clear/materialize/bind failures
 vmvga_vgpu9_c = root / "hw/display/vmware_vga_vgpu9.c"
 if vmvga_vgpu9_c.is_file():
     src9 = vmvga_vgpu9_c.read_text(encoding="utf-8")
@@ -4002,9 +4851,188 @@ if vmvga_vgpu9_c.is_file():
             changed9 += 1
         if changed9 < 1:
             raise SystemExit(f"ERROR: Expected 1 evict hook in hw/display/vmware_vga_vgpu9.c, applied {changed9}")
+    if "SNAPVM_VMVGA_VGPU9_FAIL_AUDIT" not in out9:
+        changed9_f = 0
+        res_plan_anchor = (
+            "    if (!vmsvga3d_d3d9_resource_plan(&info, use, &caps, plan)) {\n"
+            "        return false;\n"
+            "    }\n"
+            "    if ((plan->actual_format != plan->requested_format ||\n"
+            "         plan->needs_format_conversion || plan->has_emulated) &&\n"
+            "        (plan->actual_format != D3D9_FMT_A8R8G8B8 ||\n"
+            "         (!vmsvga3d_video_yuv(surface->format) &&\n"
+            "          surface->format != SVGA3D_R8G8B8A8_UNORM))) {\n"
+            "        return false;\n"
+            "    }"
+        )
+        res_plan_new = (
+            "    /* SNAPVM_VMVGA_VGPU9_FAIL_AUDIT */\n"
+            "    if (!vmsvga3d_d3d9_resource_plan(&info, use, &caps, plan)) {\n"
+            "        snapvm_dxvk_log_d3d9_fail(\"vgpu9_resource_plan\", surface->sid, (int32_t)surface->format);\n"
+            "        return false;\n"
+            "    }\n"
+            "    if ((plan->actual_format != plan->requested_format ||\n"
+            "         plan->needs_format_conversion || plan->has_emulated) &&\n"
+            "        (plan->actual_format != D3D9_FMT_A8R8G8B8 ||\n"
+            "         (!vmsvga3d_video_yuv(surface->format) &&\n"
+            "          surface->format != SVGA3D_R8G8B8A8_UNORM))) {\n"
+            "        snapvm_dxvk_log_d3d9_fail(\"vgpu9_resource_plan_fmt\", surface->sid, (int32_t)plan->actual_format);\n"
+            "        return false;\n"
+            "    }"
+        )
+        if res_plan_anchor in out9:
+            out9 = out9.replace(res_plan_anchor, res_plan_new, 1)
+            changed9_f += 1
+
+        mat_fail_anchor = (
+            "    if (!vmsvga3d_dxvk_surface_materialize(s->dxvk, surface->dxvk_surface,\n"
+            "                                           &plan) ||\n"
+            "        !vmsvga3d_d3d9_transfer_surface_info(s, surface, &info) ||\n"
+            "        !info.resident) {\n"
+            "        if (vmsvga3d_video_yuv(surface->format) &&\n"
+            "            plan.primary.format == plan.requested_format) {\n"
+            "            return vmsvga3d_dxvk_materialize_surface_ex(\n"
+            "                s, surface, use, upload_cpu, false);\n"
+            "        }\n"
+            "        return false;\n"
+            "    }"
+        )
+        mat_fail_new = (
+            "    if (!vmsvga3d_dxvk_surface_materialize(s->dxvk, surface->dxvk_surface,\n"
+            "                                           &plan) ||\n"
+            "        !vmsvga3d_d3d9_transfer_surface_info(s, surface, &info) ||\n"
+            "        !info.resident) {\n"
+            "        if (vmsvga3d_video_yuv(surface->format) &&\n"
+            "            plan.primary.format == plan.requested_format) {\n"
+            "            return vmsvga3d_dxvk_materialize_surface_ex(\n"
+            "                s, surface, use, upload_cpu, false);\n"
+            "        }\n"
+            "        snapvm_dxvk_log_d3d9_fail(\"vgpu9_materialize\", surface->sid, (int32_t)use);\n"
+            "        return false;\n"
+            "    }"
+        )
+        if mat_fail_anchor in out9:
+            out9 = out9.replace(mat_fail_anchor, mat_fail_new, 1)
+            changed9_f += 1
+
+        bind_tgt_anchor = (
+            "    if (!vmsvga3d_dxvk_materialize_surface(s, surface, use, true)) {\n"
+            "        VMVGA_TRACE_LOCAL(VMVGA_TRACE_3D, \"D3D9-TARGET fail sid=%u stage=materialize\", target->sid);\n"
+            "        return false;\n"
+            "    }"
+        )
+        bind_tgt_new = (
+            "    if (!vmsvga3d_dxvk_materialize_surface(s, surface, use, true)) {\n"
+            "        snapvm_dxvk_log_d3d9_fail(\"vgpu9_target_materialize\", target->sid, (int32_t)use);\n"
+            "        VMVGA_TRACE_LOCAL(VMVGA_TRACE_3D, \"D3D9-TARGET fail sid=%u stage=materialize\", target->sid);\n"
+            "        return false;\n"
+            "    }"
+        )
+        if bind_tgt_anchor in out9:
+            out9 = out9.replace(bind_tgt_anchor, bind_tgt_new, 1)
+            changed9_f += 1
+
+        draw_begin_anchor = (
+            "    const char *failure_stage = NULL;\n"
+            "    uint32_t failure_range = UINT32_MAX;\n\n"
+            "    if (s == NULL || !vmsvga3d_dxvk_ready(s->dxvk) || s->svga3d == NULL ||"
+        )
+        draw_begin_new = (
+            "    const char *failure_stage = NULL;\n"
+            "    uint32_t failure_range = UINT32_MAX;\n\n"
+            "    if (s != NULL && s->svga3d != NULL && (context = vmsvga3d_context(s, cid)) != NULL) {\n"
+            "        snapvm_cmd_last_rt0_sid = context->render_targets[SVGA3D_RT_COLOR0].sid;\n"
+            "    }\n"
+            "    if (s == NULL || !vmsvga3d_dxvk_ready(s->dxvk) || s->svga3d == NULL ||"
+        )
+        if draw_begin_anchor in out9:
+            out9 = out9.replace(draw_begin_anchor, draw_begin_new, 1)
+            changed9_f += 1
+
+        draw_out_anchor = (
+            "out:\n"
+            "    if (trace && !success) {"
+        )
+        draw_out_new = (
+            "out:\n"
+            "    if (!success) {\n"
+            "        uint32_t rt0_sid = context != NULL ? context->render_targets[SVGA3D_RT_COLOR0].sid : cid;\n"
+            "        snapvm_dxvk_log_d3d9_fail(\n"
+            "            failure_stage != NULL ? failure_stage : \"vgpu9_draw_unknown\",\n"
+            "            rt0_sid, (int32_t)cid);\n"
+            "    }\n"
+            "    if (trace && !success) {"
+        )
+        if draw_out_anchor in out9:
+            out9 = out9.replace(draw_out_anchor, draw_out_new, 1)
+            changed9_f += 1
+
+        copy_stretch_fail_anchor = (
+            "        if (!vmsvga3d_dxvk_surface_stretch_rect(\n"
+            "                s->dxvk, source->dxvk_surface, source_level, &source_rect,\n"
+            "                destination->dxvk_surface, destination_level, &destination_rect,\n"
+            "                plan->stretch_filter)) {\n"
+            "            return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;\n"
+            "        }"
+        )
+        copy_stretch_fail_new = (
+            "        if (!vmsvga3d_dxvk_surface_stretch_rect(\n"
+            "                s->dxvk, source->dxvk_surface, source_level, &source_rect,\n"
+            "                destination->dxvk_surface, destination_level, &destination_rect,\n"
+            "                plan->stretch_filter)) {\n"
+            "            snapvm_dxvk_log_d3d9_fail(\"vgpu9_copy_stretch\", destination->sid, (int32_t)source->sid);\n"
+            "            return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;\n"
+            "        }"
+        )
+        if copy_stretch_fail_anchor in out9:
+            out9 = out9.replace(copy_stretch_fail_anchor, copy_stretch_fail_new, 1)
+            changed9_f += 1
+
+        rt_stretch_fail_anchor = (
+            "            !vmsvga3d_dxvk_surface_stretch_rect(\n"
+            "                s->dxvk, source->dxvk_surface, source_level, &source_rect,\n"
+            "                destination->dxvk_surface, destination_level,\n"
+            "                &destination_rect, plan->filter)) {\n"
+            "            return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;\n"
+            "        }"
+        )
+        rt_stretch_fail_new = (
+            "            !vmsvga3d_dxvk_surface_stretch_rect(\n"
+            "                s->dxvk, source->dxvk_surface, source_level, &source_rect,\n"
+            "                destination->dxvk_surface, destination_level,\n"
+            "                &destination_rect, plan->filter)) {\n"
+            "            snapvm_dxvk_log_d3d9_fail(\"vgpu9_stretch_blt\", destination->sid, (int32_t)source->sid);\n"
+            "            return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;\n"
+            "        }"
+        )
+        if rt_stretch_fail_anchor in out9:
+            out9 = out9.replace(rt_stretch_fail_anchor, rt_stretch_fail_new, 1)
+            changed9_f += 1
+
+        rt_clear_mat_anchor = (
+            "        if (!vmsvga3d_dxvk_materialize_surface(\n"
+            "                s, surface, VMSVGA3D_D3D9_RESOURCE_USE_COLOR_TARGET,\n"
+            "                upload_cpu)) {\n"
+            "            return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;\n"
+            "        }"
+        )
+        rt_clear_mat_new = (
+            "        if (!vmsvga3d_dxvk_materialize_surface(\n"
+            "                s, surface, VMSVGA3D_D3D9_RESOURCE_USE_COLOR_TARGET,\n"
+            "                upload_cpu)) {\n"
+            "            snapvm_dxvk_log_d3d9_fail(\"vgpu9_clear_materialize\", surface->sid, (int32_t)command->cid);\n"
+            "            return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;\n"
+            "        }"
+        )
+        if rt_clear_mat_anchor in out9:
+            out9 = out9.replace(rt_clear_mat_anchor, rt_clear_mat_new, 1)
+            changed9_f += 1
+
+        if changed9_f < 8:
+            raise SystemExit(f"ERROR: Expected 8 vgpu9 failure audit hooks in hw/display/vmware_vga_vgpu9.c, applied {changed9_f}")
     if out9 != src9:
         vmvga_vgpu9_c.write_text(out9, encoding="utf-8")
-        print(f"Patched hw/display/vmware_vga_vgpu9.c ({changed9} capped evict diagnostic hook).")
+        print(f"Patched hw/display/vmware_vga_vgpu9.c ({changed9} evict hook + vgpu9 draw/copy/stretch/clear/materialize failure audit).")
 
 # A4) hw/display/vmware_vga_vgpu10.c: SID transition log + capped GB-UPDATE log
 vmvga_vgpu10_c = root / "hw/display/vmware_vga_vgpu10.c"
@@ -4092,7 +5120,7 @@ if vmvga_vgpu10_c.is_file():
             "                    surface->mip_count, layout.box.x, layout.box.y, layout.box.z,\n"
             "                    layout.box.w, layout.box.h, layout.box.d,\n"
             "                    (unsigned)(surface->vmsvga2d_mob_authoritative ? 1U : 0U),\n"
-            "                    image->data_size, gbu3_nz_bytes, gbu3_first_nz);\n"
+            "                    (size_t)image->data_size, gbu3_nz_bytes, gbu3_first_nz);\n"
             "        }\n"
             "    }\n"
             + gb3d_update_anchor

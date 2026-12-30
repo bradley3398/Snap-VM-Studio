@@ -294,4 +294,38 @@ class Win7DiagParserAndQuickFixTest {
         assertEquals(1, report.balloonEvents.size)
         assertFalse(report.balloonChurnBeforeBlackout)
     }
+
+    @Test
+    fun `parser extracts command summary, command failure events, and offscreen d3d9 residency headline`() {
+        val offscreenReport = Win7VmvgaDiagParser.parse(
+            listOf(
+                "[SNAPVM-VMVGA-BUILD] rev=vmvga_rev_2026_12_29_c qgeRev=qge_rev_2026_12_29_b w=1024 h=768 vramMb=256 dxvkReady=1 dxvkD3d11Ready=1 dxCapable=0",
+                "[SNAPVM-VMVGA-DIAG] phase=qge_black presents=0 blits=0 gbUpdates=191 cpuShadowOnly=185 d3d9Resident=0 d3d11Resident=0 d3d9ResTotal=4 d3d11ResTotal=1 lastRt0Sid=12 cbErr=0 stalls=0 activeSid=8 shadowNonZero=0 screenNonZero=0 conMatch=1 frontMatch=1 backingValid=0",
+                "[SNAPVM-VMVGA-CMDS] phase=qge_black drawPrim=42 draw=0 drawIdx=0 clear=18 surfCopy=9 stretchBlt=3 surfDma=0 intraCopy=2 gbUpImg=191 gbUpSurf=0 gbRb=0 gbZero=4 gmrfbBlit=0 cmd2dUpd=0 rectCopy=0 discardScreen=0 stalls=0 cbErr=0 d3d9ResTotal=4 d3d11ResTotal=1 lastRt0Sid=12"
+            )
+        )
+        assertTrue(offscreenReport.hasAnySignal)
+        assertEquals(4, offscreenReport.latestDiag?.d3d9ResTotal)
+        assertEquals(1, offscreenReport.latestDiag?.d3d11ResTotal)
+        assertEquals("12", offscreenReport.latestDiag?.lastRt0Sid)
+        assertEquals(42L, offscreenReport.latestCmdSummary?.drawPrim)
+        assertEquals(3L, offscreenReport.latestCmdSummary?.stretchBlt)
+        assertEquals(2L, offscreenReport.latestCmdSummary?.intraCopy)
+        val offscreenHeadline = offscreenReport.buildRootCauseHeadline()
+        assertTrue(offscreenHeadline.contains("d3d9ResTotal=4"))
+        assertTrue(offscreenHeadline.contains("lastRt0Sid=12"))
+        val offscreenSummary = offscreenReport.toFormattedSummary()
+        assertTrue(offscreenSummary.contains("Latest CMD Summary (qge_black):"))
+        assertTrue(offscreenSummary.contains("stretchBlt=3"))
+
+        val cmdFailReport = Win7VmvgaDiagParser.parse(
+            listOf(
+                "[SNAPVM-VMVGA-CMD] fail cmd=surface_stretchblt stage=linear_cpu_fallback sid=8 arg=0xc err=0xffffffff",
+                "[SNAPVM-VMVGA-DIAG] phase=qge_black cbErr=1 stalls=0 d3d9Resident=0 d3d9ResTotal=0 screenNonZero=0"
+            )
+        )
+        assertEquals(1, cmdFailReport.cmdEvents.size)
+        assertTrue(cmdFailReport.buildRootCauseHeadline().contains("SVGA command/FIFO failure observed"))
+        assertTrue(cmdFailReport.toFormattedSummary().contains("Command / FIFO Events (1):"))
+    }
 }

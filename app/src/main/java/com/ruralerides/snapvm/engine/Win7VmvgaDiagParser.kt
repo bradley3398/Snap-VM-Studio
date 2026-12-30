@@ -41,6 +41,11 @@ object Win7VmvgaDiagParser {
         val cpuShadowOnly: Long? = null,
         val d3d9Resident: Int? = null,
         val d3d11Resident: Int? = null,
+        val d3d9ResTotal: Int? = null,
+        val d3d11ResTotal: Int? = null,
+        val lastRt0Sid: String? = null,
+        val cbErr: Long? = null,
+        val stalls: Long? = null,
         val deferred: Boolean? = null,
         val holdFrames: Int? = null,
         val directActive: Boolean? = null,
@@ -58,6 +63,32 @@ object Win7VmvgaDiagParser {
         val d3d9FailHr: String? = null,
         val lastVkResult: Int? = null,
         val lastWsiRc: Int? = null,
+        val rawLine: String = ""
+    )
+
+    data class VmvgaCmdSummary(
+        val phase: String? = null,
+        val drawPrim: Long? = null,
+        val draw: Long? = null,
+        val drawIdx: Long? = null,
+        val clear: Long? = null,
+        val surfCopy: Long? = null,
+        val stretchBlt: Long? = null,
+        val surfDma: Long? = null,
+        val intraCopy: Long? = null,
+        val gbUpImg: Long? = null,
+        val gbUpSurf: Long? = null,
+        val gbRb: Long? = null,
+        val gbZero: Long? = null,
+        val gmrfbBlit: Long? = null,
+        val cmd2dUpd: Long? = null,
+        val rectCopy: Long? = null,
+        val discardScreen: Long? = null,
+        val stalls: Long? = null,
+        val cbErr: Long? = null,
+        val d3d9ResTotal: Int? = null,
+        val d3d11ResTotal: Int? = null,
+        val lastRt0Sid: String? = null,
         val rawLine: String = ""
     )
 
@@ -94,6 +125,8 @@ object Win7VmvgaDiagParser {
         val surfaceLifecycleEvents: List<String> = emptyList(),
         val balloonEvents: List<String> = emptyList(),
         val balloonChurnBeforeBlackout: Boolean = false,
+        val latestCmdSummary: VmvgaCmdSummary? = null,
+        val cmdEvents: List<String> = emptyList(),
         val matchedRawLines: List<String> = emptyList()
     ) {
         val hasAnySignal: Boolean
@@ -111,7 +144,9 @@ object Win7VmvgaDiagParser {
                 vmvgaBuildFingerprint != null ||
                 mobDiagnostics.isNotEmpty() ||
                 surfaceLifecycleEvents.isNotEmpty() ||
-                balloonEvents.isNotEmpty()
+                balloonEvents.isNotEmpty() ||
+                latestCmdSummary != null ||
+                cmdEvents.isNotEmpty()
 
         val firstD3d9FailureSummary: String?
             get() {
@@ -144,6 +179,20 @@ object Win7VmvgaDiagParser {
             }
             if (diag?.frontMatch == false) {
                 return "Frontbuffer mismatch: DisplaySurface != screen_base (frontMatch=0)"
+            }
+            if (cmdEvents.isNotEmpty()) {
+                return "SVGA command/FIFO failure observed: ${cmdEvents.first().take(120)}"
+            }
+            val cbErr = diag?.cbErr ?: latestCmdSummary?.cbErr ?: 0L
+            if (cbErr > 0L) {
+                return "SVGA command buffer error observed (cbErr=$cbErr)"
+            }
+            val stalls = diag?.stalls ?: latestCmdSummary?.stalls ?: 0L
+            if (stalls > 0L) {
+                return "SVGA 3D FIFO stall observed (stalls=$stalls)"
+            }
+            if (diag?.d3d9Resident == 0 && (diag.d3d9ResTotal ?: 0) > 0) {
+                return "D3D9 surfaces exist offscreen (d3d9ResTotal=${diag.d3d9ResTotal}, lastRt0Sid=${diag.lastRt0Sid ?: "—"}) while active scanout sid=${diag.activeSid ?: "—"} is unresident"
             }
             if (diag?.screenNonZero == 0 && (diag.shadowNonZero ?: 0) > 0) {
                 return "Guest shadow has pixels (${diag.shadowNonZero}/256 ${diag.shadowFirstRgb ?: ""}) but screen_base is black (0/256)"
@@ -203,9 +252,22 @@ object Win7VmvgaDiagParser {
                 appendLine("  d3d11Hr=${d.d3d11Hr ?: "—"} d3d11Fl=${d.d3d11Fl ?: "—"} d3d9FailStage=${d.d3d9FailStage ?: "—"} d3d9FailHr=${d.d3d9FailHr ?: "—"}")
                 appendLine("  shadowNz=${d.shadowNonZero ?: "—"}/256 (${d.shadowFirstRgb ?: "—"}) screenNz=${d.screenNonZero ?: "—"}/256 (${d.screenFirstRgb ?: "—"})")
                 appendLine("  conMatch=${d.conMatch?.toFlag() ?: "—"} frontMatch=${d.frontMatch?.toFlag() ?: "—"} backingValid=${d.backingValid?.toFlag() ?: "—"} directActive=${d.directActive?.toFlag() ?: "—"} deferred=${d.deferred?.toFlag() ?: "—"} holdFrames=${d.holdFrames ?: "—"} activeSid=${d.activeSid ?: "—"}")
+                if (d.d3d9ResTotal != null || d.d3d11ResTotal != null || d.lastRt0Sid != null || d.cbErr != null || d.stalls != null) {
+                    appendLine("  d3d9ResTotal=${d.d3d9ResTotal ?: "—"} d3d11ResTotal=${d.d3d11ResTotal ?: "—"} lastRt0Sid=${d.lastRt0Sid ?: "—"} cbErr=${d.cbErr ?: "—"} stalls=${d.stalls ?: "—"}")
+                }
             } ?: appendLine("Latest DIAG Counters: not reported")
+            latestCmdSummary?.let { c ->
+                appendLine("Latest CMD Summary (${c.phase ?: "—"}):")
+                appendLine("  drawPrim=${c.drawPrim ?: "—"} draw=${c.draw ?: "—"} drawIdx=${c.drawIdx ?: "—"} clear=${c.clear ?: "—"} surfCopy=${c.surfCopy ?: "—"} stretchBlt=${c.stretchBlt ?: "—"} surfDma=${c.surfDma ?: "—"} intraCopy=${c.intraCopy ?: "—"}")
+                appendLine("  gbUpImg=${c.gbUpImg ?: "—"} gbUpSurf=${c.gbUpSurf ?: "—"} gbRb=${c.gbRb ?: "—"} gbZero=${c.gbZero ?: "—"} gmrfbBlit=${c.gmrfbBlit ?: "—"} cmd2dUpd=${c.cmd2dUpd ?: "—"} rectCopy=${c.rectCopy ?: "—"} discardScreen=${c.discardScreen ?: "—"}")
+                appendLine("  stalls=${c.stalls ?: "—"} cbErr=${c.cbErr ?: "—"} d3d9ResTotal=${c.d3d9ResTotal ?: "—"} d3d11ResTotal=${c.d3d11ResTotal ?: "—"} lastRt0Sid=${c.lastRt0Sid ?: "—"}")
+            }
             latestQgeSample?.let { q ->
                 appendLine("Latest QGE Sample (${q.tag}): ${q.width ?: "—"}x${q.height ?: "—"} srcNz=${q.srcNz ?: "—"} dstNz=${q.dstNz ?: "—"} firstSrcRgb=${q.firstSrcRgb ?: "—"} firstDstRgb=${q.firstDstRgb ?: "—"} ahbFrames=${q.ahbFrames ?: "—"} dpyUpdates=${q.dpyUpdates ?: "—"}")
+            }
+            if (cmdEvents.isNotEmpty()) {
+                appendLine("Command / FIFO Events (${cmdEvents.size}):")
+                cmdEvents.takeLast(12).forEach { appendLine("  - $it") }
             }
             if (d3d9Failures.isNotEmpty()) {
                 val grouped = d3d9Failures.groupBy { "${it.stage}|${it.hresultHex}" }
@@ -294,6 +356,8 @@ object Win7VmvgaDiagParser {
         val balloonEvents = mutableListOf<String>()
         var firstBalloonShrinkIndex: Int? = null
         var lastBlackoutOrWatchdogIndex: Int? = null
+        var latestCmdSummary: VmvgaCmdSummary? = null
+        val cmdEvents = mutableListOf<String>()
         val matchedRaw = mutableListOf<String>()
 
         for ((lineIndex, raw) in logLines.withIndex()) {
@@ -334,6 +398,11 @@ object Win7VmvgaDiagParser {
                     cpuShadowOnly = kv["cpuShadowOnly"]?.toLongOrNull(),
                     d3d9Resident = kv["d3d9Resident"]?.toIntOrNull(),
                     d3d11Resident = kv["d3d11Resident"]?.toIntOrNull(),
+                    d3d9ResTotal = kv["d3d9ResTotal"]?.toIntOrNull(),
+                    d3d11ResTotal = kv["d3d11ResTotal"]?.toIntOrNull(),
+                    lastRt0Sid = kv["lastRt0Sid"],
+                    cbErr = kv["cbErr"]?.toLongOrNull(),
+                    stalls = kv["stalls"]?.toLongOrNull(),
                     deferred = kv.flag("deferred"),
                     holdFrames = kv["holdFrames"]?.toIntOrNull(),
                     directActive = kv.flag("directActive"),
@@ -411,6 +480,39 @@ object Win7VmvgaDiagParser {
                 matched = true
                 surfaceLifecycleEvents.add(line)
             }
+            if (line.contains("[SNAPVM-VMVGA-CMDS]")) {
+                matched = true
+                val kv = parseKv(line)
+                latestCmdSummary = VmvgaCmdSummary(
+                    phase = kv["phase"],
+                    drawPrim = kv["drawPrim"]?.toLongOrNull(),
+                    draw = kv["draw"]?.toLongOrNull(),
+                    drawIdx = kv["drawIdx"]?.toLongOrNull(),
+                    clear = kv["clear"]?.toLongOrNull(),
+                    surfCopy = kv["surfCopy"]?.toLongOrNull(),
+                    stretchBlt = kv["stretchBlt"]?.toLongOrNull(),
+                    surfDma = kv["surfDma"]?.toLongOrNull(),
+                    intraCopy = kv["intraCopy"]?.toLongOrNull(),
+                    gbUpImg = kv["gbUpImg"]?.toLongOrNull(),
+                    gbUpSurf = kv["gbUpSurf"]?.toLongOrNull(),
+                    gbRb = kv["gbRb"]?.toLongOrNull(),
+                    gbZero = kv["gbZero"]?.toLongOrNull(),
+                    gmrfbBlit = kv["gmrfbBlit"]?.toLongOrNull(),
+                    cmd2dUpd = kv["cmd2dUpd"]?.toLongOrNull(),
+                    rectCopy = kv["rectCopy"]?.toLongOrNull(),
+                    discardScreen = kv["discardScreen"]?.toLongOrNull(),
+                    stalls = kv["stalls"]?.toLongOrNull(),
+                    cbErr = kv["cbErr"]?.toLongOrNull(),
+                    d3d9ResTotal = kv["d3d9ResTotal"]?.toIntOrNull(),
+                    d3d11ResTotal = kv["d3d11ResTotal"]?.toIntOrNull(),
+                    lastRt0Sid = kv["lastRt0Sid"],
+                    rawLine = line
+                )
+            }
+            if (line.contains("[SNAPVM-VMVGA-CMD]")) {
+                matched = true
+                cmdEvents.add(line)
+            }
             if (line.contains("[BALLOON]") || line.contains("[SNAPGOVERNOR-BALLOON]")) {
                 matched = true
                 balloonEvents.add(line)
@@ -475,6 +577,8 @@ object Win7VmvgaDiagParser {
             surfaceLifecycleEvents = surfaceLifecycleEvents,
             balloonEvents = balloonEvents,
             balloonChurnBeforeBlackout = balloonChurnBeforeBlackout,
+            latestCmdSummary = latestCmdSummary,
+            cmdEvents = cmdEvents,
             matchedRawLines = matchedRaw
         )
     }

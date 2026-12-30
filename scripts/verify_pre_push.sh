@@ -377,15 +377,20 @@ if "if (isWin10Or11) 10 else 9" not in aero:
 
 # Verify new diagnostic markers landed in patched upstream files
 p3_text = (root / "hw/display/vmware_vga_3d.c").read_text(encoding="utf-8")
+p9_text = (root / "hw/display/vmware_vga_vgpu9.c").read_text(encoding="utf-8")
 p10_text = (root / "hw/display/vmware_vga_vgpu10.c").read_text(encoding="utf-8")
 p_main = (root / "hw/display/vmware_vga.c").read_text(encoding="utf-8")
 for marker, text, label in [
     ("[SNAPVM-VMVGA-BUILD]", p_main, "vmware_vga.c"),
     ("snapvm_sample_nonzero_bytes", p_main, "vmware_vga.c"),
+    ("[SNAPVM-VMVGA-CMDS]", p_main, "vmware_vga.c"),
+    ("[SNAPVM-VMVGA-CMD] fail", p_main, "vmware_vga.c"),
     ("[SNAPVM-VMVGA-MOB] path=2d-cpu", p3_text, "vmware_vga_3d.c"),
     ("[SNAPVM-VMVGA-SURF] event=%s path=3d", p3_text, "vmware_vga_3d.c"),
     ("[SNAPVM-VMVGA-SURF] event=%s path=2d", p3_text, "vmware_vga_3d.c"),
     ("[SNAPVM-VMVGA-SURF] event=destroy", p3_text, "vmware_vga_3d.c"),
+    ("linear_cpu_fallback", p3_text, "vmware_vga_3d.c"),
+    ("vgpu9_draw_unknown", p9_text, "vmware_vga_vgpu9.c"),
     ("[SNAPVM-VMVGA-MOB] path=3d", p10_text, "vmware_vga_vgpu10.c"),
     ("snapvm_suppress_black_last_sid", p3_text, "vmware_vga_3d.c"),
 ]:
