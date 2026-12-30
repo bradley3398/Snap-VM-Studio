@@ -207,6 +207,88 @@ class UsbOtgHelper(private val context: Context) {
             onResult(info, granted)
         }
     }
+
+    /**
+     * Opens an already-permitted Android USB device via [UsbManager.openDevice] and returns
+     * its connection + raw file descriptor for `libusb_wrap_sys_device()` (never scans `/dev/bus/usb`).
+     */
+    fun openDeviceFd(deviceId: Int): Pair<android.hardware.usb.UsbDeviceConnection?, Int> {
+        val mgr = usbManager ?: return null to -1
+        val target = mgr.deviceList.values.firstOrNull { it.deviceId == deviceId } ?: return null to -1
+        if (!mgr.hasPermission(target)) return null to -1
+        val conn = runCatching { mgr.openDevice(target) }.getOrNull() ?: return null to -1
+        return conn to conn.fileDescriptor
+    }
+}
+
+/**
+ * Opt-in descriptor for one attached Android USB OTG device forwarded to QEMU via
+ * `-chardev socket` + `-device usb-redir`. Non-USB launches keep this list empty.
+ */
+data class AttachedUsbRedirDevice(
+    val deviceId: Int,
+    val vidPidHex: String,
+    val socketPath: String,
+    val displayLabel: String
+)
+
+/**
+ * JNI wrapper around `app/src/main/cpp/snap_usbredir_bridge.cpp` (`libsnapvm_core.so`).
+ * Enforces `LIBUSB_OPTION_NO_DEVICE_DISCOVERY` before `libusb_init()` and `libusb_wrap_sys_device()`
+ * for unrooted Android USB OTG redirection.
+ */
+object SnapUsbRedirNativeBridge {
+    private val loadAttempted = AtomicBoolean(false)
+    @Volatile
+    private var loaded: Boolean = false
+    @Volatile
+    private var loadError: String? = null
+
+    fun ensureLoaded(): Boolean {
+        if (loadAttempted.compareAndSet(false, true)) {
+            runCatching {
+                System.loadLibrary("snapvm_core")
+                loaded = true
+            }.onFailure { err ->
+                loadError = "Failed to load libsnapvm_core.so: ${err.message}"
+                loaded = false
+            }
+        }
+        return loaded
+    }
+
+    fun getLoadError(): String? = loadError
+
+    fun startBridge(socketPath: String, androidUsbFd: Int, label: String): Result<Long> {
+        if (!ensureLoaded()) {
+            return Result.failure(IllegalStateException(loadError ?: "snapvm_core unavailable"))
+        }
+        val handle = nativeStartBridge(socketPath, androidUsbFd, label)
+        if (handle == 0L) {
+            return Result.failure(IllegalStateException("nativeStartBridge returned 0 for $label (fd=$androidUsbFd)"))
+        }
+        val err = nativeGetLastError(handle)
+        if (err.isNotBlank() && !nativeIsRunning(handle)) {
+            nativeStopBridge(handle)
+            return Result.failure(IllegalStateException(err))
+        }
+        return Result.success(handle)
+    }
+
+    fun getLastError(handle: Long): String = if (loaded && handle != 0L) nativeGetLastError(handle) else ""
+
+    fun isRunning(handle: Long): Boolean = loaded && handle != 0L && nativeIsRunning(handle)
+
+    fun stopBridge(handle: Long) {
+        if (loaded && handle != 0L) {
+            nativeStopBridge(handle)
+        }
+    }
+
+    external fun nativeStartBridge(socketPath: String, androidUsbFd: Int, label: String): Long
+    external fun nativeGetLastError(handle: Long): String
+    external fun nativeIsRunning(handle: Long): Boolean
+    external fun nativeStopBridge(handle: Long)
 }
 
 /**

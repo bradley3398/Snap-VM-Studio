@@ -3050,7 +3050,11 @@ object QemuCommandBuilder {
         lanVncBindAll: Boolean = false,
         pcapOutputPath: String? = null,
         adBlockDnsPort: Int? = null,
-        customDriverIsoPath: String? = vm.customDriverIsoUri
+        customDriverIsoPath: String? = vm.customDriverIsoUri,
+        hwBridgeSocketPath: String? = null,
+        bootSplashOptIn: Boolean = false,
+        hostHardwareSummary: SnapRealFirmwareEngine.HostHardwareSplashSummary? = null,
+        attachedUsbRedirDevices: List<AttachedUsbRedirDevice> = emptyList()
     ): List<String> {
         val selectedBinaryName = binaryFileNameForVm(
             vm = vm,
@@ -3582,7 +3586,8 @@ object QemuCommandBuilder {
         val snapFirmwareIdentityArgs = SnapRealFirmwareEngine.buildRealFirmwareIdentityArgs(
             vm = vm,
             hasExistingSmbiosType1 = emittedSnapdragonSmbios,
-            hasExistingSmbiosType2 = isOpenCoreDarwin
+            hasExistingSmbiosType2 = isOpenCoreDarwin,
+            hostHardwareSummary = hostHardwareSummary
         )
         args.addAll(snapFirmwareIdentityArgs)
 
@@ -3637,12 +3642,22 @@ object QemuCommandBuilder {
                 args.add("if=pflash,format=raw,${unit0}readonly=on,file=${escapeQemuOpt(uefiBiosPath)}")
                 args.add("-drive")
                 args.add("if=pflash,format=raw,${unit1}file=${escapeQemuOpt(varsFile.absolutePath)}")
-            } else if (codeFile.name.equals("bios-256k.bin", ignoreCase = true)) {
-                // Only pass -bios .../bios-256k.bin if verified on disk as exact 256 KB (262144 bytes);
-                // otherwise fall back to bios.bin (131072 bytes) or omit -bios so QEMU uses -L <qemu-share>.
-                if (codeFile.exists() && codeFile.length() == 262_144L) {
+            } else if (
+                codeFile.name.equals(QemuFirmwareManager.SNAPBIOS_256K, ignoreCase = true) ||
+                codeFile.name.equals(QemuFirmwareManager.STOCK_SEABIOS_256K, ignoreCase = true)
+            ) {
+                // Prefer verified 262,144-byte snapbios-256k.bin, falling back to stock bios-256k.bin,
+                // then bios.bin (131,072 bytes), or omitting -bios so QEMU uses -L <qemu-share>.
+                val snapCandidate = codeFile.parentFile
+                    ?.let { File(it, QemuFirmwareManager.SNAPBIOS_256K) }
+                    ?.takeIf { it.exists() && it.length() == 262_144L }
+                val stockCandidate = codeFile.parentFile
+                    ?.let { File(it, QemuFirmwareManager.STOCK_SEABIOS_256K) }
+                    ?.takeIf { it.exists() && it.length() == 262_144L }
+                val chosen256k = snapCandidate ?: codeFile.takeIf { it.exists() && it.length() == 262_144L } ?: stockCandidate
+                if (chosen256k != null) {
                     args.add("-bios")
-                    args.add(uefiBiosPath)
+                    args.add(chosen256k.absolutePath)
                 } else {
                     val shareFallback128 = qemuShareDirPath
                         ?.takeIf { it.isNotBlank() }
@@ -3686,10 +3701,17 @@ object QemuCommandBuilder {
         ) {
             args.add("-nodefaults")
         }
-        val splashPath = if (isSeaBiosLegacy || skipUefiForLegacyXp) null else vm.bootSplashImagePath?.trim()?.takeIf { it.isNotEmpty() }
+        val splashPath = SnapRealFirmwareEngine.resolveBootSplashPathForPolicy(
+            isSeaBiosLegacy = isSeaBiosLegacy,
+            skipUefiForLegacyXp = skipUefiForLegacyXp,
+            isVmvgaBoot = usesVmvgaSideBySideBinary ||
+                vm.vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true),
+            bootSplashOptIn = bootSplashOptIn,
+            splashPath = vm.bootSplashImagePath
+        )
         val splashSuffix = if (splashPath != null) ",splash=${escapeQemuOpt(splashPath)}" else ""
-        if (isSeaBiosLegacy || skipUefiForLegacyXp) {
-            // SEABIOS_LEGACY strictly omits splash-time= and splash= to prevent fw_cfg BMP unaligned access / SIGBUS.
+        if ((isSeaBiosLegacy || skipUefiForLegacyXp) && splashPath == null) {
+            // SEABIOS_LEGACY strictly omits splash-time= and splash= by default to prevent fw_cfg BMP unaligned access / SIGBUS.
             args.add("-boot")
             args.add(if (vm.bootMenuEnabled) "order=$safeBootOrder,menu=on" else "order=$safeBootOrder")
         } else if (isX86Family || isLegacyBiosMode) {
@@ -4784,6 +4806,33 @@ object QemuCommandBuilder {
             }
         }
 
+        // Phase 3b/3c: Rootless Host <-> Guest Hardware Bridge (telemetry, battery, clipboard, XInput packets)
+        // Attached cleanly on both stock and vmvga QEMU without disturbing qga_vm_<id>.sock or SPICE.
+        if (!suppressLegacyVirtioClutter && !hwBridgeSocketPath.isNullOrBlank()) {
+            if (!emittedVirtioSerial) {
+                args.add("-device")
+                args.add("virtio-serial-pci,id=vserial0")
+                emittedVirtioSerial = true
+            }
+            args.add("-chardev")
+            args.add("socket,path=$hwBridgeSocketPath,server=on,wait=off,id=${SnapHwBridgeProtocol.CHARDEV_ID}")
+            args.add("-device")
+            args.add("virtserialport,chardev=${SnapHwBridgeProtocol.CHARDEV_ID},name=${SnapHwBridgeProtocol.PORT_NAME}")
+        }
+
+        // Phase 3a: Opt-in rootless USB OTG redirection over local AF_UNIX socket (libusb NO_DEVICE_DISCOVERY).
+        // Non-USB launches pass emptyList(), keeping QEMU CLI identical for vm_15 and all existing VMs.
+        if (attachedUsbRedirDevices.isNotEmpty() && usbBusName != null) {
+            attachedUsbRedirDevices.forEach { dev ->
+                val chId = "usbredir_ch_${dev.deviceId}"
+                val devId = "usbredir_dev_${dev.deviceId}"
+                args.add("-chardev")
+                args.add("socket,path=${dev.socketPath},server=on,wait=off,id=$chId")
+                args.add("-device")
+                args.add("usb-redir,chardev=$chId,id=$devId,bus=$usbBusName")
+            }
+        }
+
         // HID Input Devices (Keyboard, Absolute Tablet, Relative Mouse, VirtIO HID, PS/2)
         // On ALL Windows guests (Windows 7/8/10/11 ARM64 and x86/x64), use pure USB HID
         // (usb-tablet + usb-kbd) and strictly omit virtio-tablet-pci/virtio-keyboard-pci!
@@ -4844,7 +4893,7 @@ object QemuCommandBuilder {
                     args.add("-device"); args.add("usb-tablet,bus=$usbBusName")
                     args.add("-device"); args.add("usb-kbd,bus=$usbBusName")
                 }
-                if (vm.virtioInputEnabled && !isWindowsGuest) {
+                if (shouldAttachVirtioInputForGuest(vm.virtioInputEnabled, isWindowsGuest)) {
                     args.add("-device"); args.add("virtio-keyboard-pci")
                     args.add("-device"); args.add("virtio-tablet-pci")
                 }
@@ -5494,4 +5543,14 @@ object QemuCommandBuilder {
             nodes.any { it.canRead() && it.canWrite() }
         }.getOrDefault(false)
     }
+
+    /**
+     * Phase 3c guard: Linux guests may attach VirtIO input (`virtio-keyboard-pci` / `virtio-tablet-pci`)
+     * alongside USB HID when enabled, whereas Windows guests MUST stay strictly USB HID (`usb-tablet`
+     * + `usb-kbd`) to avoid QEMU routing pointer events into a driverless VirtIO device.
+     */
+    internal fun shouldAttachVirtioInputForGuest(
+        virtioInputEnabled: Boolean,
+        isWindowsGuest: Boolean
+    ): Boolean = virtioInputEnabled && !isWindowsGuest
 }

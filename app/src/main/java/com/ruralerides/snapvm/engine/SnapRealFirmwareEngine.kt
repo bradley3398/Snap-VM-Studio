@@ -38,6 +38,58 @@ object SnapRealFirmwareEngine {
     const val FIRMWARE_BIOS_VERSION = "SnapBIOS v1.0"
     const val FIRMWARE_RELEASE_DATE = "12/05/2026"
     const val SPLASH_FILE_NAME = "snapvm_real_bootsplash.bmp"
+    const val SESSION_SPLASH_FILE_NAME = "snapbios_splash.bmp"
+
+    /**
+     * Exact VESA BIOS Extensions (VBE) modes supported cleanly by SeaBIOS `bootsplash.c`
+     * (24-bpp uncompressed bottom-up BMP, 4-byte-aligned row stride).
+     */
+    enum class BootSplashVesaMode(val width: Int, val height: Int, val label: String) {
+        VESA_640x480(640, 480, "640×480"),
+        VESA_1024x768(1024, 768, "1024×768");
+
+        val key: String get() = "${width}x${height}"
+
+        companion object {
+            fun fromKey(raw: String?): BootSplashVesaMode = when (raw?.trim()?.lowercase()) {
+                "1024x768" -> VESA_1024x768
+                else -> VESA_640x480
+            }
+        }
+    }
+
+    /**
+     * Compact live host hardware summary embedded into per-session `snapbios_splash.bmp`
+     * and exposed to SnapBIOS / guests via `-fw_cfg name=opt/com.snapvm/host_*`.
+     */
+    data class HostHardwareSplashSummary(
+        val deviceModel: String,
+        val socModel: String,
+        val gpuSummary: String,
+        val totalRamMb: Long,
+        val availableRamMb: Long = 0L
+    ) {
+        fun formatBannerLine(): String {
+            val ramGb = if (totalRamMb > 0L) ((totalRamMb + 512L) / 1024L).coerceAtLeast(1L) else 0L
+            val ramLabel = if (ramGb > 0L) "${ramGb}GB RAM" else "RAM Unknown"
+            val parts = listOf(deviceModel, socModel, gpuSummary, ramLabel)
+                .map { sanitizeFwCfgValue(it, maxLen = 28) }
+                .filter { it.isNotBlank() }
+            return parts.joinToString(" • ")
+        }
+
+        companion object {
+            fun fromDeviceProfile(profile: DeviceHardwareProfile): HostHardwareSplashSummary {
+                return HostHardwareSplashSummary(
+                    deviceModel = profile.deviceModel.ifBlank { "Android Host" },
+                    socModel = profile.socModel.ifBlank { "ARM64 SoC" },
+                    gpuSummary = profile.gpuFamily.displayName.ifBlank { profile.glRenderer.ifBlank { "Vulkan GPU" } },
+                    totalRamMb = profile.totalRamMb.coerceAtLeast(0L),
+                    availableRamMb = profile.availableRamMb.coerceAtLeast(0L)
+                )
+            }
+        }
+    }
 
     // First-class real bootloader mode IDs wired into QemuCommandBuilder & QemuFirmwareManager
     const val BOOTLOADER_SNAPUEFI_REAL = "SNAPUEFI_REAL"
@@ -258,7 +310,8 @@ object SnapRealFirmwareEngine {
     fun buildRealFirmwareIdentityArgs(
         vm: VirtualMachineEntity,
         hasExistingSmbiosType1: Boolean = false,
-        hasExistingSmbiosType2: Boolean = false
+        hasExistingSmbiosType2: Boolean = false,
+        hostHardwareSummary: HostHardwareSplashSummary? = null
     ): List<String> {
         if (vm.customCliFlags.contains("-smbios")) return emptyList()
 
@@ -301,7 +354,58 @@ object SnapRealFirmwareEngine {
         out.add("-fw_cfg")
         out.add("name=opt/com.snapvm/firmware,string=$fwVersion")
 
+        if (hostHardwareSummary != null) {
+            out.addAll(buildHostFwCfgArgs(hostHardwareSummary))
+        }
+
         return out
+    }
+
+    /**
+     * Emits `-fw_cfg name=opt/com.snapvm/host_*` strings readable by custom SnapBIOS firmware
+     * and Linux `/sys/firmware/qemu_fw_cfg/by_name/opt/com.snapvm/` without altering SMBIOS tables.
+     */
+    fun buildHostFwCfgArgs(summary: HostHardwareSplashSummary): List<String> {
+        val device = sanitizeFwCfgValue(summary.deviceModel, 48).ifBlank { "Android" }
+        val soc = sanitizeFwCfgValue(summary.socModel, 48).ifBlank { "ARM64" }
+        val gpu = sanitizeFwCfgValue(summary.gpuSummary, 48).ifBlank { "Vulkan" }
+        val ramMb = summary.totalRamMb.coerceAtLeast(0L).toString()
+        return listOf(
+            "-fw_cfg", "name=opt/com.snapvm/host_device,string=$device",
+            "-fw_cfg", "name=opt/com.snapvm/host_soc,string=$soc",
+            "-fw_cfg", "name=opt/com.snapvm/host_gpu,string=$gpu",
+            "-fw_cfg", "name=opt/com.snapvm/host_ram_mb,string=$ramMb"
+        )
+    }
+
+    /**
+     * Resolves the effective `splash=` path while preserving safety defaults:
+     * - `SEABIOS_LEGACY`, `skipUefiForLegacyXp`, and `vm_15` / `vmvga` boots keep `splash=` **OFF**
+     *   by default (`bootSplashOptIn == false`) to preserve the SeaBIOS SIGBUS guard and avoid
+     *   VESA-to-WDDM quirks with `vgabios-vmware.bin`.
+     * - Users can opt in per VM (`bootSplashOptIn == true`) to test the splash safely.
+     * - Non-`vmvga` `SNAPBIOS_LEGACY_REAL` and UEFI modes keep splash working automatically.
+     */
+    fun resolveBootSplashPathForPolicy(
+        isSeaBiosLegacy: Boolean,
+        skipUefiForLegacyXp: Boolean,
+        isVmvgaBoot: Boolean,
+        bootSplashOptIn: Boolean,
+        splashPath: String?
+    ): String? {
+        val trimmed = splashPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val requiresOptIn = isSeaBiosLegacy || skipUefiForLegacyXp || isVmvgaBoot
+        return if (requiresOptIn && !bootSplashOptIn) null else trimmed
+    }
+
+    fun sanitizeFwCfgValue(raw: String, maxLen: Int = 48): String {
+        return raw.replace(",", " ")
+            .replace("\"", "")
+            .replace("\n", " ")
+            .replace("\r", " ")
+            .replace("=", " ")
+            .trim()
+            .take(maxLen)
     }
 
     fun sanitizeSmbiosValue(raw: String): String {
@@ -322,6 +426,163 @@ object SnapRealFirmwareEngine {
      * QEMU's SeaBIOS and compatible VGA BIOSes render 24-bit uncompressed BMPs directly inside the
      * REAL guest VM display via `-boot menu=on,splash=<path>,splash-time=3500`.
      */
+    /**
+     * Generates a per-session 24-bpp bottom-up uncompressed BMP (`<sessionDir>/snapbios_splash.bmp`)
+     * at exact VESA `640x480` or `1024x768`, compositing the SnapVM Studio app icon,
+     * `"SnapVM Studio"`, `"Bradley Callison"`, and live host hardware summary (device/SoC/GPU/RAM).
+     *
+     * Note on SnapUEFI (`edk2-*.fd.zbin`): DO NOT raw-patch the gzipped firmware binaries —
+     * `LogoDxe`'s BMP lives inside an LZMA-compressed FV section. See `docs/SNAPUEFI_LOGO_CI_SPEC.md`.
+     */
+    fun ensureSessionBootSplashBmp(
+        context: Context,
+        sessionDir: File,
+        vesaMode: BootSplashVesaMode = BootSplashVesaMode.VESA_640x480,
+        hostSummary: HostHardwareSplashSummary? = null
+    ): File? {
+        return try {
+            sessionDir.mkdirs()
+            val outFile = File(sessionDir, SESSION_SPLASH_FILE_NAME)
+            val width = vesaMode.width
+            val height = vesaMode.height
+            val resolvedHostSummary = hostSummary ?: runCatching {
+                HostHardwareSplashSummary.fromDeviceProfile(DeviceHardwareProfiler.getOrProbeProfile(context))
+            }.getOrNull()
+
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            val scale = width / 800f
+
+            // Deep Obsidian-to-Navy firmware boot background
+            val bgPaint = Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, height.toFloat(),
+                    intArrayOf(
+                        Color.rgb(8, 12, 22),
+                        Color.rgb(12, 20, 38),
+                        Color.rgb(7, 10, 18)
+                    ),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+            // Cyan accent frame border
+            val margin = 20f * scale
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(96, 56, 189, 248)
+                style = Paint.Style.STROKE
+                strokeWidth = (2f * scale).coerceAtLeast(1.5f)
+            }
+            canvas.drawRoundRect(
+                RectF(margin, margin, width - margin, height - margin),
+                14f * scale,
+                14f * scale,
+                borderPaint
+            )
+
+            // App icon centered
+            val iconBitmap = runCatching {
+                BitmapFactory.decodeResource(context.resources, R.drawable.img_app_icon_fg)
+            }.getOrNull()
+            val iconSize = (140f * scale).toInt().coerceAtLeast(72)
+            val iconLeft = (width - iconSize) / 2
+            val iconTop = (height * 0.14f).toInt()
+            val iconGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(46, 56, 189, 248)
+                style = Paint.Style.FILL
+            }
+            canvas.drawCircle(width / 2f, iconTop + iconSize / 2f, iconSize * 0.62f, iconGlow)
+            if (iconBitmap != null) {
+                val dst = Rect(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize)
+                canvas.drawBitmap(iconBitmap, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+                iconBitmap.recycle()
+            }
+
+            // Title & Vendor
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(241, 245, 249)
+                textSize = 36f * scale
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText("SnapVM Studio", width / 2f, height * 0.50f, titlePaint)
+
+            val brandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(56, 189, 248)
+                textSize = 20f * scale
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText(
+                "$FIRMWARE_BIOS_VERSION / $FIRMWARE_UEFI_VERSION  •  $FIRMWARE_VENDOR",
+                width / 2f,
+                height * 0.57f,
+                brandPaint
+            )
+
+            // Live host hardware line
+            val hostLine = resolvedHostSummary?.formatBannerLine()
+                ?: "Host: ARM64 Android Hypervisor"
+            val hostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(148, 163, 184)
+                textSize = (15f * scale).coerceAtLeast(11f)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText(hostLine, width / 2f, height * 0.65f, hostPaint)
+
+            // Boot progress bar
+            val barHalfW = width * 0.24f
+            val barTop = height * 0.72f
+            val barHeight = (10f * scale).coerceAtLeast(6f)
+            val trackRect = RectF(width / 2f - barHalfW, barTop, width / 2f + barHalfW, barTop + barHeight)
+            val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 41, 59) }
+            canvas.drawRoundRect(trackRect, barHeight / 2f, barHeight / 2f, trackPaint)
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    trackRect.left, 0f, trackRect.right, 0f,
+                    Color.rgb(14, 165, 233),
+                    Color.rgb(52, 211, 153),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRoundRect(
+                RectF(trackRect.left, trackRect.top, trackRect.left + trackRect.width() * 0.68f, trackRect.bottom),
+                barHeight / 2f,
+                barHeight / 2f,
+                fillPaint
+            )
+
+            val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(203, 213, 225)
+                textSize = (16f * scale).coerceAtLeast(11f)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText(
+                "ESC / F2: Firmware Setup   |   F12: Boot Menu   |   ${vesaMode.label}",
+                width / 2f,
+                height * 0.87f,
+                hintPaint
+            )
+
+            val pixels = IntArray(width * height)
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            bitmap.recycle()
+
+            val bmpBytes = encodeRgb24Bmp(width, height, pixels)
+            FileOutputStream(outFile).use { fos ->
+                fos.write(bmpBytes)
+                fos.flush()
+            }
+            outFile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun ensureBootSplashBmp(context: Context): File? {
         return try {
             val dir = File(context.filesDir, "firmware").apply { mkdirs() }

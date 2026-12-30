@@ -1038,7 +1038,7 @@ class AllInOneHardeningAndWiringAuditTest {
         // 8d. Verify unified .github/workflows/build.yml & manual-only snapvm-native-phase2.yml
         val unifiedWorkflowText = File(repoRoot, ".github/workflows/build.yml").readText()
         assertTrue(unifiedWorkflowText.contains("phase2-native-bundle:"))
-        assertTrue(unifiedWorkflowText.contains("needs: [ phase2-native-bundle ]"))
+        assertTrue(unifiedWorkflowText.contains("needs: [ phase2-native-bundle, snapbios-seabios-256k ]"))
         assertTrue(unifiedWorkflowText.contains("verify_phase2_binaries.sh"))
         assertTrue(unifiedWorkflowText.contains("CD001"))
         assertTrue(unifiedWorkflowText.contains("gh release upload Vmvga"))

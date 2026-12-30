@@ -6407,6 +6407,44 @@ PY
   touch "${SYSROOT}/.snapvm_slirp_resolv_v1"
 fi
 
+# Phase 3a: Stage usbredirparser headers + link against bundled libusbredirparser.so (16 KB clean)
+USBREDIR_VER="${USBREDIR_VER:-0.14.0}"
+SCRIPT_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+BUNDLED_JNILIBS_ARM64="${SCRIPT_REPO_ROOT}/app/src/main/jniLibs/arm64-v8a"
+if [[ ! -f "${SYSROOT}/.snapvm_usbredir_v1" ]]; then
+  echo "=== Staging libusbredirparser ${USBREDIR_VER} headers for --enable-usb-redir ==="
+  rm -rf "${DEPS_DIR}/usbredir"
+  git clone --depth 1 --branch "usbredir-${USBREDIR_VER}" \
+    "https://gitlab.freedesktop.org/spice/usbredir.git" "${DEPS_DIR}/usbredir"
+  mkdir -p "${SYSROOT}/include" "${SYSROOT}/lib/pkgconfig"
+  cp -vf "${DEPS_DIR}/usbredir/usbredirparser/"usbredir*.h "${SYSROOT}/include/"
+  if [[ -f "${BUNDLED_JNILIBS_ARM64}/libusbredirparser.so" ]]; then
+    cp -vf "${BUNDLED_JNILIBS_ARM64}/libusbredirparser.so" "${SYSROOT}/lib/libusbredirparser.so"
+  else
+    echo "ERROR: Missing bundled ${BUNDLED_JNILIBS_ARM64}/libusbredirparser.so" >&2
+    exit 1
+  fi
+  if [[ -f "${BUNDLED_JNILIBS_ARM64}/libusb-1.0.so" ]]; then
+    cp -vf "${BUNDLED_JNILIBS_ARM64}/libusb-1.0.so" "${SYSROOT}/lib/libusb-1.0.so"
+  else
+    echo "ERROR: Missing bundled ${BUNDLED_JNILIBS_ARM64}/libusb-1.0.so" >&2
+    exit 1
+  fi
+  cat > "${SYSROOT}/lib/pkgconfig/libusbredirparser-0.5.pc" <<PC
+prefix=${SYSROOT}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libusbredirparser-0.5
+Description: USB network redirection protocol parser library
+Version: ${USBREDIR_VER}
+Libs: -L\${libdir} -lusbredirparser
+Cflags: -I\${includedir}
+PC
+  touch "${SYSROOT}/.snapvm_usbredir_v1"
+fi
+
 if [[ -n "${DXVK_NATIVE_DIR}" && -d "${DXVK_NATIVE_DIR}" ]]; then
   export PKG_CONFIG_PATH="${DXVK_NATIVE_DIR}/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
   export LDFLAGS="${LDFLAGS} -L${DXVK_NATIVE_DIR}"
@@ -6436,6 +6474,7 @@ fi
   --enable-tcg \
   --enable-vnc \
   --enable-slirp \
+  --enable-usb-redir \
   --audio-drv-list= \
   --disable-werror \
   --disable-docs \

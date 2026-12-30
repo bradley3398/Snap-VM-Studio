@@ -386,6 +386,44 @@ jobs:
           retention-days: 30
 
   # ===========================================================================
+  # Job 1b: Custom SnapBIOS (SeaBIOS 256 KB) Firmware ROM
+  #   - Trimmed .config (disables floppy/LPT/unused SCSI HBAs; keeps AHCI, virtio-scsi,
+  #     USB UHCI/OHCI/EHCI/XHCI, USB HID, BOOTSPLASH, fw_cfg)
+  #   - Branded banner reading opt/com.snapvm/{vendor,firmware,host_*}
+  #   - Exact 262,144-byte output staged side-by-side with stock bios-256k.bin fallback
+  # ===========================================================================
+  snapbios-seabios-256k:
+    name: Custom SnapBIOS (SeaBIOS 256 KB)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SeaBIOS build toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git python3 bison flex nasm iasl
+
+      - name: Build and verify snapbios-256k.bin (exact 262,144 bytes)
+        run: |
+          set -euo pipefail
+          chmod +x scripts/phase2/build_snapbios_seabios.sh
+          mkdir -p build-snapbios/dist
+          bash scripts/phase2/build_snapbios_seabios.sh build-snapbios/dist/snapbios-256k.bin
+          SZ=$(stat -c%s build-snapbios/dist/snapbios-256k.bin)
+          test "${SZ}" -eq 262144
+
+      - name: Upload snapbios-256k.bin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapvm-snapbios-256k
+          path: build-snapbios/dist/snapbios-256k.bin
+          if-no-files-found: error
+          retention-days: 14
+
+  # ===========================================================================
   # Job 2: Stage Verified Phase 2 Binaries Directly, Run All Gates & Publish APK
   #   - Never overwrites stock libqemu-system-x86_64.so or VirGL aarch64
   #   - Runs verify_phase2_binaries.sh + 16 KB check + Gradle gates + unit tests
@@ -393,7 +431,7 @@ jobs:
   # ===========================================================================
   build:
     name: Stage Phase 2, Verify Gates & Publish Signed APK
-    needs: [ phase2-native-bundle ]
+    needs: [ phase2-native-bundle, snapbios-seabios-256k ]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -416,6 +454,12 @@ jobs:
         with:
           name: snapvm-phase2-verified-bundle
           path: phase2-bundle
+
+      - name: Download custom SnapBIOS 256 KB ROM from Job 1b
+        uses: actions/download-artifact@v4
+        with:
+          name: snapvm-snapbios-256k
+          path: snapbios-artifact
 
       - name: Stage Phase 2 binaries side-by-side (preserving stock x86_64 SPICE/Pulse & VirGL aarch64)
         run: |
@@ -448,6 +492,15 @@ jobs:
           fi
 
           cp -vf "phase2-bundle/SnapDrivers.iso" "${ASSETS_QEMU}/SnapDrivers.iso"
+          if [[ -f "snapbios-artifact/snapbios-256k.bin" ]]; then
+            SNAPBIOS_SZ=$(stat -c%s "snapbios-artifact/snapbios-256k.bin")
+            if [[ "${SNAPBIOS_SZ}" -eq 262144 ]]; then
+              cp -vf "snapbios-artifact/snapbios-256k.bin" "${ASSETS_QEMU}/snapbios-256k.bin"
+            else
+              echo "ERROR: snapbios-256k.bin size mismatch (${SNAPBIOS_SZ} != 262144)" >&2
+              exit 1
+            fi
+          fi
           ls -lh \
             "${JNI_DIR}/libqemu-system-x86_64.so" \
             "${JNI_DIR}/libqemu-system-x86_64-vmvga.so" \

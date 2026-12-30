@@ -87,6 +87,7 @@ import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
 import com.ruralerides.snapvm.engine.RemoteHttpIsoValidator
+import com.ruralerides.snapvm.engine.SnapRealFirmwareEngine
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmStartupChime
 import com.ruralerides.snapvm.engine.WindowsUnattendedConfig
@@ -236,6 +237,12 @@ fun EditVmBottomSheet(
     }
     var preLaunchRamBoostEnabled by remember(vm.id) {
         mutableStateOf(runtimeTunerConfig.preLaunchRamBoostEnabled)
+    }
+    var bootSplashOptInEnabled by remember(vm.id) {
+        mutableStateOf(runtimeTunerConfig.bootSplashOptInEnabled)
+    }
+    var bootSplashVesaMode by remember(vm.id) {
+        mutableStateOf(runtimeTunerConfig.bootSplashVesaMode)
     }
     var noHpetOnX86 by remember(vm.id) { mutableStateOf(vm.noHpetOnX86) }
     var hyperVEnlightenments by remember(vm.id) { mutableStateOf(vm.hyperVEnlightenments) }
@@ -629,10 +636,19 @@ fun EditVmBottomSheet(
                             }
                             Button(
                                 onClick = {
-                                    com.ruralerides.snapvm.engine.VmRuntimeTunerStore.setPreLaunchRamBoost(
+                                    val currentTuner = com.ruralerides.snapvm.engine.VmRuntimeTunerStore.load(
                                         pointerSpeedCtx,
                                         vm.id,
-                                        preLaunchRamBoostEnabled
+                                        vm.targetGuestRefreshRateHz
+                                    )
+                                    com.ruralerides.snapvm.engine.VmRuntimeTunerStore.save(
+                                        pointerSpeedCtx,
+                                        vm.id,
+                                        currentTuner.copy(
+                                            preLaunchRamBoostEnabled = preLaunchRamBoostEnabled,
+                                            bootSplashOptInEnabled = bootSplashOptInEnabled,
+                                            bootSplashVesaMode = bootSplashVesaMode
+                                        )
                                     )
                                     onSave(buildUpdatedVm())
                                 },
@@ -2457,6 +2473,31 @@ fun EditVmBottomSheet(
                                                 singleLine = true,
                                                 modifier = Modifier.fillMaxWidth().testTag("edit_vm_arm64_shim")
                                             )
+                                        }
+                                        ToggleRow(
+                                            label = "Boot Splash Screen (opt-in on SeaBIOS / vm_15)",
+                                            checked = bootSplashOptInEnabled,
+                                            testTag = "edit_vm_boot_splash_optin_toggle"
+                                        ) { enabled ->
+                                            bootSplashOptInEnabled = enabled
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            SnapRealFirmwareEngine.BootSplashVesaMode.entries.forEach { mode ->
+                                                val selected = bootSplashVesaMode == mode.key
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = { bootSplashVesaMode = mode.key },
+                                                    label = { Text("Splash ${mode.label}", style = MaterialTheme.typography.labelSmall) },
+                                                    colors = snapVmFilterChipColors(tokens),
+                                                    border = snapVmFilterChipBorder(tokens, selected),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("edit_vm_boot_splash_vesa_${mode.key}")
+                                                )
+                                            }
                                         }
                                         OutlinedTextField(
                                             value = bootSplashImagePath,

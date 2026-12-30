@@ -58,6 +58,8 @@ class QemuProcessManager(
     private val qmpClient = QmpClient()
     private val audioBridge = AndroidAudioStreamBridge(scope)
     private val batteryBridge = HostBatteryAndPowerBridge(context)
+    private val hwBridgeClient = SnapHwBridgeClient()
+    private val gamepadXInputBridge = com.ruralerides.snapvm.core.input.SnapGamepadXInputBridge()
     private val webcamBridge = PhoneCameraWebcamBridge(context, scope)
     private val adBlockDnsServer = LocalAdBlockDnsServer()
 
@@ -67,6 +69,8 @@ class QemuProcessManager(
     val audioLatencyMode: StateFlow<AudioLatencyMode> = audioBridge.latencyMode
     val pttMicActive: StateFlow<Boolean> = audioBridge.pttMicActive
     val batteryState: StateFlow<HostBatterySnapshot> = batteryBridge.batteryState
+    val hwBridgeState: StateFlow<HwBridgeConnectionState> = hwBridgeClient.connectionState
+    val hwBridgeLastError: StateFlow<String?> = hwBridgeClient.lastError
     val webcamState: StateFlow<WebcamBridgeState> = webcamBridge.state
     val adBlockBlockedCount: StateFlow<Int> = adBlockDnsServer.blockedCountFlow
     val adBlockRunning: StateFlow<Boolean> = adBlockDnsServer.isRunningFlow
@@ -932,6 +936,10 @@ class QemuProcessManager(
             }
             _activeQgaSocketPath.value = qgaPath
 
+            val hwBridgeSocketFile = File(vmRuntimeDir, "hwbridge_vm_${vm.id}.sock")
+            if (hwBridgeSocketFile.exists()) hwBridgeSocketFile.delete()
+            val hwBridgePath = if (supportsQemuSockets) hwBridgeSocketFile.absolutePath else null
+
             val vncSocketFile = File(vmRuntimeDir, "vnc_vm_${vm.id}.sock")
             if (vncSocketFile.exists()) vncSocketFile.delete()
             val vncUnixPath = if (supportsQemuSockets && !lanVncBindAll && vm.useUnixSocketVnc) {
@@ -1194,10 +1202,20 @@ class QemuProcessManager(
                     noHpetOnX86 = if (isLegacyXp) true else baseAdjustedVm.noHpetOnX86
                 )
             } else {
-                val autoSplash = if (baseAdjustedVm.bootSplashImagePath.isNullOrBlank() &&
-                    !baseAdjustedVm.bootloaderMode.startsWith("SEABIOS_", ignoreCase = true)
-                ) {
-                    SnapRealFirmwareEngine.ensureBootSplashBmp(context)?.absolutePath
+                val splashTuner = VmRuntimeTunerStore.load(context, baseAdjustedVm.id, baseAdjustedVm.targetGuestRefreshRateHz)
+                val splashVesaMode = SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(splashTuner.bootSplashVesaMode)
+                val autoSplash = if (baseAdjustedVm.bootSplashImagePath.isNullOrBlank()) {
+                    val hostSummary = runCatching {
+                        SnapRealFirmwareEngine.HostHardwareSplashSummary.fromDeviceProfile(
+                            DeviceHardwareProfiler.getOrProbeProfile(context)
+                        )
+                    }.getOrNull()
+                    SnapRealFirmwareEngine.ensureSessionBootSplashBmp(
+                        context = context,
+                        sessionDir = vmRuntimeDir,
+                        vesaMode = splashVesaMode,
+                        hostSummary = hostSummary
+                    )?.absolutePath ?: SnapRealFirmwareEngine.ensureBootSplashBmp(context)?.absolutePath
                 } else {
                     baseAdjustedVm.bootSplashImagePath
                 }
@@ -1917,12 +1935,47 @@ class QemuProcessManager(
                     }
                 }
 
-                batteryBridge.startMonitoring(qmpPath) { snap ->
-                    if (effectiveVm.chargerOnlyMode && !snap.isCharging && _processState.value == QemuProcessState.RUNNING) {
-                        appendLog("SYSTEM", "[POWER] Charger-Only Policy triggered (${snap.plugSourceLabel}) — pausing guest VM")
-                        pauseActiveVmViaQmp()
+                if (hwBridgePath != null) {
+                    val hostSummaryForBridge = runCatching {
+                        SnapRealFirmwareEngine.HostHardwareSplashSummary.fromDeviceProfile(
+                            DeviceHardwareProfiler.getOrProbeProfile(context)
+                        )
+                    }.getOrNull()
+                    gamepadXInputBridge.attachInputManager(context)
+                    gamepadXInputBridge.setOnStatePacketListener { slotState ->
+                        hwBridgeClient.sendGamepadPacket(slotState)
                     }
+                    hwBridgeClient.start(
+                        socketPath = hwBridgePath,
+                        hostSummary = hostSummaryForBridge,
+                        initialBattery = batteryBridge.batteryState.value,
+                        onGuestClipboard = { guestText ->
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                runCatching {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("SnapVM Guest", guestText))
+                                }.onFailure { err ->
+                                    appendLog("STDERR", "[SNAPVM-HWBRIDGE] clipboard apply failed: ${err.message}")
+                                }
+                            }
+                        },
+                        onLog = { stream, msg -> appendLog(stream, msg) }
+                    )
                 }
+                batteryBridge.startMonitoring(
+                    qmpSocketPath = qmpPath,
+                    onBatterySnapshotUpdated = { snap ->
+                        if (hwBridgePath != null && _processState.value == QemuProcessState.RUNNING) {
+                            hwBridgeClient.sendBatterySnapshot(snap)
+                        }
+                    },
+                    onChargingStateChanged = { snap ->
+                        if (effectiveVm.chargerOnlyMode && !snap.isCharging && _processState.value == QemuProcessState.RUNNING) {
+                            appendLog("SYSTEM", "[POWER] Charger-Only Policy triggered (${snap.plugSourceLabel}) — pausing guest VM")
+                            pauseActiveVmViaQmp()
+                        }
+                    }
+                )
                 if (qmpPath != null) {
                     SnapResourceFocusEngine.registerQemuPauseResumeCallbacks(
                         onPause = {
@@ -3600,6 +3653,9 @@ class QemuProcessManager(
         }
         hostDnsSync.stopLiveMonitoring()
         batteryBridge.stopMonitoring()
+        gamepadXInputBridge.setOnStatePacketListener(null)
+        gamepadXInputBridge.detachInputManager()
+        hwBridgeClient.stop()
         webcamBridge.stop()
         audioBridge.stopStreaming()
         adBlockDnsServer.stop()
@@ -3742,7 +3798,9 @@ class QemuProcessManager(
             "vm_${exitedVmId}_live.wav",
             "qmp_vm_${exitedVmId}.sock",
             "qga_vm_${exitedVmId}.sock",
-            "vnc_vm_${exitedVmId}.sock"
+            "hwbridge_vm_${exitedVmId}.sock",
+            "vnc_vm_${exitedVmId}.sock",
+            SnapRealFirmwareEngine.SESSION_SPLASH_FILE_NAME
         )
         vmRuntimeDir.listFiles()?.forEach { file ->
             if (!file.isFile) return@forEach
@@ -4010,7 +4068,7 @@ class QemuProcessManager(
             val f = shareDir?.let { File(it, fileName) }
             return if (f != null && f.exists()) "${f.length()} bytes" else "missing"
         }
-        val romNames = linkedSetOf("bios-256k.bin", "vgabios-stdvga.bin", "vgabios-vmware.bin")
+        val romNames = linkedSetOf("snapbios-256k.bin", "bios-256k.bin", "vgabios-stdvga.bin", "vgabios-vmware.bin")
         if (activeVgaRomName.isNotBlank()) {
             romNames.add(activeVgaRomName)
         }
@@ -4324,6 +4382,18 @@ class QemuProcessManager(
         }
         appendLog("SYSTEM", "[AUTO-HEAL] Reset saved quirk flags for VM #$vmId — retesting Auto (3D-AHB -> 2D-memfd)")
         return updated
+    }
+
+    fun sendClipboardToGuestViaHwBridge(text: String): Boolean {
+        return hwBridgeClient.sendClipboardText(text)
+    }
+
+    fun dispatchGamepadKeyEvent(event: android.view.KeyEvent): Boolean {
+        return gamepadXInputBridge.handleKeyEvent(event)
+    }
+
+    fun dispatchGamepadMotionEvent(event: android.view.MotionEvent): Boolean {
+        return gamepadXInputBridge.handleMotionEvent(event)
     }
 
     fun shutdown() {

@@ -65,7 +65,9 @@ data class VmRuntimeTunerConfig(
     val autoHealAhbReason: String? = null,
     val autoHealVncFallback: Boolean = false,
     val autoHealVncReason: String? = null,
-    val vmvgaVulkanIcdMode: VmvgaVulkanIcdMode = VmvgaVulkanIcdMode.SYSTEM_DEFAULT
+    val vmvgaVulkanIcdMode: VmvgaVulkanIcdMode = VmvgaVulkanIcdMode.SYSTEM_DEFAULT,
+    val bootSplashOptInEnabled: Boolean = false,
+    val bootSplashVesaMode: String = "640x480"
 ) {
     val hasActiveAutoHealQuirk: Boolean
         get() = autoHealAhbFallback || autoHealVncFallback
@@ -174,7 +176,11 @@ object VmRuntimeTunerStore {
             autoHealAhbReason = sp.getString("${p}quirk_ahb_reason", null),
             autoHealVncFallback = sp.getBoolean("${p}quirk_vnc_fb", false),
             autoHealVncReason = sp.getString("${p}quirk_vnc_reason", null),
-            vmvgaVulkanIcdMode = VmvgaVulkanIcdMode.fromKey(sp.getString("${p}vmvga_vk_icd", null))
+            vmvgaVulkanIcdMode = VmvgaVulkanIcdMode.fromKey(sp.getString("${p}vmvga_vk_icd", null)),
+            bootSplashOptInEnabled = sp.getBoolean("${p}boot_splash_optin", false),
+            bootSplashVesaMode = SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(
+                sp.getString("${p}boot_splash_vesa", null)
+            ).key
         ).clamped()
     }
 
@@ -201,6 +207,8 @@ object VmRuntimeTunerStore {
             .putBoolean("${p}quirk_vnc_fb", c.autoHealVncFallback)
             .putString("${p}quirk_vnc_reason", c.autoHealVncReason)
             .putString("${p}vmvga_vk_icd", c.vmvgaVulkanIcdMode.storageKey)
+            .putBoolean("${p}boot_splash_optin", c.bootSplashOptInEnabled)
+            .putString("${p}boot_splash_vesa", SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(c.bootSplashVesaMode).key)
             .apply()
         return c
     }

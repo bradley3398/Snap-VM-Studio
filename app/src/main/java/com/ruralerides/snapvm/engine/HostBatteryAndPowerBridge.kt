@@ -50,6 +50,7 @@ class HostBatteryAndPowerBridge(private val context: Context) {
 
     fun startMonitoring(
         qmpSocketPath: String?,
+        onBatterySnapshotUpdated: ((HostBatterySnapshot) -> Unit)? = null,
         onChargingStateChanged: ((HostBatterySnapshot) -> Unit)? = null
     ) {
         stopMonitoring()
@@ -63,6 +64,7 @@ class HostBatteryAndPowerBridge(private val context: Context) {
                 val snapshot = parseBatteryIntent(intent, hasAcpiPowerNode)
                 val prevCharging = _batteryState.value.isCharging
                 _batteryState.value = snapshot
+                onBatterySnapshotUpdated?.invoke(snapshot)
                 if (snapshot.isCharging != prevCharging || snapshot.lastSyncedAtMs == 0L) {
                     onChargingStateChanged?.invoke(snapshot)
                 }
@@ -79,9 +81,11 @@ class HostBatteryAndPowerBridge(private val context: Context) {
             if (sticky != null) {
                 val initSnap = parseBatteryIntent(sticky, hasAcpiPowerNode)
                 _batteryState.value = initSnap
+                onBatterySnapshotUpdated?.invoke(initSnap)
                 onChargingStateChanged?.invoke(initSnap)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.w("HostBatteryBridge", "Failed to register battery receiver: ${e.message}")
         }
 
         if (!qmpSocketPath.isNullOrBlank()) {

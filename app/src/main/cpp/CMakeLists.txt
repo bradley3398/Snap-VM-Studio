@@ -13,6 +13,7 @@ add_library(
     snap_vulkan_probe.cpp
     snap_thermal_adpf.cpp
     snap_memory_hygiene.cpp
+    snap_usbredir_bridge.cpp
 )
 
 target_compile_options(

@@ -355,12 +355,19 @@ object QemuFirmwareManager {
 
     fun resolveValidatedSeaBiosInShareDir(
         shareDir: File,
-        candidateName: String = "bios-256k.bin"
+        candidateName: String = STOCK_SEABIOS_256K
     ): String? {
         val primary = File(shareDir, candidateName)
-        if (candidateName.equals("bios-256k.bin", ignoreCase = true)) {
-            if (primary.exists() && primary.length() == 262_144L) {
-                return primary.absolutePath
+        if (candidateName.equals(STOCK_SEABIOS_256K, ignoreCase = true) ||
+            candidateName.equals(SNAPBIOS_256K, ignoreCase = true)
+        ) {
+            val snapBios = File(shareDir, SNAPBIOS_256K)
+            if (snapBios.exists() && snapBios.length() == 262_144L) {
+                return snapBios.absolutePath
+            }
+            val stockBios = File(shareDir, STOCK_SEABIOS_256K)
+            if (stockBios.exists() && stockBios.length() == 262_144L) {
+                return stockBios.absolutePath
             }
             val fallback128 = File(shareDir, "bios.bin")
             if (fallback128.exists() && fallback128.length() == 131_072L) {
@@ -370,6 +377,9 @@ object QemuFirmwareManager {
         }
         return primary.takeIf { it.exists() && it.length() > 0L }?.absolutePath
     }
+
+    const val SNAPBIOS_256K = "snapbios-256k.bin"
+    const val STOCK_SEABIOS_256K = "bios-256k.bin"
 
     /**
      * Provisions a persistent per-VM writable UEFI NVRAM variable store (`pflash unit=1`) cloned

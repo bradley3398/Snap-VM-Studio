@@ -897,12 +897,30 @@ class QemuVirtualizationEngine : VirtualizationEngine {
 
         // Automatically attach real 24-bit uncompressed BMP boot splash (SnapVM Studio icon + Bradley Callison)
         // for real QEMU x86/i386/SeaBIOS/UEFI graphical POST display unless user supplied their own splash.
+        val tunerConfig = VmRuntimeTunerStore.load(context, vm.id, vm.targetGuestRefreshRateHz)
+        val splashVesaMode = SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(tunerConfig.bootSplashVesaMode)
+        val hostHardwareSummary = runCatching {
+            SnapRealFirmwareEngine.HostHardwareSplashSummary.fromDeviceProfile(
+                DeviceHardwareProfiler.getOrProbeProfile(context)
+            )
+        }.getOrNull()
+        val sessionDirForSplash = qmpSocketPath?.let { File(it).parentFile }
+            ?: EngineModeRouter.qemuVmDir(context.filesDir, vm.id)
         val resolvedSplashPath = withUnattendVm.bootSplashImagePath?.takeIf { it.isNotBlank() && File(it).exists() }
+            ?: SnapRealFirmwareEngine.ensureSessionBootSplashBmp(
+                context = context,
+                sessionDir = sessionDirForSplash,
+                vesaMode = splashVesaMode,
+                hostSummary = hostHardwareSummary
+            )?.absolutePath
             ?: SnapRealFirmwareEngine.ensureBootSplashBmp(context)?.absolutePath
         val effectiveVm = if (!resolvedSplashPath.isNullOrBlank()) {
             withUnattendVm.copy(bootSplashImagePath = resolvedSplashPath)
         } else {
             withUnattendVm
+        }
+        val hwBridgeSocketPath = qmpSocketPath?.let {
+            File(File(it).parentFile, "hwbridge_vm_${vm.id}.sock").absolutePath
         }
 
         val resolvedCustomDriverIso = effectiveVm.customDriverIsoUri?.takeIf { it.isNotBlank() }
@@ -937,7 +955,10 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             sandboxSnapshotMode = sandboxSnapshotMode,
             luksPassphrase = luksPassphrase,
             lanVncBindAll = lanVncBindAll,
-            pcapOutputPath = pcapPath
+            pcapOutputPath = pcapPath,
+            hwBridgeSocketPath = hwBridgeSocketPath,
+            bootSplashOptIn = tunerConfig.bootSplashOptInEnabled,
+            hostHardwareSummary = hostHardwareSummary
         )
         val extraQemuEnv = linkedMapOf<String, String>()
         if (args.any { it.contains("virtio-gpu-gl") || it.contains("virtio-gpu-rutabaga") }) {
