@@ -1336,8 +1336,9 @@ private fun DisplayConsoleBody(
                     )
 
                     val latestWatchdogLine = liveWin7DiagReport.watchdogEvents.lastOrNull()
+                    val watchdogSuppressedByRecovery = qgeFallbackEvent == null && liveWin7DiagReport.hasPostWatchdogRecovery
                     val watchdogTriggerKey = qgeFallbackEvent?.let { "qge_fb:$it" }
-                        ?: latestWatchdogLine?.let { "wd:$it" }
+                        ?: latestWatchdogLine?.takeUnless { watchdogSuppressedByRecovery }?.let { "wd:$it" }
                     val showWatchdogBanner = activeVm != null &&
                         !isSandboxSession &&
                         watchdogTriggerKey != null &&

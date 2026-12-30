@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm.engine
 
+import android.graphics.Bitmap
 import android.view.Surface
 import com.ruralerides.snapvm.core.display.NativeDisplayJniBridge
 import kotlinx.coroutines.CoroutineScope
@@ -141,10 +142,53 @@ class SnapQgeDisplayClient(
     private val announcedConnect = AtomicBoolean(false)
     private val loggedFirstInput = AtomicBoolean(false)
     private val fallbackFired = AtomicBoolean(false)
+    private val loggedHostFirstFrame = AtomicBoolean(false)
+    private val loggedHostNonZeroFrame = AtomicBoolean(false)
+    @Volatile
+    private var lastLoggedHostPresentMode: Int = -1
     private var monitorJob: Job? = null
 
     val isConnected: Boolean
         get() = _state.value.connected && !_state.value.fallbackTriggered
+
+    private fun hostPresentModeLabel(mode: Int): String = when (mode) {
+        1 -> "2D_BITMAP_HW"
+        2 -> "2D_SC_AHB"
+        3 -> "2D_ANW"
+        4 -> "3D_SC_AHB"
+        else -> "none"
+    }
+
+    private fun logHostDiagIfMilestone(handle: Long, forceLog: Boolean = false) {
+        val diagBuf = IntArray(7)
+        val ok = runCatching {
+            NativeDisplayJniBridge.nativeQgeGetDiag(handle, diagBuf)
+        }.getOrDefault(false)
+        if (!ok) return
+        val presentedSeq = diagBuf[0]
+        val shmRecv = diagBuf[1]
+        val ahbRecv = diagBuf[2]
+        val hostNz = diagBuf[3]
+        val hostRgb = diagBuf[4]
+        val presentMode = diagBuf[5]
+        val lastErr = diagBuf[6]
+        val st = _state.value
+
+        val firstPresented = presentedSeq > 0 && loggedHostFirstFrame.compareAndSet(false, true)
+        val firstNonZero = hostNz > 0 && presentedSeq > 0 && loggedHostNonZeroFrame.compareAndSet(false, true)
+        val modeChanged = presentMode != 0 && presentMode != lastLoggedHostPresentMode
+        if (forceLog || firstPresented || firstNonZero || modeChanged) {
+            if (presentMode != 0) {
+                lastLoggedHostPresentMode = presentMode
+            }
+            val rgbHex = (hostRgb.toLong() and 0x00FFFFFFL).toString(16).padStart(6, '0')
+            onStatusLog(
+                "[SNAPVM-QGE-HOST] frame_active seq=${st.frameSeq} presented=$presentedSeq " +
+                    "${st.fbWidth}x${st.fbHeight} shmRecv=$shmRecv ahbRecv=$ahbRecv " +
+                    "shmNz=$hostNz/256 firstRgb=0x$rgbHex mode=${hostPresentModeLabel(presentMode)} err=$lastErr"
+            )
+        }
+    }
 
     fun start(initialWidth: Int = 1280, initialHeight: Int = 720): Boolean {
         initialFallbackWidth = initialWidth.coerceAtLeast(320)
@@ -186,6 +230,9 @@ class SnapQgeDisplayClient(
         fallbackFired.set(false)
         announcedConnect.set(false)
         loggedFirstInput.set(false)
+        loggedHostFirstFrame.set(false)
+        loggedHostNonZeroFrame.set(false)
+        lastLoggedHostPresentMode = -1
         lastReportedFbW = 0
         lastReportedFbH = 0
         lastLoggedPathAhb = null
@@ -251,6 +298,9 @@ class SnapQgeDisplayClient(
         }
         if (resized) {
             onFramebufferResized?.invoke(w, h)
+        }
+        if (conn && seq > 0) {
+            logHostDiagIfMilestone(handle, forceLog = false)
         }
         return true
     }
@@ -321,8 +371,28 @@ class SnapQgeDisplayClient(
         }.getOrDefault(0)
         if (presented > 0) {
             pollAndPublishNativeState(handle, IntArray(5))
+            logHostDiagIfMilestone(handle, forceLog = false)
         }
         return presented
+    }
+
+    /**
+     * Copies the latest 2D-memfd RGBA frame directly into a reusable [Bitmap] (`ARGB_8888`)
+     * so `NativeDisplaySurfaceView` can present it through `holder.lockHardwareCanvas()` without
+     * child `ASurfaceControl` occlusion or `ANativeWindow_lock` producer conflicts on Android 17.
+     */
+    fun copyLatestShmInto(targetBitmap: Bitmap, forceCopy: Boolean = false): Int {
+        val handle = nativeHandle
+        if (handle == 0L || !isConnected || targetBitmap.isRecycled) return 0
+        val infoBuf = IntArray(6)
+        val seq = runCatching {
+            NativeDisplayJniBridge.nativeQgeCopyLatestShmToBitmap(handle, targetBitmap, forceCopy, infoBuf)
+        }.getOrDefault(0)
+        if (seq > 0) {
+            pollAndPublishNativeState(handle, IntArray(5))
+            logHostDiagIfMilestone(handle, forceLog = false)
+        }
+        return seq
     }
 
     fun currentFramebufferSize(): Pair<Int, Int> {
@@ -417,6 +487,9 @@ class SnapQgeDisplayClient(
         }.getOrDefault(false)
         if (ok) {
             lastLoggedPathAhb = null
+            loggedHostFirstFrame.set(false)
+            loggedHostNonZeroFrame.set(false)
+            lastLoggedHostPresentMode = -1
             onStatusLog(
                 "[SNAPVM-QGE] Live display path switched -> " +
                     if (enabled) "Auto (3D-AHB -> 2D-memfd)" else "2D-memfd Safe"

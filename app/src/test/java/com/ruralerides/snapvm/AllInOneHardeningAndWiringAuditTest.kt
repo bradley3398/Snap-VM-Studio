@@ -866,8 +866,14 @@ class AllInOneHardeningAndWiringAuditTest {
             qemuCapabilities = vmvgaAAudioCaps
         )
         assertTrue(
-            "QEMU 11.2.0 VMVGA with native aaudio probe must emit -audiodev aaudio,id=snd0, got: ${vmvgaAAudioCmd.joinToString(" ")}",
-            vmvgaAAudioCmd.contains("aaudio,id=snd0")
+            "QEMU 11.2.0 VMVGA with native aaudio probe must emit 48 kHz tuned -audiodev aaudio,id=snd0,..., got: ${vmvgaAAudioCmd.joinToString(" ")}",
+            vmvgaAAudioCmd.any {
+                it.startsWith("aaudio,id=snd0,") &&
+                    it.contains("out.fixed-settings=on") &&
+                    it.contains("out.frequency=48000") &&
+                    it.contains("out.buffer-length=120000") &&
+                    it.contains("timer-period=20000")
+            }
         )
         assertFalse(vmvgaAAudioCmd.any { it.startsWith("pa,") || it.startsWith("wav,") || it.startsWith("spice,") })
 
@@ -978,6 +984,13 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(aaudioText.contains("libaaudio.so"))
         assertTrue(aaudioText.contains("AudioMixengBackendClass"))
         assertTrue(aaudioText.contains("DEFINE_TYPES(audio_types)"))
+        assertTrue(aaudioText.contains("k->buffer_get_free = aaudio_buffer_get_free;"))
+        assertTrue(aaudioText.contains("AAudioStream_requestPause"))
+        assertTrue(aaudioText.contains("AAudioStream_requestFlush"))
+        assertTrue(aaudioText.contains("CLOCK_MONOTONIC"))
+        assertTrue(aaudioText.contains("partialWrites=%u"))
+        assertTrue(aaudioText.contains("SNAP_AAUDIO_RING_BYTES          (262144u)"))
+        assertTrue(aaudioText.contains("SNAP_AAUDIO_CAPACITY_FRAMES     (16384)"))
         assertFalse("QEMU v11.2.0 removed k->pcm_ops", aaudioText.contains("k->pcm_ops"))
 
         val verifyGateText = verifyGate.readText()

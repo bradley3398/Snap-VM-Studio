@@ -63,6 +63,11 @@ object Win7VmvgaDiagParser {
         val d3d9FailHr: String? = null,
         val lastVkResult: Int? = null,
         val lastWsiRc: Int? = null,
+        val screenPresents: Long? = null,
+        val qgeShmFrames: Long? = null,
+        val qgeDpyUpdates: Long? = null,
+        val qgeLastNz: Int? = null,
+        val qgeLastRgb: String? = null,
         val rawLine: String = ""
     )
 
@@ -135,6 +140,9 @@ object Win7VmvgaDiagParser {
         val vkLoaderEvents: List<String> = emptyList(),
         val aaudioEvents: List<String> = emptyList(),
         val drawDivisorEvents: List<String> = emptyList(),
+        val recoveryEvents: List<String> = emptyList(),
+        val qgeHostEvents: List<String> = emptyList(),
+        val hasPostWatchdogRecovery: Boolean = false,
         val cappedTags: Set<String> = emptySet(),
         val matchedRawLines: List<String> = emptyList()
     ) {
@@ -159,7 +167,9 @@ object Win7VmvgaDiagParser {
                 d3d9ReadbackSamples.isNotEmpty() ||
                 vkLoaderEvents.isNotEmpty() ||
                 aaudioEvents.isNotEmpty() ||
-                drawDivisorEvents.isNotEmpty()
+                drawDivisorEvents.isNotEmpty() ||
+                recoveryEvents.isNotEmpty() ||
+                qgeHostEvents.isNotEmpty()
 
         val firstD3d9FailureSummary: String?
             get() {
@@ -226,6 +236,16 @@ object Win7VmvgaDiagParser {
             if (d3d11InitLine != null && d3d11InitLine.contains("FAILED", ignoreCase = true)) {
                 return "D3D11 init failed — running on D3D9 + 2D-memfd fallback"
             }
+            if (hasPostWatchdogRecovery) {
+                val rb = diag?.d3d9RbOk ?: diag?.d3d11RbOk
+                val nz = diag?.screenNonZero
+                val shmF = diag?.qgeShmFrames
+                return if (diag != null) {
+                    "D3D9 + QGE 2D-memfd active after early watchdog (d3d9RbOk=${rb ?: "—"}, screenNz=${nz ?: "—"}/256, qgeShmFrames=${shmF ?: "—"})"
+                } else {
+                    "QGE display active with live non-zero frames after early watchdog"
+                }
+            }
             if (watchdogEvents.isNotEmpty()) {
                 return "Display watchdog triggered: ${watchdogEvents.last().take(120)}"
             }
@@ -273,6 +293,9 @@ object Win7VmvgaDiagParser {
                 appendLine("  conMatch=${d.conMatch?.toFlag() ?: "—"} frontMatch=${d.frontMatch?.toFlag() ?: "—"} backingValid=${d.backingValid?.toFlag() ?: "—"} directActive=${d.directActive?.toFlag() ?: "—"} deferred=${d.deferred?.toFlag() ?: "—"} holdFrames=${d.holdFrames ?: "—"} activeSid=${d.activeSid ?: "—"}")
                 if (d.d3d9ResTotal != null || d.d3d11ResTotal != null || d.lastRt0Sid != null || d.cbErr != null || d.stalls != null) {
                     appendLine("  d3d9ResTotal=${d.d3d9ResTotal ?: "—"} d3d11ResTotal=${d.d3d11ResTotal ?: "—"} lastRt0Sid=${d.lastRt0Sid ?: "—"} cbErr=${d.cbErr ?: "—"} stalls=${d.stalls ?: "—"}")
+                }
+                if (d.screenPresents != null || d.qgeShmFrames != null || d.qgeDpyUpdates != null || d.qgeLastNz != null) {
+                    appendLine("  screenPresents=${d.screenPresents ?: "—"} qgeShmFrames=${d.qgeShmFrames ?: "—"} qgeDpyUpdates=${d.qgeDpyUpdates ?: "—"} qgeLastNz=${d.qgeLastNz ?: "—"}/256 (${d.qgeLastRgb ?: "—"})")
                 }
             } ?: appendLine("Latest DIAG Counters: not reported")
             latestCmdSummary?.let { c ->
@@ -347,6 +370,14 @@ object Win7VmvgaDiagParser {
                 appendLine("Draw Divisor Expansion Events (${drawDivisorEvents.size}):")
                 drawDivisorEvents.takeLast(8).forEach { appendLine("  - $it") }
             }
+            if (recoveryEvents.isNotEmpty()) {
+                appendLine("Display Recovery Events (${recoveryEvents.size}):")
+                recoveryEvents.takeLast(8).forEach { appendLine("  - $it") }
+            }
+            if (qgeHostEvents.isNotEmpty()) {
+                appendLine("SnapQGE Host Presentation Events (${qgeHostEvents.size}):")
+                qgeHostEvents.takeLast(8).forEach { appendLine("  - $it") }
+            }
             if (cappedTags.isNotEmpty()) {
                 appendLine("Capped Diagnostic Streams (cap_reached=1): ${cappedTags.sorted().joinToString(", ")}")
             }
@@ -395,12 +426,15 @@ object Win7VmvgaDiagParser {
         val balloonEvents = mutableListOf<String>()
         var firstBalloonShrinkIndex: Int? = null
         var lastBlackoutOrWatchdogIndex: Int? = null
+        var lastRecoveryIndex: Int? = null
         var latestCmdSummary: VmvgaCmdSummary? = null
         val cmdEvents = mutableListOf<String>()
         val d3d9ReadbackSamples = mutableListOf<String>()
         val vkLoaderEvents = mutableListOf<String>()
         val aaudioEvents = mutableListOf<String>()
         val drawDivisorEvents = mutableListOf<String>()
+        val recoveryEvents = mutableListOf<String>()
+        val qgeHostEvents = mutableListOf<String>()
         val cappedTags = linkedSetOf<String>()
         val matchedRaw = mutableListOf<String>()
         val tagRegex = Regex("""\[(SNAPVM-[A-Z0-9-]+)\]""")
@@ -465,8 +499,21 @@ object Win7VmvgaDiagParser {
                     d3d9FailHr = kv["d3d9FailHr"],
                     lastVkResult = kv["lastVkResult"]?.toIntOrNull(),
                     lastWsiRc = kv["lastWsiRc"]?.toIntOrNull(),
+                    screenPresents = kv["screenPresents"]?.toLongOrNull(),
+                    qgeShmFrames = kv["qgeShmFrames"]?.toLongOrNull(),
+                    qgeDpyUpdates = kv["qgeDpyUpdates"]?.toLongOrNull(),
+                    qgeLastNz = kv["qgeLastNz"]?.toIntOrNull(),
+                    qgeLastRgb = kv["qgeLastRgb"],
                     rawLine = line
                 )
+                val diagLiveOk = ((latestDiag.d3d9RbOk ?: 0L) > 0L || (latestDiag.d3d11RbOk ?: 0L) > 0L) &&
+                    (latestDiag.screenNonZero ?: 0) > 0 &&
+                    (latestDiag.d3d9FailStage == null || latestDiag.d3d9FailStage == "none") &&
+                    (latestDiag.lastVkResult ?: 0) == 0 &&
+                    (latestDiag.lastWsiRc ?: 0) == 0
+                if (diagLiveOk) {
+                    lastRecoveryIndex = lineIndex
+                }
             }
             if (line.contains("[SNAPVM-VMVGA-D3D9]")) {
                 matched = true
@@ -488,14 +535,33 @@ object Win7VmvgaDiagParser {
                 matched = true
                 if (line.contains("d3d9_rb ")) {
                     d3d9ReadbackSamples.add(line)
+                    val kv = parseKv(line)
+                    val scrNz = kv["screenNz"]?.toIntOrNull() ?: 0
+                    if (scrNz > 0) {
+                        lastRecoveryIndex = lineIndex
+                    }
                 } else {
                     readbackErrors.add(line)
                 }
             }
-            if (line.contains("[SNAPVM-VMVGA-WATCHDOG]") || line.contains("[SNAPVM-QGE-WATCHDOG]")) {
+            if (line.contains("[SNAPVM-VMVGA-WATCHDOG] recovered") || line.contains("[SNAPVM-QGE] blackscreen_recovered")) {
+                matched = true
+                recoveryEvents.add(line)
+                lastRecoveryIndex = lineIndex
+            } else if (line.contains("[SNAPVM-VMVGA-WATCHDOG]") || line.contains("[SNAPVM-QGE-WATCHDOG]")) {
                 matched = true
                 watchdogEvents.add(line)
                 lastBlackoutOrWatchdogIndex = lineIndex
+            }
+            if (line.contains("[SNAPVM-QGE-HOST]")) {
+                matched = true
+                qgeHostEvents.add(line)
+                val kv = parseKv(line)
+                val shmNzVal = kv["shmNz"]?.substringBefore("/")?.toIntOrNull() ?: 0
+                val presentedVal = kv["presented"]?.toIntOrNull() ?: 0
+                if (shmNzVal > 0 && presentedVal > 0) {
+                    lastRecoveryIndex = lineIndex
+                }
             }
             if (line.contains("[SNAPVM-VMVGA-GMR]") && line.contains("screen_base_clear")) {
                 matched = true
@@ -625,6 +691,11 @@ object Win7VmvgaDiagParser {
             firstBalloonShrinkIndex != null &&
                 lastBlackoutOrWatchdogIndex != null &&
                 firstBalloonShrinkIndex <= lastBlackoutOrWatchdogIndex
+        val hasPostWatchdogRecovery =
+            lastBlackoutOrWatchdogIndex != null &&
+                lastRecoveryIndex != null &&
+                lastRecoveryIndex > lastBlackoutOrWatchdogIndex &&
+                latestDiag?.screenNonZero != 0
 
         return Win7VmvgaDiagReport(
             latestDiag = latestDiag,
@@ -652,6 +723,9 @@ object Win7VmvgaDiagParser {
             vkLoaderEvents = vkLoaderEvents,
             aaudioEvents = aaudioEvents,
             drawDivisorEvents = drawDivisorEvents,
+            recoveryEvents = recoveryEvents,
+            qgeHostEvents = qgeHostEvents,
+            hasPostWatchdogRecovery = hasPostWatchdogRecovery,
             cappedTags = cappedTags,
             matchedRawLines = matchedRaw
         )

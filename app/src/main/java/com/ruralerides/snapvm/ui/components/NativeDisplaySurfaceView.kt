@@ -136,6 +136,14 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     @Volatile
     private var lastQgeFbH: Int = 0
     @Volatile
+    private var qgeForceRedraw: Boolean = true
+    @Volatile
+    private var qgeSurfaceBoundForAhb: Boolean = false
+    @Volatile
+    private var qgeLastCopiedSeq: Int = 0
+    private var qgeShmBitmap: Bitmap? = null
+    private val qgeShmRenderScheduled = AtomicBoolean(false)
+    @Volatile
     var onFramebufferSizeChanged: ((Int, Int) -> Unit)? = null
     private val renderScheduled = AtomicBoolean(false)
     @Volatile
@@ -158,38 +166,109 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 if (fbW > 0 && fbH > 0 && (fbW != lastQgeFbW || fbH != lastQgeFbH)) {
                     lastQgeFbW = fbW
                     lastQgeFbH = fbH
+                    qgeForceRedraw = true
                     onFramebufferSizeChanged?.invoke(fbW, fbH)
                 }
-                val cw = layoutWidth.takeIf { it > 0 }?.toFloat() ?: width.takeIf { it > 0 }?.toFloat() ?: fbW.toFloat()
-                val ch = layoutHeight.takeIf { it > 0 }?.toFloat() ?: height.takeIf { it > 0 }?.toFloat() ?: fbH.toFloat()
-                val vp = TouchInputCalibration.computeDisplayViewportRect(
-                    canvasWidth = cw,
-                    canvasHeight = ch,
-                    fbWidth = fbW,
-                    fbHeight = fbH,
-                    scalingMode = scalingMode,
-                    zoomScale = zoomScale,
-                    panX = panOffsetX,
-                    panY = panOffsetY
-                )
-                val presented = qge.presentPendingFrame(
-                    vp.left.roundToInt(),
-                    vp.top.roundToInt(),
-                    vp.right.roundToInt().coerceAtLeast(vp.left.roundToInt() + 1),
-                    vp.bottom.roundToInt().coerceAtLeast(vp.top.roundToInt() + 1)
-                )
-                if (presented > 0) {
-                    lastQgePresentNs = frameTimeNanos
-                    val (liveW, liveH) = qge.currentFramebufferSize()
-                    if (liveW > 0 && liveH > 0 && (liveW != lastQgeFbW || liveH != lastQgeFbH)) {
-                        lastQgeFbW = liveW
-                        lastQgeFbH = liveH
-                        onFramebufferSizeChanged?.invoke(liveW, liveH)
+                val qgeState = qge.state.value
+                if (!qgeState.isZeroCopyAhb) {
+                    // 2D-memfd path: draw directly through SurfaceView lockHardwareCanvas() + drawBitmap()
+                    // (identical to proven VNC pipeline) to avoid Android 17 child-ASurfaceControl occlusion
+                    // and ANativeWindow_lock producer conflicts.
+                    if (qgeSurfaceBoundForAhb) {
+                        qge.bindSurface(null, 1, 1)
+                        qgeSurfaceBoundForAhb = false
+                        qgeForceRedraw = true
+                    }
+                    if (qgeState.fbWidth > 0 && qgeState.fbHeight > 0 && qgeState.frameSeq > 0 &&
+                        (qgeForceRedraw || qgeState.frameSeq != qgeLastCopiedSeq)
+                    ) {
+                        lastQgePresentNs = frameTimeNanos
+                        requestQgeShmRender(qge)
+                    }
+                } else {
+                    // True 3D-AHB path: lazily bind Surface for hardened ASurfaceControl (setZOrder + setCrop/Position/Scale)
+                    if (!qgeSurfaceBoundForAhb) {
+                        val activeSurface = holder.surface?.takeIf { it.isValid }
+                        if (activeSurface != null && qge.bindSurface(activeSurface, fbW, fbH)) {
+                            qgeSurfaceBoundForAhb = true
+                        }
+                    }
+                    val cw = layoutWidth.takeIf { it > 0 }?.toFloat() ?: width.takeIf { it > 0 }?.toFloat() ?: fbW.toFloat()
+                    val ch = layoutHeight.takeIf { it > 0 }?.toFloat() ?: height.takeIf { it > 0 }?.toFloat() ?: fbH.toFloat()
+                    val vp = TouchInputCalibration.computeDisplayViewportRect(
+                        canvasWidth = cw,
+                        canvasHeight = ch,
+                        fbWidth = fbW,
+                        fbHeight = fbH,
+                        scalingMode = scalingMode,
+                        zoomScale = zoomScale,
+                        panX = panOffsetX,
+                        panY = panOffsetY
+                    )
+                    val presented = qge.presentPendingFrame(
+                        vp.left.roundToInt(),
+                        vp.top.roundToInt(),
+                        vp.right.roundToInt().coerceAtLeast(vp.left.roundToInt() + 1),
+                        vp.bottom.roundToInt().coerceAtLeast(vp.top.roundToInt() + 1)
+                    )
+                    if (presented > 0) {
+                        lastQgePresentNs = frameTimeNanos
+                        val (liveW, liveH) = qge.currentFramebufferSize()
+                        if (liveW > 0 && liveH > 0 && (liveW != lastQgeFbW || liveH != lastQgeFbH)) {
+                            lastQgeFbW = liveW
+                            lastQgeFbH = liveH
+                            onFramebufferSizeChanged?.invoke(liveW, liveH)
+                        }
                     }
                 }
             }
             if (qgeChoreographerRunning && !renderReleased) {
                 runCatching { Choreographer.getInstance().postFrameCallback(this) }
+            }
+        }
+    }
+
+    private fun requestQgeShmRender(qge: SnapQgeDisplayClient) {
+        if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
+        if (qgeShmRenderScheduled.compareAndSet(false, true)) {
+            runCatching {
+                ensureRenderExecutor().execute {
+                    qgeShmRenderScheduled.set(false)
+                    renderQgeShmFrameInternal(qge)
+                }
+            }.onFailure {
+                qgeShmRenderScheduled.set(false)
+            }
+        }
+    }
+
+    private fun renderQgeShmFrameInternal(qge: SnapQgeDisplayClient) {
+        if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
+        if (!qge.isConnected || qge.state.value.isZeroCopyAhb) return
+        synchronized(drawLock) {
+            if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
+            if (!qge.isConnected || qge.state.value.isZeroCopyAhb) return
+            val (fbW, fbH) = qge.currentFramebufferSize()
+            if (fbW <= 0 || fbH <= 0) return
+            var bmp = qgeShmBitmap
+            if (bmp == null || bmp.isRecycled || bmp.width != fbW || bmp.height != fbH) {
+                runCatching { bmp?.recycle() }
+                bmp = runCatching { Bitmap.createBitmap(fbW, fbH, Bitmap.Config.ARGB_8888) }.getOrNull()
+                qgeShmBitmap = bmp
+                qgeForceRedraw = true
+            }
+            if (bmp == null || bmp.isRecycled) return
+            val force = qgeForceRedraw
+            val copiedSeq = qge.copyLatestShmInto(bmp, forceCopy = force)
+            if (copiedSeq > 0) {
+                qgeLastCopiedSeq = copiedSeq
+                qgeForceRedraw = false
+                latestBitmap = bmp
+                drawBitmapToSurfaceLocked(bmp)
+            } else if (force && qgeLastCopiedSeq > 0) {
+                qgeForceRedraw = false
+                latestBitmap = bmp
+                drawBitmapToSurfaceLocked(bmp)
             }
         }
     }
@@ -323,7 +402,12 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         if (currentlyLinear != linearFilter) {
             bitmapPaint.isFilterBitmap = linearFilter
             if (surfaceReady && !h264HardwareDecodeActive) {
-                requestRender()
+                if (isQgeZeroCopyActive()) {
+                    qgeForceRedraw = true
+                    lastQgePresentNs = 0L
+                } else {
+                    requestRender()
+                }
             }
         }
     }
@@ -355,12 +439,15 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     fun attachQgeClient(client: SnapQgeDisplayClient?) {
         if (attachedQgeClient === client) return
         attachedQgeClient?.bindSurface(null, 1, 1)
+        qgeSurfaceBoundForAhb = false
+        qgeLastCopiedSeq = 0
+        qgeForceRedraw = true
         attachedQgeClient = client
         if (client != null) {
-            if (surfaceReady) {
+            if (surfaceReady && client.state.value.isZeroCopyAhb) {
                 val activeSurface = holder.surface?.takeIf { it.isValid }
                 val (fbW, fbH) = client.currentFramebufferSize()
-                client.bindSurface(activeSurface, fbW, fbH)
+                qgeSurfaceBoundForAhb = activeSurface != null && client.bindSurface(activeSurface, fbW, fbH)
             }
             targetRefreshHz = client.state.value.targetRefreshHz.coerceIn(30, 144)
             startQgeChoreographer()
@@ -375,6 +462,9 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     fun detachQgeClient() {
         stopQgeChoreographer()
         attachedQgeClient?.bindSurface(null, 1, 1)
+        qgeSurfaceBoundForAhb = false
+        qgeLastCopiedSeq = 0
+        qgeForceRedraw = true
         attachedQgeClient = null
     }
 
@@ -420,6 +510,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         showPrecisionCrosshair = precisionCrosshair
         if (changed && surfaceReady && !h264HardwareDecodeActive) {
             if (isQgeZeroCopyActive()) {
+                qgeForceRedraw = true
                 lastQgePresentNs = 0L
             } else {
                 requestRender()
@@ -514,8 +605,13 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             onDecodeStateChanged = h264StateCallback
         )
         attachedQgeClient?.let { qge ->
-            val (fbW, fbH) = qge.currentFramebufferSize()
-            qge.bindSurface(holder.surface?.takeIf { it.isValid }, fbW, fbH)
+            qgeForceRedraw = true
+            qgeSurfaceBoundForAhb = false
+            if (qge.state.value.isZeroCopyAhb) {
+                val activeSurface = holder.surface?.takeIf { it.isValid }
+                val (fbW, fbH) = qge.currentFramebufferSize()
+                qgeSurfaceBoundForAhb = activeSurface != null && qge.bindSurface(activeSurface, fbW, fbH)
+            }
             startQgeChoreographer()
         }
         attachedClient?.latestNativeBitmap()?.let { latestBitmap = it }
@@ -546,8 +642,15 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 onDecodeStateChanged = h264StateCallback
             )
             attachedQgeClient?.let { qge ->
-                val (fbW, fbH) = qge.currentFramebufferSize()
-                qge.bindSurface(holder.surface?.takeIf { it.isValid }, fbW, fbH)
+                qgeForceRedraw = true
+                if (qge.state.value.isZeroCopyAhb) {
+                    val activeSurface = holder.surface?.takeIf { it.isValid }
+                    val (fbW, fbH) = qge.currentFramebufferSize()
+                    qgeSurfaceBoundForAhb = activeSurface != null && qge.bindSurface(activeSurface, fbW, fbH)
+                } else if (qgeSurfaceBoundForAhb) {
+                    qge.bindSurface(null, 1, 1)
+                    qgeSurfaceBoundForAhb = false
+                }
                 startQgeChoreographer()
             }
         }
@@ -564,6 +667,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             surfaceReady = false
         }
         attachedQgeClient?.bindSurface(null, 1, 1)
+        qgeSurfaceBoundForAhb = false
         attachedH264Bridge?.bindSurface(null)
     }
 
@@ -573,6 +677,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             if (renderReleased) {
                 renderReleased = false
                 renderScheduled.set(false)
+                qgeShmRenderScheduled.set(false)
                 ensureRenderExecutor()
             }
         }
@@ -589,8 +694,11 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         stopQgeChoreographer()
         synchronized(drawLock) {
             surfaceReady = false
+            runCatching { qgeShmBitmap?.recycle() }
+            qgeShmBitmap = null
         }
         renderScheduled.set(false)
+        qgeShmRenderScheduled.set(false)
         detachQgeClient()
         detachH264Bridge()
         detachClient()
@@ -631,24 +739,30 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 }
             }
             if (bmp == null || bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return
-            val surface = holder.surface
-            if (surface == null || !surface.isValid) return
+            drawBitmapToSurfaceLocked(bmp)
+        }
+    }
 
-            var canvas: Canvas? = null
-            try {
-                canvas = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    holder.lockHardwareCanvas()
-                } else {
-                    holder.lockCanvas()
-                }
-            } catch (_: Exception) {
-                canvas = try {
-                    holder.lockCanvas()
-                } catch (_: Exception) {
-                    null
-                }
+    private fun drawBitmapToSurfaceLocked(bmp: Bitmap) {
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return
+        val surface = holder.surface
+        if (surface == null || !surface.isValid) return
+
+        var canvas: Canvas? = null
+        try {
+            canvas = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                holder.lockHardwareCanvas()
+            } else {
+                holder.lockCanvas()
             }
-            if (canvas == null) return
+        } catch (_: Exception) {
+            canvas = try {
+                holder.lockCanvas()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (canvas == null) return
 
             try {
                 val cw = canvas.width.toFloat()
@@ -749,7 +863,6 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 } catch (_: Exception) {
                 }
             }
-        }
     }
 }
 

@@ -2249,10 +2249,13 @@ class QemuProcessManager(
                                     if (text.contains("[SNAPVM-CRASH]") && initialAttemptCrashSignalLine == null) {
                                         initialAttemptCrashSignalLine = text
                                     }
-                                    if (text.contains("[SNAPVM-VMVGA-WATCHDOG]") || text.contains("[SNAPVM-QGE-WATCHDOG]")) {
+                                    val isWatchdogRecovery = text.contains("[SNAPVM-VMVGA-WATCHDOG] recovered") ||
+                                        text.contains("[SNAPVM-QGE] blackscreen_recovered")
+                                    if (!isWatchdogRecovery && (text.contains("[SNAPVM-VMVGA-WATCHDOG]") || text.contains("[SNAPVM-QGE-WATCHDOG]"))) {
+                                        val isRealAhbFailure = isAhbOrWsiWatchdogFailure(text)
                                         val shouldPersistAhbQuirk = shouldPersistAhbQuirk(
                                             launchAhbEnabled = launchAhbEnabled,
-                                            alreadyRecorded = resolvedTunerConfig.autoHealAhbFallback,
+                                            alreadyRecorded = resolvedTunerConfig.autoHealAhbFallback || !isRealAhbFailure,
                                             currentMode = _liveDisplayPathMode.value
                                         )
                                         if (shouldPersistAhbQuirk) {
@@ -2265,7 +2268,7 @@ class QemuProcessManager(
                                         } else {
                                             appendLog(
                                                 "SYSTEM",
-                                                "[SNAPVM-QGE] Skipping Auto-Heal AHB quirk persistence (ahb=$launchAhbEnabled, alreadyRecorded=${resolvedTunerConfig.autoHealAhbFallback}, mode=${_liveDisplayPathMode.value.storageKey}, source=stderr_watchdog)"
+                                                "[SNAPVM-QGE] Skipping Auto-Heal AHB quirk persistence (ahb=$launchAhbEnabled, alreadyRecorded=${resolvedTunerConfig.autoHealAhbFallback}, realAhbFail=$isRealAhbFailure, mode=${_liveDisplayPathMode.value.storageKey}, source=stderr_watchdog)"
                                             )
                                         }
                                         _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
@@ -4161,10 +4164,25 @@ class QemuProcessManager(
      */
     fun applyLiveDisplayPathMode(vmId: Int, mode: LiveDisplayPathMode): VmRuntimeTunerConfig {
         val current = VmRuntimeTunerStore.load(context, vmId)
+        val nextConfig = when (mode) {
+            LiveDisplayPathMode.VNC_FALLBACK -> current.copy(displayPathMode = mode)
+            LiveDisplayPathMode.MEMFD_2D_SAFE -> current.copy(
+                displayPathMode = mode,
+                autoHealVncFallback = false,
+                autoHealVncReason = null
+            )
+            LiveDisplayPathMode.AUTO_AHB_TO_MEMFD -> current.copy(
+                displayPathMode = mode,
+                autoHealVncFallback = false,
+                autoHealVncReason = null,
+                autoHealAhbFallback = false,
+                autoHealAhbReason = null
+            )
+        }
         val updated = VmRuntimeTunerStore.save(
             context = context,
             vmId = vmId,
-            config = current.copy(displayPathMode = mode)
+            config = nextConfig
         )
         _liveDisplayPathMode.value = mode
         val qge = _activeQgeDisplayClient.value ?: sessionQgeDisplayClient
@@ -4181,6 +4199,7 @@ class QemuProcessManager(
                 if (qge != null) {
                     _activeQgeDisplayClient.value = qge
                     qge.setAhbDirectEnabledLive(false)
+                    qge.resyncFramebufferGeometry()
                 } else {
                     appendLog("SYSTEM", "[LIVE-TUNER] Saved 2D-memfd Safe mode (applies immediately when SnapQGE is active)")
                 }
@@ -4190,6 +4209,7 @@ class QemuProcessManager(
                 if (qge != null) {
                     _activeQgeDisplayClient.value = qge
                     qge.setAhbDirectEnabledLive(true)
+                    qge.resyncFramebufferGeometry()
                 } else {
                     appendLog("SYSTEM", "[LIVE-TUNER] Saved Auto (3D-AHB -> 2D-memfd) mode")
                 }
@@ -4867,6 +4887,30 @@ class QemuProcessManager(
         ): Boolean = launchAhbEnabled &&
             !alreadyRecorded &&
             currentMode == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
+
+        /**
+         * Distinguishes genuine AHB/WSI/Vulkan presentation failures from early-boot Win7 WDDM
+         * vGPU9 readback transitions (`zero_presents_and_zero_ahb` / `sustained_all_black` with
+         * `lastVkResult=0` and `lastWsiRc=0`) so healthy D3D9+2D-memfd sessions do not permanently
+         * poison the VM with an Auto-Heal AHB quirk.
+         */
+        fun isAhbOrWsiWatchdogFailure(line: String): Boolean {
+            if (line.contains("recovered", ignoreCase = true)) return false
+            val isEarlyBlackOrZeroPresent =
+                line.contains("zero_presents_and_zero_ahb") ||
+                    line.contains("sustained_all_black")
+            if (!isEarlyBlackOrZeroPresent) return true
+            val hasExplicitAhbError =
+                line.contains("ahb_recv_handle_failed") ||
+                    line.contains("unsupported_ahb_format") ||
+                    line.contains("invalid_acquire_fence") ||
+                    line.contains("surface_control_create_failed") ||
+                    line.contains("surface_tx_create_failed")
+            if (hasExplicitAhbError) return true
+            val vkErr = Regex("""lastVkResult=(-?\d+)""").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val wsiErr = Regex("""lastWsiRc=(-?\d+)""").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            return vkErr != 0 || wsiErr != 0
+        }
 
         fun evaluateBackgroundBalloonShrink(
             isBackground: Boolean,

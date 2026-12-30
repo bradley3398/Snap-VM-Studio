@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <android/bitmap.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <android/rect.h>
@@ -108,6 +109,10 @@ using FnAstSetGeometry = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*
 using FnAstApply = void (*)(SnapASurfaceTransaction*);
 using FnAstSetDataSpace = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int32_t);
 using FnAstSetBufferTransform = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int32_t);
+using FnAstSetZOrder = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int32_t);
+using FnAstSetCrop = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, const ARect&);
+using FnAstSetPosition = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int32_t, int32_t);
+using FnAstSetScale = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, float, float);
 
 struct SurfaceControlApi {
     FnAscCreateFromWindow createFromWindow = nullptr;
@@ -120,6 +125,10 @@ struct SurfaceControlApi {
     FnAstApply applyTx = nullptr;
     FnAstSetDataSpace setDataSpace = nullptr;
     FnAstSetBufferTransform setBufferTransform = nullptr;
+    FnAstSetZOrder setZOrder = nullptr;
+    FnAstSetCrop setCrop = nullptr;
+    FnAstSetPosition setPosition = nullptr;
+    FnAstSetScale setScale = nullptr;
     bool ready = false;
 
     void initOnce() {
@@ -140,8 +149,12 @@ struct SurfaceControlApi {
             applyTx = reinterpret_cast<FnAstApply>(dlsym(handle, "ASurfaceTransaction_apply"));
             setDataSpace = reinterpret_cast<FnAstSetDataSpace>(dlsym(handle, "ASurfaceTransaction_setDataSpace"));
             setBufferTransform = reinterpret_cast<FnAstSetBufferTransform>(dlsym(handle, "ASurfaceTransaction_setBufferTransform"));
+            setZOrder = reinterpret_cast<FnAstSetZOrder>(dlsym(handle, "ASurfaceTransaction_setZOrder"));
+            setCrop = reinterpret_cast<FnAstSetCrop>(dlsym(handle, "ASurfaceTransaction_setCrop"));
+            setPosition = reinterpret_cast<FnAstSetPosition>(dlsym(handle, "ASurfaceTransaction_setPosition"));
+            setScale = reinterpret_cast<FnAstSetScale>(dlsym(handle, "ASurfaceTransaction_setScale"));
             ready = (createFromWindow && releaseControl && createTx && deleteTx &&
-                     setBuffer && setVisibility && setGeometry && applyTx);
+                     setBuffer && setVisibility && (setGeometry || (setCrop && setPosition && setScale)) && applyTx);
             if (!ready) {
                 LOGI("[SNAPVM-QGE] ASurfaceControl unavailable on this API level (ready=0)");
             }
@@ -257,6 +270,13 @@ struct NativeDisplayContext {
     int qgeLastDstB = 0;
     uint32_t hostErrLogCount = 0;
     uint32_t qgeSendErrLogCount = 0;
+    uint32_t qgeShmFramesRecv = 0;
+    uint32_t qgeAhbFramesRecv = 0;
+    uint32_t qgeHostSampleNz = 0;
+    uint32_t qgeHostSampleRgb = 0;
+    uint32_t qgeLastSampledSeq = 0;
+    int qgePresentMode = 0; /* 0=none, 1=2D_BITMAP_HW, 2=2D_SC_AHB, 3=2D_ANW, 4=3D_SC_AHB */
+    int qgeLastHostErr = 0;
 
     // Shared memfd SPSC rings mapped once (zero per-frame payload copies)
     snapvm::ipc::DamageRing* damageRing = nullptr;
@@ -459,6 +479,63 @@ struct NativeDisplayContext {
         return true;
     }
 
+    static void applySurfaceControlGeometryLocked(
+        SnapASurfaceTransaction* tx,
+        SnapASurfaceControl* sc,
+        const ARect& srcR,
+        const ARect& dstR
+    ) {
+        if (!tx || !sc) return;
+        if (gScApi.setZOrder) {
+            gScApi.setZOrder(tx, sc, 1);
+        }
+        if (gScApi.setCrop && gScApi.setPosition && gScApi.setScale) {
+            const int srcW = std::max(1, static_cast<int>(srcR.right - srcR.left));
+            const int srcH = std::max(1, static_cast<int>(srcR.bottom - srcR.top));
+            const float scaleX = static_cast<float>(std::max(1, static_cast<int>(dstR.right - dstR.left))) /
+                static_cast<float>(srcW);
+            const float scaleY = static_cast<float>(std::max(1, static_cast<int>(dstR.bottom - dstR.top))) /
+                static_cast<float>(srcH);
+            gScApi.setCrop(tx, sc, srcR);
+            gScApi.setPosition(tx, sc, dstR.left, dstR.top);
+            gScApi.setScale(tx, sc, scaleX, scaleY);
+        } else if (gScApi.setGeometry) {
+            gScApi.setGeometry(tx, sc, srcR, dstR, 0);
+        }
+    }
+
+    void sampleQgeShmLocked(const uint8_t* slotPtr, int w, int h, int strideBytes) {
+        if (!slotPtr || w <= 0 || h <= 0 || strideBytes < w * 4) {
+            qgeHostSampleNz = 0;
+            qgeHostSampleRgb = 0;
+            return;
+        }
+        uint32_t nz = 0;
+        uint32_t firstRgb = 0;
+        const int stepY = h > 16 ? h / 16 : 1;
+        const int stepX = w > 16 ? w / 16 : 1;
+        int sampled = 0;
+        for (int sy = 0; sy < h && sampled < 256; sy += stepY) {
+            const uint8_t* row = slotPtr + (static_cast<size_t>(sy) * static_cast<size_t>(strideBytes));
+            for (int sx = 0; sx < w && sampled < 256; sx += stepX) {
+                const uint8_t* px = row + (static_cast<size_t>(sx) * 4u);
+                const uint32_t rgb = (static_cast<uint32_t>(px[0]) << 16) |
+                                     (static_cast<uint32_t>(px[1]) << 8) |
+                                     static_cast<uint32_t>(px[2]);
+                sampled++;
+                if (rgb != 0u) {
+                    if (nz == 0u) {
+                        firstRgb = rgb;
+                    }
+                    nz++;
+                }
+            }
+        }
+        qgeHostSampleNz = nz;
+        qgeHostSampleRgb = firstRgb;
+        qgeLastSampledSeq = qgeFrameSeq;
+    }
+
     bool qgeAhbFallbackLogged = false;
 
     void tripAhbWatchdogLocked(const char* reason) {
@@ -601,6 +678,9 @@ struct NativeDisplayContext {
                             qgeFbW = w;
                             qgeFbH = h;
                             qgeLatestIsAhb = false;
+                            qgeHostSampleNz = 0;
+                            qgeHostSampleRgb = 0;
+                            qgeLastSampledSeq = 0;
                             if (qgeAhbAcquireFenceFd >= 0) {
                                 close(qgeAhbAcquireFenceFd);
                                 qgeAhbAcquireFenceFd = -1;
@@ -627,6 +707,12 @@ struct NativeDisplayContext {
                             qgeAhbAcquireFenceFd = -1;
                         }
                         qgeFrameSeq = pkt.seq;
+                        qgeShmFramesRecv++;
+                        if (qgeHostSampleNz == 0u || (qgeShmFramesRecv % 30u) == 1u) {
+                            const uint8_t* slotPtr =
+                                qgeShmPtr + (static_cast<size_t>(qgeLatestSlot) * qgeShmSlotBytes);
+                            sampleQgeShmLocked(slotPtr, qgeShmW, qgeShmH, qgeShmStride);
+                        }
                     }
                 } else if (pkt.type == SNAPQGE_MSG_AHB_FRAME) {
                     const int slot = pkt.d;
@@ -706,6 +792,7 @@ struct NativeDisplayContext {
                             qgeFbH = pkt.b;
                             qgeLatestIsAhb = true;
                             qgeFrameSeq = pkt.seq;
+                            qgeAhbFramesRecv++;
                         } else if (incomingFenceFd >= 0) {
                             close(incomingFenceFd);
                         }
@@ -757,6 +844,82 @@ struct NativeDisplayContext {
         qgeFbH = 0;
         qgeFrameSeq = 0;
         qgePresentedSeq = 0;
+        qgeShmFramesRecv = 0;
+        qgeAhbFramesRecv = 0;
+        qgeHostSampleNz = 0;
+        qgeHostSampleRgb = 0;
+        qgeLastSampledSeq = 0;
+        qgePresentMode = 0;
+        qgeLastHostErr = 0;
+    }
+
+    int copyLatestQgeShmToBitmapLocked(JNIEnv* env, jobject bitmap, bool forceCopy, jint outInfo[6]) {
+        if (!env || !bitmap || !qgeShmPtr || qgeShmW <= 0 || qgeShmH <= 0 || qgeFrameSeq == 0) {
+            return 0;
+        }
+        if (qgeLatestIsAhb && qgeAhbEnabled && !qgeAhbWatchdogTripped) {
+            return 0;
+        }
+        if (!forceCopy && qgeFrameSeq == qgePresentedSeq) {
+            return 0;
+        }
+        AndroidBitmapInfo info{};
+        const int infoRc = AndroidBitmap_getInfo(env, bitmap, &info);
+        if (infoRc != ANDROID_BITMAP_RESULT_SUCCESS) {
+            qgeLastHostErr = infoRc;
+            return 0;
+        }
+        if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+            static_cast<int>(info.width) < qgeShmW ||
+            static_cast<int>(info.height) < qgeShmH) {
+            qgeLastHostErr = -EINVAL;
+            return 0;
+        }
+        void* dstPixels = nullptr;
+        const int lockRc = AndroidBitmap_lockPixels(env, bitmap, &dstPixels);
+        if (lockRc != ANDROID_BITMAP_RESULT_SUCCESS || !dstPixels) {
+            qgeLastHostErr = lockRc;
+            return 0;
+        }
+        const uint8_t* slotPtr =
+            qgeShmPtr + (static_cast<size_t>(qgeLatestSlot) * qgeShmSlotBytes);
+        auto* dstBytes = reinterpret_cast<uint8_t*>(dstPixels);
+        const size_t rowCopyBytes = static_cast<size_t>(qgeShmW) * 4u;
+        const size_t dstStride = static_cast<size_t>(info.stride);
+        const size_t srcStride = static_cast<size_t>(qgeShmStride);
+        for (int row = 0; row < qgeShmH; ++row) {
+            std::memcpy(
+                dstBytes + (static_cast<size_t>(row) * dstStride),
+                slotPtr + (static_cast<size_t>(row) * srcStride),
+                rowCopyBytes
+            );
+        }
+        compositeCursorLocked(
+            reinterpret_cast<uint32_t*>(dstPixels),
+            static_cast<int>(info.stride / 4u),
+            qgeShmW,
+            qgeShmH
+        );
+        AndroidBitmap_unlockPixels(env, bitmap);
+
+        if (qgeHostSampleNz == 0u || qgeLastSampledSeq != qgeFrameSeq) {
+            sampleQgeShmLocked(slotPtr, qgeShmW, qgeShmH, qgeShmStride);
+        }
+        if (surfaceControl) {
+            releaseSurfaceControlLocked();
+        }
+        qgePresentedSeq = qgeFrameSeq;
+        qgePresentMode = 1; /* 2D_BITMAP_HW via SurfaceView lockHardwareCanvas */
+        qgeLastHostErr = 0;
+        if (outInfo) {
+            outInfo[0] = qgeShmW;
+            outInfo[1] = qgeShmH;
+            outInfo[2] = static_cast<jint>(qgePresentedSeq);
+            outInfo[3] = static_cast<jint>(qgeHostSampleNz);
+            outInfo[4] = static_cast<jint>(qgeHostSampleRgb);
+            outInfo[5] = qgePresentMode;
+        }
+        return static_cast<int>(qgePresentedSeq);
     }
 
     int presentPendingQgeLocked(int dstLeft, int dstTop, int dstRight, int dstBottom) {
@@ -824,10 +987,12 @@ struct NativeDisplayContext {
                             if (gScApi.setBufferTransform) {
                                 gScApi.setBufferTransform(tx, surfaceControl, 0);
                             }
-                            gScApi.setGeometry(tx, surfaceControl, srcR, dstR, 0);
+                            applySurfaceControlGeometryLocked(tx, surfaceControl, srcR, dstR);
                             gScApi.applyTx(tx);
                             gScApi.deleteTx(tx);
                             qgePresentedSeq = qgeFrameSeq;
+                            qgePresentMode = 4; /* 3D_SC_AHB */
+                            qgeLastHostErr = 0;
                             qgeLastDstL = dstLeft;
                             qgeLastDstT = dstTop;
                             qgeLastDstR = dstRight;
@@ -940,10 +1105,12 @@ struct NativeDisplayContext {
                             if (gScApi.setBufferTransform) {
                                 gScApi.setBufferTransform(tx, surfaceControl, 0);
                             }
-                            gScApi.setGeometry(tx, surfaceControl, srcR, dstR, 0);
+                            applySurfaceControlGeometryLocked(tx, surfaceControl, srcR, dstR);
                             gScApi.applyTx(tx);
                             gScApi.deleteTx(tx);
                             qgePresentedSeq = qgeFrameSeq;
+                            qgePresentMode = 2; /* 2D_SC_AHB */
+                            qgeLastHostErr = 0;
                             qgeLastDstL = dstLeft;
                             qgeLastDstT = dstTop;
                             qgeLastDstR = dstRight;
@@ -952,14 +1119,17 @@ struct NativeDisplayContext {
                         } else {
                             if (unlockFence >= 0) close(unlockFence);
                             qge2dScDisabled = true;
+                            qgeLastHostErr = -ENOMEM;
                             LOGE("[SNAPVM-QGE] 2D-memfd ASurfaceTransaction_create failed — falling back to ANativeWindow");
                         }
                     } else {
                         if (unlockFence >= 0) close(unlockFence);
                         qge2dScDisabled = true;
+                        qgeLastHostErr = -ENODEV;
                         LOGE("[SNAPVM-QGE] 2D-memfd ASurfaceControl_createFromWindow failed — falling back to ANativeWindow");
                     }
                 } else {
+                    qgeLastHostErr = lockRc;
                     if (hostErrLogCount < 16u) {
                         hostErrLogCount++;
                         LOGE("[SNAPVM-QGE] 2D-memfd AHardwareBuffer_lock failed rc=%d cap_reached=%u",
@@ -972,12 +1142,15 @@ struct NativeDisplayContext {
             }
             if (presentRgbaLocked(slotPtr, qgeShmW, qgeShmH, qgeShmStride)) {
                 qgePresentedSeq = qgeFrameSeq;
+                qgePresentMode = 3; /* 2D_ANW */
+                qgeLastHostErr = 0;
                 qgeLastDstL = dstLeft;
                 qgeLastDstT = dstTop;
                 qgeLastDstR = dstRight;
                 qgeLastDstB = dstBottom;
                 return static_cast<int>(qgePresentedSeq);
             }
+            qgeLastHostErr = -EIO;
         }
         return 0;
     }
@@ -1864,6 +2037,7 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetAhbE
     if (!ctx) return;
     std::lock_guard<std::mutex> guard(ctx->lock);
     ctx->qgeAhbEnabled = (enabled == JNI_TRUE);
+    ctx->qgePresentedSeq = 0; // force immediate re-present on live path toggle
     if (!ctx->qgeAhbEnabled) {
         ctx->qgeLatestIsAhb = false;
         if (ctx->qgeAhbAcquireFenceFd >= 0) {
@@ -1876,6 +2050,52 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetAhbE
         ctx->qgeAhbFallbackLogged = false;
         ctx->qgePendingFallbackReason.clear();
     }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeCopyLatestShmToBitmap(
+    JNIEnv* env, jclass, jlong handle, jobject bitmap, jboolean forceCopy, jintArray outSixInts
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx || !bitmap) return 0;
+    jint info[6] = {0, 0, 0, 0, 0, 0};
+    int seq = 0;
+    {
+        std::lock_guard<std::mutex> guard(ctx->lock);
+        seq = ctx->copyLatestQgeShmToBitmapLocked(env, bitmap, forceCopy == JNI_TRUE, info);
+    }
+    if (seq > 0 && outSixInts && env->GetArrayLength(outSixInts) >= 6) {
+        env->SetIntArrayRegion(outSixInts, 0, 6, info);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    }
+    return static_cast<jint>(seq);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeGetDiag(
+    JNIEnv* env, jclass, jlong handle, jintArray outSevenInts
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx || !outSevenInts || env->GetArrayLength(outSevenInts) < 7) return JNI_FALSE;
+    jint vals[7];
+    {
+        std::lock_guard<std::mutex> guard(ctx->lock);
+        vals[0] = static_cast<jint>(ctx->qgePresentedSeq);
+        vals[1] = static_cast<jint>(ctx->qgeShmFramesRecv);
+        vals[2] = static_cast<jint>(ctx->qgeAhbFramesRecv);
+        vals[3] = static_cast<jint>(ctx->qgeHostSampleNz);
+        vals[4] = static_cast<jint>(ctx->qgeHostSampleRgb);
+        vals[5] = static_cast<jint>(ctx->qgePresentMode);
+        vals[6] = static_cast<jint>(ctx->qgeLastHostErr);
+    }
+    env->SetIntArrayRegion(outSevenInts, 0, 7, vals);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 JNIEXPORT jstring JNICALL

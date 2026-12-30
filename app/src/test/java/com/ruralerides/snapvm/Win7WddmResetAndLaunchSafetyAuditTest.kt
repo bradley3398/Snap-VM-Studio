@@ -771,4 +771,52 @@ class Win7WddmResetAndLaunchSafetyAuditTest {
         assertTrue(shSrc.contains("[SNAPVM-VMVGA-SURF] event=destroy"))
         assertTrue(aeroSrc.contains("if (isWin10Or11) 10 else 9"))
     }
+
+    @Test
+    fun `qge rev_b host bitmap canvas blit, canonical rgb sampling, shm rollback, and mode-switch recovery are wired`() {
+        val repoRoot = resolveRepoRoot()
+        val qgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
+        val shSrc = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        val hostCpp = File(repoRoot, "app/src/main/cpp/snap_display_host.cpp").readText()
+        val cmakeTxt = File(repoRoot, "app/src/main/cpp/CMakeLists.txt").readText()
+        val surfaceViewKt = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/ui/components/NativeDisplaySurfaceView.kt").readText()
+        val qgeClientKt = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/SnapQgeDisplayClient.kt").readText()
+        val pmKt = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuProcessManager.kt").readText()
+        val displayKt = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/ui/screens/DisplayAndConsoleScreen.kt").readText()
+        val aeroSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuNextGenGpuAndAeroEngine.kt").readText()
+
+        // (B1) snapvm_qge.c rev_b: bumped rev, dynamic getters, canonical RGB sampler, SHM_INIT rollback, recovery log
+        assertTrue(qgeC.contains("\"qge_rev_2026_12_30_b\""))
+        assertTrue(qgeC.contains("const char *snapqge_get_build_rev(void)"))
+        assertTrue(qgeC.contains("void snapqge_get_diag("))
+        assertTrue(qgeC.contains("blackscreen_recovered"))
+        assertTrue(qgeC.contains("snapqge_release_shm_locked();"))
+        assertTrue(qgeC.contains("shmFrames=%llu"))
+
+        // (B2) build_qemu_vmvga_android.sh: rev_b preserved, dynamic qgeRev, screenPresents, mode-switch cap reset, post-readback console update
+        assertTrue(shSrc.contains("rev=vmvga_rev_2026_12_30_b"))
+        assertTrue(shSrc.contains("snapqge_get_build_rev"))
+        assertTrue(shSrc.contains("snapqge_get_diag"))
+        assertTrue(shSrc.contains("screenPresents=%llu"))
+        assertTrue(shSrc.contains("[SNAPVM-VMVGA-WATCHDOG] recovered"))
+        assertTrue(shSrc.contains("snapvm_d3d9_rb_log_count = 0;"))
+        assertTrue(shSrc.contains("suppress-black-nudge"))
+        assertTrue(shSrc.contains("(snapvm_forced_cpu_rb || snapvm_d3d9_ran || snapvm_d3d11_ran)"))
+
+        // (A) Host C++ + Kotlin: jnigraphics bitmap blit for 2D-memfd, hardened ASurfaceControl ZOrder/Crop for 3D-AHB, Live Tuner quirk reset
+        assertTrue(cmakeTxt.contains("jnigraphics"))
+        assertTrue(hostCpp.contains("nativeQgeCopyLatestShmToBitmap"))
+        assertTrue(hostCpp.contains("nativeQgeGetDiag"))
+        assertTrue(hostCpp.contains("ASurfaceTransaction_setZOrder"))
+        assertTrue(hostCpp.contains("ASurfaceTransaction_setCrop"))
+        assertTrue(surfaceViewKt.contains("drawBitmapToSurfaceLocked"))
+        assertTrue(surfaceViewKt.contains("copyLatestShmInto"))
+        assertTrue(qgeClientKt.contains("[SNAPVM-QGE-HOST]"))
+        assertTrue(pmKt.contains("isAhbOrWsiWatchdogFailure"))
+        assertTrue(pmKt.contains("resyncFramebufferGeometry()"))
+        assertTrue(displayKt.contains("liveWin7DiagReport.hasPostWatchdogRecovery"))
+
+        // Standing invariant: Win7 vmvga.vgpu=9 untouched
+        assertTrue(aeroSrc.contains("if (isWin10Or11) 10 else 9"))
+    }
 }

@@ -222,6 +222,17 @@ object NativeDisplayJniBridge {
     external fun nativeQgeConsumeFallbackReason(handle: Long): String?
 
     @JvmStatic
+    external fun nativeQgeCopyLatestShmToBitmap(
+        handle: Long,
+        bitmap: android.graphics.Bitmap,
+        forceCopy: Boolean,
+        outSixInts: IntArray
+    ): Int
+
+    @JvmStatic
+    external fun nativeQgeGetDiag(handle: Long, outSevenInts: IntArray): Boolean
+
+    @JvmStatic
     external fun nativeQgeFlushForVmReset(handle: Long)
 
     @JvmStatic

@@ -55,10 +55,12 @@ target_link_options(
 
 find_library(log-lib log)
 find_library(android-lib android)
+find_library(jnigraphics-lib jnigraphics)
 
 target_link_libraries(
     snapvm_core
     ${android-lib}
+    ${jnigraphics-lib}
     ${log-lib}
     dl
 )

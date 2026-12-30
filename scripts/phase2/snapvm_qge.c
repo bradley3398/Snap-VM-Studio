@@ -198,13 +198,17 @@ static const void *g_qge_last_surface_data = NULL;
 static uint64_t g_qge_last_push_ns = 0;
 static uint64_t g_qge_dpy_updates = 0;
 static uint64_t g_qge_ahb_frames = 0;
+static uint64_t g_qge_shm_frames_sent = 0;
+static uint64_t g_qge_shm_send_drops = 0;
+static uint32_t g_qge_last_non_zero = 0;
+static uint32_t g_qge_last_dst_rgb = 0;
 static uint64_t g_qge_wddm_diag_start_ns = 0;
 static bool g_qge_wddm_diag_logged = false;
 #define SNAPQGE_AHB_HOLD_WINDOW_NS      (500000000ULL)  /* 500 ms */
 #define SNAPQGE_LIVE_SYNC_HEARTBEAT_NS  (250000000ULL)  /* 250 ms live surface heartbeat for WDDM */
 #define SNAPQGE_WDDM_DIAG_DELAY_NS      (2000000000ULL) /* 2 s delayed WDDM sample */
 #define SNAPQGE_SWITCH_COOLDOWN_NS      (1000000000ULL) /* 1 s per-(w,h,src) dedup cooldown */
-#define SNAPQGE_BUILD_REV               "qge_rev_2026_12_30_a"
+#define SNAPQGE_BUILD_REV               "qge_rev_2026_12_30_b"
 
 static uint32_t g_qge_switch_log_count = 0;
 static int g_qge_last_switch_w = 0;
@@ -281,6 +285,8 @@ static bool g_qge_input_logged = false;
 static bool g_qge_connect_err_logged = false;
 static int g_qge_consecutive_black_samples = 0;
 static bool g_qge_blackscreen_tripped = false;
+static bool g_qge_saw_black_wddm = false;
+static bool g_qge_black_recovery_logged = false;
 static uint64_t g_qge_last_black_check_ns = 0;
 
 static uint64_t snapqge_blackscreen_delay_ns(void)
@@ -403,6 +409,7 @@ static bool snapqge_send_all_locked(const void *buf, size_t len, int attach_fd)
             return false;
         }
         if (n == 0) {
+            fprintf(stderr, "[SNAPVM-QGE] socket send EOF (peer closed), disconnecting\n");
             snapqge_disconnect_locked();
             return false;
         }
@@ -483,6 +490,9 @@ static bool snapqge_ensure_shm_locked(int w, int h)
     init_pkt.d = (int32_t)aligned_slot;
     init_pkt.e = 2; /* double-buffered */
     if (!snapqge_send_all_locked(&init_pkt, sizeof(init_pkt), g_qge_memfd)) {
+        fprintf(stderr, "[SNAPVM-QGE] shm_init send failed for %dx%d — releasing memfd to retry on next frame\n",
+                w, h);
+        snapqge_release_shm_locked();
         return false;
     }
     fprintf(stderr, "[SNAPVM-QGE] shm_init %dx%d stride=%d slot_bytes=%zu (2x memfd)\n",
@@ -602,6 +612,7 @@ static void snapqge_on_host_readable(void *opaque)
             break;
         }
         if (n == 0) {
+            fprintf(stderr, "[SNAPVM-QGE] socket recv EOF (host closed), disconnecting\n");
             snapqge_lock();
             snapqge_disconnect_locked();
             snapqge_unlock();
@@ -841,18 +852,31 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
         const int step_y = h > 16 ? h / 16 : 1;
         const int step_x = w > 16 ? w / 16 : 1;
         for (int sy = 0; sy < h && sampled < 256; sy += step_y) {
-            const uint32_t *srow = (const uint32_t *)(dst_base + (size_t)sy * (size_t)dst_stride);
+            const uint8_t *drow = dst_base + (size_t)sy * (size_t)dst_stride;
             const uint8_t *raw_row = src + (size_t)sy * (size_t)src_stride;
             for (int sx = 0; sx < w && sampled < 256; sx += step_x) {
-                uint32_t dst_rgb = srow[sx] & 0x00FFFFFFu;
+                /* dst_base is RGBA_8888 ([R, G, B, A]); decode canonical 0x00RRGGBB */
+                const uint8_t *dp = drow + (size_t)sx * 4u;
+                uint32_t dst_rgb = ((uint32_t)dp[0] << 16) | ((uint32_t)dp[1] << 8) | (uint32_t)dp[2];
                 uint32_t src_rgb = 0u;
                 if (bpp == 4) {
-                    uint32_t raw_px = 0u;
-                    memcpy(&raw_px, raw_row + (size_t)sx * 4u, sizeof(raw_px));
-                    src_rgb = raw_px & 0x00FFFFFFu;
+                    const uint8_t *p4 = raw_row + (size_t)sx * 4u;
+                    if (fmt_type == PIXMAN_TYPE_ABGR) {
+                        src_rgb = ((uint32_t)p4[0] << 16) | ((uint32_t)p4[1] << 8) | (uint32_t)p4[2];
+                    } else if (fmt_type == PIXMAN_TYPE_BGRA) {
+                        src_rgb = ((uint32_t)p4[1] << 16) | ((uint32_t)p4[2] << 8) | (uint32_t)p4[3];
+                    } else if (fmt_type == PIXMAN_TYPE_RGBA) {
+                        src_rgb = ((uint32_t)p4[3] << 16) | ((uint32_t)p4[2] << 8) | (uint32_t)p4[1];
+                    } else {
+                        /* PIXMAN_TYPE_ARGB (PIXMAN_x8r8g8b8): little-endian [B, G, R, X] -> 0x00RRGGBB */
+                        src_rgb = ((uint32_t)p4[2] << 16) | ((uint32_t)p4[1] << 8) | (uint32_t)p4[0];
+                    }
                 } else if (bpp == 3) {
                     const uint8_t *p3 = raw_row + (size_t)sx * 3u;
-                    src_rgb = ((uint32_t)p3[2] << 16) | ((uint32_t)p3[1] << 8) | (uint32_t)p3[0];
+                    const bool is_rgb3 = (fmt_type == PIXMAN_TYPE_ABGR || fmt_type == PIXMAN_TYPE_RGBA);
+                    src_rgb = is_rgb3
+                        ? (((uint32_t)p3[0] << 16) | ((uint32_t)p3[1] << 8) | (uint32_t)p3[2])
+                        : (((uint32_t)p3[2] << 16) | ((uint32_t)p3[1] << 8) | (uint32_t)p3[0]);
                 } else if (bpp == 2) {
                     uint16_t raw16 = 0u;
                     memcpy(&raw16, raw_row + (size_t)sx * 2u, sizeof(raw16));
@@ -876,16 +900,35 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
                 }
             }
         }
+        g_qge_last_non_zero = (uint32_t)non_zero;
+        g_qge_last_dst_rgb = first_dst_rgb;
         g_qge_last_black_check_ns = now_ns;
         if (non_zero > 0) {
+            bool was_black = g_qge_blackscreen_tripped || g_qge_saw_black_wddm;
             g_qge_consecutive_black_samples = 0;
             g_qge_blackscreen_tripped = false;
+            g_qge_saw_black_wddm = false;
+            if (was_black && !g_qge_black_recovery_logged) {
+                g_qge_black_recovery_logged = true;
+                fprintf(stderr,
+                        "[SNAPVM-QGE] blackscreen_recovered w=%d h=%d srcNz=%d/%d dstNz=%d/%d "
+                        "firstSrcRgb=0x%06x firstDstRgb=0x%06x shmFrames=%llu ahbFrames=%llu dpyUpdates=%llu "
+                        "con=%p ds=%p src=%p\n",
+                        w, h, src_non_zero, sampled, non_zero, sampled,
+                        first_src_rgb, first_dst_rgb,
+                        (unsigned long long)g_qge_shm_frames_sent,
+                        (unsigned long long)g_qge_ahb_frames,
+                        (unsigned long long)g_qge_dpy_updates,
+                        (void *)g_qge_con, (void *)surface, (const void *)src);
+            }
         } else if (g_qge_wddm_diag_start_ns > 0 &&
                    now_ns > g_qge_wddm_diag_start_ns &&
                    (now_ns - g_qge_wddm_diag_start_ns) >= diag_delay_ns) {
+            g_qge_saw_black_wddm = true;
             g_qge_consecutive_black_samples++;
             if (g_qge_consecutive_black_samples >= 2 && !g_qge_blackscreen_tripped) {
                 g_qge_blackscreen_tripped = true;
+                g_qge_black_recovery_logged = false;
                 fprintf(stderr,
                         "[SNAPVM-QGE-WATCHDOG] sustained_all_black samples=%d w=%d h=%d ahbFrames=%llu dpyUpdates=%llu "
                         "con=%p ds=%p src=%p fmt=0x%x bpp=%d stride=%d srcNz=%d/%d dstNz=%d/%d "
@@ -917,12 +960,16 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
         }
         if (wddm_diag_due) {
             g_qge_wddm_diag_logged = true;
+            if (non_zero == 0) {
+                g_qge_saw_black_wddm = true;
+            }
             fprintf(stderr,
                     "[SNAPVM-QGE-DIAG] wddm_sample w=%d h=%d nonZero=%d/%d srcNz=%d/%d "
-                    "firstSrcRgb=0x%06x firstDstRgb=0x%06x ahbFrames=%llu dpyUpdates=%llu "
+                    "firstSrcRgb=0x%06x firstDstRgb=0x%06x shmFrames=%llu ahbFrames=%llu dpyUpdates=%llu "
                     "con=%p ds=%p src=%p fmt=0x%x bpp=%d stride=%d\n",
                     w, h, non_zero, sampled, src_non_zero, sampled,
                     first_src_rgb, first_dst_rgb,
+                    (unsigned long long)g_qge_shm_frames_sent,
                     (unsigned long long)g_qge_ahb_frames,
                     (unsigned long long)g_qge_dpy_updates,
                     (void *)g_qge_con, (void *)surface, (const void *)src,
@@ -986,12 +1033,15 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
     frame_pkt.g = x1 - x0;
     frame_pkt.h = y1 - y0;
     if (snapqge_send_all_locked(&frame_pkt, sizeof(frame_pkt), -1)) {
+        g_qge_shm_frames_sent++;
         g_qge_last_surface_data = src;
         g_qge_last_push_ns = now_ns;
         if (g_qge_active_path != 1) {
             g_qge_active_path = 1;
             fprintf(stderr, "[SNAPVM-QGE] Active frame path -> 2D-memfd-ZeroCopy (%dx%d)\n", w, h);
         }
+    } else {
+        g_qge_shm_send_drops++;
     }
 }
 
@@ -1277,6 +1327,8 @@ void snapqge_on_mode_switch(void)
     g_qge_sample_fmt = 0;
     g_qge_consecutive_black_samples = 0;
     g_qge_blackscreen_tripped = false;
+    g_qge_saw_black_wddm = false;
+    g_qge_black_recovery_logged = false;
     snapqge_unlock();
 }
 
@@ -1304,7 +1356,11 @@ void snapqge_on_vm_reset(void)
     g_qge_wddm_diag_logged = false;
     g_qge_consecutive_black_samples = 0;
     g_qge_blackscreen_tripped = false;
+    g_qge_saw_black_wddm = false;
+    g_qge_black_recovery_logged = false;
     g_qge_last_black_check_ns = 0;
+    g_qge_last_non_zero = 0;
+    g_qge_last_dst_rgb = 0;
     fprintf(stderr, "[SNAPVM-QGE] vm_reset: detached DisplaySurface & cleared 3D AHB cache safely\n");
     snapqge_unlock();
 }
@@ -1320,6 +1376,34 @@ void *snapqge_get_console(void)
     con = (void *)g_qge_con;
     snapqge_unlock();
     return con;
+}
+
+__attribute__((visibility("default"), used))
+const char *snapqge_get_build_rev(void)
+{
+    return SNAPQGE_BUILD_REV;
+}
+
+__attribute__((visibility("default"), used))
+void snapqge_get_diag(uint64_t *shm_frames, uint64_t *ahb_frames,
+                      uint64_t *dpy_updates, uint32_t *last_nz,
+                      uint32_t *last_dst_rgb)
+{
+    if (!snapqge_is_active()) {
+        if (shm_frames != NULL) *shm_frames = 0;
+        if (ahb_frames != NULL) *ahb_frames = 0;
+        if (dpy_updates != NULL) *dpy_updates = 0;
+        if (last_nz != NULL) *last_nz = 0;
+        if (last_dst_rgb != NULL) *last_dst_rgb = 0;
+        return;
+    }
+    snapqge_lock();
+    if (shm_frames != NULL) *shm_frames = g_qge_shm_frames_sent;
+    if (ahb_frames != NULL) *ahb_frames = g_qge_ahb_frames;
+    if (dpy_updates != NULL) *dpy_updates = g_qge_dpy_updates;
+    if (last_nz != NULL) *last_nz = g_qge_last_non_zero;
+    if (last_dst_rgb != NULL) *last_dst_rgb = g_qge_last_dst_rgb;
+    snapqge_unlock();
 }
 
 /*
@@ -1513,5 +1597,21 @@ __attribute__((visibility("default")))
 void *snapqge_get_console(void)
 {
     return NULL;
+}
+__attribute__((visibility("default")))
+const char *snapqge_get_build_rev(void)
+{
+    return "qge_rev_stub";
+}
+__attribute__((visibility("default")))
+void snapqge_get_diag(uint64_t *shm_frames, uint64_t *ahb_frames,
+                      uint64_t *dpy_updates, uint32_t *last_nz,
+                      uint32_t *last_dst_rgb)
+{
+    if (shm_frames != NULL) *shm_frames = 0;
+    if (ahb_frames != NULL) *ahb_frames = 0;
+    if (dpy_updates != NULL) *dpy_updates = 0;
+    if (last_nz != NULL) *last_nz = 0;
+    if (last_dst_rgb != NULL) *last_dst_rgb = 0;
 }
 #endif

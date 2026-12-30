@@ -4669,6 +4669,8 @@ object QemuCommandBuilder {
             args.add("-audiodev")
             if (resolvedAudioBackend == "wav" && !audioStreamWavPath.isNullOrBlank()) {
                 args.add("wav,id=snd0,path=${escapeQemuOpt(audioStreamWavPath)},out.fixed-settings=on,out.frequency=44100,out.channels=2,out.format=s16")
+            } else if (resolvedAudioBackend == "aaudio") {
+                args.add("aaudio,id=snd0,out.fixed-settings=on,out.frequency=48000,out.channels=2,out.format=s16,out.buffer-length=120000,timer-period=20000")
             } else {
                 args.add("$resolvedAudioBackend,id=snd0")
             }

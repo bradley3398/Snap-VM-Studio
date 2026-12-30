@@ -503,4 +503,56 @@ class Win7DiagParserAndQuickFixTest {
         assertTrue(vmvgaSh.contains("snapvm_build_per_decl_divisors"))
         assertTrue(vmvgaSh.contains("SNAPVM_VMVGA_VGPU9_DIVISOR_SPLIT"))
     }
+
+    @Test
+    fun `parser tracks screenPresents, QGE host telemetry, post-watchdog recovery, and overrides stale watchdog headline`() {
+        val logs = listOf(
+            "[SNAPVM-VMVGA-BUILD] rev=vmvga_rev_2026_12_30_b qgeRev=qge_rev_2026_12_30_b w=1024 h=768 vramMb=256 dxvkReady=1 dxvkD3d11Ready=1 dxCapable=0",
+            "[SNAPVM-VMVGA-WATCHDOG] fallback=cpu_readback reason=zero_presents_and_zero_ahb delayMs=15000 dxvkD3d11Ready=1 dxCapable=0 d3d11Hr=0x00000000 d3d11Fl=0xb000 lastVkResult=0 lastWsiRc=0 screenDef=1 presents=0 ahbSent=0",
+            "[SNAPVM-QGE-WATCHDOG] sustained_all_black samples=3",
+            "[SNAPVM-QGE] blackscreen_recovered w=1280 h=720 nonZeroPixels=256/256 firstDstRgb=0x01409f shmFrames=42",
+            "[SNAPVM-VMVGA-WATCHDOG] recovered d3d9RbOk=18 d3d11RbOk=0 screenPresents=64 screenNz=256 qgeShmFrames=42 qgeLastNz=256 qgeLastRgb=0x01409f",
+            "[SNAPVM-QGE-HOST] first_nonzero_frame mode=2d_bitmap_canvas shmFrames=12 nz=256/256 rgb=0x01409f",
+            "[SNAPVM-VMVGA-DIAG] phase=post_d3d9_res presents=0 blits=0 d3d9RbOk=18 d3d9Resident=1 d3d9ResTotal=9 screenNonZero=256 screenFirstRgb=0x01409f conMatch=1 frontMatch=1 backingValid=1 screenPresents=64 qgeShmFrames=42 qgeDpyUpdates=1912 qgeLastNz=256 qgeLastRgb=0x01409f"
+        )
+        val report = Win7VmvgaDiagParser.parse(logs)
+        assertTrue(report.hasAnySignal)
+        assertTrue(report.hasPostWatchdogRecovery)
+        assertEquals(2, report.recoveryEvents.size)
+        assertEquals(1, report.qgeHostEvents.size)
+        assertEquals(64L, report.latestDiag?.screenPresents)
+        assertEquals(42L, report.latestDiag?.qgeShmFrames)
+        assertEquals(1912L, report.latestDiag?.qgeDpyUpdates)
+        assertEquals(256, report.latestDiag?.qgeLastNz)
+        assertEquals("0x01409f", report.latestDiag?.qgeLastRgb)
+
+        val headline = report.buildRootCauseHeadline()
+        assertTrue("Expected active post-watchdog recovery headline, got=$headline", headline.contains("D3D9 + QGE 2D-memfd active after early watchdog"))
+        assertTrue(headline.contains("qgeShmFrames=42"))
+
+        val summary = report.toFormattedSummary()
+        assertTrue(summary.contains("screenPresents=64 qgeShmFrames=42 qgeDpyUpdates=1912 qgeLastNz=256/256 (0x01409f)"))
+    }
+
+    @Test
+    fun `isAhbOrWsiWatchdogFailure ignores early-boot benign fallback and recovery lines while catching real AHB or Vulkan failures`() {
+        val benignOrRecovery = listOf(
+            "[SNAPVM-VMVGA-WATCHDOG] fallback=cpu_readback reason=zero_presents_and_zero_ahb lastVkResult=0 lastWsiRc=0",
+            "[SNAPVM-QGE-WATCHDOG] sustained_all_black samples=3",
+            "[SNAPVM-VMVGA-WATCHDOG] recovered d3d9RbOk=18 screenNz=256",
+            "[SNAPVM-QGE] blackscreen_recovered w=1280 h=720 nonZeroPixels=256/256"
+        )
+        for (line in benignOrRecovery) {
+            assertFalse("Must NOT poison AHB quirk on: $line", QemuProcessManager.isAhbOrWsiWatchdogFailure(line))
+        }
+
+        val realFailures = listOf(
+            "[SNAPVM-VMVGA-WATCHDOG] fallback=cpu_readback reason=zero_presents_and_zero_ahb lastVkResult=-4 lastWsiRc=0",
+            "[SNAPVM-VMVGA-WATCHDOG] fallback=cpu_readback reason=wsi_acquire_failed lastVkResult=0 lastWsiRc=-10000",
+            "[SNAPVM-QGE-WATCHDOG] ahb_recv_handle_failed err=-1"
+        )
+        for (line in realFailures) {
+            assertTrue("Must detect real AHB/WSI failure on: $line", QemuProcessManager.isAhbOrWsiWatchdogFailure(line))
+        }
+    }
 }
