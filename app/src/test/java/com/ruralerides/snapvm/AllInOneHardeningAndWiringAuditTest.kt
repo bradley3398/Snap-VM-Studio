@@ -1675,6 +1675,23 @@ class AllInOneHardeningAndWiringAuditTest {
         }
         assertFalse("SnapHeadlessWsiDriver must not use str::format without util_string.h", dxvkText.contains("str::format"))
         assertFalse("SnapHeadlessWsiDriver must not use std::format on NDK libc++", dxvkText.contains("std::format"))
+        listOf(
+            "SNAPVM_ANDROID_DXVK_ADAPTER_FEATURES",
+            "SNAPVM_ANDROID_D3D9_FEATURES",
+            "SNAPVM_ANDROID_D3D11_FEATURES",
+            "SNAPVM_ANDROID_DXGI_DEFER_SURFACE",
+            "SNAPVM_ANDROID_FL11_RELAX",
+            "ENABLE_D3D10",
+            "libdxvk_d3d10core.so",
+            "maskExtFeatureStruct",
+            "verify_cpp_string_literals"
+        ).forEach { token ->
+            assertTrue("build_dxvk_native_android.sh missing D3D9/D3D10/D3D11 Android parity token '$token'", dxvkText.contains(token))
+        }
+        assertTrue(
+            "build_dxvk_native_android.sh filter_code must use raw Python triple-quoted string so \\n never becomes a literal newline",
+            dxvkText.contains("filter_code = r'''")
+        )
         val qemuText = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
         listOf(
             "android_window_width",

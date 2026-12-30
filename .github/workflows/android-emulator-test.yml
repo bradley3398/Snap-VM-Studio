@@ -1,0 +1,213 @@
+name: Android Emulator UI Smoke & Fast NDK Syntax Gate
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'app/src/main/**'
+      - 'app/src/androidTest/**'
+      - 'app/build.gradle.kts'
+      - 'scripts/phase2/**'
+      - 'scripts/verify_pre_push.sh'
+      - '.github/workflows/android-emulator-test.yml'
+  pull_request:
+    branches: [ main, master ]
+    paths:
+      - 'app/src/main/**'
+      - 'app/src/androidTest/**'
+      - 'app/build.gradle.kts'
+      - 'scripts/phase2/**'
+      - 'scripts/verify_pre_push.sh'
+      - '.github/workflows/android-emulator-test.yml'
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: "Android Emulator API level (34 or 35)"
+        type: choice
+        options:
+          - "34"
+          - "35"
+        default: "34"
+        required: false
+
+concurrency:
+  group: snapvm-emulator-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  ANDROID_NDK_VERSION: "27.2.12479018"
+
+jobs:
+  # ===========================================================================
+  # Job 1: Fast NDK C/C++ Syntax & Heredoc Gate (~1-2 min)
+  # Catches DXVK / QEMU Phase 2 C/C++ syntax errors and unescaped Python heredoc
+  # newlines immediately without waiting for a 45-minute full Phase 2 rebuild.
+  # ===========================================================================
+  ndk-syntax-gate:
+    name: Fast NDK C/C++ Syntax & Heredoc Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Android NDK r27c
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+          add-to-path: true
+
+      - name: Run pre-push heredoc, upstream dry-run & NDK -fsyntax-only gate
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          chmod +x scripts/verify_pre_push.sh
+          bash scripts/verify_pre_push.sh --ndk-only
+
+  # ===========================================================================
+  # Job 2: Real KVM-Accelerated Android Emulator Smoke Test
+  # Separate from build.yml & snapvm-native-phase2.yml so it never blocks
+  # Phase 2 ARM64 .so or release APK builds.
+  # Uses -PsnapvmCiEmulatorUiTest=true to build a fast native x86_64 APK
+  # (including CMake-compiled x86_64/libsnapvm_core.so) without touching
+  # default arm64-v8a packaging or 16 KB alignment.
+  # ===========================================================================
+  emulator-ui-smoke:
+    name: KVM Android Emulator UI & JNI Smoke (API ${{ inputs.api_level || '34' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Enable /dev/kvm access for Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Install Android NDK & CMake 3.22.1 for x86_64 libsnapvm_core.so
+        run: |
+          set +o pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          (yes || true) | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;3.22.1"
+
+      - name: Restore permanent debug.keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+            elif [ -f app/debug.keystore.base64 ]; then
+              tr -d '[:space:]' < app/debug.keystore.base64 | base64 -d > debug.keystore
+            elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
+            else
+              echo "ERROR: Could not restore debug.keystore" >&2
+              exit 1
+            fi
+          fi
+          if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+          else
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+          fi
+
+      - name: Cache AVD snapshot
+        id: avd-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: snapvm-avd-api${{ inputs.api_level || '34' }}-google-apis-x86_64-v1
+
+      - name: Create AVD snapshot (on cache miss)
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level || '34' }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: echo "AVD snapshot generated cleanly"
+
+      - name: Boot KVM Emulator & Run EmulatorCiSmokeTest
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level || '34' }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            mkdir -p emulator-artifacts
+            adb shell getprop ro.product.cpu.abi > emulator-artifacts/device_abi.txt
+            adb shell getprop ro.build.version.sdk > emulator-artifacts/device_sdk.txt
+            adb logcat -c
+
+            TEST_RC=0
+            "$GRADLE_CMD" :app:connectedDebugAndroidTest \
+              -PsnapvmCiEmulatorUiTest=true \
+              -Pandroid.testInstrumentationRunnerArguments.class=com.ruralerides.snapvm.EmulatorCiSmokeTest \
+              --no-configuration-cache --no-daemon --max-workers=2 \
+              -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+              --console=plain --stacktrace || TEST_RC=$?
+
+            # Launch MainActivity directly for 5s live smoke & visual screenshot capture
+            adb shell am start -W -n com.aistudio.snapvmstudio.kxmpzq/com.ruralerides.snapvm.MainActivity || true
+            sleep 5
+            adb exec-out screencap -p > emulator-artifacts/main_activity.png || true
+
+            adb logcat -d > emulator-artifacts/logcat_full.txt || true
+            grep -E 'FATAL EXCEPTION|AndroidRuntime|UnsatisfiedLinkError|SNAPVM|SnapVM' \
+              emulator-artifacts/logcat_full.txt > emulator-artifacts/logcat_filtered.txt || true
+
+            echo "=== Filtered Emulator Logcat (tail 80) ==="
+            tail -n 80 emulator-artifacts/logcat_filtered.txt || true
+
+            if grep -qE 'FATAL EXCEPTION.*com\.aistudio\.snapvmstudio|Process: com\.aistudio\.snapvmstudio|UnsatisfiedLinkError.*snap' emulator-artifacts/logcat_full.txt; then
+              echo "ERROR: Detected crash or UnsatisfiedLinkError in SnapVM process!" >&2
+              TEST_RC=1
+            fi
+            exit "${TEST_RC}"
+
+      - name: Upload Emulator Logcat, Screenshots & Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapvm-emulator-smoke-api${{ inputs.api_level || '34' }}
+          path: |
+            emulator-artifacts/
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/
+          if-no-files-found: warn
+          retention-days: 14

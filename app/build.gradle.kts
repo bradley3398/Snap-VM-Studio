@@ -23,8 +23,16 @@ android {
     versionCode = 79
     versionName = "79.0.0"
 
+    val ciEmulatorUiTest = providers.gradleProperty("snapvmCiEmulatorUiTest").orNull
+      ?.equals("true", ignoreCase = true) == true
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    ndk { abiFilters += "arm64-v8a" }
+    ndk {
+      if (ciEmulatorUiTest) {
+        abiFilters += "x86_64"
+      } else {
+        abiFilters += "arm64-v8a"
+      }
+    }
 
     val pinnedFingerprintFile = project.layout.projectDirectory.file("signing-fingerprint.txt").asFile
     val pinnedTokenShort = if (pinnedFingerprintFile.isFile) {
@@ -118,6 +126,14 @@ android {
     checkReleaseBuilds = false
     abortOnError = false
     disable += "ExpiredTargetSdkVersion"
+  }
+  val ciEmulatorUiTestForSources = providers.gradleProperty("snapvmCiEmulatorUiTest").orNull
+    ?.equals("true", ignoreCase = true) == true
+  if (ciEmulatorUiTestForSources) {
+    sourceSets {
+      getByName("main").jniLibs.directories.clear()
+      getByName("androidTest").jniLibs.directories.clear()
+    }
   }
   packaging {
     jniLibs {
@@ -361,8 +377,14 @@ tasks.register("verifyPermanentSigningKey") {
   }
 }
 
+val ciEmulatorUiTestEnabled = providers.gradleProperty("snapvmCiEmulatorUiTest").orNull
+  ?.equals("true", ignoreCase = true) == true
+
 tasks.matching { it.name in setOf("preBuild", "assembleDebug", "assembleRelease") }.configureEach {
-  dependsOn("verifyPermanentSigningKey", "verify16KbAlignment", "verifyJniLibsDeps")
+  dependsOn("verifyPermanentSigningKey")
+  if (!ciEmulatorUiTestEnabled) {
+    dependsOn("verify16KbAlignment", "verifyJniLibsDeps")
+  }
 }
 
 tasks.matching { it.name == "assembleDebug" }.configureEach {

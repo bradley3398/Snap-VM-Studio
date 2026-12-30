@@ -26,6 +26,7 @@ DXVK_REPO="${DXVK_REPO:-https://github.com/doitsujin/dxvk.git}"
 DXVK_TAG="${DXVK_TAG:-v2.6.1}"
 DXVK_WSI_MODE="${DXVK_WSI_MODE:-headless}" # headless | sdl2
 ENABLE_DXGI="${ENABLE_DXGI:-true}"
+ENABLE_D3D10="${ENABLE_D3D10:-true}"
 SDL2_VER="${SDL2_VER:-2.30.11}"
 WORK_DIR="${WORK_DIR:-$(pwd)/build-phase2/work-dxvk-native}"
 OUTPUT_DIR="${OUTPUT_DIR:-$(pwd)/build-phase2/dxvk-native/arm64-v8a}"
@@ -575,10 +576,11 @@ if "SnapVM Vulkan Filter" not in src:
     if old_load_fail in out:
         out = out.replace(old_load_fail, new_load_fail, 1)
 
-    filter_code = '''
+    filter_code = r'''
 #if defined(__ANDROID__)
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -592,7 +594,7 @@ namespace snapvm_vk_filter {
     static const char *cached = nullptr;
     if (!cached) {
       const char *overrideLib = std::getenv("SNAPVM_DXVK_VULKAN_LIB");
-      if (overrideLib && overrideLib[0] != '\\0') {
+      if (overrideLib && overrideLib[0] != '\0') {
         cached = overrideLib;
         dxvk::Logger::info(std::string("SnapVM Vulkan Filter: using SNAPVM_DXVK_VULKAN_LIB=") + cached);
       } else {
@@ -631,10 +633,35 @@ namespace snapvm_vk_filter {
     return false;
   }
 
-  static void maskBoolArray(VkBool32 *req, const VkBool32 *sup, size_t count) {
+  static uint32_t maskBoolArray(VkBool32 *req, const VkBool32 *sup, size_t count) {
+    uint32_t masked = 0;
     for (size_t i = 0; i < count; i++) {
-      if (req[i] && !sup[i]) req[i] = VK_FALSE;
+      if (req[i] && !sup[i]) {
+        req[i] = VK_FALSE;
+        masked++;
+      }
     }
+    return masked;
+  }
+
+  template <typename T>
+  static uint32_t maskExtFeatureStruct(
+      PFN_vkGetPhysicalDeviceFeatures2 realFeats2,
+      VkPhysicalDevice phys,
+      VkBaseOutStructure *node,
+      VkStructureType sType,
+      size_t firstBoolOffset) {
+    T sup = {};
+    sup.sType = sType;
+    VkPhysicalDeviceFeatures2 query = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    query.pNext = &sup;
+    realFeats2(phys, &query);
+    auto *reqBytes = reinterpret_cast<uint8_t *>(node) + firstBoolOffset;
+    const auto *supBytes = reinterpret_cast<const uint8_t *>(&sup) + firstBoolOffset;
+    return maskBoolArray(
+        reinterpret_cast<VkBool32 *>(reqBytes),
+        reinterpret_cast<const VkBool32 *>(supBytes),
+        (sizeof(T) - firstBoolOffset) / sizeof(VkBool32));
   }
 
   static void clearSparseFeatures(VkPhysicalDeviceFeatures &f) {
@@ -792,16 +819,9 @@ namespace snapvm_vk_filter {
       mod.pEnabledFeatures = &modFeats;
     }
 
+    uint32_t totalMasked = 0;
     if (realFeats2 && pCreateInfo->pNext) {
-      VkPhysicalDeviceVulkan11Features sup11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
-      VkPhysicalDeviceVulkan12Features sup12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
-      VkPhysicalDeviceVulkan13Features sup13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
-#ifdef VK_EXT_robustness2
-      VkPhysicalDeviceRobustness2FeaturesEXT supRob2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT };
-      sup13.pNext = &supRob2;
-#endif
       VkPhysicalDeviceFeatures2 sup2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
-      sup2.pNext = &sup11; sup11.pNext = &sup12; sup12.pNext = &sup13;
       realFeats2(phys, &sup2);
       clearSparseFeatures(sup2.features);
       for (auto *node = const_cast<VkBaseOutStructure *>(reinterpret_cast<const VkBaseOutStructure *>(pCreateInfo->pNext));
@@ -809,39 +829,126 @@ namespace snapvm_vk_filter {
         if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
           auto *req2 = reinterpret_cast<VkPhysicalDeviceFeatures2 *>(node);
           clearSparseFeatures(req2->features);
-          maskBoolArray(reinterpret_cast<VkBool32 *>(&req2->features),
+          totalMasked += maskBoolArray(reinterpret_cast<VkBool32 *>(&req2->features),
                         reinterpret_cast<const VkBool32 *>(&sup2.features),
                         sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32));
         } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES) {
-          auto *req11 = reinterpret_cast<VkPhysicalDeviceVulkan11Features *>(node);
-          maskBoolArray(&req11->storageBuffer16BitAccess, &sup11.storageBuffer16BitAccess,
-                        (sizeof(sup11) - offsetof(VkPhysicalDeviceVulkan11Features, storageBuffer16BitAccess)) / sizeof(VkBool32));
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceVulkan11Features>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+              offsetof(VkPhysicalDeviceVulkan11Features, storageBuffer16BitAccess));
         } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
-          auto *req12 = reinterpret_cast<VkPhysicalDeviceVulkan12Features *>(node);
-          maskBoolArray(&req12->samplerMirrorClampToEdge, &sup12.samplerMirrorClampToEdge,
-                        (sizeof(sup12) - offsetof(VkPhysicalDeviceVulkan12Features, samplerMirrorClampToEdge)) / sizeof(VkBool32));
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceVulkan12Features>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+              offsetof(VkPhysicalDeviceVulkan12Features, samplerMirrorClampToEdge));
         } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
-          auto *req13 = reinterpret_cast<VkPhysicalDeviceVulkan13Features *>(node);
-          maskBoolArray(&req13->robustImageAccess, &sup13.robustImageAccess,
-                        (sizeof(sup13) - offsetof(VkPhysicalDeviceVulkan13Features, robustImageAccess)) / sizeof(VkBool32));
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceVulkan13Features>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+              offsetof(VkPhysicalDeviceVulkan13Features, robustImageAccess));
 #ifdef VK_EXT_robustness2
         } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT) {
-          auto *reqRob2 = reinterpret_cast<VkPhysicalDeviceRobustness2FeaturesEXT *>(node);
-          maskBoolArray(&reqRob2->robustBufferAccess2, &supRob2.robustBufferAccess2,
-                        (sizeof(supRob2) - offsetof(VkPhysicalDeviceRobustness2FeaturesEXT, robustBufferAccess2)) / sizeof(VkBool32));
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceRobustness2FeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceRobustness2FeaturesEXT, robustBufferAccess2));
+#endif
+#ifdef VK_EXT_transform_feedback
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceTransformFeedbackFeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceTransformFeedbackFeaturesEXT, transformFeedback));
+#endif
+#ifdef VK_EXT_extended_dynamic_state3
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceExtendedDynamicState3FeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceExtendedDynamicState3FeaturesEXT, extendedDynamicState3TessellationDomainOrigin));
+#endif
+#ifdef VK_EXT_vertex_attribute_divisor
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT, vertexAttributeInstanceRateDivisor));
+#endif
+#ifdef VK_EXT_custom_border_color
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceCustomBorderColorFeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceCustomBorderColorFeaturesEXT, customBorderColors));
+#endif
+#ifdef VK_EXT_depth_clip_enable
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceDepthClipEnableFeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceDepthClipEnableFeaturesEXT, depthClipEnable));
+#endif
+#ifdef VK_EXT_depth_bias_control
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceDepthBiasControlFeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceDepthBiasControlFeaturesEXT, depthBiasControl));
+#endif
+#ifdef VK_EXT_line_rasterization
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceLineRasterizationFeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceLineRasterizationFeaturesEXT, rectangularLines));
+#endif
+#ifdef VK_EXT_non_seamless_cube_map
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NON_SEAMLESS_CUBE_MAP_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NON_SEAMLESS_CUBE_MAP_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT, nonSeamlessCubeMap));
+#endif
+#ifdef VK_EXT_attachment_feedback_loop_layout
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT, attachmentFeedbackLoopLayout));
+#endif
+#ifdef VK_EXT_shader_module_identifier
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_MODULE_IDENTIFIER_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceShaderModuleIdentifierFeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_MODULE_IDENTIFIER_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceShaderModuleIdentifierFeaturesEXT, shaderModuleIdentifier));
+#endif
+#ifdef VK_KHR_maintenance5
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceMaintenance5FeaturesKHR>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR,
+              offsetof(VkPhysicalDeviceMaintenance5FeaturesKHR, maintenance5));
+#endif
+#ifdef VK_EXT_fragment_shader_interlock
+        } else if (node->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT) {
+          totalMasked += maskExtFeatureStruct<VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT>(
+              realFeats2, phys, node, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT,
+              offsetof(VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT, fragmentShaderSampleInterlock));
 #endif
         }
       }
     }
     VkResult createRes = realCreate(phys, &mod, pAlloc, pDevice);
     if (createRes != VK_SUCCESS) {
-      static bool loggedCreateErr = false;
-      if (!loggedCreateErr) {
-        loggedCreateErr = true;
+      static uint32_t createErrLogs = 0;
+      if (createErrLogs < 8u) {
+        createErrLogs++;
         dxvk::Logger::err(
             "SnapVM Vulkan Filter: vkCreateDevice failed VkResult=" +
             std::to_string(static_cast<int>(createRes)) +
-            " (requestedExts=" + std::to_string(mod.enabledExtensionCount) + ")");
+            " (requestedExts=" + std::to_string(mod.enabledExtensionCount) +
+            " maskedFeats=" + std::to_string(totalMasked) + ")");
+        std::fprintf(stderr,
+            "[SNAPVM-VMVGA-VK] vkCreateDevice failed VkResult=%d requestedExts=%u maskedFeats=%u cap_reached=%u\n",
+            static_cast<int>(createRes), mod.enabledExtensionCount, totalMasked,
+            static_cast<unsigned>(createErrLogs >= 8u ? 1u : 0u));
+        std::fflush(stderr);
+      }
+    } else if (totalMasked > 0) {
+      static uint32_t maskedInfoLogs = 0;
+      if (maskedInfoLogs < 4u) {
+        maskedInfoLogs++;
+        std::fprintf(stderr,
+            "[SNAPVM-VMVGA-VK] vkCreateDevice OK (exts=%u maskedUnsupportedFeats=%u)\n",
+            mod.enabledExtensionCount, totalMasked);
+        std::fflush(stderr);
       }
     }
     return createRes;
@@ -1060,8 +1167,17 @@ if "SNAPVM_ANDROID_D3D11_FEATURES" not in src:
 #endif'''
     if old_block not in src:
         raise SystemExit("ERROR: Could not locate D3D11Device::GetDeviceFeatures baseline block in src/d3d11/d3d11_device.cpp")
-    d3d11_dev.write_text(src.replace(old_block, new_block, 1), encoding="utf-8")
-    print("Patched src/d3d11/d3d11_device.cpp: Android-safe D3D11 baseline Vulkan feature gating.")
+    src = src.replace(old_block, new_block, 1)
+    old_chk = '''    if (!Adapter->checkFeatureSupport(features))
+      return D3D_FEATURE_LEVEL();'''
+    new_chk = '''    if (!Adapter->checkFeatureSupport(features)) {
+      Logger::err("D3D11Device::GetMaxFeatureLevel: Adapter->checkFeatureSupport(features) returned false");
+      return D3D_FEATURE_LEVEL();
+    }'''
+    if old_chk in src:
+        src = src.replace(old_chk, new_chk, 1)
+    d3d11_dev.write_text(src, encoding="utf-8")
+    print("Patched src/d3d11/d3d11_device.cpp: Android-safe D3D10/D3D11 baseline Vulkan feature gating.")
 
 # (h) src/d3d11/d3d11_features.cpp: allow Feature Level 11_0 on Android mobile Vulkan when
 #     fragmentStoresAndAtomics is supported even if tessellationShader/multiDrawIndirect is absent.
@@ -1093,18 +1209,322 @@ if "SNAPVM_ANDROID_FL11_RELAX" not in src:
     d3d11_feat.write_text(src.replace(old_fl, new_fl, 1), encoding="utf-8")
     print("Patched src/d3d11/d3d11_features.cpp: Android mobile Vulkan FL 11_0 relaxation.")
 
-# (i) src/d3d11/d3d11_main.cpp: always log DxvkError::message() on D3D11 device creation failure.
+# (i) src/d3d11/d3d11_main.cpp: always log DxvkError::message() and stderr telemetry on D3D10/D3D11 failure.
 d3d11_main = root / "src/d3d11/d3d11_main.cpp"
 if not d3d11_main.is_file():
     raise SystemExit("ERROR: Missing src/d3d11/d3d11_main.cpp")
 src = d3d11_main.read_text(encoding="utf-8")
 if "SNAPVM_D3D11_ERR_DETAIL" not in src:
+    if "#include <cstdio>" not in src:
+        src = "#include <cstdio>\n" + src
+    m_fl_err = re.search(r'    if \(!devFeatureLevel\) \{[^}]*return E_INVALIDARG;\n    \}', src)
+    new_fl_err = r'''    if (!devFeatureLevel) {
+      Logger::err("D3D11InternalCreateDevice: Minimum required feature level not supported");
+      std::fprintf(stderr, "[SNAPVM-VMVGA-D3D11] internal fail: minFeatureLevel=0x%x > maxFeatureLevel=0x%x\n",
+          static_cast<unsigned>(minFeatureLevel), static_cast<unsigned>(maxFeatureLevel));
+      std::fflush(stderr);
+      return E_INVALIDARG;
+    }'''
+    if m_fl_err:
+        src = src[:m_fl_err.start()] + new_fl_err + src[m_fl_err.end():]
     old_err = '      Logger::err("D3D11InternalCreateDevice: Failed to create D3D11 device");'
-    new_err = '      /* SNAPVM_D3D11_ERR_DETAIL */\n      Logger::err(std::string("D3D11InternalCreateDevice: Failed to create D3D11 device: ") + e.message());'
+    new_err = (
+        '      /* SNAPVM_D3D11_ERR_DETAIL */\n'
+        '      Logger::err(std::string("D3D11InternalCreateDevice: Failed to create D3D11 device: ") + e.message());\n'
+        r'      std::fprintf(stderr, "[SNAPVM-VMVGA-D3D11] DxvkError: %s\n", e.message().c_str());' '\n'
+        '      std::fflush(stderr);'
+    )
     if old_err not in src:
         raise SystemExit("ERROR: Could not locate D3D11InternalCreateDevice error log in src/d3d11/d3d11_main.cpp")
     d3d11_main.write_text(src.replace(old_err, new_err, 1), encoding="utf-8")
-    print("Patched src/d3d11/d3d11_main.cpp: include DxvkError::message() on D3D11 creation failure.")
+    print("Patched src/d3d11/d3d11_main.cpp: include DxvkError::message() + stderr telemetry on D3D10/D3D11 failure.")
+
+# (j) src/dxvk/dxvk_adapter.cpp: keep DxvkDevice::m_features 100% consistent with real Android
+#     mobile Vulkan capabilities (fixes BOTH D3D9 and D3D10/D3D11!) and report exact VkResult on failure.
+dxvk_adapter = root / "src/dxvk/dxvk_adapter.cpp"
+if not dxvk_adapter.is_file():
+    raise SystemExit("ERROR: Missing src/dxvk/dxvk_adapter.cpp")
+src = dxvk_adapter.read_text(encoding="utf-8")
+if "SNAPVM_ANDROID_DXVK_ADAPTER_FEATURES" not in src:
+    adapter_replacements = [
+        (
+            "    enabledFeatures.core.features.robustBufferAccess = VK_TRUE;",
+            "    /* SNAPVM_ANDROID_DXVK_ADAPTER_FEATURES */\n"
+            "#if defined(__ANDROID__)\n"
+            "    enabledFeatures.core.features.robustBufferAccess = m_deviceFeatures.core.features.robustBufferAccess;\n"
+            "#else\n"
+            "    enabledFeatures.core.features.robustBufferAccess = VK_TRUE;\n"
+            "#endif",
+        ),
+        (
+            "    enabledFeatures.core.features.multiDrawIndirect = VK_TRUE;\n"
+            "    enabledFeatures.vk11.shaderDrawParameters = VK_TRUE;",
+            "#if defined(__ANDROID__)\n"
+            "    enabledFeatures.core.features.multiDrawIndirect = m_deviceFeatures.core.features.multiDrawIndirect;\n"
+            "    enabledFeatures.vk11.shaderDrawParameters = m_deviceFeatures.vk11.shaderDrawParameters;\n"
+            "#else\n"
+            "    enabledFeatures.core.features.multiDrawIndirect = VK_TRUE;\n"
+            "    enabledFeatures.vk11.shaderDrawParameters = VK_TRUE;\n"
+            "#endif",
+        ),
+        (
+            "    enabledFeatures.vk12.vulkanMemoryModel = VK_TRUE;",
+            "#if defined(__ANDROID__)\n"
+            "    enabledFeatures.vk12.vulkanMemoryModel = m_deviceFeatures.vk12.vulkanMemoryModel;\n"
+            "#else\n"
+            "    enabledFeatures.vk12.vulkanMemoryModel = VK_TRUE;\n"
+            "#endif",
+        ),
+        (
+            "    enabledFeatures.vk12.hostQueryReset = VK_TRUE;",
+            "#if defined(__ANDROID__)\n"
+            "    enabledFeatures.vk12.hostQueryReset = m_deviceFeatures.vk12.hostQueryReset;\n"
+            "#else\n"
+            "    enabledFeatures.vk12.hostQueryReset = VK_TRUE;\n"
+            "#endif",
+        ),
+        (
+            "    enabledFeatures.vk12.timelineSemaphore = VK_TRUE;",
+            "#if defined(__ANDROID__)\n"
+            "    enabledFeatures.vk12.timelineSemaphore = m_deviceFeatures.vk12.timelineSemaphore;\n"
+            "#else\n"
+            "    enabledFeatures.vk12.timelineSemaphore = VK_TRUE;\n"
+            "#endif",
+        ),
+        (
+            "    enabledFeatures.vk13.synchronization2 = VK_TRUE;\n"
+            "    enabledFeatures.vk13.dynamicRendering = VK_TRUE;",
+            "#if defined(__ANDROID__)\n"
+            "    enabledFeatures.vk13.synchronization2 = m_deviceFeatures.vk13.synchronization2;\n"
+            "    enabledFeatures.vk13.dynamicRendering = m_deviceFeatures.vk13.dynamicRendering;\n"
+            "#else\n"
+            "    enabledFeatures.vk13.synchronization2 = VK_TRUE;\n"
+            "    enabledFeatures.vk13.dynamicRendering = VK_TRUE;\n"
+            "#endif",
+        ),
+        (
+            "      enabledFeatures.vk13.maintenance4 = VK_TRUE;",
+            "#if defined(__ANDROID__)\n"
+            "      enabledFeatures.vk13.maintenance4 = m_deviceFeatures.vk13.maintenance4;\n"
+            "#else\n"
+            "      enabledFeatures.vk13.maintenance4 = VK_TRUE;\n"
+            "#endif",
+        ),
+        (
+            "    enabledFeatures.extRobustness2.robustBufferAccess2 = VK_TRUE;\n"
+            "    enabledFeatures.extRobustness2.robustImageAccess2 = m_deviceFeatures.extRobustness2.robustImageAccess2;\n"
+            "    enabledFeatures.extRobustness2.nullDescriptor = VK_TRUE;",
+            "#if defined(__ANDROID__)\n"
+            "    enabledFeatures.extRobustness2.robustBufferAccess2 = m_deviceFeatures.extRobustness2.robustBufferAccess2;\n"
+            "    enabledFeatures.extRobustness2.robustImageAccess2 = m_deviceFeatures.extRobustness2.robustImageAccess2;\n"
+            "    enabledFeatures.extRobustness2.nullDescriptor = m_deviceFeatures.extRobustness2.nullDescriptor;\n"
+            "#else\n"
+            "    enabledFeatures.extRobustness2.robustBufferAccess2 = VK_TRUE;\n"
+            "    enabledFeatures.extRobustness2.robustImageAccess2 = m_deviceFeatures.extRobustness2.robustImageAccess2;\n"
+            "    enabledFeatures.extRobustness2.nullDescriptor = VK_TRUE;\n"
+            "#endif",
+        ),
+        (
+            '    if (vr != VK_SUCCESS)\n      throw DxvkError("DxvkAdapter: Failed to create device");',
+            '    if (vr != VK_SUCCESS)\n      throw DxvkError(std::string("DxvkAdapter: Failed to create device (VkResult=") + std::to_string(static_cast<int>(vr)) + ")");',
+        ),
+    ]
+    out = src
+    for old_s, new_s in adapter_replacements:
+        if old_s not in out:
+            raise SystemExit(f"ERROR: Could not locate expected anchor in src/dxvk/dxvk_adapter.cpp: {old_s[:60]}")
+        out = out.replace(old_s, new_s, 1)
+    dxvk_adapter.write_text(out, encoding="utf-8")
+    print("Patched src/dxvk/dxvk_adapter.cpp: Android-honest DxvkDevice feature gating + explicit VkResult error.")
+
+# (k) src/d3d9/d3d9_device.cpp: gate desktop-only Vulkan features by supported.* on Android
+#     (parity with D3D11Device::GetDeviceFeatures so D3D9 never assumes unsupported mobile features).
+d3d9_dev = root / "src/d3d9/d3d9_device.cpp"
+if not d3d9_dev.is_file():
+    raise SystemExit("ERROR: Missing src/d3d9/d3d9_device.cpp")
+src = d3d9_dev.read_text(encoding="utf-8")
+if "SNAPVM_ANDROID_D3D9_FEATURES" not in src:
+    old_d3d9_feats = '''    // Geometry shaders are used for some meta ops
+    enabled.core.features.geometryShader = VK_TRUE;
+    enabled.core.features.robustBufferAccess = VK_TRUE;
+
+    enabled.vk12.samplerMirrorClampToEdge = VK_TRUE;
+
+    enabled.vk13.shaderDemoteToHelperInvocation = VK_TRUE;
+
+    enabled.extMemoryPriority.memoryPriority = supported.extMemoryPriority.memoryPriority;
+
+    enabled.extVertexAttributeDivisor.vertexAttributeInstanceRateDivisor = supported.extVertexAttributeDivisor.vertexAttributeInstanceRateDivisor;
+    enabled.extVertexAttributeDivisor.vertexAttributeInstanceRateZeroDivisor = supported.extVertexAttributeDivisor.vertexAttributeInstanceRateZeroDivisor;
+
+    // ProcessVertices
+    enabled.core.features.vertexPipelineStoresAndAtomics = supported.core.features.vertexPipelineStoresAndAtomics;
+    enabled.vk12.shaderInt8 = supported.vk12.shaderInt8;
+
+    // DXVK Meta
+    enabled.core.features.imageCubeArray = VK_TRUE;
+
+    // SM1 level hardware
+    enabled.core.features.depthClamp = VK_TRUE;
+    enabled.core.features.depthBiasClamp = VK_TRUE;
+    enabled.core.features.fillModeNonSolid = VK_TRUE;
+    enabled.core.features.pipelineStatisticsQuery = supported.core.features.pipelineStatisticsQuery;
+    enabled.core.features.sampleRateShading = VK_TRUE;
+    enabled.core.features.samplerAnisotropy = supported.core.features.samplerAnisotropy;
+    enabled.core.features.shaderClipDistance = VK_TRUE;
+    enabled.core.features.shaderCullDistance = VK_TRUE;
+
+    // Ensure we support real BC formats and unofficial vendor ones.
+    enabled.core.features.textureCompressionBC = VK_TRUE;
+
+    // SM2 level hardware
+    enabled.core.features.occlusionQueryPrecise = VK_TRUE;
+
+    // SM3 level hardware
+    enabled.core.features.multiViewport = VK_TRUE;
+    enabled.core.features.independentBlend = VK_TRUE;
+
+    // D3D10 level hardware supports this in D3D9 native.
+    enabled.core.features.fullDrawIndexUint32 = VK_TRUE;'''
+    new_d3d9_feats = '''    /* SNAPVM_ANDROID_D3D9_FEATURES: gate desktop-only Vulkan features by supported.* on Android */
+#if defined(__ANDROID__)
+    enabled.core.features.geometryShader = supported.core.features.geometryShader;
+    enabled.core.features.robustBufferAccess = supported.core.features.robustBufferAccess;
+
+    enabled.vk12.samplerMirrorClampToEdge = supported.vk12.samplerMirrorClampToEdge;
+
+    enabled.vk13.shaderDemoteToHelperInvocation = supported.vk13.shaderDemoteToHelperInvocation;
+
+    enabled.extMemoryPriority.memoryPriority = supported.extMemoryPriority.memoryPriority;
+
+    enabled.extVertexAttributeDivisor.vertexAttributeInstanceRateDivisor = supported.extVertexAttributeDivisor.vertexAttributeInstanceRateDivisor;
+    enabled.extVertexAttributeDivisor.vertexAttributeInstanceRateZeroDivisor = supported.extVertexAttributeDivisor.vertexAttributeInstanceRateZeroDivisor;
+
+    enabled.core.features.vertexPipelineStoresAndAtomics = supported.core.features.vertexPipelineStoresAndAtomics;
+    enabled.vk12.shaderInt8 = supported.vk12.shaderInt8;
+
+    enabled.core.features.imageCubeArray = supported.core.features.imageCubeArray;
+
+    enabled.core.features.depthClamp = supported.core.features.depthClamp;
+    enabled.core.features.depthBiasClamp = supported.core.features.depthBiasClamp;
+    enabled.core.features.fillModeNonSolid = supported.core.features.fillModeNonSolid;
+    enabled.core.features.pipelineStatisticsQuery = supported.core.features.pipelineStatisticsQuery;
+    enabled.core.features.sampleRateShading = supported.core.features.sampleRateShading;
+    enabled.core.features.samplerAnisotropy = supported.core.features.samplerAnisotropy;
+    enabled.core.features.shaderClipDistance = supported.core.features.shaderClipDistance;
+    enabled.core.features.shaderCullDistance = supported.core.features.shaderCullDistance;
+
+    enabled.core.features.textureCompressionBC = supported.core.features.textureCompressionBC;
+
+    enabled.core.features.occlusionQueryPrecise = supported.core.features.occlusionQueryPrecise;
+
+    enabled.core.features.multiViewport = supported.core.features.multiViewport;
+    enabled.core.features.independentBlend = supported.core.features.independentBlend;
+
+    enabled.core.features.fullDrawIndexUint32 = supported.core.features.fullDrawIndexUint32;
+#else
+''' + old_d3d9_feats + "\n#endif"
+    if old_d3d9_feats not in src:
+        raise SystemExit("ERROR: Could not locate D3D9DeviceEx::GetDeviceFeatures baseline block in src/d3d9/d3d9_device.cpp")
+    d3d9_dev.write_text(src.replace(old_d3d9_feats, new_d3d9_feats, 1), encoding="utf-8")
+    print("Patched src/d3d9/d3d9_device.cpp: Android-safe D3D9 baseline Vulkan feature gating.")
+
+# (l) src/d3d11/d3d11_options.cpp: default dxgi.deferSurfaceCreation = true on Android HEADLESS
+#     (parity with d3d9.deferSurfaceCreation so D3D10/D3D11/DXGI never eagerly call createSurface).
+d3d11_opt = root / "src/d3d11/d3d11_options.cpp"
+if not d3d11_opt.is_file():
+    raise SystemExit("ERROR: Missing src/d3d11/d3d11_options.cpp")
+src = d3d11_opt.read_text(encoding="utf-8")
+if "SNAPVM_ANDROID_DXGI_DEFER_SURFACE" not in src:
+    pat = r'(this->deferSurfaceCreation\s*=\s*config\.getOption<bool>\s*\("dxgi\.deferSurfaceCreation",\s*)false(\s*\);)'
+    m = re.search(pat, src)
+    if not m:
+        raise SystemExit("ERROR: Could not locate dxgi.deferSurfaceCreation in src/d3d11/d3d11_options.cpp")
+    repl = (
+        "/* SNAPVM_ANDROID_DXGI_DEFER_SURFACE */\n"
+        "#ifdef __ANDROID__\n"
+        f"    {m.group(1)}true{m.group(2)}\n"
+        "#else\n"
+        f"    {m.group(1)}false{m.group(2)}\n"
+        "#endif"
+    )
+    d3d11_opt.write_text(src[:m.start()] + repl + src[m.end():], encoding="utf-8")
+    print("Patched src/d3d11/d3d11_options.cpp: dxgi.deferSurfaceCreation=true on Android.")
+
+# (m) Self-check all patched C++ files for unterminated string literals (e.g. raw newlines inside "...")
+#     so a Python string-escaping typo fails immediately before Meson/Ninja runs.
+def verify_cpp_string_literals(path):
+    text = path.read_text(encoding="utf-8")
+    in_block_comment = False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        i = 0
+        n = len(line)
+        in_str = False
+        in_char = False
+        while i < n:
+            ch = line[i]
+            nxt = line[i + 1] if i + 1 < n else ""
+            if in_block_comment:
+                if ch == "*" and nxt == "/":
+                    in_block_comment = False
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if not in_str and not in_char:
+                if ch == "/" and nxt == "/":
+                    break
+                if ch == "/" and nxt == "*":
+                    in_block_comment = True
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_str = True
+                    i += 1
+                    continue
+                if ch == "'":
+                    in_char = True
+                    i += 1
+                    continue
+            elif in_str:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_str = False
+                    i += 1
+                    continue
+            elif in_char:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == "'":
+                    in_char = False
+                    i += 1
+                    continue
+            i += 1
+        if in_str:
+            raise SystemExit(f"ERROR: Unterminated C++ string literal in {path}:{lineno}: {line}")
+
+for rel_path in (
+    "src/wsi/snap_headless/wsi_platform_snap_headless.h",
+    "src/wsi/snap_headless/wsi_platform_snap_headless.cpp",
+    "src/wsi/wsi_platform.cpp",
+    "src/d3d9/d3d9_options.cpp",
+    "src/d3d9/d3d9_device.cpp",
+    "src/dxvk/dxvk_extensions.h",
+    "src/dxvk/dxvk_adapter.cpp",
+    "src/vulkan/vulkan_loader.cpp",
+    "src/util/util_env.cpp",
+    "src/d3d11/d3d11_device.cpp",
+    "src/d3d11/d3d11_features.cpp",
+    "src/d3d11/d3d11_options.cpp",
+    "src/d3d11/d3d11_main.cpp",
+):
+    fp = root / rel_path
+    if fp.is_file():
+        verify_cpp_string_literals(fp)
+print("Verified all patched DXVK C++ files: zero unterminated string literals.")
 PY
 
 MESON_OPTS_FILE="${WORK_DIR}/dxvk/meson_options.txt"
@@ -1137,7 +1557,7 @@ meson setup "${BUILD_DIR}" "${WORK_DIR}/dxvk" \
   --buildtype=release \
   -Denable_d3d8=false \
   -Denable_d3d9=true \
-  -Denable_d3d10=false \
+  -Denable_d3d10="${ENABLE_D3D10}" \
   -Denable_d3d11=true \
   -Denable_dxgi="${ENABLE_DXGI}" \
   "${WSI_ARGS[@]}"
@@ -1166,6 +1586,10 @@ copy_deref_so() {
 OUT_SOS=("${OUTPUT_DIR}/libdxvk_d3d9.so" "${OUTPUT_DIR}/libdxvk_d3d11.so")
 copy_deref_so "${BUILD_DIR}/src/d3d9" "libdxvk_d3d9.so"
 copy_deref_so "${BUILD_DIR}/src/d3d11" "libdxvk_d3d11.so"
+if [[ "${ENABLE_D3D10}" == "true" ]]; then
+  copy_deref_so "${BUILD_DIR}/src/d3d10" "libdxvk_d3d10core.so"
+  OUT_SOS+=("${OUTPUT_DIR}/libdxvk_d3d10core.so")
+fi
 if [[ "${ENABLE_DXGI}" == "true" ]]; then
   copy_deref_so "${BUILD_DIR}/src/dxgi" "libdxvk_dxgi.so"
   OUT_SOS+=("${OUTPUT_DIR}/libdxvk_dxgi.so")
@@ -1189,7 +1613,11 @@ for p in sys.argv[1:]:
         p_align = struct.unpack_from("<Q", ph, 48)[0]
         if p_type == 1:
             assert p_align >= 0x4000, f"{p}: PT_LOAD[{i}] align 0x{p_align:x} < 0x4000"
-    assert b"DXVK_WSI_SNAP_HEADLESS" in data, f"{p}: missing DXVK_WSI_SNAP_HEADLESS"
-    assert b"SnapVM Vulkan Filter" in data, f"{p}: missing SnapVM Vulkan Filter"
-    print(f"OK 16KB aligned + HEADLESS WSI + Adreno Vulkan Filter: {p} ({len(data)} bytes)")
+    if os.path.basename(p) == "libdxvk_d3d10core.so":
+        assert b"libdxvk_d3d11.so" in data, f"{p}: missing libdxvk_d3d11.so linkage"
+        print(f"OK 16KB aligned D3D10 core bridge (-> libdxvk_d3d11.so): {p} ({len(data)} bytes)")
+    else:
+        assert b"DXVK_WSI_SNAP_HEADLESS" in data, f"{p}: missing DXVK_WSI_SNAP_HEADLESS"
+        assert b"SnapVM Vulkan Filter" in data, f"{p}: missing SnapVM Vulkan Filter"
+        print(f"OK 16KB aligned + HEADLESS WSI + Adreno Vulkan Filter: {p} ({len(data)} bytes)")
 PY

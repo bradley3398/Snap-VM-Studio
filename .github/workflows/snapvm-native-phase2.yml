@@ -143,12 +143,13 @@ jobs:
           ndk-version: r27c
           add-to-path: true
 
-      - name: Build Android ARM64 dxvk-native (libdxvk_d3d9.so, libdxvk_d3d11.so & libdxvk_dxgi.so)
+      - name: Build Android ARM64 dxvk-native (libdxvk_d3d9.so, libdxvk_d3d10core.so, libdxvk_d3d11.so & libdxvk_dxgi.so)
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           ANDROID_API: ${{ env.ANDROID_API_LEVEL }}
           DXVK_TAG: ${{ inputs.dxvk_tag || 'v2.6.1' }}
           DXVK_WSI_MODE: ${{ inputs.dxvk_wsi_mode || 'headless' }}
+          ENABLE_D3D10: "true"
           ENABLE_DXGI: "true"
           OUTPUT_DIR: ${{ github.workspace }}/build-phase2/dxvk-native/arm64-v8a
         run: |

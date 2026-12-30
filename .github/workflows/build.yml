@@ -442,6 +442,10 @@ jobs:
             cp -vf "${SRC}" "${JNI_DIR}/${so_name}"
             chmod 755 "${JNI_DIR}/${so_name}"
           done
+          if [[ -f "phase2-bundle/arm64-v8a/libdxvk_d3d10core.so" ]]; then
+            cp -vf "phase2-bundle/arm64-v8a/libdxvk_d3d10core.so" "${JNI_DIR}/libdxvk_d3d10core.so"
+            chmod 755 "${JNI_DIR}/libdxvk_d3d10core.so"
+          fi
 
           cp -vf "phase2-bundle/SnapDrivers.iso" "${ASSETS_QEMU}/SnapDrivers.iso"
           ls -lh \
