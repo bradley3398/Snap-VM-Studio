@@ -2546,6 +2546,7 @@ private fun SnapVmDisplayTabHost(
         cursorMode = cursorMode,
         onToggleFullscreen = { vmViewModel.setImmersiveFullscreen(it) },
         onCycleScalingMode = { vmViewModel.cycleScalingMode() },
+        onSetScalingMode = { vmViewModel.setDefaultScalingMode(it) },
         onToggleCursorMode = { vmViewModel.toggleCursorMode() },
         onCycleTargetFps = { vmViewModel.cycleVncTargetFps() },
         onToggleTurboVideoMode = { vmViewModel.toggleVncTurboVideoMode() },

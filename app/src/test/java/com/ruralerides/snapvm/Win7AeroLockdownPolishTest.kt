@@ -1,6 +1,9 @@
 package com.ruralerides.snapvm
 
+import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.QemuProcessManager
+import com.ruralerides.snapvm.engine.TouchInputCalibration
+import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -200,4 +203,126 @@ class Win7AeroLockdownPolishTest {
                 buildScript.contains("vmvga_console_update(s->vga.con, (int)ux0, (int)uy0, (int)(ux1 - ux0), (int)(uy1 - uy0));")
         )
     }
+
+    @Test
+    fun postDnsReloadOwnerFallbackReportsConnectingWhenQgeExpected() {
+        val connectingLine = QemuProcessManager.formatQgeOwnerSummaryFallbackLine(
+            phase = "post_dns_reload",
+            qgeExpected = true,
+            modeKey = "auto_ahb_to_memfd"
+        )
+        assertEquals(
+            "[SNAPVM-QGE-HOST] post_dns_reload backend=QGE_CONNECTING owner=QGE_CONNECTING vncAttached=0 mode=auto_ahb_to_memfd",
+            connectingLine
+        )
+
+        val vncFallbackLine = QemuProcessManager.formatQgeOwnerSummaryFallbackLine(
+            phase = "post_dns_reload",
+            qgeExpected = false,
+            modeKey = "vnc_fallback"
+        )
+        assertEquals(
+            "[SNAPVM-QGE-HOST] post_dns_reload backend=VNC_FALLBACK owner=VNC_FALLBACK vncAttached=1 mode=vnc_fallback",
+            vncFallbackLine
+        )
+    }
+
+    @Test
+    fun displayResolutionPresetsIncludeAlignedStandardAndUltrawideModes() {
+        val requiredStandard = listOf("960x540", "1152x720", "1280x720", "1280x800")
+        requiredStandard.forEach { res ->
+            assertTrue("Missing standard resolution $res", QemuCommandBuilder.STANDARD_DISPLAY_RESOLUTIONS.contains(res))
+        }
+
+        val ultrawideKeys = QemuCommandBuilder.ULTRAWIDE_DISPLAY_RESOLUTIONS.map { it.first }
+        val requiredUltrawide = listOf("1280x592", "1560x720", "1280x544", "1680x720")
+        requiredUltrawide.forEach { res ->
+            assertTrue("Missing ultrawide resolution $res", ultrawideKeys.contains(res))
+        }
+
+        (requiredStandard + requiredUltrawide).forEach { res ->
+            val (w, h) = QemuCommandBuilder.parseResolution(res)
+            val widthAlign = if (res == "1560x720") 8 else 16
+            val heightAlign = if (res == "960x540") 4 else 16
+            assertEquals("Width must be $widthAlign-px aligned for $res", 0, w % widthAlign)
+            assertEquals("Height must be $heightAlign-px aligned for $res", 0, h % heightAlign)
+        }
+    }
+
+    @Test
+    fun touchMappingRemainsAccurateForUltrawideAndAspectPresets() {
+        val canvasW = 2340f
+        val canvasH = 1080f
+        val presets = listOf("1280x592", "1560x720", "1280x544", "1680x720", "1152x720", "1280x800")
+
+        presets.forEach { res ->
+            val (fbW, fbH) = QemuCommandBuilder.parseResolution(res)
+            val rect = TouchInputCalibration.computeDisplayViewportRect(
+                canvasWidth = canvasW,
+                canvasHeight = canvasH,
+                fbWidth = fbW,
+                fbHeight = fbH,
+                scalingMode = ResolutionScalingMode.FIT_ASPECT
+            )
+            assertEquals(
+                "FIT_ASPECT top-left for $res",
+                0 to 0,
+                TouchInputCalibration.mapCanvasPointToFramebuffer(rect.left, rect.top, canvasW, canvasH, fbW, fbH, ResolutionScalingMode.FIT_ASPECT)
+            )
+            assertEquals(
+                "FIT_ASPECT bottom-right for $res",
+                (fbW - 1) to (fbH - 1),
+                TouchInputCalibration.mapCanvasPointToFramebuffer(rect.left + rect.width, rect.top + rect.height, canvasW, canvasH, fbW, fbH, ResolutionScalingMode.FIT_ASPECT)
+            )
+            val fitCenter = TouchInputCalibration.mapCanvasPointToFramebuffer(
+                rect.left + rect.width / 2f,
+                rect.top + rect.height / 2f,
+                canvasW,
+                canvasH,
+                fbW,
+                fbH,
+                ResolutionScalingMode.FIT_ASPECT
+            )
+            assertTrue("FIT_ASPECT center X drift for $res: $fitCenter", kotlin.math.abs(fitCenter.first - (fbW - 1) / 2) <= 1)
+            assertTrue("FIT_ASPECT center Y drift for $res: $fitCenter", kotlin.math.abs(fitCenter.second - (fbH - 1) / 2) <= 1)
+
+            assertEquals(
+                "STRETCH_FILL top-left for $res",
+                0 to 0,
+                TouchInputCalibration.mapCanvasPointToFramebuffer(0f, 0f, canvasW, canvasH, fbW, fbH, ResolutionScalingMode.STRETCH_FILL)
+            )
+            assertEquals(
+                "STRETCH_FILL bottom-right for $res",
+                (fbW - 1) to (fbH - 1),
+                TouchInputCalibration.mapCanvasPointToFramebuffer(canvasW, canvasH, canvasW, canvasH, fbW, fbH, ResolutionScalingMode.STRETCH_FILL)
+            )
+            val stretchCenter = TouchInputCalibration.mapCanvasPointToFramebuffer(
+                canvasW / 2f,
+                canvasH / 2f,
+                canvasW,
+                canvasH,
+                fbW,
+                fbH,
+                ResolutionScalingMode.STRETCH_FILL
+            )
+            assertTrue("STRETCH_FILL center X drift for $res: $stretchCenter", kotlin.math.abs(stretchCenter.first - (fbW - 1) / 2) <= 1)
+            assertTrue("STRETCH_FILL center Y drift for $res: $stretchCenter", kotlin.math.abs(stretchCenter.second - (fbH - 1) / 2) <= 1)
+        }
+    }
+
+    @Test
+    fun phase2BootWatchdogIncludesBoundedScreenTargetGraceGuard() {
+        val buildScript = File(repoRoot(), "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        assertTrue(
+            "build_qemu_vmvga_android.sh must track ScreenTarget progress timestamps for watchdog grace",
+            buildScript.contains("snapvm_diag_grace_last_screen_presents") &&
+                buildScript.contains("snapvm_diag_grace_last_progress_ns")
+        )
+        assertTrue(
+            "build_qemu_vmvga_android.sh must gate zero_3d_frames with !screen_target_grace_active",
+            buildScript.contains("const bool screen_target_grace_active = (") &&
+                buildScript.contains("!screen_target_grace_active")
+        )
+    }
 }
+

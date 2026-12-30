@@ -2028,6 +2028,11 @@ fun EditVmBottomSheet(
                                                 )
                                             }
                                         }
+                                        Text(
+                                            text = "Note: On Windows 7 WDDM (vmvga.vgpu=9), custom ultrawide modes may also require guest Display Settings or VMwareResolutionSet.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
 
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),

@@ -207,6 +207,8 @@ class QemuProcessManager(
     val activeQgeDisplayClient: StateFlow<SnapQgeDisplayClient?> = _activeQgeDisplayClient.asStateFlow()
     @Volatile
     private var sessionQgeDisplayClient: SnapQgeDisplayClient? = null
+    @Volatile
+    private var sessionWantsSnapQge: Boolean = false
     private val _qgeFallbackEvent = MutableStateFlow<String?>(null)
     val qgeFallbackEvent: StateFlow<String?> = _qgeFallbackEvent.asStateFlow()
     private var activeVirglTag: String? = null
@@ -1585,6 +1587,9 @@ class QemuProcessManager(
                 } else {
                     adBlockDnsServer.stop()
                 }
+                sessionWantsSnapQge = !safe2dBoot &&
+                    !safeSeaBiosMinimalFallback &&
+                    effectiveVm.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true)
                 hostDnsSync.startLiveMonitoring { updated ->
                     mirrorResolvToSessionDir(updated)
                     appendLog(
@@ -1649,6 +1654,7 @@ class QemuProcessManager(
                     binaryHasSnapQge &&
                     effectiveVmForPlan.displayBackend.equals(QemuCommandBuilder.DISPLAY_QGE, ignoreCase = true) &&
                     effectiveLaunchDisplayPath != LiveDisplayPathMode.VNC_FALLBACK
+                sessionWantsSnapQge = wantsSnapQge
                 val launchAhbEnabled = !safe2dBoot &&
                     binaryHasSnapQge &&
                     adapterSupportsAhb &&
@@ -1737,6 +1743,7 @@ class QemuProcessManager(
                             _liveDisplayPathMode.value = LiveDisplayPathMode.VNC_FALLBACK
                             _activeQgeDisplayClient.value = null
                             sessionQgeDisplayClient = null
+                            sessionWantsSnapQge = false
                             _qgeFallbackEvent.value = reason
                         }
                     )
@@ -3602,6 +3609,7 @@ class QemuProcessManager(
             runCatching { bridge.stop() }
         }
         _activeQgeDisplayClient.value = null
+        sessionWantsSnapQge = false
         sessionQgeDisplayClient?.let { qge ->
             sessionQgeDisplayClient = null
             runCatching { qge.stop() }
@@ -4093,9 +4101,15 @@ class QemuProcessManager(
         if (qge != null) {
             qge.logPostResumeSummary(phase)
         } else {
+            val qgeExpected = sessionWantsSnapQge &&
+                _liveDisplayPathMode.value != LiveDisplayPathMode.VNC_FALLBACK
             appendLog(
                 "SYSTEM",
-                "[SNAPVM-QGE-HOST] $phase backend=VNC_FALLBACK owner=VNC_FALLBACK vncAttached=1 mode=${_liveDisplayPathMode.value.storageKey}"
+                formatQgeOwnerSummaryFallbackLine(
+                    phase = phase,
+                    qgeExpected = qgeExpected,
+                    modeKey = _liveDisplayPathMode.value.storageKey
+                )
             )
         }
     }
@@ -4331,6 +4345,18 @@ class QemuProcessManager(
             if (usesVmvgaSideBySideBinary) VMVGA_WDDM_WATCHDOG_MS else DEFAULT_QGE_BLACKSCREEN_MS
 
         internal fun resolveVmvgaBlackscreenWatchdogMs(): Int = VMVGA_WDDM_WATCHDOG_MS
+
+        internal fun formatQgeOwnerSummaryFallbackLine(
+            phase: String,
+            qgeExpected: Boolean,
+            modeKey: String
+        ): String {
+            return if (qgeExpected) {
+                "[SNAPVM-QGE-HOST] $phase backend=QGE_CONNECTING owner=QGE_CONNECTING vncAttached=0 mode=$modeKey"
+            } else {
+                "[SNAPVM-QGE-HOST] $phase backend=VNC_FALLBACK owner=VNC_FALLBACK vncAttached=1 mode=$modeKey"
+            }
+        }
 
         internal fun isRetainedHeaderLine(stream: String, text: String): Boolean =
             stream == "PREFLIGHT" ||

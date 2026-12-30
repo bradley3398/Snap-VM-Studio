@@ -3038,6 +3038,8 @@ if vmvga_c.is_file():
             "/* SNAPVM_VMVGA_DIAG_COUNTERS: configurable post-WDDM watchdog & pipeline counters */\n"
             "static uint64_t snapvm_diag_presents = 0;\n"
             "static uint64_t snapvm_diag_screen_presents = 0;\n"
+            "static uint64_t snapvm_diag_grace_last_screen_presents = 0;\n"
+            "static uint64_t snapvm_diag_grace_last_progress_ns = 0;\n"
             "static bool snapvm_watchdog_recovery_logged = false;\n"
             "static uint32_t snapvm_last_enable_w = 0;\n"
             "static uint32_t snapvm_last_enable_h = 0;\n"
@@ -3303,6 +3305,8 @@ if vmvga_c.is_file():
             '                  snapvm_diag_followup_emitted = false;\n'
             '                  snapvm_watchdog_tripped = false;\n'
             '                  snapvm_watchdog_recovery_logged = false;\n'
+            '                  snapvm_diag_grace_last_screen_presents = 0;\n'
+            '                  snapvm_diag_grace_last_progress_ns = 0;\n'
             '                  snapvm_d3d9_rb_log_count = 0;\n'
             '                  snapvm_d3d9_rb_last_sid = 0xffffffffU;\n'
             '                  snapvm_suppress_black_log_count = 0;\n'
@@ -3597,7 +3601,19 @@ if vmvga_c.is_file():
             "            const bool has_live_pixels = (diag_qge_last_nz > 0 || snapvm_diag_last_screen_nz > 0);\n"
             "            const bool has_live_d3d9_pipeline = ((snapvm_cmd_draw_ok > 0 || snapvm_diag_last_d3d9_res > 0 || snapvm_diag_last_d3d11_res > 0) && has_live_pixels);\n"
             "            const bool has_live_readback = (snapvm_diag_d3d9_rb_ok > 0 || snapvm_diag_d3d11_rb_ok > 0 || (snapvm_diag_screen_presents > 0 && has_live_pixels) || has_live_d3d9_pipeline);\n"
-            "            const bool zero_3d_frames = (s->screen_defined && snapvm_diag_presents == 0 && ahb_sent == 0 && !has_live_readback);\n"
+            "            if (snapvm_diag_screen_presents > snapvm_diag_grace_last_screen_presents) {\n"
+            "                snapvm_diag_grace_last_screen_presents = snapvm_diag_screen_presents;\n"
+            "                snapvm_diag_grace_last_progress_ns = now_ns;\n"
+            "            }\n"
+            "            const bool screen_target_grace_active = (\n"
+            "                s->screen_defined &&\n"
+            "                snapvm_diag_screen_presents > 0 &&\n"
+            "                snapvm_diag_d3d9_rb_ok == 0 &&\n"
+            "                snapvm_diag_d3d11_rb_ok == 0 &&\n"
+            "                (now_ns - snapvm_diag_enable_ns) < (delay_ns + 4000000000ULL) &&\n"
+            "                snapvm_diag_grace_last_progress_ns != 0 &&\n"
+            "                (now_ns - snapvm_diag_grace_last_progress_ns) < 2500000000ULL);\n"
+            "            const bool zero_3d_frames = (s->screen_defined && snapvm_diag_presents == 0 && ahb_sent == 0 && !has_live_readback && !screen_target_grace_active);\n"
             "            if (!snapvm_watchdog_tripped && (zero_3d_frames || (qge_black && !has_live_pixels))) {\n"
             "                const char *reason = zero_3d_frames ? \"zero_presents_and_zero_ahb\" : \"sustained_all_black_pixels\";\n"
             "                snapvm_watchdog_tripped = true;\n"

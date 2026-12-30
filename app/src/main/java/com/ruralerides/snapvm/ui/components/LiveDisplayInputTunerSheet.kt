@@ -64,6 +64,7 @@ import com.ruralerides.snapvm.engine.SnapResourceFocusEngine
 import com.ruralerides.snapvm.engine.TrackpadAccelerationLevel
 import com.ruralerides.snapvm.engine.VmRuntimeTunerConfig
 import com.ruralerides.snapvm.engine.VmvgaVulkanIcdMode
+import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.snapVmFilterChipBorder
@@ -112,6 +113,8 @@ fun LiveDisplayInputTunerDialog(
     showVmvgaVulkanIcdToggle: Boolean = false,
     turnipIcdAvailable: Boolean = false,
     turnipIcdLabel: String? = null,
+    scalingMode: ResolutionScalingMode = ResolutionScalingMode.FIT_ASPECT,
+    onSelectScalingMode: ((ResolutionScalingMode) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
@@ -423,6 +426,40 @@ fun LiveDisplayInputTunerDialog(
                                         .heightIn(min = 48.dp)
                                         .testTag("live_tuner_refresh_${hz}")
                                 )
+                            }
+                        }
+
+                        if (onSelectScalingMode != null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Display Fit / Aspect Ratio:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                ResolutionScalingMode.entries.forEach { fitMode ->
+                                    val selected = scalingMode == fitMode
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onSelectScalingMode(fitMode) },
+                                        label = {
+                                            Text(
+                                                text = fitMode.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1
+                                            )
+                                        },
+                                        colors = snapVmFilterChipColors(tokens),
+                                        border = snapVmFilterChipBorder(tokens, selected),
+                                        shape = tokens.buttonShape(),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("live_tuner_fit_${fitMode.name.lowercase()}")
+                                    )
+                                }
                             }
                         }
 

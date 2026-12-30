@@ -253,6 +253,7 @@ private class DisplayConsoleProps(
     val cursorMode: CursorInputMode,
     val onToggleFullscreen: (Boolean) -> Unit,
     val onCycleScalingMode: () -> Unit,
+    val onSetScalingMode: (ResolutionScalingMode) -> Unit = {},
     val onToggleCursorMode: () -> Unit,
     val onCycleTargetFps: () -> Unit,
     val onToggleTurboVideoMode: () -> Unit,
@@ -419,6 +420,7 @@ fun DisplayAndConsoleScreen(
     cursorMode: CursorInputMode,
     onToggleFullscreen: (Boolean) -> Unit,
     onCycleScalingMode: () -> Unit,
+    onSetScalingMode: (ResolutionScalingMode) -> Unit = {},
     onToggleCursorMode: () -> Unit,
     onCycleTargetFps: () -> Unit = {},
     onToggleTurboVideoMode: () -> Unit = {},
@@ -583,6 +585,7 @@ fun DisplayAndConsoleScreen(
         cursorMode = cursorMode,
         onToggleFullscreen = onToggleFullscreen,
         onCycleScalingMode = onCycleScalingMode,
+        onSetScalingMode = onSetScalingMode,
         onToggleCursorMode = onToggleCursorMode,
         onCycleTargetFps = onCycleTargetFps,
         onToggleTurboVideoMode = onToggleTurboVideoMode,
@@ -747,6 +750,7 @@ private fun DisplayConsoleBody(
     val cursorMode = props.cursorMode
     val onToggleFullscreen = props.onToggleFullscreen
     val onCycleScalingMode = props.onCycleScalingMode
+    val onSetScalingMode = props.onSetScalingMode
     val onToggleCursorMode = props.onToggleCursorMode
     val onConnectVnc = props.onConnectVnc
     val onDisconnectVnc = props.onDisconnectVnc
@@ -1619,6 +1623,8 @@ private fun DisplayConsoleBody(
                 )
             },
             showVmvgaVulkanIcdToggle = activeVm?.vgaCard?.contains("vmvga", ignoreCase = true) == true,
+            scalingMode = scalingMode,
+            onSelectScalingMode = onSetScalingMode,
             turnipIcdAvailable = remember(showLiveTunerDialog) {
                 val icd = com.ruralerides.snapvm.engine.QemuProcessManager.resolveVmvgaTurnipIcdJson(
                     filesDir = context.filesDir,
