@@ -523,7 +523,7 @@ object VectrasCvbiImporter {
             uefiBiosUri = matchedBios?.absolutePath,
             uefiBiosName = matchedBios?.name,
             useKvmIfAvailable = true,
-            displayBackend = QemuCommandBuilder.DISPLAY_VNC,
+            displayBackend = QemuCommandBuilder.DISPLAY_QGE,
             displayPort = 5900,
             vGpuEnabled = true,
             virglOpenGlEs = explicit3dRequested,

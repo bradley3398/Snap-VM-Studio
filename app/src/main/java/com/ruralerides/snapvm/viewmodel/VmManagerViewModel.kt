@@ -6457,7 +6457,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 driverIsoUri = attachedDriverIsoUri,
                 driverIsoName = attachedDriverIsoName,
                 useKvmIfAvailable = true,
-                displayBackend = QemuCommandBuilder.DISPLAY_VNC,
+                displayBackend = QemuCommandBuilder.DISPLAY_QGE,
                 displayPort = 5900,
                 vGpuEnabled = true,
                 virglOpenGlEs = enableAero3d,
@@ -9950,7 +9950,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 storageController = storageBus,
                 ramLimitMb = profile.recommendedRamMb,
                 cpuCores = profile.recommendedCores,
-                displayBackend = QemuCommandBuilder.DISPLAY_VNC,
+                displayBackend = QemuCommandBuilder.DISPLAY_QGE,
                 useUnixSocketVnc = true
             )
             repository.updateVm(updated)

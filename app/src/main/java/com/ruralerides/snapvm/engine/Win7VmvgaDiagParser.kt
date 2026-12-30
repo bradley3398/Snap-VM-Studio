@@ -88,6 +88,12 @@ object Win7VmvgaDiagParser {
         val sidTransitions: List<String> = emptyList(),
         val zeroSurfaceEvents: List<String> = emptyList(),
         val evictEvents: List<String> = emptyList(),
+        val appBuildFingerprint: String? = null,
+        val vmvgaBuildFingerprint: String? = null,
+        val mobDiagnostics: List<String> = emptyList(),
+        val surfaceLifecycleEvents: List<String> = emptyList(),
+        val balloonEvents: List<String> = emptyList(),
+        val balloonChurnBeforeBlackout: Boolean = false,
         val matchedRawLines: List<String> = emptyList()
     ) {
         val hasAnySignal: Boolean
@@ -100,7 +106,12 @@ object Win7VmvgaDiagParser {
                 lastModeEnableLine != null ||
                 sidTransitions.isNotEmpty() ||
                 zeroSurfaceEvents.isNotEmpty() ||
-                evictEvents.isNotEmpty()
+                evictEvents.isNotEmpty() ||
+                appBuildFingerprint != null ||
+                vmvgaBuildFingerprint != null ||
+                mobDiagnostics.isNotEmpty() ||
+                surfaceLifecycleEvents.isNotEmpty() ||
+                balloonEvents.isNotEmpty()
 
         val firstD3d9FailureSummary: String?
             get() {
@@ -138,7 +149,11 @@ object Win7VmvgaDiagParser {
                 return "Guest shadow has pixels (${diag.shadowNonZero}/256 ${diag.shadowFirstRgb ?: ""}) but screen_base is black (0/256)"
             }
             if (diag?.screenNonZero == 0 && diag.phase == "qge_black") {
-                return "screen_base went black (0/256) when qge_black fired (no D3D9/WSI error captured yet)"
+                return if (balloonChurnBeforeBlackout) {
+                    "screen_base went black (0/256) at qge_black after balloon shrink event (no D3D9/WSI error captured)"
+                } else {
+                    "screen_base went black (0/256) when qge_black fired (no D3D9/WSI error captured yet)"
+                }
             }
             if (d3d11InitLine != null && d3d11InitLine.contains("FAILED", ignoreCase = true)) {
                 return "D3D11 init failed — running on D3D9 + 2D-memfd fallback"
@@ -167,6 +182,8 @@ object Win7VmvgaDiagParser {
                 appendLine("VM: $vmName")
             }
             appendLine("Assessment: ${buildRootCauseHeadline()}")
+            appendLine("App Build FP: ${appBuildFingerprint ?: "not reported"}")
+            appendLine("VMVGA Build FP: ${vmvgaBuildFingerprint ?: "not reported"}")
             if (tunerConfig != null) {
                 appendLine("Launch Display Mode: ${tunerConfig.effectiveLaunchDisplayPath().label} (saved=${tunerConfig.displayPathMode.storageKey}, refresh=${tunerConfig.refreshRateHz}Hz)")
                 appendLine("Auto-Heal AHB Quirk: ${if (tunerConfig.autoHealAhbFallback) "ACTIVE (${tunerConfig.autoHealAhbReason ?: "no reason stored"})" else "clear"}")
@@ -224,6 +241,19 @@ object Win7VmvgaDiagParser {
                 appendLine("Surface Evict Events (${evictEvents.size}):")
                 evictEvents.takeLast(8).forEach { appendLine("  - $it") }
             }
+            if (mobDiagnostics.isNotEmpty()) {
+                appendLine("MOB Diagnostics (${mobDiagnostics.size}):")
+                mobDiagnostics.takeLast(12).forEach { appendLine("  - $it") }
+            }
+            if (surfaceLifecycleEvents.isNotEmpty()) {
+                appendLine("Surface Lifecycle Events (${surfaceLifecycleEvents.size}):")
+                surfaceLifecycleEvents.takeLast(12).forEach { appendLine("  - $it") }
+            }
+            if (balloonEvents.isNotEmpty()) {
+                val correlation = if (balloonChurnBeforeBlackout) " [CORRELATED before qge_black/watchdog]" else ""
+                appendLine("Balloon Events (${balloonEvents.size})$correlation:")
+                balloonEvents.takeLast(8).forEach { appendLine("  - $it") }
+            }
             if (matchedRawLines.isNotEmpty()) {
                 appendLine()
                 appendLine("Matched Raw Diagnostic Lines (${matchedRawLines.size}, newest last):")
@@ -257,9 +287,16 @@ object Win7VmvgaDiagParser {
         val sidTransitions = mutableListOf<String>()
         val zeroSurfaceEvents = mutableListOf<String>()
         val evictEvents = mutableListOf<String>()
+        var appBuildFingerprint: String? = null
+        var vmvgaBuildFingerprint: String? = null
+        val mobDiagnostics = mutableListOf<String>()
+        val surfaceLifecycleEvents = mutableListOf<String>()
+        val balloonEvents = mutableListOf<String>()
+        var firstBalloonShrinkIndex: Int? = null
+        var lastBlackoutOrWatchdogIndex: Int? = null
         val matchedRaw = mutableListOf<String>()
 
-        for (raw in logLines) {
+        for ((lineIndex, raw) in logLines.withIndex()) {
             val line = raw.trim()
             if (line.isEmpty()) continue
             var matched = false
@@ -270,6 +307,9 @@ object Win7VmvgaDiagParser {
                 val phase = kv["phase"]
                 if (phase != null) {
                     diagPhases.add(phase)
+                    if (phase == "qge_black") {
+                        lastBlackoutOrWatchdogIndex = lineIndex
+                    }
                 }
                 latestDiag = VmvgaDiagSnapshot(
                     phase = phase,
@@ -337,6 +377,7 @@ object Win7VmvgaDiagParser {
             if (line.contains("[SNAPVM-VMVGA-WATCHDOG]") || line.contains("[SNAPVM-QGE-WATCHDOG]")) {
                 matched = true
                 watchdogEvents.add(line)
+                lastBlackoutOrWatchdogIndex = lineIndex
             }
             if (line.contains("[SNAPVM-VMVGA-GMR]") && line.contains("screen_base_clear")) {
                 matched = true
@@ -353,6 +394,31 @@ object Win7VmvgaDiagParser {
             if (line.contains("[SNAPVM-VMVGA-EVICT]")) {
                 matched = true
                 evictEvents.add(line)
+            }
+            if (line.contains("[SNAPVM-BUILD-FP]")) {
+                matched = true
+                appBuildFingerprint = line
+            }
+            if (line.contains("[SNAPVM-VMVGA-BUILD]")) {
+                matched = true
+                vmvgaBuildFingerprint = line
+            }
+            if (line.contains("[SNAPVM-VMVGA-MOB]")) {
+                matched = true
+                mobDiagnostics.add(line)
+            }
+            if (line.contains("[SNAPVM-VMVGA-SURF]")) {
+                matched = true
+                surfaceLifecycleEvents.add(line)
+            }
+            if (line.contains("[BALLOON]") || line.contains("[SNAPGOVERNOR-BALLOON]")) {
+                matched = true
+                balloonEvents.add(line)
+                val isShrink = line.contains("[SNAPGOVERNOR-BALLOON]") ||
+                    (line.contains("App backgrounded") && !line.contains("skipped", ignoreCase = true))
+                if (isShrink && firstBalloonShrinkIndex == null) {
+                    firstBalloonShrinkIndex = lineIndex
+                }
             }
             if (line.contains("[SNAPVM-VMVGA] SVGA_REG_ENABLE=")) {
                 matched = true
@@ -384,6 +450,11 @@ object Win7VmvgaDiagParser {
             }
         }
 
+        val balloonChurnBeforeBlackout =
+            firstBalloonShrinkIndex != null &&
+                lastBlackoutOrWatchdogIndex != null &&
+                firstBalloonShrinkIndex <= lastBlackoutOrWatchdogIndex
+
         return Win7VmvgaDiagReport(
             latestDiag = latestDiag,
             diagPhasesSeen = diagPhases,
@@ -398,6 +469,12 @@ object Win7VmvgaDiagParser {
             sidTransitions = sidTransitions,
             zeroSurfaceEvents = zeroSurfaceEvents,
             evictEvents = evictEvents,
+            appBuildFingerprint = appBuildFingerprint,
+            vmvgaBuildFingerprint = vmvgaBuildFingerprint,
+            mobDiagnostics = mobDiagnostics,
+            surfaceLifecycleEvents = surfaceLifecycleEvents,
+            balloonEvents = balloonEvents,
+            balloonChurnBeforeBlackout = balloonChurnBeforeBlackout,
             matchedRawLines = matchedRaw
         )
     }

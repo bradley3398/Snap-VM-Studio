@@ -231,6 +231,50 @@ object QemuCommandBuilder {
         snapQgeAhbEnabled = false
     )
 
+    private val PURE_2D_VGA_CARDS = setOf(
+        "std", "cirrus-vga", "qxl-vga", "qxl", "ramfb", "bochs-display",
+        "secondary-vga", "intel-hd-graphics", "ati-vga", "ati-rage128", "ati-rv100",
+        "retro-3dfx-softgpu"
+    )
+
+    private val VGPU_3D_CAPABLE_CARDS = setOf(
+        QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+        "vmvga", "vmware-svga-3d", "win7-aero-svga3d", "win7-aero-virgl",
+        "virtio-gpu-gl-pci", "virtio-gpu-gl-venus", "virtio-vga-gl", "virtio-vga-venus",
+        "virtio-gpu-rutabaga", "intel-gvt-vgpu"
+    )
+
+    /**
+     * Returns true only when [vm] uses a 3D/vGPU adapter capable of producing AHardwareBuffer
+     * frames. Pure 2D adapters (std, cirrus-vga, qxl, ramfb, ati-*, bochs-display, non-3D
+     * virtio/vmware) return false so SnapQGE binds directly to 2D-memfd without AHB fences.
+     */
+    fun supportsAhbDirectDisplay(vm: VirtualMachineEntity): Boolean {
+        val card = vm.vgaCard.trim().lowercase()
+        if (card.isBlank() || card in PURE_2D_VGA_CARDS) return false
+        if (!vm.enable3dAcceleration && !vm.virglOpenGlEs) return false
+        if (card in VGPU_3D_CAPABLE_CARDS) return true
+        return card == "virtio-gpu-pci" || card == "virtio-vga" || card == "vmware-svga"
+    }
+
+    /**
+     * Returns the default display backend for a GPU adapter / preset.
+     * Defaults all non-VNC 2D and vGPU profiles to [DISPLAY_QGE] while preserving
+     * explicit opt-in backends ([DISPLAY_RDP], [DISPLAY_SPICE], [DISPLAY_VNC], etc.).
+     */
+    fun defaultDisplayBackendForAdapter(requestedBackend: String? = null): String {
+        val normalized = requestedBackend?.trim()?.uppercase().orEmpty()
+        return when (normalized) {
+            DISPLAY_RDP -> DISPLAY_RDP
+            DISPLAY_SPICE -> DISPLAY_SPICE
+            DISPLAY_VNC -> DISPLAY_VNC
+            DISPLAY_SDL2 -> DISPLAY_SDL2
+            DISPLAY_SDL_NATIVE -> DISPLAY_SDL_NATIVE
+            DISPLAY_QGE, "" -> DISPLAY_QGE
+            else -> DISPLAY_QGE
+        }
+    }
+
     const val DISPLAY_QGE = "QGE"
     const val DISPLAY_SDL2 = "SDL2"
     const val DISPLAY_SDL_NATIVE = "SDL_NATIVE"
@@ -1564,7 +1608,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -1603,7 +1647,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 2048,
             recommendedDiskSizeGb = 16,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -1642,7 +1686,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 6144,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -1681,7 +1725,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 6144,
             recommendedDiskSizeGb = 64,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -1720,7 +1764,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 4096,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -1759,7 +1803,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 6144,
             recommendedDiskSizeGb = 64,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -1798,7 +1842,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 64,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -1915,7 +1959,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 4096,
             recommendedDiskSizeGb = 64,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -1953,7 +1997,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 64,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -1990,7 +2034,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2027,7 +2071,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 40,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2064,7 +2108,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 48,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2102,7 +2146,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 2048,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2140,7 +2184,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -2178,7 +2222,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2217,7 +2261,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2256,7 +2300,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 40,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -2294,7 +2338,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 2048,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2332,7 +2376,7 @@ object QemuCommandBuilder {
             recommendedCores = 2,
             recommendedRamMb = 1024,
             recommendedDiskSizeGb = 16,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2370,7 +2414,7 @@ object QemuCommandBuilder {
             recommendedCores = 2,
             recommendedRamMb = 2048,
             recommendedDiskSizeGb = 24,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2409,7 +2453,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 1024,
             recommendedDiskSizeGb = 8,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2446,7 +2490,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 64,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2483,7 +2527,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 4096,
             recommendedDiskSizeGb = 64,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -2523,7 +2567,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2562,7 +2606,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 2048,
             recommendedDiskSizeGb = 24,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2601,7 +2645,7 @@ object QemuCommandBuilder {
             recommendedCores = 1,
             recommendedRamMb = 512,
             recommendedDiskSizeGb = 8,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2640,7 +2684,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 3072,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,
@@ -2679,7 +2723,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 1024,
             recommendedDiskSizeGb = 0,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = false,
@@ -2717,7 +2761,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 1024,
             recommendedDiskSizeGb = 0,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = false,
@@ -2755,7 +2799,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 2048,
             recommendedDiskSizeGb = 0,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = false,
@@ -2793,7 +2837,7 @@ object QemuCommandBuilder {
             recommendedCores = 4,
             recommendedRamMb = 2048,
             recommendedDiskSizeGb = 8,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
@@ -2831,7 +2875,7 @@ object QemuCommandBuilder {
             recommendedCores = 6,
             recommendedRamMb = 4096,
             recommendedDiskSizeGb = 32,
-            displayBackend = DISPLAY_VNC,
+            displayBackend = DISPLAY_QGE,
             virglOpenGlEs = true,
             turnipZinkEnabled = true,
             vGpuEnabled = true,

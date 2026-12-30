@@ -1175,10 +1175,10 @@ class AllInOneHardeningAndWiringAuditTest {
         assertEquals("ich9-intel-hda", linuxVmvga.audioDevice)
         assertFalse(linuxVmvga.virglOpenGlEs)
 
-        // 2. Android-valid display backend (no SDL2) & Win7/Vista HDA audio
+        // 2. Android-valid default display backend (QGE default, no SDL2) & Win7/Vista HDA audio
         for (id in listOf("WIN7_AERO_SPECIAL", "WIN11_X64_GAMING_VENUS", "ULTRA_REFRESH_144HZ_MEDIA")) {
             val preset = QemuCommandBuilder.VM_PRESETS.first { it.id == id }
-            assertEquals("Preset $id must use VNC on headless Android", QemuCommandBuilder.DISPLAY_VNC, preset.displayBackend)
+            assertEquals("Preset $id must default to QGE on headless Android", QemuCommandBuilder.DISPLAY_QGE, preset.displayBackend)
         }
         assertEquals("ich9-intel-hda", QemuCommandBuilder.VM_PRESETS.first { it.id == "WIN7_CLASSIC_X64" }.audioDevice)
         assertEquals("ich9-intel-hda", QemuCommandBuilder.VM_PRESETS.first { it.id == "WIN7_AERO_3D_X64" }.audioDevice)

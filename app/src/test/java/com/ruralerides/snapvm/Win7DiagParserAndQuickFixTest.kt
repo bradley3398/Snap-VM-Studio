@@ -225,4 +225,73 @@ class Win7DiagParserAndQuickFixTest {
         assertTrue(summary.contains("Zero-Surface Events (1):"))
         assertTrue(summary.contains("Surface Evict Events (1):"))
     }
+
+    @Test
+    fun `tuner store preserves first-failure quirk reasons by default`() {
+        val prefs = FakeSharedPreferences()
+        val firstAhb = VmRuntimeTunerStore.recordAutoHealAhbFallbackInPrefs(
+            prefs, vmId = 15, reason = "first_ahb_watchdog_failure"
+        )
+        assertTrue(firstAhb.autoHealAhbFallback)
+        assertEquals("first_ahb_watchdog_failure", firstAhb.autoHealAhbReason)
+
+        val secondAhb = VmRuntimeTunerStore.recordAutoHealAhbFallbackInPrefs(
+            prefs, vmId = 15, reason = "cascading_stderr_watchdog"
+        )
+        assertEquals("first_ahb_watchdog_failure", secondAhb.autoHealAhbReason)
+
+        val overwrittenAhb = VmRuntimeTunerStore.recordAutoHealAhbFallbackInPrefs(
+            prefs, vmId = 15, reason = "manual_override", preserveExistingReason = false
+        )
+        assertEquals("manual_override", overwrittenAhb.autoHealAhbReason)
+
+        val firstVnc = VmRuntimeTunerStore.recordAutoHealVncFallbackInPrefs(
+            prefs, vmId = 15, reason = "first_socket_reset"
+        )
+        assertEquals("first_socket_reset", firstVnc.autoHealVncReason)
+        val secondVnc = VmRuntimeTunerStore.recordAutoHealVncFallbackInPrefs(
+            prefs, vmId = 15, reason = "second_eof"
+        )
+        assertEquals("first_socket_reset", secondVnc.autoHealVncReason)
+    }
+
+    @Test
+    fun `parser extracts build fingerprints, mob diagnostics, surface lifecycle, and balloon correlation`() {
+        val logs = listOf(
+            "[SNAPVM-BUILD-FP] app=79.0.0(79) bin=libqemu-system-x86_64-vmvga.so size=32895040 sha256=abcdef123456 hasQge=1 vgpu=9 display=AUTO_AHB_TO_MEMFD ahb=1",
+            "[SNAPVM-VMVGA-BUILD] rev=vmvga_rev_2026_12_29_b qgeRev=qge_rev_2026_12_29_b w=1024 h=768 vramMb=256 dxvkReady=1 dxvkD3d11Ready=1 dxCapable=0",
+            "[SNAPVM-VMVGA-SURF] event=create path=3d sid=8 activeSid=1 redefined=0 flags=0x400 fmt=1 1024x768 mips=1 mobid=28",
+            "[SNAPVM-VMVGA-MOB] path=2d-cpu sid=8 sub=0 mobid=28 mobSize=3145728 runCount=12 pageCount=768 hostBacked=0 subOff=0 mobPitch=4096 hostPitch=4096 mipCount=1 box=0,0,0/1024x768x1 mobAuth=1 bufBytes=3145728 nzBytes=0 firstNzOff=-1",
+            "[BALLOON] App backgrounded applied target=945MB (cap=1891MB memAvail=600MB memTotal=12000MB pressure=HIGH reason=host_ram_pressure_high) -> ok",
+            "[SNAPVM-VMVGA-DIAG] phase=qge_black activeSid=8 shadowNonZero=0 screenNonZero=0 conMatch=1 frontMatch=1 backingValid=0"
+        )
+        val report = Win7VmvgaDiagParser.parse(logs)
+        assertTrue(report.hasAnySignal)
+        assertTrue(report.appBuildFingerprint?.contains("sha256=abcdef123456") == true)
+        assertTrue(report.vmvgaBuildFingerprint?.contains("vmvga_rev_2026_12_29_b") == true)
+        assertEquals(1, report.surfaceLifecycleEvents.size)
+        assertEquals(1, report.mobDiagnostics.size)
+        assertEquals(1, report.balloonEvents.size)
+        assertTrue(report.balloonChurnBeforeBlackout)
+        assertTrue(report.buildRootCauseHeadline().contains("balloon shrink"))
+
+        val summary = report.toFormattedSummary()
+        assertTrue(summary.contains("App Build FP:"))
+        assertTrue(summary.contains("VMVGA Build FP:"))
+        assertTrue(summary.contains("MOB Diagnostics (1):"))
+        assertTrue(summary.contains("Surface Lifecycle Events (1):"))
+        assertTrue(summary.contains("[CORRELATED before qge_black/watchdog]"))
+    }
+
+    @Test
+    fun `skipped background balloon log does not flag blackout correlation`() {
+        val report = Win7VmvgaDiagParser.parse(
+            listOf(
+                "[BALLOON] App backgrounded skipped (cap=1891MB memAvail=5400MB memTotal=12000MB pressure=HEALTHY reason=host_ram_healthy)",
+                "[SNAPVM-VMVGA-DIAG] phase=qge_black activeSid=8 shadowNonZero=0 screenNonZero=0 conMatch=1 frontMatch=1 backingValid=0"
+            )
+        )
+        assertEquals(1, report.balloonEvents.size)
+        assertFalse(report.balloonChurnBeforeBlackout)
+    }
 }

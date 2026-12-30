@@ -68,12 +68,13 @@ data class VmRuntimeTunerConfig(
      * Resolves the effective display path for launch, honoring any non-destructive per-VM
      * Auto-Heal quirk saved after a previous compositor/socket fallback.
      */
-    fun effectiveLaunchDisplayPath(): LiveDisplayPathMode {
+    fun effectiveLaunchDisplayPath(supportsAhbDirect: Boolean = true): LiveDisplayPathMode {
         return when {
             displayPathMode == LiveDisplayPathMode.VNC_FALLBACK -> LiveDisplayPathMode.VNC_FALLBACK
             autoHealVncFallback -> LiveDisplayPathMode.VNC_FALLBACK
             displayPathMode == LiveDisplayPathMode.MEMFD_2D_SAFE -> LiveDisplayPathMode.MEMFD_2D_SAFE
             autoHealAhbFallback -> LiveDisplayPathMode.MEMFD_2D_SAFE
+            !supportsAhbDirect -> LiveDisplayPathMode.MEMFD_2D_SAFE
             else -> LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
         }
     }
@@ -192,26 +193,78 @@ object VmRuntimeTunerStore {
         save(context, vmId, current.copy(preLaunchRamBoostEnabled = enabled))
     }
 
-    fun recordAutoHealAhbFallback(context: Context, vmId: Int, reason: String): VmRuntimeTunerConfig {
-        val current = load(context, vmId)
-        return save(
-            context,
+    fun recordAutoHealAhbFallback(
+        context: Context,
+        vmId: Int,
+        reason: String,
+        preserveExistingReason: Boolean = true
+    ): VmRuntimeTunerConfig = recordAutoHealAhbFallbackInPrefs(
+        sp = prefs(context),
+        vmId = vmId,
+        reason = reason,
+        preserveExistingReason = preserveExistingReason
+    )
+
+    fun recordAutoHealAhbFallbackInPrefs(
+        sp: SharedPreferences,
+        vmId: Int,
+        reason: String,
+        preserveExistingReason: Boolean = true
+    ): VmRuntimeTunerConfig {
+        val current = loadFromPrefs(sp, vmId)
+        val resolvedReason = if (
+            preserveExistingReason &&
+            current.autoHealAhbFallback &&
+            !current.autoHealAhbReason.isNullOrBlank()
+        ) {
+            current.autoHealAhbReason
+        } else {
+            reason.take(120)
+        }
+        return saveToPrefs(
+            sp,
             vmId,
             current.copy(
                 autoHealAhbFallback = true,
-                autoHealAhbReason = reason.take(120)
+                autoHealAhbReason = resolvedReason
             )
         )
     }
 
-    fun recordAutoHealVncFallback(context: Context, vmId: Int, reason: String): VmRuntimeTunerConfig {
-        val current = load(context, vmId)
-        return save(
-            context,
+    fun recordAutoHealVncFallback(
+        context: Context,
+        vmId: Int,
+        reason: String,
+        preserveExistingReason: Boolean = true
+    ): VmRuntimeTunerConfig = recordAutoHealVncFallbackInPrefs(
+        sp = prefs(context),
+        vmId = vmId,
+        reason = reason,
+        preserveExistingReason = preserveExistingReason
+    )
+
+    fun recordAutoHealVncFallbackInPrefs(
+        sp: SharedPreferences,
+        vmId: Int,
+        reason: String,
+        preserveExistingReason: Boolean = true
+    ): VmRuntimeTunerConfig {
+        val current = loadFromPrefs(sp, vmId)
+        val resolvedReason = if (
+            preserveExistingReason &&
+            current.autoHealVncFallback &&
+            !current.autoHealVncReason.isNullOrBlank()
+        ) {
+            current.autoHealVncReason
+        } else {
+            reason.take(120)
+        }
+        return saveToPrefs(
+            sp,
             vmId,
             current.copy(
                 autoHealVncFallback = true,
-                autoHealVncReason = reason.take(120)
+                autoHealVncReason = resolvedReason
             )
         )
     }

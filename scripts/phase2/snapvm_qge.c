@@ -203,8 +203,15 @@ static bool g_qge_wddm_diag_logged = false;
 #define SNAPQGE_AHB_HOLD_WINDOW_NS      (500000000ULL)  /* 500 ms */
 #define SNAPQGE_LIVE_SYNC_HEARTBEAT_NS  (250000000ULL)  /* 250 ms live surface heartbeat for WDDM */
 #define SNAPQGE_WDDM_DIAG_DELAY_NS      (2000000000ULL) /* 2 s delayed WDDM sample */
+#define SNAPQGE_SWITCH_COOLDOWN_NS      (1000000000ULL) /* 1 s per-(w,h,src) dedup cooldown */
+#define SNAPQGE_BUILD_REV               "qge_rev_2026_12_29_b"
 
 static uint32_t g_qge_switch_log_count = 0;
+static int g_qge_last_switch_w = 0;
+static int g_qge_last_switch_h = 0;
+static const void *g_qge_last_switch_src = NULL;
+static uint64_t g_qge_last_switch_log_ns = 0;
+static uint32_t g_qge_switch_suppressed = 0;
 
 static void snapqge_set_full_dirty_locked(int w, int h)
 {
@@ -998,18 +1005,32 @@ static void snapqge_dpy_switch(DisplayChangeListener *dcl, DisplaySurface *new_s
         int w = surface_width(ds);
         int h = surface_height(ds);
         const void *new_src = surface_data(ds);
-        if (new_src != g_qge_last_surface_data && g_qge_switch_log_count < 8u) {
-            g_qge_switch_log_count++;
-            fprintf(stderr,
-                    "[SNAPVM-QGE] dpy_switch %dx%d fmt=0x%x stride=%d con=%p ds=%p oldSrc=%p newSrc=%p\n",
-                    w, h, (unsigned)surface_format(ds), surface_stride(ds),
-                    (void *)g_qge_con, (void *)ds, g_qge_last_surface_data, new_src);
+        uint64_t now = snapqge_now_ns();
+        bool same_switch_sig = (w == g_qge_last_switch_w && h == g_qge_last_switch_h && new_src == g_qge_last_switch_src);
+        bool switch_cooldown_ok = !same_switch_sig ||
+                                  now == 0 || g_qge_last_switch_log_ns == 0 ||
+                                  (now - g_qge_last_switch_log_ns) >= SNAPQGE_SWITCH_COOLDOWN_NS;
+        if (new_src != g_qge_last_surface_data && g_qge_switch_log_count < 24u) {
+            if (switch_cooldown_ok) {
+                g_qge_switch_log_count++;
+                fprintf(stderr,
+                        "[SNAPVM-QGE] dpy_switch %dx%d fmt=0x%x stride=%d con=%p ds=%p oldSrc=%p newSrc=%p suppressed=%u\n",
+                        w, h, (unsigned)surface_format(ds), surface_stride(ds),
+                        (void *)g_qge_con, (void *)ds, g_qge_last_surface_data, new_src,
+                        g_qge_switch_suppressed);
+                g_qge_last_switch_w = w;
+                g_qge_last_switch_h = h;
+                g_qge_last_switch_src = new_src;
+                g_qge_last_switch_log_ns = now;
+                g_qge_switch_suppressed = 0;
+            } else {
+                g_qge_switch_suppressed++;
+            }
         }
         /* Reset surface_sample guard so same-size 1024x768 pageflip=1 logs fresh src/dst telemetry */
         g_qge_sample_w = 0;
         g_qge_sample_h = 0;
         g_qge_sample_fmt = 0;
-        uint64_t now = snapqge_now_ns();
         /* Arm one-shot 2-second WDDM diagnostic sample whenever switching to desktop/WDDM resolution */
         if (w >= 800 && h >= 600) {
             g_qge_wddm_diag_start_ns = now;
@@ -1243,6 +1264,11 @@ void snapqge_on_vm_reset(void)
     g_qge_sample_h = 0;
     g_qge_sample_fmt = 0;
     g_qge_switch_log_count = 0;
+    g_qge_last_switch_w = 0;
+    g_qge_last_switch_h = 0;
+    g_qge_last_switch_src = NULL;
+    g_qge_last_switch_log_ns = 0;
+    g_qge_switch_suppressed = 0;
     snapqge_reset_ahb_cache_locked();
     snapqge_set_full_dirty_locked(0, 0);
     g_qge_wddm_diag_start_ns = 0;
@@ -1424,8 +1450,8 @@ void snapqge_auto_init(void)
         qemu_console_register_listener(g_qge_con, &g_qge_dcl, &g_qge_ops);
         qemu_console_listener_set_refresh(&g_qge_dcl, (uint64_t)ms);
     }
-    fprintf(stderr, "[SNAPVM-QGE] initialized zero-copy display bridge sock=%s refresh=%dHz (%dms) ahb=%s con=%p\n",
-            g_qge_sock_path, hz, ms, g_qge_ahb_enabled ? "on" : "off(2D-memfd-Safe)", (void *)g_qge_con);
+    fprintf(stderr, "[SNAPVM-QGE] initialized zero-copy display bridge qgeRev=%s sock=%s refresh=%dHz (%dms) ahb=%s con=%p\n",
+            SNAPQGE_BUILD_REV, g_qge_sock_path, hz, ms, g_qge_ahb_enabled ? "on" : "off(2D-memfd-Safe)", (void *)g_qge_con);
 }
 #else
 __attribute__((visibility("default")))

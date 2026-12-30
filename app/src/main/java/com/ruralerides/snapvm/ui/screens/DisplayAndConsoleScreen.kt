@@ -777,7 +777,7 @@ private fun DisplayConsoleBody(
 
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val displayBackend = activeVm?.displayBackend ?: QemuCommandBuilder.DISPLAY_VNC
+    val displayBackend = activeVm?.displayBackend ?: QemuCommandBuilder.DISPLAY_QGE
     val displayPort = activeVm?.displayPort ?: 5900
 
     var showSnapshotsDialog by remember { mutableStateOf(false) }

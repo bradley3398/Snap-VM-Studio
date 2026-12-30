@@ -2695,6 +2695,12 @@ if vmvga_c.is_file():
             "static uint32_t snapvm_gb_update_log_count = 0;\n"
             "static uint32_t snapvm_cpu_shadow_log_count = 0;\n"
             "static uint32_t snapvm_suppress_black_log_count = 0;\n"
+            "static uint32_t snapvm_suppress_black_last_sid = 0xffffffffU;\n"
+            "static uint64_t snapvm_suppress_black_last_ns = 0;\n"
+            "static uint32_t snapvm_suppress_black_suppressed = 0;\n"
+            "static uint32_t snapvm_mob_diag_log_count = 0;\n"
+            "static uint32_t snapvm_surf_life_log_count = 0;\n"
+            "static uint32_t snapvm_build_fp_logged = 0;\n"
             "static uint32_t snapvm_last_cpu_shadow_sid = 0xffffffffU;\n"
             "static bool snapvm_diag_armed = false;\n"
             "static bool snapvm_diag_emitted = false;\n"
@@ -2754,6 +2760,44 @@ if vmvga_c.is_file():
             "    }\n"
             "    if (first_rgb_out != NULL) {\n"
             "        *first_rgb_out = first_rgb;\n"
+            "    }\n"
+            "    return nz;\n"
+            "}\n"
+            "static size_t snapvm_sample_nonzero_bytes(const uint8_t *buf, size_t size, long long *first_off_out)\n"
+            "{\n"
+            "    size_t nz = 0;\n"
+            "    long long first_off = -1;\n"
+            "    if (first_off_out != NULL) {\n"
+            "        *first_off_out = -1;\n"
+            "    }\n"
+            "    if (buf == NULL || size == 0) {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    size_t i = 0;\n"
+            "    for (; i + 8U <= size; i += 8U) {\n"
+            "        uint64_t word = 0;\n"
+            "        memcpy(&word, buf + i, sizeof(word));\n"
+            "        if (word != 0ULL) {\n"
+            "            for (size_t b = 0; b < 8U; b++) {\n"
+            "                if (buf[i + b] != 0U) {\n"
+            "                    if (first_off < 0) {\n"
+            "                        first_off = (long long)(i + b);\n"
+            "                    }\n"
+            "                    nz++;\n"
+            "                }\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    for (; i < size; i++) {\n"
+            "        if (buf[i] != 0U) {\n"
+            "            if (first_off < 0) {\n"
+            "                first_off = (long long)i;\n"
+            "            }\n"
+            "            nz++;\n"
+            "        }\n"
+            "    }\n"
+            "    if (first_off_out != NULL) {\n"
+            "        *first_off_out = first_off;\n"
             "    }\n"
             "    return nz;\n"
             "}\n"
@@ -2817,6 +2861,15 @@ if vmvga_c.is_file():
             '                      (unsigned)(vmsvga3d_dxvk_d3d11_ready(s->dxvk) ? 1U : 0U),\n'
             '                      (unsigned)(s->svga3d_dx_capable ? 1U : 0U));\n'
             '              if (s->enable) {\n'
+            '                  if (!snapvm_build_fp_logged) {\n'
+            '                      snapvm_build_fp_logged = 1U;\n'
+            '                      fprintf(stderr, "[SNAPVM-VMVGA-BUILD] rev=vmvga_rev_2026_12_29_b qgeRev=qge_rev_2026_12_29_b w=%u h=%u vramMb=%u dxvkReady=%u dxvkD3d11Ready=%u dxCapable=%u\\n",\n'
+            '                              s->active_width, s->active_height,\n'
+            '                              (unsigned)(s->vga.vram_size / (1024U * 1024U)),\n'
+            '                              (unsigned)(s->svga3d_capable ? 1U : 0U),\n'
+            '                              (unsigned)(vmsvga3d_dxvk_d3d11_ready(s->dxvk) ? 1U : 0U),\n'
+            '                              (unsigned)(s->svga3d_dx_capable ? 1U : 0U));\n'
+            '                  }\n'
             '                  snapvm_diag_enable_ns = snapvm_diag_now_ns();\n'
             '                  snapvm_diag_followup_due_ns = 0;\n'
             '                  snapvm_diag_qge_black_last_ns = 0;\n'
@@ -3106,6 +3159,12 @@ if vmvga_c.is_file():
             "    snapvm_gb_update_log_count = 0;\n"
             "    snapvm_cpu_shadow_log_count = 0;\n"
             "    snapvm_suppress_black_log_count = 0;\n"
+            "    snapvm_suppress_black_last_sid = 0xffffffffU;\n"
+            "    snapvm_suppress_black_last_ns = 0;\n"
+            "    snapvm_suppress_black_suppressed = 0;\n"
+            "    snapvm_mob_diag_log_count = 0;\n"
+            "    snapvm_surf_life_log_count = 0;\n"
+            "    snapvm_build_fp_logged = 0;\n"
             "    snapvm_last_cpu_shadow_sid = 0xffffffffU;\n"
             "    __atomic_store_n(&snapvm_diag_qge_black_requested, false, __ATOMIC_RELEASE);\n"
             "    snapvm_watchdog_tripped = false;\n"
@@ -3573,16 +3632,34 @@ if vmvga_3d_c.is_file():
             "                }\n"
             "            }\n"
             "            if (snapvm_diag_last_shadow_nz == 0U) {\n"
-            "                if (snapvm_suppress_black_log_count < 10U) {\n"
+            "                uint64_t sb_now_ns = snapvm_diag_now_ns();\n"
+            "                bool sb_cooldown_ok = (sid != snapvm_suppress_black_last_sid) ||\n"
+            "                                      (sb_now_ns == 0) || (snapvm_suppress_black_last_ns == 0) ||\n"
+            "                                      ((sb_now_ns - snapvm_suppress_black_last_ns) >= 1000000000ULL);\n"
+            "                if (sb_cooldown_ok && snapvm_suppress_black_log_count < 24U) {\n"
+            "                    size_t sb_nz_bytes = 0;\n"
+            "                    long long sb_first_nz_off = -1;\n"
+            "                    if (snap_mob_read_ok == 1U && snap_surf->mips != NULL && snap_surf->mip_count != 0) {\n"
+            "                        sb_nz_bytes = snapvm_sample_nonzero_bytes(\n"
+            "                            snap_surf->mips[0].data, snap_surf->mips[0].data_size, &sb_first_nz_off);\n"
+            "                    }\n"
             "                    snapvm_suppress_black_log_count++;\n"
             "                    fprintf(stderr,\n"
             "                            \"[SNAPVM-VMVGA-SID] event=suppress_black_overwrite sid=%u mobid=%u \"\n"
-            "                            \"mobReadOk=%u mobPitch=%u hostPitch=%u shadowNz=0 screenNz=%u \"\n"
-            "                            \"screenRgb=0x%06x d3d9Res=0 d3d11Res=0 contentValid=%u backingValid=%u\\n\",\n"
+            "                            \"mobReadOk=%u mobPitch=%u hostPitch=%u shadowNz=0 nzBytes=%zu firstNzOff=%lld \"\n"
+            "                            \"screenNz=%u screenRgb=0x%06x d3d9Res=0 d3d11Res=0 \"\n"
+            "                            \"contentValid=%u backingValid=%u suppressed=%u\\n\",\n"
             "                            sid, snap_mobid, snap_mob_read_ok, snap_mob_pitch, snap_host_pitch,\n"
+            "                            sb_nz_bytes, sb_first_nz_off,\n"
             "                            snap_scr_nz, snap_scr_rgb,\n"
             "                            (unsigned)(snap_surf->screen_target_content_valid ? 1U : 0U),\n"
-            "                            (unsigned)(s->screen_backing_valid ? 1U : 0U));\n"
+            "                            (unsigned)(s->screen_backing_valid ? 1U : 0U),\n"
+            "                            snapvm_suppress_black_suppressed);\n"
+            "                    snapvm_suppress_black_last_sid = sid;\n"
+            "                    snapvm_suppress_black_last_ns = sb_now_ns;\n"
+            "                    snapvm_suppress_black_suppressed = 0;\n"
+            "                } else {\n"
+            "                    snapvm_suppress_black_suppressed++;\n"
             "                }\n"
             "                return true;\n"
             "            }\n"
@@ -3678,6 +3755,22 @@ if vmvga_3d_c.is_file():
             "                mob->mobid, gbu_nz, gbu_rgb,\n"
             "                (unsigned)(s->screen_direct_active ? 1U : 0U),\n"
             "                (unsigned)(s->screen_backing_valid ? 1U : 0U));\n"
+            "        if (gbu_nz == 0U && snapvm_mob_diag_log_count < 24U) {\n"
+            "            long long gbu_first_nz = -1;\n"
+            "            size_t gbu_nz_bytes = snapvm_sample_nonzero_bytes(image->data, image->data_size, &gbu_first_nz);\n"
+            "            snapvm_mob_diag_log_count++;\n"
+            "            fprintf(stderr,\n"
+            "                    \"[SNAPVM-VMVGA-MOB] path=2d-cpu sid=%u sub=%u mobid=%u mobSize=%u runCount=%u \"\n"
+            "                    \"pageCount=%u hostBacked=%u subOff=%u mobPitch=%u hostPitch=%u mipCount=%u \"\n"
+            "                    \"box=%u,%u,%u/%ux%ux%u mobAuth=%u bufBytes=%zu nzBytes=%zu firstNzOff=%lld\\n\",\n"
+            "                    image_id->sid, subresource, mob->mobid, mob->gbo.size, mob->gbo.run_count,\n"
+            "                    mob->gbo.page_count, (unsigned)(mob->gbo.host_backed ? 1U : 0U),\n"
+            "                    mob_layout.subresource_offset, mob_layout.row_pitch, (uint32_t)image->pitch,\n"
+            "                    surface->mip_count, layout.box.x, layout.box.y, layout.box.z,\n"
+            "                    layout.box.w, layout.box.h, layout.box.d,\n"
+            "                    (unsigned)(surface->vmsvga2d_mob_authoritative ? 1U : 0U),\n"
+            "                    image->data_size, gbu_nz_bytes, gbu_first_nz);\n"
+            "        }\n"
             "    }\n"
             + gb2d_update_anchor
         )
@@ -3771,8 +3864,104 @@ if vmvga_3d_c.is_file():
             out3 = out3.replace(bind2d_anchor, bind2d_new, 1)
             changed3 += 1
 
-        if changed3 < 16:
-            raise SystemExit(f"ERROR: Expected 16 WDDM diag/sync-readback/sid/zero/guard hooks in hw/display/vmware_vga_3d.c, applied {changed3}")
+        # Surface lifecycle create/redefine/destroy capped [SNAPVM-VMVGA-SURF] hooks.
+        surf3d_create_anchor = (
+            "    vmsvga3d_surface_free(old_surface);\n"
+            "    state->surfaces[sid] = surface;\n"
+            "    vmsvga3d_surface_account_add(state, surface);\n\n"
+            "    VMVGA_TRACE_LOCAL(\n"
+            "        VMVGA_TRACE_3D,\n"
+            "        \"SURFACE result=OK sid=%u format=%u"
+        )
+        surf3d_create_new = (
+            "    vmsvga3d_surface_free(old_surface);\n"
+            "    state->surfaces[sid] = surface;\n"
+            "    vmsvga3d_surface_account_add(state, surface);\n"
+            "    if (snapvm_surf_life_log_count < 48U &&\n"
+            "        (sid == state->active_screen_target_sid ||\n"
+            "         (surface->surface_flags & SVGA3D_SURFACE_SCREENTARGET) != 0 || redefined)) {\n"
+            "        snapvm_surf_life_log_count++;\n"
+            "        fprintf(stderr,\n"
+            "                \"[SNAPVM-VMVGA-SURF] event=%s path=3d sid=%u activeSid=%u redefined=%u \"\n"
+            "                \"flags=0x%x fmt=%u %ux%u mips=%u mobid=%u\\n\",\n"
+            "                redefined ? \"redefine\" : \"create\", sid, state->active_screen_target_sid,\n"
+            "                (unsigned)(redefined ? 1U : 0U), (uint32_t)surface->surface_flags,\n"
+            "                (uint32_t)surface->format,\n"
+            "                surface->mip_count != 0 ? surface->mips[0].size.width : 0U,\n"
+            "                surface->mip_count != 0 ? surface->mips[0].size.height : 0U,\n"
+            "                surface->mip_count, surface->vmsvga2d_mobid);\n"
+            "    }\n\n"
+            "    VMVGA_TRACE_LOCAL(\n"
+            "        VMVGA_TRACE_3D,\n"
+            "        \"SURFACE result=OK sid=%u format=%u"
+        )
+        if surf3d_create_anchor in out3 and "path=3d sid=%u activeSid=%u redefined=%u" not in out3:
+            out3 = out3.replace(surf3d_create_anchor, surf3d_create_new, 1)
+            changed3 += 1
+
+        surf2d_create_anchor = (
+            "    vmsvga3d_surface_free(old_surface);\n"
+            "    state->surfaces[sid] = surface;\n"
+            "    vmsvga3d_surface_account_add(state, surface);\n\n"
+            "    VMVGA_TRACE_LOCAL(\n"
+            "        VMVGA_TRACE_3D,\n"
+            "        \"2D-SURFACE result=OK sid=%u format=%u"
+        )
+        surf2d_create_new = (
+            "    vmsvga3d_surface_free(old_surface);\n"
+            "    state->surfaces[sid] = surface;\n"
+            "    vmsvga3d_surface_account_add(state, surface);\n"
+            "    if (snapvm_surf_life_log_count < 48U &&\n"
+            "        (sid == state->active_screen_target_sid ||\n"
+            "         (surface->surface_flags & SVGA3D_SURFACE_SCREENTARGET) != 0 || redefined)) {\n"
+            "        snapvm_surf_life_log_count++;\n"
+            "        fprintf(stderr,\n"
+            "                \"[SNAPVM-VMVGA-SURF] event=%s path=2d sid=%u activeSid=%u redefined=%u \"\n"
+            "                \"flags=0x%x fmt=%u %ux%u mips=%u mobid=%u\\n\",\n"
+            "                redefined ? \"redefine\" : \"create\", sid, state->active_screen_target_sid,\n"
+            "                (unsigned)(redefined ? 1U : 0U), (uint32_t)surface->surface_flags,\n"
+            "                (uint32_t)surface->format,\n"
+            "                surface->mip_count != 0 ? surface->mips[0].size.width : 0U,\n"
+            "                surface->mip_count != 0 ? surface->mips[0].size.height : 0U,\n"
+            "                surface->mip_count, surface->vmsvga2d_mobid);\n"
+            "    }\n\n"
+            "    VMVGA_TRACE_LOCAL(\n"
+            "        VMVGA_TRACE_3D,\n"
+            "        \"2D-SURFACE result=OK sid=%u format=%u"
+        )
+        if surf2d_create_anchor in out3 and "path=2d sid=%u activeSid=%u redefined=%u" not in out3:
+            out3 = out3.replace(surf2d_create_anchor, surf2d_create_new, 1)
+            changed3 += 1
+
+        surf_destroy_anchor = (
+            "    vmsvga3d_surface_free(surface);\n"
+            "    state->surfaces[sid] = NULL;\n"
+            "}"
+        )
+        surf_destroy_new = (
+            "    if (snapvm_surf_life_log_count < 48U &&\n"
+            "        (sid == state->active_screen_target_sid ||\n"
+            "         (surface->surface_flags & SVGA3D_SURFACE_SCREENTARGET) != 0)) {\n"
+            "        snapvm_surf_life_log_count++;\n"
+            "        fprintf(stderr,\n"
+            "                \"[SNAPVM-VMVGA-SURF] event=destroy sid=%u activeSid=%u \"\n"
+            "                \"flags=0x%x fmt=%u %ux%u mobid=%u\\n\",\n"
+            "                sid, state->active_screen_target_sid,\n"
+            "                (uint32_t)surface->surface_flags, (uint32_t)surface->format,\n"
+            "                surface->mip_count != 0 ? surface->mips[0].size.width : 0U,\n"
+            "                surface->mip_count != 0 ? surface->mips[0].size.height : 0U,\n"
+            "                surface->vmsvga2d_mobid);\n"
+            "    }\n"
+            "    vmsvga3d_surface_free(surface);\n"
+            "    state->surfaces[sid] = NULL;\n"
+            "}"
+        )
+        if surf_destroy_anchor in out3 and "[SNAPVM-VMVGA-SURF] event=destroy" not in out3:
+            out3 = out3.replace(surf_destroy_anchor, surf_destroy_new, 1)
+            changed3 += 1
+
+        if changed3 < 19:
+            raise SystemExit(f"ERROR: Expected 19 WDDM diag/sync-readback/sid/zero/mob/surf/guard hooks in hw/display/vmware_vga_3d.c, applied {changed3}")
     if out3 != src3:
         vmvga_3d_c.write_text(out3, encoding="utf-8")
         print(f"Patched hw/display/vmware_vga_3d.c ({changed3} WDDM present/blit/GB-update/zero/sid/forced-cpu-rb hooks).")
@@ -3888,6 +4077,23 @@ if vmvga_vgpu10_c.is_file():
             "                gbu3_nz, gbu3_rgb,\n"
             "                (unsigned)(s->screen_direct_active ? 1U : 0U),\n"
             "                (unsigned)(s->screen_backing_valid ? 1U : 0U));\n"
+            "        if (gbu3_nz == 0U && snapvm_mob_diag_log_count < 24U) {\n"
+            "            long long gbu3_first_nz = -1;\n"
+            "            size_t gbu3_nz_bytes = snapvm_sample_nonzero_bytes(image->data, image->data_size, &gbu3_first_nz);\n"
+            "            snapvm_mob_diag_log_count++;\n"
+            "            fprintf(stderr,\n"
+            "                    \"[SNAPVM-VMVGA-MOB] path=3d sid=%u sub=%u mobid=%u mobSize=%u runCount=%u \"\n"
+            "                    \"pageCount=%u hostBacked=%u subOff=%u mobPitch=%u hostPitch=%u mipCount=%u \"\n"
+            "                    \"box=%u,%u,%u/%ux%ux%u mobAuth=%u bufBytes=%zu nzBytes=%zu firstNzOff=%lld\\n\",\n"
+            "                    command->sid, command->subResource, le32_to_cpu(entry.mobid),\n"
+            "                    mob->gbo.size, mob->gbo.run_count, mob->gbo.page_count,\n"
+            "                    (unsigned)(mob->gbo.host_backed ? 1U : 0U),\n"
+            "                    mob_layout.subresource_offset, mob_layout.row_pitch, (uint32_t)image->pitch,\n"
+            "                    surface->mip_count, layout.box.x, layout.box.y, layout.box.z,\n"
+            "                    layout.box.w, layout.box.h, layout.box.d,\n"
+            "                    (unsigned)(surface->vmsvga2d_mob_authoritative ? 1U : 0U),\n"
+            "                    image->data_size, gbu3_nz_bytes, gbu3_first_nz);\n"
+            "        }\n"
             "    }\n"
             + gb3d_update_anchor
         )

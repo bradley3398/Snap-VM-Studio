@@ -588,7 +588,7 @@ object SnapRealFirmwareEngine {
             driverIsoUri = driverIsoPath,
             driverIsoName = driverIsoName,
             useKvmIfAvailable = true,
-            displayBackend = QemuCommandBuilder.DISPLAY_VNC,
+            displayBackend = QemuCommandBuilder.DISPLAY_QGE,
             displayPort = 5900,
             virglOpenGlEs = generation.enable3d,
             turnipZinkEnabled = generation.enable3d,

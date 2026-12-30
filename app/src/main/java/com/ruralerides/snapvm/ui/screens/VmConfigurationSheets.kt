@@ -356,7 +356,7 @@ fun CreateVmBottomSheet(
     var ramSliderMb by remember { mutableFloatStateOf(3072f.coerceAtMost(maxRamMb.toFloat())) }
 
     var useKvm by remember { mutableStateOf(preFlight.kvmAccessible) }
-    var displayBackend by remember { mutableStateOf(QemuCommandBuilder.DISPLAY_VNC) }
+    var displayBackend by remember { mutableStateOf(QemuCommandBuilder.DISPLAY_QGE) }
     var targetGuestRefreshRateHz by remember { mutableIntStateOf(60) }
     val createSheetCtx = androidx.compose.ui.platform.LocalContext.current
     var pointerSpeedPref by remember {

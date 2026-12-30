@@ -235,7 +235,7 @@ object VmBootHealthAdvisor {
                 tuned.displayBackend == QemuCommandBuilder.DISPLAY_SDL_NATIVE &&
                 !preFlight.capabilities.supportsNativeSdl
             ) {
-                QemuCommandBuilder.DISPLAY_VNC
+                QemuCommandBuilder.DISPLAY_QGE
             } else {
                 tuned.displayBackend
             },

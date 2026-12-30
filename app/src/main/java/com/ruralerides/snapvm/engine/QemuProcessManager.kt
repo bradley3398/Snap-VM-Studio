@@ -171,6 +171,9 @@ class QemuProcessManager(
 
     private var shutdownTimeoutJob: Job? = null
     private var watchdogMilestoneJob: Job? = null
+    private var backgroundBalloonJob: Job? = null
+    @Volatile
+    private var backgroundBalloonApplied: Boolean = false
 
     @Volatile
     var autoBootAnyKeyEnabled: Boolean = true
@@ -645,6 +648,9 @@ class QemuProcessManager(
             _watchdogRecommendation.value = null
             watchdogMilestoneJob?.cancel()
             watchdogMilestoneJob = null
+            backgroundBalloonJob?.cancel()
+            backgroundBalloonJob = null
+            backgroundBalloonApplied = false
             _lastLaunchedVm.value = vm
             _nicLinkUp.value = vm.ethernetEnabled
             _hotPluggedUsbId.value = null
@@ -1080,7 +1086,7 @@ class QemuProcessManager(
                     v
                 }
                 if (usesVmvgaSideBySideBinary && ramAdjusted.displayBackend.equals(QemuCommandBuilder.DISPLAY_SPICE, ignoreCase = true)) {
-                    ramAdjusted.copy(displayBackend = QemuCommandBuilder.DISPLAY_VNC)
+                    ramAdjusted.copy(displayBackend = QemuCommandBuilder.DISPLAY_QGE)
                 } else {
                     ramAdjusted
                 }
@@ -1625,7 +1631,10 @@ class QemuProcessManager(
                 } else {
                     launchTunerConfig
                 }
-                val effectiveLaunchDisplayPath = resolvedTunerConfig.effectiveLaunchDisplayPath()
+                val adapterSupportsAhb = QemuCommandBuilder.supportsAhbDirectDisplay(effectiveVmForPlan)
+                val effectiveLaunchDisplayPath = resolvedTunerConfig.effectiveLaunchDisplayPath(
+                    supportsAhbDirect = adapterSupportsAhb
+                )
                 _liveDisplayPathMode.value = effectiveLaunchDisplayPath
                 val wantsSnapQge = !safe2dBoot &&
                     !safeSeaBiosMinimalFallback &&
@@ -1634,6 +1643,7 @@ class QemuProcessManager(
                     effectiveLaunchDisplayPath != LiveDisplayPathMode.VNC_FALLBACK
                 val launchAhbEnabled = !safe2dBoot &&
                     binaryHasSnapQge &&
+                    adapterSupportsAhb &&
                     effectiveVmForPlan.snapQgeAhbEnabled &&
                     effectiveLaunchDisplayPath == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
                 val launchRefreshHz = SnapQgeDisplayClient.normalizeDefaultRefreshRateHz(
@@ -1669,6 +1679,11 @@ class QemuProcessManager(
                             "SYSTEM",
                             "[SNAPVM-QGE] Auto-Heal quirk active -> launching directly on 2D-memfd Safe (${resolvedTunerConfig.autoHealAhbReason ?: "previous AHB fallback"})"
                         )
+                    } else if (!adapterSupportsAhb && effectiveLaunchDisplayPath == LiveDisplayPathMode.MEMFD_2D_SAFE) {
+                        appendLog(
+                            "SYSTEM",
+                            "[SNAPVM-QGE] 2D-only adapter (${effectiveVmForPlan.vgaCard}, 3D=${effectiveVmForPlan.enable3dAcceleration}) -> binding directly to 2D-memfd Safe (SNAPVM_QGE_AHB=0, no AHB fences required)"
+                        )
                     }
                     val qgeDir = File(context.filesDir, "qge").apply { mkdirs() }
                     val qgeSockFile = File(qgeDir, "qge_vm_${effectiveVmForPlan.id}.sock")
@@ -1678,12 +1693,22 @@ class QemuProcessManager(
                         ahbDirectEnabled = launchAhbEnabled,
                         onStatusLog = { msg -> appendLog("SYSTEM", msg) },
                         onAhbWatchdogFallback = { reason ->
-                            if (launchAhbEnabled) {
-                                VmRuntimeTunerStore.recordAutoHealAhbFallback(context, effectiveVmForPlan.id, reason)
+                            val shouldPersistAhbQuirk = shouldPersistAhbQuirk(
+                                launchAhbEnabled = launchAhbEnabled,
+                                alreadyRecorded = resolvedTunerConfig.autoHealAhbFallback,
+                                currentMode = _liveDisplayPathMode.value
+                            )
+                            if (shouldPersistAhbQuirk) {
+                                VmRuntimeTunerStore.recordAutoHealAhbFallback(
+                                    context = context,
+                                    vmId = effectiveVmForPlan.id,
+                                    reason = reason,
+                                    preserveExistingReason = true
+                                )
                             } else {
                                 appendLog(
                                     "SYSTEM",
-                                    "[SNAPVM-QGE] Skipping Auto-Heal AHB quirk persistence (SNAPVM_QGE_AHB=0 already active, reason=$reason)"
+                                    "[SNAPVM-QGE] Skipping Auto-Heal AHB quirk persistence (ahb=$launchAhbEnabled, alreadyRecorded=${resolvedTunerConfig.autoHealAhbFallback}, mode=${_liveDisplayPathMode.value.storageKey}, source=qge_watchdog, reason=$reason)"
                                 )
                             }
                             _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
@@ -1772,6 +1797,25 @@ class QemuProcessManager(
                     "SYSTEM",
                     "Env: LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]} GPU=$loggedGpuMode BOOT=${effectiveVm.bootloaderMode}"
                 )
+                scope.launch(Dispatchers.IO) {
+                    val binSize = runCatching { targetBinFile.length() }.getOrDefault(0L)
+                    val sha12 = computeCachedBinarySha256Prefix(targetBinFile)
+                    val vgpuGen = extractVgpuGenFromArgs(plan.commandArgs)
+                    appendLog(
+                        "SYSTEM",
+                        formatBuildFingerprintLine(
+                            appVersionName = com.ruralerides.snapvm.BuildConfig.VERSION_NAME,
+                            appVersionCode = com.ruralerides.snapvm.BuildConfig.VERSION_CODE,
+                            binaryName = targetBinaryName,
+                            binarySizeBytes = binSize,
+                            sha256Prefix12 = sha12,
+                            hasQge = binaryHasSnapQge,
+                            vgpuGen = vgpuGen,
+                            displayMode = effectiveLaunchDisplayPath,
+                            ahbEnabled = launchAhbEnabled
+                        )
+                    )
+                }
                 val gpuProfile = QemuCommandBuilder.gpuFirmwareDriverProfile(effectiveVm.vgaCard, effectiveVm.bootloaderMode)
                 val romFile = File(preFlight.qemuShareDir, gpuProfile.romFileName)
                 appendLog(
@@ -2205,16 +2249,22 @@ class QemuProcessManager(
                                         initialAttemptCrashSignalLine = text
                                     }
                                     if (text.contains("[SNAPVM-VMVGA-WATCHDOG]") || text.contains("[SNAPVM-QGE-WATCHDOG]")) {
-                                        if (launchAhbEnabled) {
+                                        val shouldPersistAhbQuirk = shouldPersistAhbQuirk(
+                                            launchAhbEnabled = launchAhbEnabled,
+                                            alreadyRecorded = resolvedTunerConfig.autoHealAhbFallback,
+                                            currentMode = _liveDisplayPathMode.value
+                                        )
+                                        if (shouldPersistAhbQuirk) {
                                             VmRuntimeTunerStore.recordAutoHealAhbFallback(
-                                                context,
-                                                effectiveVmForPlan.id,
-                                                text.trim().take(160)
+                                                context = context,
+                                                vmId = effectiveVmForPlan.id,
+                                                reason = text.trim().take(160),
+                                                preserveExistingReason = true
                                             )
                                         } else {
                                             appendLog(
                                                 "SYSTEM",
-                                                "[SNAPVM-QGE] Skipping Auto-Heal AHB quirk persistence (SNAPVM_QGE_AHB=0 already active, source=stderr_watchdog)"
+                                                "[SNAPVM-QGE] Skipping Auto-Heal AHB quirk persistence (ahb=$launchAhbEnabled, alreadyRecorded=${resolvedTunerConfig.autoHealAhbFallback}, mode=${_liveDisplayPathMode.value.storageKey}, source=stderr_watchdog)"
                                             )
                                         }
                                         _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
@@ -3165,15 +3215,54 @@ class QemuProcessManager(
     }
 
     fun onAppBackgroundStateChanged(isBackground: Boolean, vm: VirtualMachineEntity?) {
+        backgroundBalloonJob?.cancel()
+        backgroundBalloonJob = null
         val targetVm = vm ?: _lastLaunchedVm.value ?: return
         if (!targetVm.virtioBalloonEnabled || _processState.value != QemuProcessState.RUNNING) return
         val sockPath = _activeQmpSocketPath.value ?: return
-        scope.launch(Dispatchers.IO) {
-            val ceilingMb = activeLaunchedRamMb.takeIf { it > 0 } ?: targetVm.ramLimitMb
-            val rawTargetMb = if (isBackground) ceilingMb / 2 else ceilingMb
-            val targetMb = QemuCommandBuilder.clampBalloonTargetMb(rawTargetMb, ceilingMb)
-            val res = qmpClient.setBalloonMemoryMb(sockPath, targetMb)
-            appendLog("QMP", "[BALLOON] ${if (isBackground) "App backgrounded" else "App foregrounded"} (cap=${ceilingMb}MB) -> ${res.message}")
+        if (isBackground) {
+            backgroundBalloonJob = scope.launch(Dispatchers.IO) {
+                kotlinx.coroutines.delay(BACKGROUND_BALLOON_DEBOUNCE_MS)
+                if (_processState.value != QemuProcessState.RUNNING) return@launch
+                val ceilingMb = activeLaunchedRamMb.takeIf { it > 0 } ?: targetVm.ramLimitMb
+                val headroom = SnapResourceFocusEngine.readHostMemoryHeadroom()
+                val decision = evaluateBackgroundBalloonShrink(
+                    isBackground = true,
+                    ceilingMb = ceilingMb,
+                    memAvailableMb = headroom.memAvailableMb,
+                    memTotalMb = headroom.memTotalMb
+                )
+                if (!decision.shouldApply) {
+                    appendLog(
+                        "QMP",
+                        "[BALLOON] App backgrounded skipped (cap=${ceilingMb}MB memAvail=${headroom.memAvailableMb}MB memTotal=${headroom.memTotalMb}MB pressure=${decision.pressure} reason=${decision.reason})"
+                    )
+                    return@launch
+                }
+                val res = qmpClient.setBalloonMemoryMb(sockPath, decision.targetMb)
+                if (res.success) {
+                    backgroundBalloonApplied = true
+                }
+                appendLog(
+                    "QMP",
+                    "[BALLOON] App backgrounded applied target=${decision.targetMb}MB (cap=${ceilingMb}MB memAvail=${headroom.memAvailableMb}MB memTotal=${headroom.memTotalMb}MB pressure=${decision.pressure} reason=${decision.reason}) -> ${res.message}"
+                )
+            }
+        } else {
+            if (!backgroundBalloonApplied) {
+                return
+            }
+            backgroundBalloonApplied = false
+            scope.launch(Dispatchers.IO) {
+                val ceilingMb = activeLaunchedRamMb.takeIf { it > 0 } ?: targetVm.ramLimitMb
+                val headroom = SnapResourceFocusEngine.readHostMemoryHeadroom()
+                val targetMb = QemuCommandBuilder.clampBalloonTargetMb(ceilingMb, ceilingMb)
+                val res = qmpClient.setBalloonMemoryMb(sockPath, targetMb)
+                appendLog(
+                    "QMP",
+                    "[BALLOON] App foregrounded restore target=${targetMb}MB (cap=${ceilingMb}MB memAvail=${headroom.memAvailableMb}MB memTotal=${headroom.memTotalMb}MB) -> ${res.message}"
+                )
+            }
         }
     }
 
@@ -3463,6 +3552,9 @@ class QemuProcessManager(
         shutdownTimeoutJob = null
         watchdogMilestoneJob?.cancel()
         watchdogMilestoneJob = null
+        backgroundBalloonJob?.cancel()
+        backgroundBalloonJob = null
+        backgroundBalloonApplied = false
         _isShuttingDownCleanly.value = false
         releaseCpuWakeLock()
         scope.launch(Dispatchers.IO) {
@@ -4682,6 +4774,113 @@ class QemuProcessManager(
                 loaderDir = null,
                 diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 Turnip ICD unavailable or missing VK_KHR_surface — keeping Android system /system/lib64/libvulkan.so (DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]})"
             )
+        }
+
+        const val BACKGROUND_BALLOON_DEBOUNCE_MS = 15_000L
+
+        private val VGPU_ARG_REGEX = Regex("""vgpu=(\d+)""")
+        private val binarySha256Cache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+        data class BackgroundBalloonDecision(
+            val shouldApply: Boolean,
+            val targetMb: Int,
+            val pressure: SnapResourceFocusEngine.MemoryPressureLevel,
+            val reason: String
+        )
+
+        fun shouldPersistAhbQuirk(
+            launchAhbEnabled: Boolean,
+            alreadyRecorded: Boolean,
+            currentMode: LiveDisplayPathMode
+        ): Boolean = launchAhbEnabled &&
+            !alreadyRecorded &&
+            currentMode == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
+
+        fun evaluateBackgroundBalloonShrink(
+            isBackground: Boolean,
+            ceilingMb: Int,
+            memAvailableMb: Int,
+            memTotalMb: Int
+        ): BackgroundBalloonDecision {
+            val clampedCeiling = QemuCommandBuilder.clampBalloonTargetMb(ceilingMb, ceilingMb)
+            if (!isBackground) {
+                return BackgroundBalloonDecision(
+                    shouldApply = true,
+                    targetMb = clampedCeiling,
+                    pressure = SnapResourceFocusEngine.MemoryPressureLevel.HEALTHY,
+                    reason = "foreground_restore"
+                )
+            }
+            if (memTotalMb <= 0) {
+                return BackgroundBalloonDecision(
+                    shouldApply = false,
+                    targetMb = clampedCeiling,
+                    pressure = SnapResourceFocusEngine.MemoryPressureLevel.HEALTHY,
+                    reason = "meminfo_unreadable"
+                )
+            }
+            val eval = SnapResourceFocusEngine.evaluateOomShield(memAvailableMb, memTotalMb)
+            return if (eval.pressure == SnapResourceFocusEngine.MemoryPressureLevel.HEALTHY) {
+                BackgroundBalloonDecision(
+                    shouldApply = false,
+                    targetMb = clampedCeiling,
+                    pressure = eval.pressure,
+                    reason = "host_ram_healthy"
+                )
+            } else {
+                val targetMb = QemuCommandBuilder.clampBalloonTargetMb(ceilingMb / 2, ceilingMb)
+                BackgroundBalloonDecision(
+                    shouldApply = true,
+                    targetMb = targetMb,
+                    pressure = eval.pressure,
+                    reason = "host_ram_pressure_${eval.pressure.name.lowercase()}"
+                )
+            }
+        }
+
+        fun extractVgpuGenFromArgs(commandArgs: List<String>): String {
+            for (arg in commandArgs) {
+                val match = VGPU_ARG_REGEX.find(arg)
+                if (match != null) return match.groupValues[1]
+            }
+            return "none"
+        }
+
+        fun formatBuildFingerprintLine(
+            appVersionName: String,
+            appVersionCode: Int,
+            binaryName: String,
+            binarySizeBytes: Long,
+            sha256Prefix12: String,
+            hasQge: Boolean,
+            vgpuGen: String,
+            displayMode: LiveDisplayPathMode,
+            ahbEnabled: Boolean
+        ): String =
+            "[SNAPVM-BUILD-FP] app=$appVersionName($appVersionCode) bin=$binaryName size=$binarySizeBytes sha256=$sha256Prefix12 hasQge=${if (hasQge) 1 else 0} vgpu=$vgpuGen display=${displayMode.storageKey} ahb=${if (ahbEnabled) 1 else 0}"
+
+        fun computeCachedBinarySha256Prefix(file: File): String {
+            if (!file.isFile || !file.canRead()) return "unreadable"
+            val size = runCatching { file.length() }.getOrDefault(-1L)
+            val mtime = runCatching { file.lastModified() }.getOrDefault(-1L)
+            val cacheKey = "${file.absolutePath}:$size:$mtime"
+            binarySha256Cache[cacheKey]?.let { return it }
+            val digestHex = runCatching {
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(64 * 1024)
+                file.inputStream().use { ins ->
+                    while (true) {
+                        val read = ins.read(buf)
+                        if (read <= 0) break
+                        md.update(buf, 0, read)
+                    }
+                }
+                md.digest().take(6).joinToString("") { "%02x".format(it) }
+            }.getOrElse { err ->
+                "err_${err.javaClass.simpleName}"
+            }
+            binarySha256Cache[cacheKey] = digestHex
+            return digestHex
         }
     }
 }

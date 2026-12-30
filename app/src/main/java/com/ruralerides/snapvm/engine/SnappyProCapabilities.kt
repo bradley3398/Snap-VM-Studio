@@ -312,7 +312,7 @@ object SnappyProCapabilities {
             tpm2Enabled = guestProfile.needsTpm2,
             nicModel = nic,
             storageController = storageBus,
-            displayBackend = QemuCommandBuilder.DISPLAY_VNC,
+            displayBackend = QemuCommandBuilder.DISPLAY_QGE,
             displayResolution = resolution,
             useUnixSocketVnc = true
         )

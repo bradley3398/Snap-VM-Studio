@@ -405,7 +405,7 @@ object UtmBundleCodec {
             uefiBiosUri = uefiFile?.absolutePath,
             uefiBiosName = uefiFile?.name,
             useKvmIfAvailable = cfg.hypervisor,
-            displayBackend = if (useSpiceDisplay) QemuCommandBuilder.DISPLAY_SPICE else QemuCommandBuilder.DISPLAY_VNC,
+            displayBackend = if (useSpiceDisplay) QemuCommandBuilder.DISPLAY_SPICE else QemuCommandBuilder.DISPLAY_QGE,
             displayPort = 5900,
             virglOpenGlEs = use3d,
             vGpuEnabled = true,

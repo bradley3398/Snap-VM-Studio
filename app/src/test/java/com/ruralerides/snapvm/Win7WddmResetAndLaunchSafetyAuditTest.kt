@@ -435,11 +435,12 @@ class Win7WddmResetAndLaunchSafetyAuditTest {
         val qgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
         val qemuBuildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
 
-        // (A) Kotlin: do not re-persist AHB Auto-Heal quirk when SNAPVM_QGE_AHB=0 is already active
+        // (A) Kotlin: do not re-persist AHB Auto-Heal quirk unless launching in AUTO_AHB_TO_MEMFD with AHB on and not already recorded
         assertTrue(
-            "onAhbWatchdogFallback must guard recordAutoHealAhbFallback with launchAhbEnabled",
-            qpm.contains("if (launchAhbEnabled) {\n                                VmRuntimeTunerStore.recordAutoHealAhbFallback") &&
-                qpm.contains("Skipping Auto-Heal AHB quirk persistence (SNAPVM_QGE_AHB=0 already active")
+            "onAhbWatchdogFallback must guard recordAutoHealAhbFallback with shouldPersistAhbQuirk",
+            qpm.contains("val shouldPersistAhbQuirk = shouldPersistAhbQuirk(") &&
+                qpm.contains("if (shouldPersistAhbQuirk) {\n                                VmRuntimeTunerStore.recordAutoHealAhbFallback(") &&
+                qpm.contains("Skipping Auto-Heal AHB quirk persistence (ahb=\$launchAhbEnabled")
         )
 
         // (B1) snapvm_qge.c: console getter, full-frame dirty bounds on switch/rebind/force_2d, src+dst RGB logs
@@ -476,10 +477,10 @@ class Win7WddmResetAndLaunchSafetyAuditTest {
         val qgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
         val qemuBuildSh = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
 
-        // (A) Kotlin: stderr watchdog loop must guard recordAutoHealAhbFallback with launchAhbEnabled
+        // (A) Kotlin: stderr watchdog loop must guard recordAutoHealAhbFallback with shouldPersistAhbQuirk
         assertTrue(
-            "stderr watchdog listener must guard recordAutoHealAhbFallback with launchAhbEnabled",
-            qpm.contains("if (launchAhbEnabled) {\n                                            VmRuntimeTunerStore.recordAutoHealAhbFallback") &&
+            "stderr watchdog listener must guard recordAutoHealAhbFallback with shouldPersistAhbQuirk",
+            qpm.contains("if (shouldPersistAhbQuirk) {\n                                            VmRuntimeTunerStore.recordAutoHealAhbFallback(") &&
                 qpm.contains("source=stderr_watchdog")
         )
 
@@ -567,6 +568,202 @@ class Win7WddmResetAndLaunchSafetyAuditTest {
         )
 
         // Win7 vmvga.vgpu=9 stays unchanged
+        assertTrue(aeroSrc.contains("if (isWin10Or11) 10 else 9"))
+    }
+
+    @Test
+    fun `qge defaults across non-vnc 2d and vgpu adapters with 2d-memfd binding and auto-heal guards intact`() {
+        val repoRoot = resolveRepoRoot()
+        val pmSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuProcessManager.kt").readText()
+        val aeroSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuNextGenGpuAndAeroEngine.kt").readText()
+
+        // 1. Default VirtualMachineEntity uses QGE
+        val baseVm = VirtualMachineEntity(
+            name = "Default QGE VM",
+            osFamily = "Linux",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 2,
+            ramLimitMb = 2048,
+            primaryImageUri = "content://test/disk.qcow2",
+            primaryImageName = "disk.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 1024L
+        )
+        assertEquals(QemuCommandBuilder.DISPLAY_QGE, baseVm.displayBackend)
+
+        // 2. Every non-RDP, non-SPICE preset defaults to QGE; RDP/SPICE/Safe2D stay intact
+        for (preset in QemuCommandBuilder.VM_PRESETS) {
+            when (preset.id) {
+                "WIN11_ARM64_MAX_PERF_MINIMAL" -> assertEquals(QemuCommandBuilder.DISPLAY_RDP, preset.displayBackend)
+                "UTM_SPICE_WORKSTATION" -> assertEquals(QemuCommandBuilder.DISPLAY_SPICE, preset.displayBackend)
+                else -> assertEquals("Preset ${preset.id} must default to QGE", QemuCommandBuilder.DISPLAY_QGE, preset.displayBackend)
+            }
+        }
+        val safe2d = QemuCommandBuilder.applySafe2dBootOverrides(baseVm.copy(vgaCard = "vmvga-aero-dxvk", enable3dAcceleration = true))
+        assertEquals(QemuCommandBuilder.DISPLAY_VNC, safe2d.displayBackend)
+        assertFalse(safe2d.snapQgeAhbEnabled)
+
+        // 3. Explicit opt-in overrides preserved
+        assertEquals(QemuCommandBuilder.DISPLAY_VNC, QemuCommandBuilder.defaultDisplayBackendForAdapter("VNC"))
+        assertEquals(QemuCommandBuilder.DISPLAY_RDP, QemuCommandBuilder.defaultDisplayBackendForAdapter("rdp"))
+        assertEquals(QemuCommandBuilder.DISPLAY_SPICE, QemuCommandBuilder.defaultDisplayBackendForAdapter("SPICE"))
+        assertEquals(QemuCommandBuilder.DISPLAY_SDL2, QemuCommandBuilder.defaultDisplayBackendForAdapter("SDL2"))
+        assertEquals(QemuCommandBuilder.DISPLAY_SDL_NATIVE, QemuCommandBuilder.defaultDisplayBackendForAdapter("SDL_NATIVE"))
+        assertEquals(QemuCommandBuilder.DISPLAY_QGE, QemuCommandBuilder.defaultDisplayBackendForAdapter(null))
+        assertEquals(QemuCommandBuilder.DISPLAY_QGE, QemuCommandBuilder.defaultDisplayBackendForAdapter(""))
+
+        // 4. 2D-only adapters do not require AHB fences; 3D vGPU adapters remain AHB-capable
+        for (card in listOf(
+            "std", "cirrus-vga", "qxl-vga", "qxl", "ramfb", "bochs-display",
+            "secondary-vga", "intel-hd-graphics", "ati-vga", "ati-rage128", "ati-rv100",
+            "retro-3dfx-softgpu"
+        )) {
+            assertFalse(
+                "2D card $card must not require AHB fences",
+                QemuCommandBuilder.supportsAhbDirectDisplay(baseVm.copy(vgaCard = card, enable3dAcceleration = true, virglOpenGlEs = true))
+            )
+        }
+        for (card in listOf("virtio-gpu-pci", "virtio-vga", "vmware-svga", "vmvga-aero-dxvk")) {
+            assertFalse(
+                "2D-mode $card (3D off) must bind to 2D-memfd",
+                QemuCommandBuilder.supportsAhbDirectDisplay(baseVm.copy(vgaCard = card, enable3dAcceleration = false, virglOpenGlEs = false))
+            )
+        }
+        assertTrue(
+            "3D vmvga-aero-dxvk must support AHB direct",
+            QemuCommandBuilder.supportsAhbDirectDisplay(baseVm.copy(vgaCard = "vmvga-aero-dxvk", enable3dAcceleration = true))
+        )
+        assertTrue(
+            "3D virtio-vga-gl must support AHB direct",
+            QemuCommandBuilder.supportsAhbDirectDisplay(baseVm.copy(vgaCard = "virtio-vga-gl", enable3dAcceleration = true, virglOpenGlEs = true))
+        )
+
+        // 5. effectiveLaunchDisplayPath binds 2D-only adapters to MEMFD_2D_SAFE while preserving explicit VNC/quirks
+        val defaultTuner = com.ruralerides.snapvm.engine.VmRuntimeTunerConfig()
+        assertEquals(
+            com.ruralerides.snapvm.engine.LiveDisplayPathMode.MEMFD_2D_SAFE,
+            defaultTuner.effectiveLaunchDisplayPath(supportsAhbDirect = false)
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.LiveDisplayPathMode.AUTO_AHB_TO_MEMFD,
+            defaultTuner.effectiveLaunchDisplayPath(supportsAhbDirect = true)
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.LiveDisplayPathMode.VNC_FALLBACK,
+            defaultTuner.copy(displayPathMode = com.ruralerides.snapvm.engine.LiveDisplayPathMode.VNC_FALLBACK)
+                .effectiveLaunchDisplayPath(supportsAhbDirect = false)
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.LiveDisplayPathMode.VNC_FALLBACK,
+            defaultTuner.copy(autoHealVncFallback = true)
+                .effectiveLaunchDisplayPath(supportsAhbDirect = false)
+        )
+        assertFalse(defaultTuner.hasActiveAutoHealQuirk)
+
+        // 6. QemuProcessManager keeps adapterSupportsAhb gating, Auto-Heal guards, and SNAPVM_QGE_* wiring intact
+        assertTrue(pmSrc.contains("val adapterSupportsAhb = QemuCommandBuilder.supportsAhbDirectDisplay(effectiveVmForPlan)"))
+        assertTrue(pmSrc.contains("supportsAhbDirect = adapterSupportsAhb"))
+        assertTrue(pmSrc.contains("if (shouldPersistAhbQuirk) {"))
+        assertTrue(pmSrc.contains("if (shouldPersistVncQuirk) {"))
+        assertTrue(pmSrc.contains("put(\"SNAPVM_QGE_AHB\", if (launchAhbEnabled) \"1\" else \"0\")"))
+        assertTrue(pmSrc.contains("put(\"SNAPVM_QGE_SOCK\", activeQgeSocketPathForEnv)"))
+        assertTrue(pmSrc.contains("ramAdjusted.copy(displayBackend = QemuCommandBuilder.DISPLAY_QGE)"))
+
+        // 7. Win7 vmvga.vgpu=9 stays unchanged
+        assertTrue(aeroSrc.contains("if (isWin10Or11) 10 else 9"))
+    }
+
+    @Test
+    fun `ahb quirk guard, balloon debounce policy, build fp header, and phase2 rev markers are wired`() {
+        val repoRoot = resolveRepoRoot()
+        val pmSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuProcessManager.kt").readText()
+        val qgeSrc = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
+        val shSrc = File(repoRoot, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        val aeroSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/QemuNextGenGpuAndAeroEngine.kt").readText()
+
+        // AHB quirk transition guard
+        assertTrue(
+            com.ruralerides.snapvm.engine.QemuProcessManager.shouldPersistAhbQuirk(
+                launchAhbEnabled = true,
+                alreadyRecorded = false,
+                currentMode = com.ruralerides.snapvm.engine.LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
+            )
+        )
+        assertFalse(
+            com.ruralerides.snapvm.engine.QemuProcessManager.shouldPersistAhbQuirk(
+                launchAhbEnabled = false,
+                alreadyRecorded = false,
+                currentMode = com.ruralerides.snapvm.engine.LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
+            )
+        )
+        assertFalse(
+            com.ruralerides.snapvm.engine.QemuProcessManager.shouldPersistAhbQuirk(
+                launchAhbEnabled = true,
+                alreadyRecorded = true,
+                currentMode = com.ruralerides.snapvm.engine.LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
+            )
+        )
+        assertFalse(
+            com.ruralerides.snapvm.engine.QemuProcessManager.shouldPersistAhbQuirk(
+                launchAhbEnabled = true,
+                alreadyRecorded = false,
+                currentMode = com.ruralerides.snapvm.engine.LiveDisplayPathMode.MEMFD_2D_SAFE
+            )
+        )
+
+        // Background balloon policy skips shrink when host RAM is healthy or meminfo unreadable
+        val healthy = com.ruralerides.snapvm.engine.QemuProcessManager.evaluateBackgroundBalloonShrink(
+            isBackground = true, ceilingMb = 1891, memAvailableMb = 6000, memTotalMb = 12000
+        )
+        assertFalse(healthy.shouldApply)
+        assertEquals("host_ram_healthy", healthy.reason)
+
+        val unreadable = com.ruralerides.snapvm.engine.QemuProcessManager.evaluateBackgroundBalloonShrink(
+            isBackground = true, ceilingMb = 1891, memAvailableMb = 0, memTotalMb = 0
+        )
+        assertFalse(unreadable.shouldApply)
+        assertEquals("meminfo_unreadable", unreadable.reason)
+
+        val pressure = com.ruralerides.snapvm.engine.QemuProcessManager.evaluateBackgroundBalloonShrink(
+            isBackground = true, ceilingMb = 1891, memAvailableMb = 600, memTotalMb = 12000
+        )
+        assertTrue(pressure.shouldApply)
+        assertTrue(pressure.targetMb < 1891)
+
+        // Build fingerprint line & vgpu extraction
+        assertEquals("9", com.ruralerides.snapvm.engine.QemuProcessManager.extractVgpuGenFromArgs(listOf("-device", "vmvga,vgpu=9")))
+        assertEquals("none", com.ruralerides.snapvm.engine.QemuProcessManager.extractVgpuGenFromArgs(listOf("-vga", "std")))
+        val fpLine = com.ruralerides.snapvm.engine.QemuProcessManager.formatBuildFingerprintLine(
+            appVersionName = "79.0.0",
+            appVersionCode = 79,
+            binaryName = "libqemu-system-x86_64-vmvga.so",
+            binarySizeBytes = 32895040L,
+            sha256Prefix12 = "0123456789ab",
+            hasQge = true,
+            vgpuGen = "9",
+            displayMode = com.ruralerides.snapvm.engine.LiveDisplayPathMode.AUTO_AHB_TO_MEMFD,
+            ahbEnabled = true
+        )
+        assertTrue(fpLine.startsWith("[SNAPVM-BUILD-FP] "))
+        assertTrue(fpLine.contains("sha256=0123456789ab"))
+        assertTrue(fpLine.contains("vgpu=9"))
+
+        // Source-level wiring checks
+        assertTrue(pmSrc.contains("BACKGROUND_BALLOON_DEBOUNCE_MS"))
+        assertTrue(pmSrc.contains("preserveExistingReason = true"))
+        assertTrue(pmSrc.contains("formatBuildFingerprintLine("))
+        assertTrue(qgeSrc.contains("SNAPQGE_BUILD_REV"))
+        assertTrue(qgeSrc.contains("qgeRev=%s"))
+        assertTrue(qgeSrc.contains("g_qge_switch_log_count < 24u"))
+        assertTrue(qgeSrc.contains("SNAPQGE_SWITCH_COOLDOWN_NS"))
+        assertTrue(shSrc.contains("snapvm_sample_nonzero_bytes"))
+        assertTrue(shSrc.contains("snapvm_suppress_black_last_sid"))
+        assertTrue(shSrc.contains("[SNAPVM-VMVGA-BUILD]"))
+        assertTrue(shSrc.contains("[SNAPVM-VMVGA-MOB] path=2d-cpu"))
+        assertTrue(shSrc.contains("[SNAPVM-VMVGA-MOB] path=3d"))
+        assertTrue(shSrc.contains("[SNAPVM-VMVGA-SURF] event=%s path=3d"))
+        assertTrue(shSrc.contains("[SNAPVM-VMVGA-SURF] event=%s path=2d"))
+        assertTrue(shSrc.contains("[SNAPVM-VMVGA-SURF] event=destroy"))
         assertTrue(aeroSrc.contains("if (isWin10Or11) 10 else 9"))
     }
 }

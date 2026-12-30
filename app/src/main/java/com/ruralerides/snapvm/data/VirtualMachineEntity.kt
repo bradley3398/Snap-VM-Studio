@@ -21,7 +21,7 @@ data class VirtualMachineEntity(
     val uefiBiosUri: String? = null,
     val uefiBiosName: String? = null,
     val useKvmIfAvailable: Boolean = true,
-    val displayBackend: String = "VNC", // "SDL2", "SPICE", "VNC"
+    val displayBackend: String = "QGE", // "QGE", "VNC", "SPICE", "SDL2", "RDP"
     val displayPort: Int = 5900,
     val virglOpenGlEs: Boolean = false, // virtio-gpu-gl-pci vs virtio-gpu-pci
     val turnipZinkEnabled: Boolean = true, // Mesa Turnip Adreno Vulkan + Zink OpenGL-over-Vulkan
