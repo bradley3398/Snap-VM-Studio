@@ -561,12 +561,12 @@ class PreLaunchRamReclaimAndLiveTunerTest {
             qgeC.contains("bpp == 3")
         )
         assertTrue(
-            "snapvm_qge.c must route [SNAPVM-QGE-INPUT] to stdout, not stderr",
-            qgeC.contains("fprintf(stdout,\n                \"[SNAPVM-QGE-INPUT]")
+            "snapvm_qge.c must route [SNAPVM-QGE-INPUT] to unbuffered stderr",
+            qgeC.contains("fprintf(stderr,\n                \"[SNAPVM-QGE-INPUT]")
         )
         assertTrue(
-            "snapvm_qge.c must emit delayed [SNAPVM-QGE-DIAG] wddm_sample to stdout",
-            qgeC.contains("fprintf(stdout,\n                    \"[SNAPVM-QGE-DIAG] wddm_sample")
+            "snapvm_qge.c must emit delayed [SNAPVM-QGE-DIAG] wddm_sample to unbuffered stderr",
+            qgeC.contains("fprintf(stderr,\n                    \"[SNAPVM-QGE-DIAG] wddm_sample")
         )
 
         val vmvgaScript = File("../scripts/phase2/build_qemu_vmvga_android.sh").readText()
@@ -631,12 +631,12 @@ class PreLaunchRamReclaimAndLiveTunerTest {
             dxvkScript.contains("""vendorId == 0x5143u && std::strcmp(name, "VK_KHR_shader_float_controls") == 0""")
         )
 
-        // 2. One-shot 3s [SNAPVM-VMVGA-DIAG] stdout telemetry + strict pageflip=1 log deduplication
+        // 2. One-shot 3s [SNAPVM-VMVGA-DIAG] unbuffered stderr telemetry + strict pageflip=1 log deduplication
         val vmvgaScript = File("../scripts/phase2/build_qemu_vmvga_android.sh").readText()
         assertTrue(
-            "build_qemu_vmvga_android.sh must print one-shot [SNAPVM-VMVGA-DIAG] to stdout ~3s after SVGA_REG_ENABLE=1",
+            "build_qemu_vmvga_android.sh must print one-shot [SNAPVM-VMVGA-DIAG] to stderr ~3s after SVGA_REG_ENABLE=1",
             vmvgaScript.contains("SNAPVM_VMVGA_DIAG_ONESHOT") &&
-                vmvgaScript.contains("fprintf(stdout,") &&
+                vmvgaScript.contains("fprintf(stderr,") &&
                 vmvgaScript.contains("[SNAPVM-VMVGA-DIAG] phase=%s presents=%llu blits=%llu readbackOk=%llu readbackFail=%llu ") &&
                 vmvgaScript.contains("wsiAcquireOk=%llu wsiAcquireErr=%llu ahbSent=%llu vramMb=%u ")
         )

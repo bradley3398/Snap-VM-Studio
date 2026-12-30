@@ -326,6 +326,11 @@ class SnapQgeDisplayClient(
     }
 
     fun currentFramebufferSize(): Pair<Int, Int> {
+        val handle = nativeHandle
+        if (handle != 0L && _state.value.active) {
+            val pollBuf = IntArray(5)
+            pollAndPublishNativeState(handle, pollBuf)
+        }
         val st = _state.value
         val w = st.fbWidth.takeIf { it > 0 } ?: initialFallbackWidth
         val h = st.fbHeight.takeIf { it > 0 } ?: initialFallbackHeight

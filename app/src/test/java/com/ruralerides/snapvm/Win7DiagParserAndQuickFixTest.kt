@@ -5,8 +5,10 @@ import com.ruralerides.snapvm.engine.DebugBundleExporter
 import com.ruralerides.snapvm.engine.DeviceHardwareProfiler
 import com.ruralerides.snapvm.engine.LiveDisplayPathMode
 import com.ruralerides.snapvm.engine.NativeBinaryAuditor
+import com.ruralerides.snapvm.engine.QemuProcessManager
 import com.ruralerides.snapvm.engine.VmRuntimeTunerConfig
 import com.ruralerides.snapvm.engine.VmRuntimeTunerStore
+import com.ruralerides.snapvm.engine.VmvgaVulkanIcdMode
 import com.ruralerides.snapvm.engine.Win7VmvgaDiagParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -327,5 +329,158 @@ class Win7DiagParserAndQuickFixTest {
         assertEquals(1, cmdFailReport.cmdEvents.size)
         assertTrue(cmdFailReport.buildRootCauseHeadline().contains("SVGA command/FIFO failure observed"))
         assertTrue(cmdFailReport.toFormattedSummary().contains("Command / FIFO Events (1):"))
+    }
+
+    @Test
+    fun `parser extracts post_d3d9_res draw breakdown, d3d9_rb samples, vk loader, aaudio, and cap_reached`() {
+        val logs = listOf(
+            "[SNAPVM-VMVGA-VK] loader=/system/lib64/libvulkan.so device=Adreno (TM) 830 vendor=0x5143",
+            "[SNAPVM-AAUDIO] stream_opened rate=48000 burst=192 capacity=8192",
+            "[SNAPVM-AAUDIO] xrun count=2 framesWritten=48000",
+            "[SNAPVM-VMVGA-READBACK] d3d9_rb sid=8 1024x768 nz=0/256 firstRgb=0x000000 cap_reached=1",
+            "[SNAPVM-VMVGA-DIAG] phase=post_d3d9_res presents=0 blits=0 gbUpdates=92 d3d9RbOk=2 d3d9Resident=1 d3d9ResTotal=2 lastRt0Sid=4294967295 activeSid=8 shadowNonZero=0 screenNonZero=0 conMatch=1 frontMatch=1 backingValid=0",
+            "[SNAPVM-VMVGA-CMDS] phase=post_d3d9_res drawPrim=14 draw=0 drawIdx=0 drawOk=0 drawStateReject=14 drawUnavail=0 drawFail=0 clear=1 surfCopy=922 stretchBlt=0 surfDma=0 intraCopy=0 gbUpImg=92 gbUpSurf=0 gbRb=2 gbZero=0 gmrfbBlit=0 cmd2dUpd=0 rectCopy=0 discardScreen=0 stalls=0 cbErr=0 d3d9ResTotal=2 d3d11ResTotal=0 lastRt0Sid=4294967295"
+        )
+        val report = Win7VmvgaDiagParser.parse(logs)
+        assertTrue(report.hasAnySignal)
+        assertEquals(listOf("post_d3d9_res"), report.diagPhasesSeen)
+        assertEquals(0L, report.latestCmdSummary?.drawOk)
+        assertEquals(14L, report.latestCmdSummary?.drawStateReject)
+        assertEquals(0L, report.latestCmdSummary?.drawUnavail)
+        assertEquals(0L, report.latestCmdSummary?.drawFail)
+        assertEquals(1, report.d3d9ReadbackSamples.size)
+        assertTrue(report.readbackErrors.isEmpty())
+        assertEquals(1, report.vkLoaderEvents.size)
+        assertEquals(2, report.aaudioEvents.size)
+        assertTrue(report.cappedTags.contains("SNAPVM-VMVGA-READBACK"))
+
+        val headline = report.buildRootCauseHeadline()
+        assertTrue(headline.contains("D3D9 draw calls dropped/failed"))
+        assertTrue(headline.contains("stateReject=14"))
+
+        val summary = report.toFormattedSummary()
+        assertTrue(summary.contains("drawOk=0 drawStateReject=14"))
+        assertTrue(summary.contains("D3D9 Readback Samples (1):"))
+        assertTrue(summary.contains("Vulkan Loader / GPU Events (1):"))
+        assertTrue(summary.contains("AAudio Events (2):"))
+        assertTrue(summary.contains("Capped Diagnostic Streams (cap_reached=1): SNAPVM-VMVGA-READBACK"))
+    }
+
+    @Test
+    fun `isBenignStderrWarning never hides real errors or watchdogs while keeping routine telemetry quiet`() {
+        val mustSurfaceAsError = listOf(
+            "err:   D3D9DeviceEx: Failed to create Vulkan swapchain",
+            "[DXVK] err: VkResult=-2",
+            "[SNAPVM-VMVGA-D3D9] fail stage=draw_primitive sid=8 hr=0x88760868",
+            "[SNAPVM-VMVGA-CMD] fail cmd=draw_primitives stage=state_reject sid=8",
+            "[SNAPVM-VMVGA-WATCHDOG] zero_presents elapsed=15s",
+            "[SNAPVM-QGE-WATCHDOG] sustained_all_black samples=3",
+            "[SNAPVM-VMVGA-D3D11] FAILED to initialize hr=0x80004005",
+            "[SNAPVM-VMVGA-VK] dlopen_failed lib=/tmp/bad.so err=file not found",
+            "[SNAPVM-AAUDIO] xrun count=4",
+            "[SNAPVM-QGE-INPUT] dropped_abs_pointer reason=no_tablet"
+        )
+        for (line in mustSurfaceAsError) {
+            assertFalse("Error line must NOT be marked benign: $line", QemuProcessManager.isBenignStderrWarning(line))
+        }
+
+        val routineTelemetry = listOf(
+            "[SNAPVM-VMVGA-DIAG] phase=post_d3d9_res readbackFail=0 cbErr=0 lastVkResult=0",
+            "[SNAPVM-VMVGA-CMDS] phase=post_d3d9_res drawPrim=14 drawFail=0 cbErr=0",
+            "[SNAPVM-VMVGA-SID] event=bind oldSid=1 newSid=8",
+            "[SNAPVM-VMVGA-MOB] sid=8 mobid=25 nzBytes=0 firstNzOff=-1",
+            "[SNAPVM-VMVGA-VK] loader=/system/lib64/libvulkan.so device=Adreno (TM) 830",
+            "[SNAPVM-AAUDIO] stream_opened rate=48000 burst=192 capacity=8192"
+        )
+        for (line in routineTelemetry) {
+            assertTrue("Routine telemetry should stay benign: $line", QemuProcessManager.isBenignStderrWarning(line))
+        }
+    }
+
+    @Test
+    fun `buildVmvgaAttemptEnvironment sets DXVK_LOG_PATH=none and wires SNAPVM_DXVK_VULKAN_LIB only for Turnip opt-in`() {
+        val tmpRoot = File(System.getProperty("java.io.tmpdir"), "snapvm_vk_env_test_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val nativeLibDir = File(tmpRoot, "nativeLibs").apply { mkdirs() }
+            val cacheDir = File(tmpRoot, "cache").apply { mkdirs() }
+            val sessionDir = File(tmpRoot, "session").apply { mkdirs() }
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+
+            // Create fake libvulkan_loader_generic.so + verified Turnip ICD JSON & .so containing VK_KHR_surface + vk_icdGetInstanceProcAddr
+            File(nativeLibDir, "libvulkan_loader_generic.so").writeBytes(ByteArray(64) { 0x7f })
+            val turnipDir = File(filesDir, "vulkan_drivers").apply { mkdirs() }
+            val turnipSo = File(turnipDir, "libvulkan_freedreno.so")
+            turnipSo.writeBytes("ELF_HEADER_vk_icdGetInstanceProcAddr_VK_KHR_surface_VK_KHR_swapchain".toByteArray(Charsets.US_ASCII))
+            val turnipJson = File(turnipDir, "freedreno_icd.aarch64.json")
+            turnipJson.writeText("""{"ICD":{"library_path":"${turnipSo.absolutePath}","api_version":"1.3.0"}}""")
+
+            val defaultAttempt = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = nativeLibDir.absolutePath,
+                cacheDir = cacheDir,
+                vmSessionDir = sessionDir,
+                filesDir = filesDir,
+                useVmvgaTurnipIcdFallback = false,
+                activeTurnipDriverId = "turnip_test"
+            )
+            assertFalse(defaultAttempt.usingTurnipFallback)
+            assertEquals("none", defaultAttempt.cleanEnv["DXVK_LOG_PATH"])
+            assertEquals("warn", defaultAttempt.cleanEnv["DXVK_LOG_LEVEL"])
+            assertNull(defaultAttempt.cleanEnv["SNAPVM_DXVK_VULKAN_LIB"])
+            assertNull(defaultAttempt.cleanEnv["VK_ICD_FILENAMES"])
+
+            val turnipAttempt = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = nativeLibDir.absolutePath,
+                cacheDir = cacheDir,
+                vmSessionDir = sessionDir,
+                filesDir = filesDir,
+                useVmvgaTurnipIcdFallback = true,
+                activeTurnipDriverId = "turnip_test"
+            )
+            assertTrue(turnipAttempt.usingTurnipFallback)
+            assertEquals("none", turnipAttempt.cleanEnv["DXVK_LOG_PATH"])
+            assertEquals(turnipJson.absolutePath, turnipAttempt.cleanEnv["VK_ICD_FILENAMES"])
+            val stagedVk = turnipAttempt.cleanEnv["SNAPVM_DXVK_VULKAN_LIB"]
+            assertTrue("Expected SNAPVM_DXVK_VULKAN_LIB to point to staged vmvga_vk_loader/libvulkan.so, got=$stagedVk",
+                stagedVk != null && stagedVk.endsWith("vmvga_vk_loader/libvulkan.so") && File(stagedVk).exists())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `tuner store defaults vmvgaVulkanIcdMode to SYSTEM_DEFAULT and round-trips TURNIP_CUSTOM`() {
+        val prefs = FakeSharedPreferences()
+        val initial = VmRuntimeTunerStore.loadFromPrefs(prefs, vmId = 21)
+        assertEquals(VmvgaVulkanIcdMode.SYSTEM_DEFAULT, initial.vmvgaVulkanIcdMode)
+
+        VmRuntimeTunerStore.saveToPrefs(
+            prefs,
+            vmId = 21,
+            config = initial.copy(vmvgaVulkanIcdMode = VmvgaVulkanIcdMode.TURNIP_CUSTOM)
+        )
+        val reloaded = VmRuntimeTunerStore.loadFromPrefs(prefs, vmId = 21)
+        assertEquals(VmvgaVulkanIcdMode.TURNIP_CUSTOM, reloaded.vmvgaVulkanIcdMode)
+    }
+
+    @Test
+    fun `mergeSessionLogAndRing preserves startup headers, recent tail, and unique ring lines`() {
+        val fileLines = (1..3000).map { idx ->
+            when (idx) {
+                1 -> "[SNAPVM-BUILD-FP] app=80.0.0 bin=libqemu-system-x86_64-vmvga.so"
+                2 -> "[SNAPVM-VMVGA-BUILD] rev=vmvga_rev_2026_12_30_a"
+                else -> "session_line_$idx"
+            }
+        }
+        val merged = DebugBundleExporter.mergeSessionLogAndRing(
+            sessionLogText = fileLines.joinToString("\n"),
+            recentLogLines = listOf("session_line_3000", "[SNAPVM-VMVGA-DIAG] phase=post_d3d9_res screenNonZero=128"),
+            maxMergedLines = 1000
+        )
+        assertTrue(merged.first().contains("[SNAPVM-BUILD-FP]"))
+        assertTrue(merged[1].contains("vmvga_rev_2026_12_30_a"))
+        assertTrue(merged.any { it.contains("truncated") })
+        assertTrue(merged.any { it == "session_line_3000" })
+        assertEquals("[SNAPVM-VMVGA-DIAG] phase=post_d3d9_res screenNonZero=128", merged.last())
+        assertEquals(1, merged.count { it == "session_line_3000" })
     }
 }

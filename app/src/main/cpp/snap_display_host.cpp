@@ -49,6 +49,7 @@ constexpr uint32_t SNAP_AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM = 2;
 constexpr int32_t SNAP_ADATASPACE_SRGB = 0x08810000;
 constexpr uint64_t SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN = (3ULL << 4);
 constexpr uint64_t SNAP_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE = (1ULL << 8);
+constexpr uint64_t SNAP_AHARDWAREBUFFER_USAGE_COMPOSITOR_OVERLAY = (1ULL << 11);
 
 using FnAhbAllocate = int (*)(const SnapAHardwareBufferDesc*, SnapAHardwareBuffer**);
 using FnAhbRelease = void (*)(SnapAHardwareBuffer*);
@@ -72,7 +73,10 @@ struct AhbApi {
         static std::once_flag flag;
         std::call_once(flag, [this]() {
             void* handle = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
-            if (!handle) return;
+            if (!handle) {
+                LOGE("[SNAPVM-QGE] dlopen(libandroid.so) for AHB failed: %s", dlerror());
+                return;
+            }
             allocate = reinterpret_cast<FnAhbAllocate>(dlsym(handle, "AHardwareBuffer_allocate"));
             release = reinterpret_cast<FnAhbRelease>(dlsym(handle, "AHardwareBuffer_release"));
             lock = reinterpret_cast<FnAhbLock>(dlsym(handle, "AHardwareBuffer_lock"));
@@ -81,6 +85,10 @@ struct AhbApi {
             sendHandleToUnixSocket = reinterpret_cast<FnAhbSendHandle>(dlsym(handle, "AHardwareBuffer_sendHandleToUnixSocket"));
             recvHandleFromUnixSocket = reinterpret_cast<FnAhbRecvHandle>(dlsym(handle, "AHardwareBuffer_recvHandleFromUnixSocket"));
             ready = (allocate && release && lock && unlock && describe);
+            if (!ready) {
+                LOGE("[SNAPVM-QGE] AHB symbols incomplete (alloc=%d rel=%d lock=%d unlock=%d desc=%d)",
+                     allocate ? 1 : 0, release ? 1 : 0, lock ? 1 : 0, unlock ? 1 : 0, describe ? 1 : 0);
+            }
         });
     }
 };
@@ -118,7 +126,10 @@ struct SurfaceControlApi {
         static std::once_flag flag;
         std::call_once(flag, [this]() {
             void* handle = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
-            if (!handle) return;
+            if (!handle) {
+                LOGE("[SNAPVM-QGE] dlopen(libandroid.so) for ASurfaceControl failed: %s", dlerror());
+                return;
+            }
             createFromWindow = reinterpret_cast<FnAscCreateFromWindow>(dlsym(handle, "ASurfaceControl_createFromWindow"));
             releaseControl = reinterpret_cast<FnAscRelease>(dlsym(handle, "ASurfaceControl_release"));
             createTx = reinterpret_cast<FnAstCreate>(dlsym(handle, "ASurfaceTransaction_create"));
@@ -131,6 +142,9 @@ struct SurfaceControlApi {
             setBufferTransform = reinterpret_cast<FnAstSetBufferTransform>(dlsym(handle, "ASurfaceTransaction_setBufferTransform"));
             ready = (createFromWindow && releaseControl && createTx && deleteTx &&
                      setBuffer && setVisibility && setGeometry && applyTx);
+            if (!ready) {
+                LOGI("[SNAPVM-QGE] ASurfaceControl unavailable on this API level (ready=0)");
+            }
         });
     }
 };
@@ -229,6 +243,21 @@ struct NativeDisplayContext {
     uint32_t qgePresentedSeq = 0;
     std::atomic<bool> qgeInputLogged{false};
 
+    // Triple-buffered AHB staging ring for 2D-memfd exact aspect-fit/zoom ASurfaceControl presentation
+    static constexpr int SNAPQGE_2D_AHB_RING = 3;
+    SnapAHardwareBuffer* qge2dAhb[SNAPQGE_2D_AHB_RING] = {};
+    int qge2dAhbW = 0;
+    int qge2dAhbH = 0;
+    int qge2dAhbNext = 0;
+    bool qge2dScDisabled = false;
+    bool qgeParentClearedBlack = false;
+    int qgeLastDstL = 0;
+    int qgeLastDstT = 0;
+    int qgeLastDstR = 0;
+    int qgeLastDstB = 0;
+    uint32_t hostErrLogCount = 0;
+    uint32_t qgeSendErrLogCount = 0;
+
     // Shared memfd SPSC rings mapped once (zero per-frame payload copies)
     snapvm::ipc::DamageRing* damageRing = nullptr;
     size_t damageRingBytes = 0;
@@ -304,6 +333,7 @@ struct NativeDisplayContext {
             }
             qgeAhbSlots[i] = nullptr;
         }
+        releaseQge2dAhbRingLocked();
         if (qgeAhbAcquireFenceFd >= 0) {
             close(qgeAhbAcquireFenceFd);
             qgeAhbAcquireFenceFd = -1;
@@ -313,6 +343,120 @@ struct NativeDisplayContext {
         qgeAhbFallbackLogged = false;
         qgeAhbWatchdogTripped = false;
         qgePendingFallbackReason.clear();
+    }
+
+    void releaseQge2dAhbRingLocked() {
+        for (int i = 0; i < SNAPQGE_2D_AHB_RING; ++i) {
+            if (qge2dAhb[i] && gAhbApi.release) {
+                gAhbApi.release(qge2dAhb[i]);
+            }
+            qge2dAhb[i] = nullptr;
+        }
+        qge2dAhbW = 0;
+        qge2dAhbH = 0;
+        qge2dAhbNext = 0;
+    }
+
+    bool ensureQge2dAhbRingLocked(int w, int h) {
+        gAhbApi.initOnce();
+        if (!gAhbApi.ready || w <= 0 || h <= 0) return false;
+        if (qge2dAhbW == w && qge2dAhbH == h && qge2dAhb[0] != nullptr) {
+            return true;
+        }
+        releaseQge2dAhbRingLocked();
+        const uint64_t usageWithOverlay =
+            SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+            SNAP_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+            SNAP_AHARDWAREBUFFER_USAGE_COMPOSITOR_OVERLAY;
+        const uint64_t usageBasic =
+            SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+            SNAP_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+        for (int i = 0; i < SNAPQGE_2D_AHB_RING; ++i) {
+            SnapAHardwareBufferDesc req{};
+            req.width = static_cast<uint32_t>(w);
+            req.height = static_cast<uint32_t>(h);
+            req.layers = 1;
+            req.format = SNAP_AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+            req.usage = usageWithOverlay;
+            SnapAHardwareBuffer* allocated = nullptr;
+            int rc = gAhbApi.allocate(&req, &allocated);
+            if (rc != 0 || !allocated) {
+                req.usage = usageBasic;
+                rc = gAhbApi.allocate(&req, &allocated);
+            }
+            if (rc != 0 || !allocated) {
+                if (hostErrLogCount < 16u) {
+                    hostErrLogCount++;
+                    LOGE("[SNAPVM-QGE] 2D AHB ring allocate %dx%d slot=%d failed rc=%d cap_reached=%u",
+                         w, h, i, rc, hostErrLogCount >= 16u ? 1u : 0u);
+                }
+                releaseQge2dAhbRingLocked();
+                return false;
+            }
+            qge2dAhb[i] = allocated;
+        }
+        qge2dAhbW = w;
+        qge2dAhbH = h;
+        qge2dAhbNext = 0;
+        return true;
+    }
+
+    void clearParentWindowBlackOnceLocked() {
+        if (!window || qgeParentClearedBlack) return;
+        const int geomRc = ANativeWindow_setBuffersGeometry(window, 16, 16, WINDOW_FORMAT_RGBX_8888);
+        if (geomRc != 0 && hostErrLogCount < 16u) {
+            hostErrLogCount++;
+            LOGE("[SNAPVM-QGE] clearParentWindow setBuffersGeometry failed rc=%d cap_reached=%u",
+                 geomRc, hostErrLogCount >= 16u ? 1u : 0u);
+        }
+        ANativeWindow_Buffer outBuf{};
+        const int lockRc = ANativeWindow_lock(window, &outBuf, nullptr);
+        if (lockRc == 0 && outBuf.bits != nullptr) {
+            const size_t bytes = static_cast<size_t>(std::max(0, outBuf.stride)) *
+                static_cast<size_t>(std::max(0, outBuf.height)) * 4u;
+            if (bytes > 0) {
+                std::memset(outBuf.bits, 0, bytes);
+            }
+            ANativeWindow_unlockAndPost(window);
+            width = 16;
+            height = 16;
+            qgeParentClearedBlack = true;
+        } else if (hostErrLogCount < 16u) {
+            hostErrLogCount++;
+            LOGE("[SNAPVM-QGE] clearParentWindow lock failed rc=%d cap_reached=%u",
+                 lockRc, hostErrLogCount >= 16u ? 1u : 0u);
+        }
+    }
+
+    static bool computeClippedSrcDstRects(
+        int fbW, int fbH,
+        int dstLeft, int dstTop, int dstRight, int dstBottom,
+        ARect& outSrc, ARect& outDst
+    ) {
+        if (fbW <= 0 || fbH <= 0) return false;
+        const int rawW = std::max(1, dstRight - dstLeft);
+        const int rawH = std::max(1, dstBottom - dstTop);
+        if (dstLeft >= 0 && dstTop >= 0) {
+            outSrc = ARect{0, 0, fbW, fbH};
+            outDst = ARect{
+                dstLeft,
+                dstTop,
+                std::max(dstLeft + 1, dstRight),
+                std::max(dstTop + 1, dstBottom)
+            };
+            return true;
+        }
+        const int clipL = std::max(0, dstLeft);
+        const int clipT = std::max(0, dstTop);
+        const int clipR = std::max(clipL + 1, dstRight);
+        const int clipB = std::max(clipT + 1, dstBottom);
+        const double sx0 = (static_cast<double>(clipL - dstLeft) / static_cast<double>(rawW)) * static_cast<double>(fbW);
+        const double sy0 = (static_cast<double>(clipT - dstTop) / static_cast<double>(rawH)) * static_cast<double>(fbH);
+        const int isx0 = std::clamp(static_cast<int>(sx0), 0, std::max(0, fbW - 1));
+        const int isy0 = std::clamp(static_cast<int>(sy0), 0, std::max(0, fbH - 1));
+        outSrc = ARect{isx0, isy0, fbW, fbH};
+        outDst = ARect{clipL, clipT, clipR, clipB};
+        return true;
     }
 
     bool qgeAhbFallbackLogged = false;
@@ -342,6 +486,12 @@ struct NativeDisplayContext {
             const ssize_t n = send(fd, ptr + sent, sizeof(pkt) - sent, MSG_NOSIGNAL);
             if (n < 0) {
                 if (errno == EINTR) continue;
+                const int err = errno;
+                if (qgeSendErrLogCount < 16u) {
+                    qgeSendErrLogCount++;
+                    LOGE("[SNAPVM-QGE] sendQgePacket(type=%u) failed errno=%d (%s) cap_reached=%u",
+                         pkt.type, err, strerror(err), qgeSendErrLogCount >= 16u ? 1u : 0u);
+                }
                 return false;
             }
             if (n == 0) return false;
@@ -610,7 +760,10 @@ struct NativeDisplayContext {
     }
 
     int presentPendingQgeLocked(int dstLeft, int dstTop, int dstRight, int dstBottom) {
-        if (!window || qgeFrameSeq == 0 || qgeFrameSeq == qgePresentedSeq) {
+        const bool geomChanged =
+            dstLeft != qgeLastDstL || dstTop != qgeLastDstT ||
+            dstRight != qgeLastDstR || dstBottom != qgeLastDstB;
+        if (!window || qgeFrameSeq == 0 || (qgeFrameSeq == qgePresentedSeq && !geomChanged)) {
             return 0;
         }
         if (qgeLatestIsAhb && qgeAhbEnabled && !qgeAhbWatchdogTripped &&
@@ -648,18 +801,19 @@ struct NativeDisplayContext {
             if (ahbHealthy) {
                 gScApi.initOnce();
                 if (gScApi.ready) {
+                    clearParentWindowBlackOnceLocked();
                     if (!surfaceControl) {
                         surfaceControl = gScApi.createFromWindow(window, "SnapQGE");
                     }
                     if (surfaceControl) {
                         SnapASurfaceTransaction* tx = gScApi.createTx();
                         if (tx) {
-                            ARect srcR{0, 0, qgeFbW, qgeFbH};
-                            ARect dstR{
-                                dstLeft, dstTop,
-                                std::max(dstLeft + 1, dstRight),
-                                std::max(dstTop + 1, dstBottom)
-                            };
+                            ARect srcR{};
+                            ARect dstR{};
+                            computeClippedSrcDstRects(
+                                qgeFbW, qgeFbH, dstLeft, dstTop, dstRight, dstBottom,
+                                srcR, dstR
+                            );
                             gScApi.setVisibility(tx, surfaceControl, 1);
                             /* ASurfaceTransaction_setBuffer takes ownership of acquireFenceFd */
                             gScApi.setBuffer(tx, surfaceControl, ahb, acquireFenceFd);
@@ -674,6 +828,10 @@ struct NativeDisplayContext {
                             gScApi.applyTx(tx);
                             gScApi.deleteTx(tx);
                             qgePresentedSeq = qgeFrameSeq;
+                            qgeLastDstL = dstLeft;
+                            qgeLastDstT = dstTop;
+                            qgeLastDstR = dstRight;
+                            qgeLastDstB = dstBottom;
                             return static_cast<int>(qgePresentedSeq);
                         } else {
                             if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
@@ -708,6 +866,10 @@ struct NativeDisplayContext {
                     );
                     gAhbApi.unlock(ahb, nullptr);
                     qgePresentedSeq = qgeFrameSeq;
+                    qgeLastDstL = dstLeft;
+                    qgeLastDstT = dstTop;
+                    qgeLastDstR = dstRight;
+                    qgeLastDstB = dstBottom;
                     return static_cast<int>(qgePresentedSeq);
                 } else {
                     LOGE("[SNAPVM-QGE] AHardwareBuffer_lock fallback failed rc=%d", lockRc);
@@ -723,13 +885,97 @@ struct NativeDisplayContext {
             /* Fall through directly to 2D memfd so the user never sees a black frame */
         }
         // 2D / SeaBIOS / VGA / WDDM cpu-shadow memfd zero-copy path
-        if (surfaceControl) {
-            releaseSurfaceControlLocked();
-        }
         if (qgeShmPtr != nullptr && qgeShmW > 0 && qgeShmH > 0) {
             const uint8_t* slotPtr = qgeShmPtr + (static_cast<size_t>(qgeLatestSlot) * qgeShmSlotBytes);
+            // Present 2D-memfd at exact aspect-fitted / zoomed dstRect via ASurfaceControl + triple-buffered AHB
+            // so visual bounds match TouchInputCalibration 1:1 (no 4:3-stretched-to-20:9 Direct Touch drift).
+            gScApi.initOnce();
+            gAhbApi.initOnce();
+            if (!qge2dScDisabled && gScApi.ready && gAhbApi.ready && ensureQge2dAhbRingLocked(qgeShmW, qgeShmH)) {
+                SnapAHardwareBuffer* dstAhb = qge2dAhb[qge2dAhbNext];
+                qge2dAhbNext = (qge2dAhbNext + 1) % SNAPQGE_2D_AHB_RING;
+                SnapAHardwareBufferDesc desc{};
+                gAhbApi.describe(dstAhb, &desc);
+                void* bits = nullptr;
+                const int lockRc = gAhbApi.lock(dstAhb, SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &bits);
+                if (lockRc == 0 && bits != nullptr) {
+                    auto* dstBytes = reinterpret_cast<uint8_t*>(bits);
+                    const int dstStrideBytes = static_cast<int>(desc.stride) * 4;
+                    const int copyRows = std::min(qgeShmH, static_cast<int>(desc.height));
+                    const int copyColsBytes = std::min(qgeShmW, static_cast<int>(desc.width)) * 4;
+                    for (int row = 0; row < copyRows; ++row) {
+                        std::memcpy(
+                            dstBytes + (static_cast<size_t>(row) * static_cast<size_t>(dstStrideBytes)),
+                            slotPtr + (static_cast<size_t>(row) * static_cast<size_t>(qgeShmStride)),
+                            static_cast<size_t>(copyColsBytes)
+                        );
+                    }
+                    compositeCursorLocked(
+                        reinterpret_cast<uint32_t*>(bits),
+                        static_cast<int>(desc.stride),
+                        static_cast<int>(desc.width),
+                        static_cast<int>(desc.height)
+                    );
+                    int unlockFence = -1;
+                    gAhbApi.unlock(dstAhb, &unlockFence);
+                    clearParentWindowBlackOnceLocked();
+                    if (!surfaceControl) {
+                        surfaceControl = gScApi.createFromWindow(window, "SnapQGE");
+                    }
+                    if (surfaceControl) {
+                        SnapASurfaceTransaction* tx = gScApi.createTx();
+                        if (tx) {
+                            ARect srcR{};
+                            ARect dstR{};
+                            computeClippedSrcDstRects(
+                                qgeShmW, qgeShmH, dstLeft, dstTop, dstRight, dstBottom,
+                                srcR, dstR
+                            );
+                            gScApi.setVisibility(tx, surfaceControl, 1);
+                            gScApi.setBuffer(tx, surfaceControl, dstAhb, unlockFence);
+                            unlockFence = -1;
+                            if (gScApi.setDataSpace) {
+                                gScApi.setDataSpace(tx, surfaceControl, SNAP_ADATASPACE_SRGB);
+                            }
+                            if (gScApi.setBufferTransform) {
+                                gScApi.setBufferTransform(tx, surfaceControl, 0);
+                            }
+                            gScApi.setGeometry(tx, surfaceControl, srcR, dstR, 0);
+                            gScApi.applyTx(tx);
+                            gScApi.deleteTx(tx);
+                            qgePresentedSeq = qgeFrameSeq;
+                            qgeLastDstL = dstLeft;
+                            qgeLastDstT = dstTop;
+                            qgeLastDstR = dstRight;
+                            qgeLastDstB = dstBottom;
+                            return static_cast<int>(qgePresentedSeq);
+                        } else {
+                            if (unlockFence >= 0) close(unlockFence);
+                            qge2dScDisabled = true;
+                            LOGE("[SNAPVM-QGE] 2D-memfd ASurfaceTransaction_create failed — falling back to ANativeWindow");
+                        }
+                    } else {
+                        if (unlockFence >= 0) close(unlockFence);
+                        qge2dScDisabled = true;
+                        LOGE("[SNAPVM-QGE] 2D-memfd ASurfaceControl_createFromWindow failed — falling back to ANativeWindow");
+                    }
+                } else {
+                    if (hostErrLogCount < 16u) {
+                        hostErrLogCount++;
+                        LOGE("[SNAPVM-QGE] 2D-memfd AHardwareBuffer_lock failed rc=%d cap_reached=%u",
+                             lockRc, hostErrLogCount >= 16u ? 1u : 0u);
+                    }
+                }
+            }
+            if (surfaceControl) {
+                releaseSurfaceControlLocked();
+            }
             if (presentRgbaLocked(slotPtr, qgeShmW, qgeShmH, qgeShmStride)) {
                 qgePresentedSeq = qgeFrameSeq;
+                qgeLastDstL = dstLeft;
+                qgeLastDstT = dstTop;
+                qgeLastDstR = dstRight;
+                qgeLastDstB = dstBottom;
                 return static_cast<int>(qgePresentedSeq);
             }
         }
@@ -1106,7 +1352,16 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeBindSurfac
     ctx->height = std::max(1, static_cast<int>(height));
     ctx->needsFullFlush = true;
     ctx->qgePresentedSeq = 0; // force immediate re-present on newly bound Surface
-    ANativeWindow_setBuffersGeometry(ctx->window, ctx->width, ctx->height, WINDOW_FORMAT_RGBX_8888);
+    ctx->qgeParentClearedBlack = false;
+    ctx->qge2dScDisabled = false;
+    ctx->qgeLastDstL = 0;
+    ctx->qgeLastDstT = 0;
+    ctx->qgeLastDstR = 0;
+    ctx->qgeLastDstB = 0;
+    const int geomRc = ANativeWindow_setBuffersGeometry(ctx->window, ctx->width, ctx->height, WINDOW_FORMAT_RGBX_8888);
+    if (geomRc != 0) {
+        LOGE("[SNAPVM-QGE] nativeBindSurface setBuffersGeometry(%dx%d) failed rc=%d", ctx->width, ctx->height, geomRc);
+    }
     ctx->ensureAhbLocked(ctx->width, ctx->height);
     LOGI("Bound surface %dx%d format=RGBX_8888", ctx->width, ctx->height);
     return JNI_TRUE;
@@ -1479,17 +1734,24 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeStartSe
     unlink(pathStr.c_str());
 
     int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (lfd < 0) return JNI_FALSE;
+    if (lfd < 0) {
+        const int err = errno;
+        LOGE("[SNAPVM-QGE] socket(AF_UNIX) failed errno=%d (%s)", err, strerror(err));
+        return JNI_FALSE;
+    }
     struct sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     if (pathStr.size() >= sizeof(addr.sun_path)) {
+        LOGE("[SNAPVM-QGE] socket path too long (%zu >= %zu): %s",
+             pathStr.size(), sizeof(addr.sun_path), pathStr.c_str());
         close(lfd);
         return JNI_FALSE;
     }
     std::strncpy(addr.sun_path, pathStr.c_str(), sizeof(addr.sun_path) - 1);
     if (bind(lfd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0 ||
         listen(lfd, 2) != 0) {
-        LOGE("[SNAPVM-QGE] bind/listen failed on %s errno=%d", pathStr.c_str(), errno);
+        const int err = errno;
+        LOGE("[SNAPVM-QGE] bind/listen failed on %s errno=%d (%s)", pathStr.c_str(), err, strerror(err));
         close(lfd);
         return JNI_FALSE;
     }

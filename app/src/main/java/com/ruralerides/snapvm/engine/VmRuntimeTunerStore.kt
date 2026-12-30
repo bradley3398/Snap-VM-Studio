@@ -18,6 +18,20 @@ enum class LiveDisplayPathMode(val storageKey: String, val label: String) {
 }
 
 /**
+ * Opt-in VMVGA / DXVK Vulkan ICD route for A/B testing without altering the default
+ * Android `/system/lib64/libvulkan.so` boot path.
+ */
+enum class VmvgaVulkanIcdMode(val storageKey: String, val label: String) {
+    SYSTEM_DEFAULT("SYSTEM_DEFAULT", "System Vulkan (Default)"),
+    TURNIP_CUSTOM("TURNIP_CUSTOM", "Turnip / Custom ICD (A/B Test)");
+
+    companion object {
+        fun fromKey(raw: String?): VmvgaVulkanIcdMode =
+            entries.firstOrNull { it.storageKey.equals(raw, ignoreCase = true) } ?: SYSTEM_DEFAULT
+    }
+}
+
+/**
  * 4-level trackpad ballistic acceleration profile applied immediately at runtime.
  */
 enum class TrackpadAccelerationLevel(val storageKey: String, val label: String, val curveMultiplier: Float) {
@@ -50,7 +64,8 @@ data class VmRuntimeTunerConfig(
     val autoHealAhbFallback: Boolean = false,
     val autoHealAhbReason: String? = null,
     val autoHealVncFallback: Boolean = false,
-    val autoHealVncReason: String? = null
+    val autoHealVncReason: String? = null,
+    val vmvgaVulkanIcdMode: VmvgaVulkanIcdMode = VmvgaVulkanIcdMode.SYSTEM_DEFAULT
 ) {
     val hasActiveAutoHealQuirk: Boolean
         get() = autoHealAhbFallback || autoHealVncFallback
@@ -158,7 +173,8 @@ object VmRuntimeTunerStore {
             autoHealAhbFallback = sp.getBoolean("${p}quirk_ahb_fb", false),
             autoHealAhbReason = sp.getString("${p}quirk_ahb_reason", null),
             autoHealVncFallback = sp.getBoolean("${p}quirk_vnc_fb", false),
-            autoHealVncReason = sp.getString("${p}quirk_vnc_reason", null)
+            autoHealVncReason = sp.getString("${p}quirk_vnc_reason", null),
+            vmvgaVulkanIcdMode = VmvgaVulkanIcdMode.fromKey(sp.getString("${p}vmvga_vk_icd", null))
         ).clamped()
     }
 
@@ -184,6 +200,7 @@ object VmRuntimeTunerStore {
             .putString("${p}quirk_ahb_reason", c.autoHealAhbReason)
             .putBoolean("${p}quirk_vnc_fb", c.autoHealVncFallback)
             .putString("${p}quirk_vnc_reason", c.autoHealVncReason)
+            .putString("${p}vmvga_vk_icd", c.vmvgaVulkanIcdMode.storageKey)
             .apply()
         return c
     }

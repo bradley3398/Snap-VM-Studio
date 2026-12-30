@@ -53,7 +53,7 @@ class QemuProcessManager(
         SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     }
     private val logLock = Any()
-    private val consoleLogRing = ArrayDeque<ConsoleLogLine>(404)
+    private val consoleLogRing = ArrayDeque<ConsoleLogLine>(1204)
     private val milestoneRing = ArrayDeque<ConsoleLogLine>(28)
     private val qmpClient = QmpClient()
     private val audioBridge = AndroidAudioStreamBridge(scope)
@@ -1765,13 +1765,14 @@ class QemuProcessManager(
                     }
                 }
                 val cleanQemuEnv = if (usesVmvgaSideBySideBinary) {
+                    val optInTurnipIcd = resolvedTunerConfig.vmvgaVulkanIcdMode == VmvgaVulkanIcdMode.TURNIP_CUSTOM
                     val vmvgaEnvConfig = buildVmvgaAttemptEnvironment(
                         nativeLibraryDir = preFlight.nativeLibraryDir,
                         cacheDir = context.cacheDir,
                         vmSessionDir = vmSessionDir,
                         filesDir = context.filesDir,
                         extraEnv = plan.environmentVars + baseExtraEnv,
-                        useVmvgaTurnipIcdFallback = useVmvgaTurnipIcdFallback,
+                        useVmvgaTurnipIcdFallback = useVmvgaTurnipIcdFallback || optInTurnipIcd,
                         disableGlAndSdlFallback = disableGlAndSdlFallback
                     )
                     appendLog("SYSTEM", vmvgaEnvConfig.diagnosticSummary)
@@ -4040,8 +4041,8 @@ class QemuProcessManager(
                 _startupMilestones.value = milestoneRing.toList()
             }
             consoleLogRing.addLast(entry)
-            if (consoleLogRing.size > 400) {
-                val overflow = consoleLogRing.size - 400
+            if (consoleLogRing.size > 1200) {
+                val overflow = consoleLogRing.size - 1200
                 val dropped = ArrayList<ConsoleLogLine>(overflow)
                 repeat(overflow) { dropped.add(consoleLogRing.removeFirst()) }
                 val pinnedEntries = dropped.filter { line ->
@@ -4049,16 +4050,22 @@ class QemuProcessManager(
                         line.stream == "CMD" ||
                         line.text.contains("[SNAPVM-CRASH]") ||
                         line.text.startsWith("[QEMU-EXIT]") ||
-                        line.text.startsWith("[QEMU-SIGBUS-PROBE]")
+                        line.text.startsWith("[QEMU-SIGBUS-PROBE]") ||
+                        line.text.contains("[SNAPVM-BUILD-FP]") ||
+                        line.text.contains("[SNAPVM-VMVGA-BUILD]") ||
+                        line.text.contains("[VMVGA-VULKAN]") ||
+                        line.text.contains("SnapVM Vulkan Filter:") ||
+                        line.text.contains("[SNAPVM-VMVGA-VK]") ||
+                        line.text.contains("[SNAPVM-VMVGA-D3D11]")
                 }
                 if (pinnedEntries.isNotEmpty()) {
-                    // Re-insert pinned PREFLIGHT / CMD / CRASH lines at head while trimming oldest non-pinned lines
-                    val keepTailCount = (400 - pinnedEntries.size).coerceAtLeast(320)
+                    // Re-insert pinned PREFLIGHT / CMD / CRASH / BUILD-FP / VULKAN headers at head while trimming oldest non-pinned lines
+                    val keepTailCount = (1200 - pinnedEntries.size).coerceAtLeast(960)
                     while (consoleLogRing.size > keepTailCount) consoleLogRing.removeFirst()
                     for (i in pinnedEntries.lastIndex downTo 0) {
                         consoleLogRing.addFirst(pinnedEntries[i])
                     }
-                    while (consoleLogRing.size > 400) consoleLogRing.removeFirst()
+                    while (consoleLogRing.size > 1200) consoleLogRing.removeFirst()
                 }
             }
             _consoleLogs.value = consoleLogRing.toList()
@@ -4292,30 +4299,82 @@ class QemuProcessManager(
         fun isBenignStderrWarning(text: String): Boolean {
             val trimmed = text.trimStart()
             val low = trimmed.lowercase()
+            // Never suppress explicit errors, failures, watchdogs, HRESULT failures, Vulkan errors, or crashes
+            if (low.startsWith("err:") ||
+                low.startsWith("[dxvk] err:") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-D3D9]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-CMD]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-WATCHDOG]") ||
+                trimmed.startsWith("[SNAPVM-QGE-WATCHDOG]")
+            ) {
+                return false
+            }
+            val hasErrorSignal = low.contains("fatal") ||
+                low.contains("panic") ||
+                low.contains("segfault") ||
+                low.contains("sigsegv") ||
+                low.contains("sigbus") ||
+                low.contains("failed") ||
+                low.contains("error") ||
+                low.contains("err=") ||
+                low.contains("hr=0x8") ||
+                low.contains("rc=-") ||
+                low.contains("vk_error") ||
+                low.contains("vkresult=-") ||
+                low.contains("errno=") ||
+                low.contains("dlopen_failed") ||
+                low.contains("dropped_abs_pointer") ||
+                low.contains("xrun")
             val isDxvkWarn = (low.startsWith("warn:") || low.startsWith("[dxvk] warn:")) &&
                 !low.contains("fatal") &&
                 !low.contains("panic") &&
                 !low.contains("segfault") &&
                 !low.contains("sigsegv") &&
-                !low.contains("sigbus")
-            return low.startsWith("info:") ||
-                isDxvkWarn ||
-                trimmed.startsWith("[SNAPVM-VNC-SRV]") ||
+                !low.contains("sigbus") &&
+                !low.contains("vk_error")
+            if (low.startsWith("info:") || isDxvkWarn) {
+                return true
+            }
+            val isTelemetryInfoPrefix = trimmed.startsWith("[SNAPVM-VNC-SRV]") ||
                 trimmed.startsWith("[SNAPVM-DPY]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-BUILD]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-DIAG]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-CMDS]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-SID]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-SURF]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-MOB]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-ZERO]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-EVICT]") ||
+                trimmed.startsWith("[SNAPVM-VMVGA-VK]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-WSI]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-D3D11]") ||
                 trimmed.startsWith("[SNAPVM-VMVGA-READBACK]") ||
-                trimmed.startsWith("[SNAPVM-VMVGA-WATCHDOG]") ||
                 trimmed.startsWith("[SNAPVM-WSI]") ||
                 trimmed.startsWith("[SNAPVM-QGE]") ||
                 trimmed.startsWith("[SNAPVM-QGE-INPUT]") ||
                 trimmed.startsWith("[SNAPVM-QGE-DIAG]") ||
-                trimmed.startsWith("[SNAPVM-QGE-WATCHDOG]") ||
+                trimmed.startsWith("[SNAPVM-AAUDIO]") ||
                 trimmed.startsWith("[SNAPVM-PRIO]") ||
                 trimmed.startsWith("[RAM-RECLAIM") ||
-                low.contains("warning: tcg doesn't support requested feature") ||
+                trimmed.startsWith("SnapVM Vulkan Filter:")
+            if (isTelemetryInfoPrefix) {
+                // Keep DIAG/CMDS summaries out of the red error list even though they print cbErr=0 / readbackFail=0 / lastVkResult=0
+                if (trimmed.startsWith("[SNAPVM-VMVGA-DIAG]") ||
+                    trimmed.startsWith("[SNAPVM-VMVGA-CMDS]") ||
+                    trimmed.startsWith("[SNAPVM-VMVGA-BUILD]") ||
+                    trimmed.startsWith("[SNAPVM-VMVGA-SID]") ||
+                    trimmed.startsWith("[SNAPVM-VMVGA-SURF]") ||
+                    trimmed.startsWith("[SNAPVM-VMVGA-MOB]") ||
+                    trimmed.startsWith("[SNAPVM-VMVGA-ZERO]") ||
+                    trimmed.startsWith("[SNAPVM-VMVGA-EVICT]") ||
+                    trimmed.startsWith("[RAM-RECLAIM")
+                ) {
+                    return true
+                }
+                return !hasErrorSignal
+            }
+            return low.contains("warning: tcg doesn't support requested feature") ||
                 low.contains("vd_interface_removing unsupported") ||
                 low.contains("spice_server_remove_interface") ||
                 low.contains("warning: spice:") ||
@@ -4684,6 +4743,10 @@ class QemuProcessManager(
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() && it.matches(Regex("[a-zA-Z0-9_-]+")) }
                 ?: "warn"
+            val requestedDxvkLogPath = extraEnv["DXVK_LOG_PATH"]
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: "none"
             val applyVmvgaDxvkEnv: (MutableMap<String, String>) -> Unit = { envMap ->
                 VMVGA_BLOCKED_VIRGL_ENV_KEYS.forEach { envMap.remove(it) }
                 envMap.keys.toList().forEach { key ->
@@ -4693,6 +4756,7 @@ class QemuProcessManager(
                     }
                 }
                 envMap["DXVK_LOG_LEVEL"] = requestedDxvkLogLevel
+                envMap["DXVK_LOG_PATH"] = requestedDxvkLogPath
                 listOf("DXVK_STATE_CACHE_PATH", "DXVK_SHADER_CACHE_PATH").forEach { key ->
                     val candidate = extraEnv[key]?.trim()
                     if (!candidate.isNullOrEmpty() &&
@@ -4733,11 +4797,12 @@ class QemuProcessManager(
                     extraEnv = vmvgaExtra,
                     vmvgaTurnipIcdJsonPath = null
                 ).also(applyVmvgaDxvkEnv)
+                cleanEnv.remove("SNAPVM_DXVK_VULKAN_LIB")
                 return VmvgaVulkanAttemptConfig(
                     cleanEnv = cleanEnv,
                     usingTurnipFallback = false,
                     loaderDir = null,
-                    diagnosticSummary = "[VMVGA-VULKAN] Attempt 1: using Android system /system/lib64/libvulkan.so (VK_ICD_FILENAMES unset, vmvga_vk_loader disabled, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]})"
+                    diagnosticSummary = "[VMVGA-VULKAN] Attempt 1: using Android system /system/lib64/libvulkan.so (VK_ICD_FILENAMES unset, vmvga_vk_loader disabled, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})"
                 )
             }
 
@@ -4758,21 +4823,26 @@ class QemuProcessManager(
                 val loaderDir = stageVmvgaTurnipVulkanLoaderDir(vmSessionDir, nativeLibraryDir)
                 if (loaderDir != null) {
                     cleanEnv["LD_LIBRARY_PATH"] = "${loaderDir.absolutePath}:${cleanEnv["LD_LIBRARY_PATH"]}"
+                    val stagedVulkanSo = File(loaderDir, "libvulkan.so")
+                    cleanEnv["SNAPVM_DXVK_VULKAN_LIB"] = stagedVulkanSo.absolutePath
+                } else {
+                    cleanEnv.remove("SNAPVM_DXVK_VULKAN_LIB")
                 }
                 return VmvgaVulkanAttemptConfig(
                     cleanEnv = cleanEnv,
                     usingTurnipFallback = true,
                     loaderDir = loaderDir,
                     diagnosticSummary = "[VMVGA-VULKAN] Attempt 2: verified Turnip/Freedreno ICD active for DXVK: VK_ICD_FILENAMES=${cleanEnv["VK_ICD_FILENAMES"]}" +
-                        (if (loaderDir != null) " (Khronos loader=${loaderDir.name})" else "") +
-                        ", DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}"
+                        (if (loaderDir != null) " (Khronos loader=${loaderDir.name}, SNAPVM_DXVK_VULKAN_LIB=${cleanEnv["SNAPVM_DXVK_VULKAN_LIB"]})" else "") +
+                        ", DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]}"
                 )
             }
+            cleanEnv.remove("SNAPVM_DXVK_VULKAN_LIB")
             return VmvgaVulkanAttemptConfig(
                 cleanEnv = cleanEnv,
                 usingTurnipFallback = false,
                 loaderDir = null,
-                diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 Turnip ICD unavailable or missing VK_KHR_surface — keeping Android system /system/lib64/libvulkan.so (DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]})"
+                diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 Turnip ICD unavailable or missing VK_KHR_surface — keeping Android system /system/lib64/libvulkan.so (DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})"
             )
         }
 

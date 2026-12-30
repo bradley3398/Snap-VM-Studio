@@ -63,6 +63,7 @@ import com.ruralerides.snapvm.engine.SnapQgeDisplayClient
 import com.ruralerides.snapvm.engine.SnapResourceFocusEngine
 import com.ruralerides.snapvm.engine.TrackpadAccelerationLevel
 import com.ruralerides.snapvm.engine.VmRuntimeTunerConfig
+import com.ruralerides.snapvm.engine.VmvgaVulkanIcdMode
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.snapVmFilterChipBorder
@@ -108,6 +109,9 @@ fun LiveDisplayInputTunerDialog(
     onResetAutoHealAndRetest: () -> Unit,
     onRelaunchSafe2dBoot: (() -> Unit)? = null,
     onExportDiagBundle: (() -> Unit)? = null,
+    showVmvgaVulkanIcdToggle: Boolean = false,
+    turnipIcdAvailable: Boolean = false,
+    turnipIcdLabel: String? = null,
     onDismiss: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
@@ -420,6 +424,55 @@ fun LiveDisplayInputTunerDialog(
                                         .testTag("live_tuner_refresh_${hz}")
                                 )
                             }
+                        }
+
+                        if (showVmvgaVulkanIcdToggle) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "VMVGA / DXVK Vulkan ICD (applies on next launch):",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                VmvgaVulkanIcdMode.entries.forEach { icdMode ->
+                                    val selected = config.vmvgaVulkanIcdMode == icdMode
+                                    val enabled = icdMode == VmvgaVulkanIcdMode.SYSTEM_DEFAULT || turnipIcdAvailable
+                                    FilterChip(
+                                        selected = selected,
+                                        enabled = enabled,
+                                        onClick = {
+                                            if (enabled) {
+                                                onUpdateConfig(config.copy(vmvgaVulkanIcdMode = icdMode))
+                                            }
+                                        },
+                                        label = {
+                                            Text(
+                                                text = icdMode.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1
+                                            )
+                                        },
+                                        colors = snapVmFilterChipColors(tokens),
+                                        border = snapVmFilterChipBorder(tokens, selected),
+                                        shape = tokens.buttonShape(),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("live_tuner_vmvga_icd_${icdMode.storageKey}")
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (turnipIcdAvailable) {
+                                    "Staged Turnip ICD ready (${turnipIcdLabel ?: "freedreno_icd.json"}) — default remains Android /system/lib64/libvulkan.so unless opted in."
+                                } else {
+                                    "No compatible Turnip ICD with VK_KHR_surface is staged yet — default Android /system/lib64/libvulkan.so will be used."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
                         }
                     }
 

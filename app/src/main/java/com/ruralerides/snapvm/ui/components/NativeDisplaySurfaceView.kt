@@ -155,6 +155,11 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             val minIntervalNs = (1_000_000_000L / targetRefreshHz.coerceIn(30, 144).toLong())
             if (surfaceReady && qge.isConnected && (frameTimeNanos - lastQgePresentNs) >= (minIntervalNs * 85L / 100L)) {
                 val (fbW, fbH) = qge.currentFramebufferSize()
+                if (fbW > 0 && fbH > 0 && (fbW != lastQgeFbW || fbH != lastQgeFbH)) {
+                    lastQgeFbW = fbW
+                    lastQgeFbH = fbH
+                    onFramebufferSizeChanged?.invoke(fbW, fbH)
+                }
                 val cw = layoutWidth.takeIf { it > 0 }?.toFloat() ?: width.takeIf { it > 0 }?.toFloat() ?: fbW.toFloat()
                 val ch = layoutHeight.takeIf { it > 0 }?.toFloat() ?: height.takeIf { it > 0 }?.toFloat() ?: fbH.toFloat()
                 val vp = TouchInputCalibration.computeDisplayViewportRect(
@@ -414,7 +419,11 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         panOffsetY = panY
         showPrecisionCrosshair = precisionCrosshair
         if (changed && surfaceReady && !h264HardwareDecodeActive) {
-            requestRender()
+            if (isQgeZeroCopyActive()) {
+                lastQgePresentNs = 0L
+            } else {
+                requestRender()
+            }
         }
     }
 

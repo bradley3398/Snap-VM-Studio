@@ -204,7 +204,7 @@ static bool g_qge_wddm_diag_logged = false;
 #define SNAPQGE_LIVE_SYNC_HEARTBEAT_NS  (250000000ULL)  /* 250 ms live surface heartbeat for WDDM */
 #define SNAPQGE_WDDM_DIAG_DELAY_NS      (2000000000ULL) /* 2 s delayed WDDM sample */
 #define SNAPQGE_SWITCH_COOLDOWN_NS      (1000000000ULL) /* 1 s per-(w,h,src) dedup cooldown */
-#define SNAPQGE_BUILD_REV               "qge_rev_2026_12_29_b"
+#define SNAPQGE_BUILD_REV               "qge_rev_2026_12_30_a"
 
 static uint32_t g_qge_switch_log_count = 0;
 static int g_qge_last_switch_w = 0;
@@ -212,6 +212,8 @@ static int g_qge_last_switch_h = 0;
 static const void *g_qge_last_switch_src = NULL;
 static uint64_t g_qge_last_switch_log_ns = 0;
 static uint32_t g_qge_switch_suppressed = 0;
+static uint32_t g_qge_ptr_drop_log_count = 0;
+static uint32_t g_qge_shm_err_log_count = 0;
 
 static void snapqge_set_full_dirty_locked(int w, int h)
 {
@@ -429,15 +431,35 @@ static bool snapqge_ensure_shm_locked(int w, int h)
 
     int fd = (int)syscall(__NR_memfd_create, "snapqge_fb", MFD_CLOEXEC);
     if (fd < 0) {
+        if (g_qge_shm_err_log_count < 8u) {
+            g_qge_shm_err_log_count++;
+            fprintf(stderr,
+                    "[SNAPVM-QGE] memfd_create failed %dx%d errno=%d cap_reached=%u\n",
+                    w, h, errno, (unsigned)(g_qge_shm_err_log_count >= 8u ? 1u : 0u));
+        }
         return false;
     }
     if (ftruncate(fd, (off_t)total) != 0) {
+        int saved_errno = errno;
         close(fd);
+        if (g_qge_shm_err_log_count < 8u) {
+            g_qge_shm_err_log_count++;
+            fprintf(stderr,
+                    "[SNAPVM-QGE] ftruncate failed total=%zu errno=%d cap_reached=%u\n",
+                    total, saved_errno, (unsigned)(g_qge_shm_err_log_count >= 8u ? 1u : 0u));
+        }
         return false;
     }
     void *mem = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (mem == MAP_FAILED) {
+        int saved_errno = errno;
         close(fd);
+        if (g_qge_shm_err_log_count < 8u) {
+            g_qge_shm_err_log_count++;
+            fprintf(stderr,
+                    "[SNAPVM-QGE] mmap failed total=%zu errno=%d cap_reached=%u\n",
+                    total, saved_errno, (unsigned)(g_qge_shm_err_log_count >= 8u ? 1u : 0u));
+        }
         return false;
     }
     memset(mem, 0, total);
@@ -524,10 +546,9 @@ static void snapqge_handle_pointer_bql(int32_t x, int32_t y, int32_t fb_w, int32
     };
     if (!g_qge_input_logged) {
         g_qge_input_logged = true;
-        fprintf(stdout,
-                "[SNAPVM-QGE-INPUT] pointer x=%d y=%d fb=%dx%d btn=0x%x rel=%d con=%p\n",
-                x, y, fb_w, fb_h, button_mask, is_rel, (void *)g_qge_con);
-        fflush(stdout);
+        fprintf(stderr,
+                "[SNAPVM-QGE-INPUT] pointer x=%d y=%d fb=%dx%d shm=%dx%d btn=0x%x rel=%d con=%p\n",
+                x, y, fb_w, fb_h, g_qge_shm_w, g_qge_shm_h, button_mask, is_rel, (void *)g_qge_con);
     }
     if (is_rel) {
         if (x != 0) {
@@ -536,11 +557,21 @@ static void snapqge_handle_pointer_bql(int32_t x, int32_t y, int32_t fb_w, int32
         if (y != 0) {
             qemu_input_queue_rel(g_qge_con, INPUT_AXIS_Y, y);
         }
-    } else if (fb_w > 0 && fb_h > 0) {
-        int clamped_x = x < 0 ? 0 : (x >= fb_w ? fb_w - 1 : x);
-        int clamped_y = y < 0 ? 0 : (y >= fb_h ? fb_h - 1 : y);
-        qemu_input_queue_abs(g_qge_con, INPUT_AXIS_X, clamped_x, 0, fb_w - 1);
-        qemu_input_queue_abs(g_qge_con, INPUT_AXIS_Y, clamped_y, 0, fb_h - 1);
+    } else {
+        int eff_w = (fb_w > 0) ? fb_w : g_qge_shm_w;
+        int eff_h = (fb_h > 0) ? fb_h : g_qge_shm_h;
+        if (eff_w > 0 && eff_h > 0) {
+            int clamped_x = x < 0 ? 0 : (x >= eff_w ? eff_w - 1 : x);
+            int clamped_y = y < 0 ? 0 : (y >= eff_h ? eff_h - 1 : y);
+            qemu_input_queue_abs(g_qge_con, INPUT_AXIS_X, clamped_x, 0, eff_w - 1);
+            qemu_input_queue_abs(g_qge_con, INPUT_AXIS_Y, clamped_y, 0, eff_h - 1);
+        } else if (g_qge_ptr_drop_log_count < 8u) {
+            g_qge_ptr_drop_log_count++;
+            fprintf(stderr,
+                    "[SNAPVM-QGE-INPUT] dropped_abs_pointer x=%d y=%d fb=%dx%d shm=%dx%d cap_reached=%u\n",
+                    x, y, fb_w, fb_h, g_qge_shm_w, g_qge_shm_h,
+                    (unsigned)(g_qge_ptr_drop_log_count >= 8u ? 1u : 0u));
+        }
     }
     for (size_t i = 0; i < ARRAY_SIZE(buttons); i++) {
         qemu_input_queue_btn(g_qge_con, buttons[i], (button_mask & (1 << i)) != 0);
@@ -564,6 +595,7 @@ static void snapqge_on_host_readable(void *opaque)
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 break;
             }
+            fprintf(stderr, "[SNAPVM-QGE] socket recv error errno=%d, disconnecting\n", errno);
             snapqge_lock();
             snapqge_disconnect_locked();
             snapqge_unlock();
@@ -874,7 +906,7 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
             g_qge_sample_w = w;
             g_qge_sample_h = h;
             g_qge_sample_fmt = (uint32_t)fmt;
-            fprintf(stdout,
+            fprintf(stderr,
                     "[SNAPVM-QGE] surface_sample %dx%d format=0x%x bpp=%d stride=%d "
                     "nonZeroPixels=%d/%d srcNz=%d/%d firstSrcRgb=0x%06x firstDstRgb=0x%06x "
                     "con=%p ds=%p src=%p\n",
@@ -882,11 +914,10 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
                     non_zero, sampled, src_non_zero, sampled,
                     first_src_rgb, first_dst_rgb,
                     (void *)g_qge_con, (void *)surface, (const void *)src);
-            fflush(stdout);
         }
         if (wddm_diag_due) {
             g_qge_wddm_diag_logged = true;
-            fprintf(stdout,
+            fprintf(stderr,
                     "[SNAPVM-QGE-DIAG] wddm_sample w=%d h=%d nonZero=%d/%d srcNz=%d/%d "
                     "firstSrcRgb=0x%06x firstDstRgb=0x%06x ahbFrames=%llu dpyUpdates=%llu "
                     "con=%p ds=%p src=%p fmt=0x%x bpp=%d stride=%d\n",
@@ -896,11 +927,10 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
                     (unsigned long long)g_qge_dpy_updates,
                     (void *)g_qge_con, (void *)surface, (const void *)src,
                     (unsigned)fmt, bpp, src_stride);
-            fflush(stdout);
         }
     }
 
-    /* Blend hardware cursor onto RGBA frame when active (QEMUCursor data is 0xAARRGGBB) */
+    /* Blend hardware cursor onto RGBA frame when active (QEMUCursor data is 0xAABBGGRR per ui/cursor.c:35 & vmware_vga.c:4481) */
     QEMUCursor *c = g_qge_cursor;
     if (c != NULL && g_qge_cursor_on && c->width > 0 && c->height > 0) {
         int cx0 = g_qge_cursor_x - c->hot_x;
@@ -915,9 +945,9 @@ static void snapqge_push_surface_locked(DisplaySurface *surface, int x0, int y0,
                 uint32_t pixel = c->data[r * c->width + col];
                 uint8_t a = (uint8_t)((pixel >> 24) & 0xffu);
                 if (a == 0) continue;
-                uint8_t cr = (uint8_t)((pixel >> 16) & 0xffu);
+                uint8_t cr = (uint8_t)(pixel & 0xffu);
                 uint8_t cg = (uint8_t)((pixel >> 8) & 0xffu);
-                uint8_t cb = (uint8_t)(pixel & 0xffu);
+                uint8_t cb = (uint8_t)((pixel >> 16) & 0xffu);
                 uint8_t *p = out_row + px * 4;
                 if (a == 255) {
                     p[0] = cr; p[1] = cg; p[2] = cb; p[3] = 0xff;
@@ -1014,10 +1044,10 @@ static void snapqge_dpy_switch(DisplayChangeListener *dcl, DisplaySurface *new_s
             if (switch_cooldown_ok) {
                 g_qge_switch_log_count++;
                 fprintf(stderr,
-                        "[SNAPVM-QGE] dpy_switch %dx%d fmt=0x%x stride=%d con=%p ds=%p oldSrc=%p newSrc=%p suppressed=%u\n",
+                        "[SNAPVM-QGE] dpy_switch %dx%d fmt=0x%x stride=%d con=%p ds=%p oldSrc=%p newSrc=%p suppressed=%u cap_reached=%u\n",
                         w, h, (unsigned)surface_format(ds), surface_stride(ds),
                         (void *)g_qge_con, (void *)ds, g_qge_last_surface_data, new_src,
-                        g_qge_switch_suppressed);
+                        g_qge_switch_suppressed, (unsigned)(g_qge_switch_log_count >= 24u ? 1u : 0u));
                 g_qge_last_switch_w = w;
                 g_qge_last_switch_h = h;
                 g_qge_last_switch_src = new_src;
@@ -1085,12 +1115,11 @@ static void snapqge_dpy_refresh(DisplayChangeListener *dcl)
                 now > g_qge_wddm_diag_start_ns &&
                 (now - g_qge_wddm_diag_start_ns) >= SNAPQGE_WDDM_DIAG_DELAY_NS) {
                 g_qge_wddm_diag_logged = true;
-                fprintf(stdout,
+                fprintf(stderr,
                         "[SNAPVM-QGE-DIAG] wddm_sample w=%u h=%u nonZero=-1/0 ahbFrames=%llu dpyUpdates=%llu\n",
                         g_ahb_cache_w, g_ahb_cache_h,
                         (unsigned long long)g_qge_ahb_frames,
                         (unsigned long long)g_qge_dpy_updates);
-                fflush(stdout);
             }
             /* Keep active 3D-AHB-ZeroCopy stream intact without 2D clobbering */
             g_qge_dirty = false;

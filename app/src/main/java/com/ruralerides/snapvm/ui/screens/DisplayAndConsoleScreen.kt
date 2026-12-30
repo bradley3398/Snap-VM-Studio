@@ -1616,6 +1616,20 @@ private fun DisplayConsoleBody(
                     recentLogLines = consoleLogs.map { it.text }
                 )
             },
+            showVmvgaVulkanIcdToggle = activeVm?.vgaCard?.contains("vmvga", ignoreCase = true) == true,
+            turnipIcdAvailable = remember(showLiveTunerDialog) {
+                val icd = com.ruralerides.snapvm.engine.QemuProcessManager.resolveVmvgaTurnipIcdJson(
+                    filesDir = context.filesDir,
+                    nativeLibraryDir = context.applicationInfo.nativeLibraryDir
+                )
+                icd != null && com.ruralerides.snapvm.engine.QemuProcessManager.verifyTurnipIcdSupportsSurface(icd)
+            },
+            turnipIcdLabel = remember(showLiveTunerDialog) {
+                com.ruralerides.snapvm.engine.QemuProcessManager.resolveVmvgaTurnipIcdJson(
+                    filesDir = context.filesDir,
+                    nativeLibraryDir = context.applicationInfo.nativeLibraryDir
+                )?.name
+            },
             onDismiss = { showLiveTunerDialog = false }
         )
     }
@@ -2714,15 +2728,16 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                     }
 
                     if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
-                        val cSize = curCanvasSize
-                        if (cSize.width <= 0 || cSize.height <= 0) return@awaitEachGesture
+                        val cW = size.width.takeIf { it > 0 } ?: curCanvasSize.width
+                        val cH = size.height.takeIf { it > 0 } ?: curCanvasSize.height
+                        if (cW <= 0 || cH <= 0) return@awaitEachGesture
                         val cal = curTouchCal
                         val curPan = viewportPanState.value
                         var (lastVx, lastVy) = mapCanvasPointToFramebuffer(
                             touchX = down.position.x,
                             touchY = down.position.y,
-                            canvasWidth = cSize.width.toFloat(),
-                            canvasHeight = cSize.height.toFloat(),
+                            canvasWidth = cW.toFloat(),
+                            canvasHeight = cH.toFloat(),
                             fbWidth = initialFbWidth,
                             fbHeight = initialFbHeight,
                             scalingMode = curScalingMode,
@@ -2796,8 +2811,9 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                                                 sentLeftDown = true
                                                 curSendPointer(1, lastVx, lastVy)
                                             }
-                                            val curSize = curCanvasSize
-                                            if (curSize.width > 0 && curSize.height > 0) {
+                                            val curW = size.width.takeIf { it > 0 } ?: curCanvasSize.width
+                                            val curH = size.height.takeIf { it > 0 } ?: curCanvasSize.height
+                                            if (curW > 0 && curH > 0) {
                                                 val (liveFbW, liveFbH) = currentActiveFbDims().let {
                                                     if (it.first > 0 && it.second > 0) it else initialFbWidth to initialFbHeight
                                                 }
@@ -2806,8 +2822,8 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                                                 val (vx, vy) = mapCanvasPointToFramebuffer(
                                                     touchX = activeChange.position.x,
                                                     touchY = activeChange.position.y,
-                                                    canvasWidth = curSize.width.toFloat(),
-                                                    canvasHeight = curSize.height.toFloat(),
+                                                    canvasWidth = curW.toFloat(),
+                                                    canvasHeight = curH.toFloat(),
                                                     fbWidth = liveFbW,
                                                     fbHeight = liveFbH,
                                                     scalingMode = curScalingMode,

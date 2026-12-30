@@ -71,6 +71,10 @@ object Win7VmvgaDiagParser {
         val drawPrim: Long? = null,
         val draw: Long? = null,
         val drawIdx: Long? = null,
+        val drawOk: Long? = null,
+        val drawStateReject: Long? = null,
+        val drawUnavail: Long? = null,
+        val drawFail: Long? = null,
         val clear: Long? = null,
         val surfCopy: Long? = null,
         val stretchBlt: Long? = null,
@@ -127,6 +131,10 @@ object Win7VmvgaDiagParser {
         val balloonChurnBeforeBlackout: Boolean = false,
         val latestCmdSummary: VmvgaCmdSummary? = null,
         val cmdEvents: List<String> = emptyList(),
+        val d3d9ReadbackSamples: List<String> = emptyList(),
+        val vkLoaderEvents: List<String> = emptyList(),
+        val aaudioEvents: List<String> = emptyList(),
+        val cappedTags: Set<String> = emptySet(),
         val matchedRawLines: List<String> = emptyList()
     ) {
         val hasAnySignal: Boolean
@@ -146,7 +154,10 @@ object Win7VmvgaDiagParser {
                 surfaceLifecycleEvents.isNotEmpty() ||
                 balloonEvents.isNotEmpty() ||
                 latestCmdSummary != null ||
-                cmdEvents.isNotEmpty()
+                cmdEvents.isNotEmpty() ||
+                d3d9ReadbackSamples.isNotEmpty() ||
+                vkLoaderEvents.isNotEmpty() ||
+                aaudioEvents.isNotEmpty()
 
         val firstD3d9FailureSummary: String?
             get() {
@@ -182,6 +193,12 @@ object Win7VmvgaDiagParser {
             }
             if (cmdEvents.isNotEmpty()) {
                 return "SVGA command/FIFO failure observed: ${cmdEvents.first().take(120)}"
+            }
+            val drawStateRej = latestCmdSummary?.drawStateReject ?: 0L
+            val drawUnavail = latestCmdSummary?.drawUnavail ?: 0L
+            val drawFail = latestCmdSummary?.drawFail ?: 0L
+            if (drawStateRej > 0L || drawUnavail > 0L || drawFail > 0L) {
+                return "D3D9 draw calls dropped/failed (drawOk=${latestCmdSummary?.drawOk ?: 0}, stateReject=$drawStateRej, unavail=$drawUnavail, fail=$drawFail, lastRt0Sid=${latestCmdSummary?.lastRt0Sid ?: "—"})"
             }
             val cbErr = diag?.cbErr ?: latestCmdSummary?.cbErr ?: 0L
             if (cbErr > 0L) {
@@ -258,7 +275,8 @@ object Win7VmvgaDiagParser {
             } ?: appendLine("Latest DIAG Counters: not reported")
             latestCmdSummary?.let { c ->
                 appendLine("Latest CMD Summary (${c.phase ?: "—"}):")
-                appendLine("  drawPrim=${c.drawPrim ?: "—"} draw=${c.draw ?: "—"} drawIdx=${c.drawIdx ?: "—"} clear=${c.clear ?: "—"} surfCopy=${c.surfCopy ?: "—"} stretchBlt=${c.stretchBlt ?: "—"} surfDma=${c.surfDma ?: "—"} intraCopy=${c.intraCopy ?: "—"}")
+                appendLine("  drawPrim=${c.drawPrim ?: "—"} draw=${c.draw ?: "—"} drawIdx=${c.drawIdx ?: "—"} drawOk=${c.drawOk ?: "—"} drawStateReject=${c.drawStateReject ?: "—"} drawUnavail=${c.drawUnavail ?: "—"} drawFail=${c.drawFail ?: "—"} clear=${c.clear ?: "—"}")
+                appendLine("  surfCopy=${c.surfCopy ?: "—"} stretchBlt=${c.stretchBlt ?: "—"} surfDma=${c.surfDma ?: "—"} intraCopy=${c.intraCopy ?: "—"}")
                 appendLine("  gbUpImg=${c.gbUpImg ?: "—"} gbUpSurf=${c.gbUpSurf ?: "—"} gbRb=${c.gbRb ?: "—"} gbZero=${c.gbZero ?: "—"} gmrfbBlit=${c.gmrfbBlit ?: "—"} cmd2dUpd=${c.cmd2dUpd ?: "—"} rectCopy=${c.rectCopy ?: "—"} discardScreen=${c.discardScreen ?: "—"}")
                 appendLine("  stalls=${c.stalls ?: "—"} cbErr=${c.cbErr ?: "—"} d3d9ResTotal=${c.d3d9ResTotal ?: "—"} d3d11ResTotal=${c.d3d11ResTotal ?: "—"} lastRt0Sid=${c.lastRt0Sid ?: "—"}")
             }
@@ -311,6 +329,21 @@ object Win7VmvgaDiagParser {
                 appendLine("Surface Lifecycle Events (${surfaceLifecycleEvents.size}):")
                 surfaceLifecycleEvents.takeLast(12).forEach { appendLine("  - $it") }
             }
+            if (d3d9ReadbackSamples.isNotEmpty()) {
+                appendLine("D3D9 Readback Samples (${d3d9ReadbackSamples.size}):")
+                d3d9ReadbackSamples.takeLast(12).forEach { appendLine("  - $it") }
+            }
+            if (vkLoaderEvents.isNotEmpty()) {
+                appendLine("Vulkan Loader / GPU Events (${vkLoaderEvents.size}):")
+                vkLoaderEvents.takeLast(8).forEach { appendLine("  - $it") }
+            }
+            if (aaudioEvents.isNotEmpty()) {
+                appendLine("AAudio Events (${aaudioEvents.size}):")
+                aaudioEvents.takeLast(8).forEach { appendLine("  - $it") }
+            }
+            if (cappedTags.isNotEmpty()) {
+                appendLine("Capped Diagnostic Streams (cap_reached=1): ${cappedTags.sorted().joinToString(", ")}")
+            }
             if (balloonEvents.isNotEmpty()) {
                 val correlation = if (balloonChurnBeforeBlackout) " [CORRELATED before qge_black/watchdog]" else ""
                 appendLine("Balloon Events (${balloonEvents.size})$correlation:")
@@ -319,7 +352,7 @@ object Win7VmvgaDiagParser {
             if (matchedRawLines.isNotEmpty()) {
                 appendLine()
                 appendLine("Matched Raw Diagnostic Lines (${matchedRawLines.size}, newest last):")
-                matchedRawLines.takeLast(60).forEach { appendLine(it) }
+                matchedRawLines.takeLast(100).forEach { appendLine(it) }
             }
         }
     }
@@ -358,7 +391,12 @@ object Win7VmvgaDiagParser {
         var lastBlackoutOrWatchdogIndex: Int? = null
         var latestCmdSummary: VmvgaCmdSummary? = null
         val cmdEvents = mutableListOf<String>()
+        val d3d9ReadbackSamples = mutableListOf<String>()
+        val vkLoaderEvents = mutableListOf<String>()
+        val aaudioEvents = mutableListOf<String>()
+        val cappedTags = linkedSetOf<String>()
         val matchedRaw = mutableListOf<String>()
+        val tagRegex = Regex("""\[(SNAPVM-[A-Z0-9-]+)\]""")
 
         for ((lineIndex, raw) in logLines.withIndex()) {
             val line = raw.trim()
@@ -441,7 +479,11 @@ object Win7VmvgaDiagParser {
             }
             if (line.contains("[SNAPVM-VMVGA-READBACK]")) {
                 matched = true
-                readbackErrors.add(line)
+                if (line.contains("d3d9_rb ")) {
+                    d3d9ReadbackSamples.add(line)
+                } else {
+                    readbackErrors.add(line)
+                }
             }
             if (line.contains("[SNAPVM-VMVGA-WATCHDOG]") || line.contains("[SNAPVM-QGE-WATCHDOG]")) {
                 matched = true
@@ -488,6 +530,10 @@ object Win7VmvgaDiagParser {
                     drawPrim = kv["drawPrim"]?.toLongOrNull(),
                     draw = kv["draw"]?.toLongOrNull(),
                     drawIdx = kv["drawIdx"]?.toLongOrNull(),
+                    drawOk = kv["drawOk"]?.toLongOrNull(),
+                    drawStateReject = kv["drawStateReject"]?.toLongOrNull(),
+                    drawUnavail = kv["drawUnavail"]?.toLongOrNull(),
+                    drawFail = kv["drawFail"]?.toLongOrNull(),
                     clear = kv["clear"]?.toLongOrNull(),
                     surfCopy = kv["surfCopy"]?.toLongOrNull(),
                     stretchBlt = kv["stretchBlt"]?.toLongOrNull(),
@@ -512,6 +558,18 @@ object Win7VmvgaDiagParser {
             if (line.contains("[SNAPVM-VMVGA-CMD]")) {
                 matched = true
                 cmdEvents.add(line)
+            }
+            if (line.contains("[SNAPVM-VMVGA-VK]") || line.contains("[VMVGA-VULKAN]") || line.contains("SnapVM Vulkan Filter:")) {
+                matched = true
+                vkLoaderEvents.add(line)
+            }
+            if (line.contains("[SNAPVM-AAUDIO]")) {
+                matched = true
+                aaudioEvents.add(line)
+            }
+            if (line.contains("cap_reached=1")) {
+                val tagName = tagRegex.find(line)?.groupValues?.get(1) ?: "DIAG"
+                cappedTags.add(tagName)
             }
             if (line.contains("[BALLOON]") || line.contains("[SNAPGOVERNOR-BALLOON]")) {
                 matched = true
@@ -579,6 +637,10 @@ object Win7VmvgaDiagParser {
             balloonChurnBeforeBlackout = balloonChurnBeforeBlackout,
             latestCmdSummary = latestCmdSummary,
             cmdEvents = cmdEvents,
+            d3d9ReadbackSamples = d3d9ReadbackSamples,
+            vkLoaderEvents = vkLoaderEvents,
+            aaudioEvents = aaudioEvents,
+            cappedTags = cappedTags,
             matchedRawLines = matchedRaw
         )
     }

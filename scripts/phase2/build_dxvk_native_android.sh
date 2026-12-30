@@ -546,7 +546,7 @@ if "SnapVM Vulkan Filter" not in src:
       "libvulkan.so.1",
 #endif'''
     new_dll_list = '''#elif defined(__ANDROID__)
-      "/system/lib64/libvulkan.so",
+      snapvm_vk_filter::preferredVulkanLib(),
       "libvulkan.so",
 #else
       "libvulkan.so",
@@ -555,19 +555,52 @@ if "SnapVM Vulkan Filter" not in src:
     if old_dll_list in out:
         out = out.replace(old_dll_list, new_dll_list, 1)
     elif '"libvulkan.so.1"' in out:
-        out = out.replace('"libvulkan.so.1"', '"/system/lib64/libvulkan.so"', 1)
+        out = out.replace('"libvulkan.so.1"', 'snapvm_vk_filter::preferredVulkanLib()', 1)
     else:
         raise SystemExit("ERROR: Could not locate Vulkan SONAME list in src/vulkan/vulkan_loader.cpp")
+
+    old_load_fail = '''      HMODULE library = LoadLibraryA(dllName);
+      if (!library)
+        continue;'''
+    new_load_fail = '''      HMODULE library = LoadLibraryA(dllName);
+      if (!library) {
+#if defined(__ANDROID__)
+        const char* dlErr = dlerror();
+        Logger::warn(std::string("SnapVM Vulkan Filter: LoadLibraryA(") +
+                     (dllName ? dllName : "null") + ") failed: " +
+                     (dlErr ? dlErr : "unknown"));
+#endif
+        continue;
+      }'''
+    if old_load_fail in out:
+        out = out.replace(old_load_fail, new_load_fail, 1)
 
     filter_code = '''
 #if defined(__ANDROID__)
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace snapvm_vk_filter {
+  static const char *preferredVulkanLib() {
+    static const char *cached = nullptr;
+    if (!cached) {
+      const char *overrideLib = std::getenv("SNAPVM_DXVK_VULKAN_LIB");
+      if (overrideLib && overrideLib[0] != '\\0') {
+        cached = overrideLib;
+        dxvk::Logger::info(std::string("SnapVM Vulkan Filter: using SNAPVM_DXVK_VULKAN_LIB=") + cached);
+      } else {
+        cached = "/system/lib64/libvulkan.so";
+      }
+    }
+    return cached;
+  }
   static std::mutex g_mutex;
   static PFN_vkGetInstanceProcAddr g_realGipa = nullptr;
   static VkInstance g_lastInstance = VK_NULL_HANDLE;
@@ -724,6 +757,15 @@ namespace snapvm_vk_filter {
       VkPhysicalDeviceProperties props = {};
       realProps(phys, &props);
       vendorId = props.vendorID;
+      static bool loggedDevice = false;
+      if (!loggedDevice) {
+        loggedDevice = true;
+        char devBuf[512];
+        std::snprintf(devBuf, sizeof(devBuf),
+            "SnapVM Vulkan Filter: physicalDevice=%s vendor=0x%x device=0x%x driverVersion=0x%x",
+            props.deviceName, props.vendorID, props.deviceID, props.driverVersion);
+        dxvk::Logger::info(devBuf);
+      }
     }
     VkDeviceCreateInfo mod = *pCreateInfo;
     std::vector<const char *> keptExts;

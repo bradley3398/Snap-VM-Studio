@@ -37,6 +37,32 @@ object DebugBundleExporter {
         return sanitized
     }
 
+    fun mergeSessionLogAndRing(
+        sessionLogText: String,
+        recentLogLines: List<String>,
+        maxMergedLines: Int = 2400
+    ): List<String> {
+        val fileLines = sessionLogText
+            .lineSequence()
+            .map { it.trimEnd() }
+            .filter { it.isNotBlank() }
+            .toList()
+        if (fileLines.isEmpty()) return recentLogLines
+        val combined = if (fileLines.size <= maxMergedLines) {
+            fileLines
+        } else {
+            val headerLines = fileLines.take(200)
+            val tailLines = fileLines.takeLast((maxMergedLines - 200).coerceAtLeast(400))
+            headerLines + listOf("--- [truncated ${fileLines.size - headerLines.size - tailLines.size} middle session log lines] ---") + tailLines
+        }
+        if (recentLogLines.isEmpty()) return combined
+        val existingTail = combined.takeLast(80).toSet()
+        val extraRing = recentLogLines.filterNot { line ->
+            existingTail.any { it.endsWith(line) }
+        }
+        return combined + extraRing
+    }
+
     fun buildSanitizedReportText(
         profile: DeviceHardwareProfile,
         binaryReport: NativeBinaryAuditor.NativeBinaryAuditReport,
@@ -85,11 +111,30 @@ object DebugBundleExporter {
         val sanitizedArgs = rawLaunchCommandArgs.map { sanitizeDiagnosticString(it) }
         sb.appendLine(sanitizedArgs.joinToString(" "))
         sb.appendLine()
-        sb.appendLine("--- 5. Last 200 Lines of QEMU / Container Log Ring Buffer ---")
-        val tailLines = recentLogLines.takeLast(200)
-        if (tailLines.isEmpty()) {
+        sb.appendLine("--- 5. Sanitized QEMU / DXVK / QGE Log (Startup Headers + Last 600 Lines) ---")
+        val tailLines = recentLogLines.takeLast(600)
+        val pinnedHeaders = recentLogLines.dropLast(tailLines.size).filter { line ->
+            line.contains("[SNAPVM-BUILD-FP]") ||
+                line.contains("[SNAPVM-VMVGA-BUILD]") ||
+                line.contains("[VMVGA-VULKAN]") ||
+                line.contains("SnapVM Vulkan Filter:") ||
+                line.contains("[SNAPVM-VMVGA-VK]") ||
+                line.contains("[SNAPVM-VMVGA-D3D11]") ||
+                line.contains("[SNAPVM-VMVGA-D3D9]") ||
+                line.contains("[SNAPVM-VMVGA-DIAG]") ||
+                line.contains("[SNAPVM-VMVGA-CMDS]") ||
+                line.contains("[SNAPVM-VMVGA-CMD]")
+        }.take(120)
+        if (pinnedHeaders.isEmpty() && tailLines.isEmpty()) {
             sb.appendLine("(No recent stderr/serial log entries recorded)")
         } else {
+            if (pinnedHeaders.isNotEmpty()) {
+                sb.appendLine("# Pinned Earlier Diagnostic Headers (${pinnedHeaders.size}):")
+                for (line in pinnedHeaders) {
+                    sb.appendLine(sanitizeDiagnosticString(line))
+                }
+                sb.appendLine("# Recent Session Tail (${tailLines.size} lines):")
+            }
             for (line in tailLines) {
                 sb.appendLine(sanitizeDiagnosticString(line))
             }
@@ -108,12 +153,16 @@ object DebugBundleExporter {
         val tunerConfig = vm?.let {
             VmRuntimeTunerStore.load(context, it.id, it.targetGuestRefreshRateHz)
         }
+        val sessionLogText = vm?.let {
+            QemuVmBundleManager.readRecentSessionLog(context.filesDir, it.id, maxChars = 192_000)
+        }.orEmpty()
+        val effectiveLogs = mergeSessionLogAndRing(sessionLogText, recentLogLines)
         val reportText = buildSanitizedReportText(
             profile = profile,
             binaryReport = binaryReport,
             vm = vm,
             rawLaunchCommandArgs = rawLaunchCommandArgs,
-            recentLogLines = recentLogLines,
+            recentLogLines = effectiveLogs,
             tunerConfig = tunerConfig
         )
 
