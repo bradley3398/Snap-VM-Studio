@@ -6119,25 +6119,107 @@ if "SNAPVM_SLIRP_RESOLV_CONF" not in src:
             i += 1
         return "".join(out), replaced
 
-    src, replaced_count = replace_outside_comments(src)
+    # Avoid non-constant initializer errors if "/etc/resolv.conf" appears in a
+    # file-scope `static const char ... = "/etc/resolv.conf";` declaration.
+    static_init_pat = re.compile(
+        r'(?m)^(static\s+const\s+char\s*(?:\*\s*(\w+)|(\w+)\s*\[\s*\])\s*=\s*)"/etc/resolv\.conf"\s*;'
+    )
+    static_aliases: set[str] = set()
+    for m in static_init_pat.finditer(src):
+        alias = m.group(2) or m.group(3)
+        if alias and ("resolv" in alias.lower() or len(alias) >= 10):
+            static_aliases.add(alias)
+    replaced_count = 0
+    if static_aliases:
+        # Leave the static declaration untouched, replace its usages with the helper call.
+        for alias in sorted(static_aliases):
+            use_pat = re.compile(
+                rf'(?<![\w.>]){re.escape(alias)}(?!\w)'
+            )
+            decl_spans = [m.span() for m in static_init_pat.finditer(src)]
+            rebuilt = []
+            pos = 0
+            for ds, de in decl_spans:
+                seg, cnt = use_pat.subn("snapvm_slirp_resolv_conf_path()", src[pos:ds])
+                rebuilt.append(seg)
+                rebuilt.append(src[ds:de])
+                replaced_count += cnt
+                pos = de
+            seg, cnt = use_pat.subn("snapvm_slirp_resolv_conf_path()", src[pos:])
+            rebuilt.append(seg)
+            replaced_count += cnt
+            src = "".join(rebuilt)
+        # Also replace any remaining direct "/etc/resolv.conf" outside static decls.
+        decl_spans = [m.span() for m in static_init_pat.finditer(src)]
+        rebuilt = []
+        pos = 0
+        for ds, de in decl_spans:
+            seg, cnt = replace_outside_comments(src[pos:ds])
+            rebuilt.append(seg)
+            rebuilt.append(src[ds:de])
+            replaced_count += cnt
+            pos = de
+        seg, cnt = replace_outside_comments(src[pos:])
+        rebuilt.append(seg)
+        replaced_count += cnt
+        src = "".join(rebuilt)
+    else:
+        src, replaced_count = replace_outside_comments(src)
+
     if replaced_count == 0:
         raise SystemExit("ERROR: Replaced 0 occurrences of \"/etc/resolv.conf\" in libslirp src/slirp.c")
 
-    # Route fopen(snapvm_slirp_resolv_conf_path(), "r") through fallback-safe wrapper
-    fopen_pat = re.compile(r'\bfopen\s*\(\s*snapvm_slirp_resolv_conf_path\(\)\s*,\s*"r"\s*\)')
-    src, fopen_count = fopen_pat.subn('snapvm_slirp_fopen_resolv(snapvm_slirp_resolv_conf_path(), "r")', src)
+    # Collect direct helper call plus any #define macro or local variable initialized to it.
+    candidates: list[str] = ["snapvm_slirp_resolv_conf_path()"]
+    for m in re.finditer(r'(?m)^#\s*define\s+(\w+)\s+\(?\s*snapvm_slirp_resolv_conf_path\(\)\s*\)?\s*$', src):
+        candidates.append(m.group(1))
+    for m in re.finditer(r'\b(\w+)\s*=\s*snapvm_slirp_resolv_conf_path\(\)\s*;', src):
+        candidates.append(m.group(1))
+    candidates = list(dict.fromkeys(candidates))
+    cand_alt = "|".join(re.escape(c) for c in candidates)
+
+    # Route fopen / g_fopen on any resolv.conf target (mode "r", "re", "rb", ...) through wrapper.
+    fopen_pat = re.compile(
+        rf'\b(g_fopen|fopen)\s*\(\s*({cand_alt})\s*,\s*("r[^"]*")\s*\)'
+    )
+    src, fopen_count = fopen_pat.subn(r'snapvm_slirp_fopen_resolv(\2, \3)', src)
+
+    # Fallback: if libslirp passes the path via a parameter/struct field into the function that
+    # parses `nameserver%*[ \t]%256s`, wrap the fopen/g_fopen inside that function directly.
+    sscanf_pat = re.compile(
+        r'(if\s*\(\s*sscanf\s*\(\s*\w+\s*,\s*"nameserver%\*\[ \\t\]%256s"\s*,\s*(\w+)\s*\)\s*==\s*1\s*\)\s*\{)'
+    )
+    sscanf_m = sscanf_pat.search(src)
+    if fopen_count == 0 and sscanf_m:
+        # Walk backwards to enclosing function start brace at column 0 (`{`)
+        fn_open = src.rfind("\n{", 0, sscanf_m.start())
+        fn_close = src.find("\n}", sscanf_m.end())
+        if fn_open != -1 and fn_close != -1:
+            fn_body = src[fn_open:fn_close + 2]
+            any_fopen_pat = re.compile(r'\b(?:g_fopen|fopen)\s*\(\s*([^,\n]+?)\s*,\s*("r[^"]*")\s*\)')
+            fn_body_new, cnt = any_fopen_pat.subn(r'snapvm_slirp_fopen_resolv(\1, \2)', fn_body, count=1)
+            if cnt > 0:
+                src = src[:fn_open] + fn_body_new + src[fn_close + 2:]
+                fopen_count = cnt
+
+    if fopen_count == 0:
+        print("=== DIAGNOSTIC: lines referencing snapvm_slirp_resolv_conf_path or fopen in src/slirp.c ===", file=sys.stderr)
+        for lineno, line in enumerate(src.splitlines(), 1):
+            if "snapvm_slirp_resolv_conf_path" in line or "fopen(" in line or "nameserver" in line or "resolv.conf" in line:
+                print(f"  {lineno}: {line}", file=sys.stderr)
+        raise SystemExit("ERROR: Expected fopen/g_fopen for resolv.conf not found in libslirp src/slirp.c")
 
     # Log first parsed nameserver string in get_dns_addr_resolv_conf when sscanf matches
-    sscanf_pat = re.compile(r'(if\s*\(\s*sscanf\s*\(\s*buff\s*,\s*"nameserver%\*\[ \\t\]%256s"\s*,\s*buff2\s*\)\s*==\s*1\s*\)\s*\{)')
-    src, sscanf_count = sscanf_pat.subn(
-        r'\1\n        snapvm_slirp_log_dns_loaded(buff2, snapvm_slirp_resolv_conf_path());',
-        src,
-        count=1,
+    sscanf_m = sscanf_pat.search(src)
+    if not sscanf_m:
+        raise SystemExit("ERROR: Expected sscanf(..., \"nameserver%*[ \\t]%256s\", ...) not found in libslirp src/slirp.c")
+    dns_var = sscanf_m.group(2)
+    src = (
+        src[:sscanf_m.end()]
+        + f"\n        snapvm_slirp_log_dns_loaded({dns_var}, snapvm_slirp_resolv_conf_path());"
+        + src[sscanf_m.end():]
     )
-    if fopen_count == 0:
-        raise SystemExit("ERROR: Expected fopen(snapvm_slirp_resolv_conf_path(), \"r\") not found in libslirp src/slirp.c")
-    if sscanf_count == 0:
-        raise SystemExit("ERROR: Expected sscanf(buff, \"nameserver%*[ \\t]%256s\", buff2) not found in libslirp src/slirp.c")
+    sscanf_count = 1
 
     # Insert helper unconditionally right after `#include "slirp.h"` (top-level header, outside #ifdef blocks)
     helper = (
@@ -6203,7 +6285,7 @@ if "SNAPVM_SLIRP_RESOLV_CONF" not in src:
     src = src[:insert_at] + "\n" + helper + src[insert_at:]
 
     slirp_c.write_text(src, encoding="utf-8")
-    print(f"Patched {slirp_c}: replaced={replaced_count} fopen_wrapped={fopen_count} dns_log={sscanf_count}")
+    print(f"Patched {slirp_c}: replaced={replaced_count} fopen_wrapped={fopen_count} dns_log={sscanf_count} candidates={candidates}")
 PY
   meson setup "${DEPS_DIR}/slirp-build" "${DEPS_DIR}/slirp" \
     --cross-file "${DEPS_CROSS}" \
