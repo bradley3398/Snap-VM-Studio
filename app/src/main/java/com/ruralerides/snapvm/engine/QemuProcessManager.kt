@@ -229,6 +229,7 @@ class QemuProcessManager(
     val lastPreLaunchRamReclaim: StateFlow<PreLaunchRamReclaimResult?> = _lastPreLaunchRamReclaim.asStateFlow()
     private val _liveDisplayPathMode = MutableStateFlow(LiveDisplayPathMode.AUTO_AHB_TO_MEMFD)
     val liveDisplayPathMode: StateFlow<LiveDisplayPathMode> = _liveDisplayPathMode.asStateFlow()
+    private val lastDnsOwnerSummaryMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val cachedCapabilitiesByBinary = java.util.concurrent.ConcurrentHashMap<String, QemuCapabilities>()
 
     private fun extractLaunchedRamMb(commandArgs: List<String>, fallbackMb: Int): Int {
@@ -1590,6 +1591,11 @@ class QemuProcessManager(
                         "SYSTEM",
                         "[NET] Host network changed — updated ${updated.resolvConfFile.name}: ${updated.activeDnsServers.joinToString(", ")}"
                     )
+                    val nowMs = System.currentTimeMillis()
+                    val prevMs = lastDnsOwnerSummaryMs.get()
+                    if (nowMs - prevMs >= DNS_SUMMARY_THROTTLE_MS && lastDnsOwnerSummaryMs.compareAndSet(prevMs, nowMs)) {
+                        emitQgeOwnerSummary("post_dns_reload")
+                    }
                 }
 
                 val launchCommandArgs = injectAdBlockGuestFwdIfNeeded(plan.commandArgs, activeAdBlockTcpPort)
@@ -1927,6 +1933,7 @@ class QemuProcessManager(
                             scope.launch(Dispatchers.IO) {
                                 val res = qmpClient.resumeVm(activeQmp)
                                 appendLog("QMP", "[SCREEN-ON] Resumed QEMU VM (${res.message})")
+                                emitQgeOwnerSummary("post_screen_on")
                             }
                             true
                         }
@@ -4064,32 +4071,8 @@ class QemuProcessManager(
                 _startupMilestones.value = milestoneRing.toList()
             }
             consoleLogRing.addLast(entry)
-            if (consoleLogRing.size > 1200) {
-                val overflow = consoleLogRing.size - 1200
-                val dropped = ArrayList<ConsoleLogLine>(overflow)
-                repeat(overflow) { dropped.add(consoleLogRing.removeFirst()) }
-                val pinnedEntries = dropped.filter { line ->
-                    line.stream == "PREFLIGHT" ||
-                        line.stream == "CMD" ||
-                        line.text.contains("[SNAPVM-CRASH]") ||
-                        line.text.startsWith("[QEMU-EXIT]") ||
-                        line.text.startsWith("[QEMU-SIGBUS-PROBE]") ||
-                        line.text.contains("[SNAPVM-BUILD-FP]") ||
-                        line.text.contains("[SNAPVM-VMVGA-BUILD]") ||
-                        line.text.contains("[VMVGA-VULKAN]") ||
-                        line.text.contains("SnapVM Vulkan Filter:") ||
-                        line.text.contains("[SNAPVM-VMVGA-VK]") ||
-                        line.text.contains("[SNAPVM-VMVGA-D3D11]")
-                }
-                if (pinnedEntries.isNotEmpty()) {
-                    // Re-insert pinned PREFLIGHT / CMD / CRASH / BUILD-FP / VULKAN headers at head while trimming oldest non-pinned lines
-                    val keepTailCount = (1200 - pinnedEntries.size).coerceAtLeast(960)
-                    while (consoleLogRing.size > keepTailCount) consoleLogRing.removeFirst()
-                    for (i in pinnedEntries.lastIndex downTo 0) {
-                        consoleLogRing.addFirst(pinnedEntries[i])
-                    }
-                    while (consoleLogRing.size > 1200) consoleLogRing.removeFirst()
-                }
+            if (consoleLogRing.size > CONSOLE_LOG_MAX_LINES) {
+                trimConsoleLogRing(consoleLogRing, maxSize = CONSOLE_LOG_MAX_LINES, maxPinned = CONSOLE_LOG_MAX_PINNED)
             }
             _consoleLogs.value = consoleLogRing.toList()
 
@@ -4105,6 +4088,18 @@ class QemuProcessManager(
         }
     }
 
+    private fun emitQgeOwnerSummary(phase: String) {
+        val qge = _activeQgeDisplayClient.value ?: sessionQgeDisplayClient
+        if (qge != null) {
+            qge.logPostResumeSummary(phase)
+        } else {
+            appendLog(
+                "SYSTEM",
+                "[SNAPVM-QGE-HOST] $phase backend=VNC_FALLBACK owner=VNC_FALLBACK vncAttached=1 mode=${_liveDisplayPathMode.value.storageKey}"
+            )
+        }
+    }
+
     private fun isPinnedMilestone(stream: String, text: String): Boolean {
         if (stream == "PREFLIGHT" || stream == "CMD") return true
         return text.startsWith("[WATCHDOG]") ||
@@ -4112,6 +4107,10 @@ class QemuProcessManager(
             text.startsWith("[AUTO-FALLBACK]") ||
             text.startsWith("[AVF]") ||
             text.startsWith("[GPU]") ||
+            text.contains("[SNAPVM-BUILD-FP]") ||
+            text.contains("[SNAPVM-QGE-HOST]") ||
+            text.contains("[SNAPVM-QGE]") ||
+            text.contains("[SNAPVM-SLIRP]") ||
             text.contains(" started (PID=") ||
             text.startsWith("[QEMU-EXIT]") ||
             text.startsWith("[QEMU-CRASH]")
@@ -4324,11 +4323,107 @@ class QemuProcessManager(
         internal const val SIGTERM_GRACE_WAIT_MS = 1_500L
         internal const val VMVGA_WDDM_WATCHDOG_MS = 8_000
         internal const val DEFAULT_QGE_BLACKSCREEN_MS = 2_000
+        internal const val CONSOLE_LOG_MAX_LINES = 1200
+        internal const val CONSOLE_LOG_MAX_PINNED = 240
+        internal const val DNS_SUMMARY_THROTTLE_MS = 10_000L
 
         internal fun resolveQgeBlackscreenMs(usesVmvgaSideBySideBinary: Boolean): Int =
             if (usesVmvgaSideBySideBinary) VMVGA_WDDM_WATCHDOG_MS else DEFAULT_QGE_BLACKSCREEN_MS
 
         internal fun resolveVmvgaBlackscreenWatchdogMs(): Int = VMVGA_WDDM_WATCHDOG_MS
+
+        internal fun isRetainedHeaderLine(stream: String, text: String): Boolean =
+            stream == "PREFLIGHT" ||
+                stream == "CMD" ||
+                text.contains("[SNAPVM-CRASH]") ||
+                text.startsWith("[QEMU-EXIT]") ||
+                text.startsWith("[QEMU-SIGBUS-PROBE]") ||
+                text.contains("[SNAPVM-BUILD-FP]") ||
+                text.contains("[SNAPVM-VMVGA-BUILD]") ||
+                text.contains("[VMVGA-VULKAN]") ||
+                text.contains("SnapVM Vulkan Filter:") ||
+                text.contains("[SNAPVM-VMVGA-VK]") ||
+                text.contains("[SNAPVM-VMVGA-D3D11]") ||
+                text.contains("[SNAPVM-QGE-HOST]") ||
+                text.contains("[SNAPVM-QGE]") ||
+                text.contains("[SNAPVM-SLIRP]")
+
+        internal fun isCriticalHeaderLine(stream: String, text: String): Boolean =
+            stream == "PREFLIGHT" ||
+                stream == "CMD" ||
+                text.contains("[SNAPVM-BUILD-FP]") ||
+                text.contains("[SNAPVM-VMVGA-BUILD]") ||
+                text.contains("[SNAPVM-CRASH]") ||
+                text.startsWith("[QEMU-EXIT]") ||
+                text.startsWith("[QEMU-SIGBUS-PROBE]")
+
+        /**
+         * Trims [ring] to [maxSize] by evicting oldest unpinned lines first so startup headers
+         * (`[SNAPVM-BUILD-FP]`, `PREFLIGHT`, `CMD`, `[SNAPVM-QGE-HOST]`, `[SNAPVM-QGE]`, `[SNAPVM-SLIRP]`)
+         * are never dropped from the head during long high-frequency `d3d9_rb` runs.
+         * If pinned lines themselves exceed [maxPinned] while overflow remains, excess non-critical
+         * pinned duplicates are evicted while always preserving critical headers and the first QGE lines.
+         */
+        internal fun trimConsoleLogRing(
+            ring: ArrayDeque<ConsoleLogLine>,
+            maxSize: Int = CONSOLE_LOG_MAX_LINES,
+            maxPinned: Int = CONSOLE_LOG_MAX_PINNED
+        ) {
+            if (ring.size <= maxSize) return
+            val all = ring.toList()
+            val kept = ArrayList<ConsoleLogLine>(all.size)
+            var overflowToDrop = all.size - maxSize
+            var sawFirstQgeHost = false
+            var sawFirstQge = false
+            val protectedIdx = BooleanArray(all.size)
+            for (i in all.indices) {
+                val line = all[i]
+                val isFirstQgeHost = !sawFirstQgeHost && line.text.contains("[SNAPVM-QGE-HOST]")
+                if (isFirstQgeHost) sawFirstQgeHost = true
+                val isFirstQge = !sawFirstQge && line.text.contains("[SNAPVM-QGE]")
+                if (isFirstQge) sawFirstQge = true
+                if (isCriticalHeaderLine(line.stream, line.text) || isFirstQgeHost || isFirstQge) {
+                    protectedIdx[i] = true
+                }
+            }
+            val dropFlags = BooleanArray(all.size)
+            // Pass 1: evict oldest non-pinned lines first.
+            for (i in all.indices) {
+                if (overflowToDrop <= 0) break
+                val line = all[i]
+                if (!isRetainedHeaderLine(line.stream, line.text)) {
+                    dropFlags[i] = true
+                    overflowToDrop--
+                }
+            }
+            // Pass 2: only if the ring still overflows after Pass 1, drop oldest non-protected pinned duplicates.
+            if (overflowToDrop > 0) {
+                for (i in all.indices) {
+                    if (overflowToDrop <= 0) break
+                    if (dropFlags[i] || protectedIdx[i]) continue
+                    val line = all[i]
+                    if (isRetainedHeaderLine(line.stream, line.text)) {
+                        dropFlags[i] = true
+                        overflowToDrop--
+                    }
+                }
+            }
+            // Pass 3: absolute last resort if critical headers alone exceed maxSize.
+            if (overflowToDrop > 0) {
+                for (i in all.indices) {
+                    if (overflowToDrop <= 0) break
+                    if (!dropFlags[i]) {
+                        dropFlags[i] = true
+                        overflowToDrop--
+                    }
+                }
+            }
+            for (i in all.indices) {
+                if (!dropFlags[i]) kept.add(all[i])
+            }
+            ring.clear()
+            for (line in kept) ring.addLast(line)
+        }
 
         private val ANSI_CSI_OSC_REGEX = Regex("\\u001B\\[[0-9;?=<>]*[A-Za-z]|\\u001B\\][^\\u0007]*\\u0007|\\u001B[()AB012]")
 

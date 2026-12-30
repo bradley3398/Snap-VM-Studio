@@ -8032,9 +8032,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendRelativePointerDelta(dx: Float, dy: Float, buttonMask: Int) {
-        val qgeClient = processManager.activeQgeDisplayClient.value
-        val useQge = qgeClient != null && qgeClient.isConnected
-        val (fbW, fbH) = if (useQge) qgeClient!!.currentFramebufferSize() else vncClient.currentFramebufferSize()
+        val activeQge = processManager.activeQgeDisplayClient.value?.takeIf { it.isConnected }
+        val (fbW, fbH) = if (activeQge != null) activeQge.currentFramebufferSize() else vncClient.currentFramebufferSize()
         if (fbW <= 0 || fbH <= 0) return
         val cal = _touchCalibration.value
         externalTouchpadAccel.speedScale = cal.pointerSpeedScale
@@ -8053,8 +8052,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         )
         capturedCursorX = (capturedCursorX + stepX).coerceIn(0f, (fbW - 1).toFloat())
         capturedCursorY = (capturedCursorY + stepY).coerceIn(0f, (fbH - 1).toFloat())
-        if (useQge) {
-            qgeClient!!.sendPointerEvent(buttonMask, capturedCursorX.toInt(), capturedCursorY.toInt())
+        if (activeQge != null) {
+            activeQge.sendPointerEvent(buttonMask, capturedCursorX.toInt(), capturedCursorY.toInt())
         } else {
             vncClient.sendPointerEvent(buttonMask, capturedCursorX.toInt(), capturedCursorY.toInt())
         }

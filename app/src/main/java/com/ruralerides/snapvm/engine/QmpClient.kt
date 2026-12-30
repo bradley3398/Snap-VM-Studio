@@ -107,13 +107,14 @@ class QmpClient {
     ): QmpResponse {
         val safeTag = sanitizeQmpString(tag)
         var frozen = false
-        val hasQga = !guestAgentSocketPath.isNullOrBlank() &&
-            (freezeExecutor != null || File(guestAgentSocketPath).exists())
-        if (hasQga && guestAgentSocketPath != null) {
+        val qgaPath = guestAgentSocketPath?.takeIf {
+            it.isNotBlank() && (freezeExecutor != null || File(it).exists())
+        }
+        if (qgaPath != null) {
             val freezeRes = if (freezeExecutor != null) {
-                freezeExecutor(guestAgentSocketPath)
+                freezeExecutor(qgaPath)
             } else {
-                executeGuestAgentCommand(guestAgentSocketPath, """{"execute":"guest-fsfreeze-freeze"}""", "Guest FS frozen")
+                executeGuestAgentCommand(qgaPath, """{"execute":"guest-fsfreeze-freeze"}""", "Guest FS frozen")
             }
             frozen = freezeRes.success
         }
@@ -124,12 +125,12 @@ class QmpClient {
                 saveSnapshot(qmpSocketPath, safeTag)
             }
         } finally {
-            if (frozen && guestAgentSocketPath != null) {
+            if (frozen && qgaPath != null) {
                 runCatching {
                     if (thawExecutor != null) {
-                        thawExecutor(guestAgentSocketPath)
+                        thawExecutor(qgaPath)
                     } else {
-                        executeGuestAgentCommand(guestAgentSocketPath, """{"execute":"guest-fsfreeze-thaw"}""", "Guest FS thawed")
+                        executeGuestAgentCommand(qgaPath, """{"execute":"guest-fsfreeze-thaw"}""", "Guest FS thawed")
                     }
                 }
             }

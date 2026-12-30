@@ -4157,9 +4157,21 @@ if vmvga_3d_c.is_file():
         )
         flush_force_new = (
             "    state = s->svga3d;\n"
+            "    static int snapvm_force_sync_rb_env = -1;\n"
+            "    if (snapvm_force_sync_rb_env < 0) {\n"
+            "        const char *env_sync = getenv(\"SNAPVM_FORCE_SYNC_READBACK\");\n"
+            "        snapvm_force_sync_rb_env = (env_sync != NULL && env_sync[0] == '1') ? 1 : 0;\n"
+            "    }\n"
+            "    const bool snapvm_rb_settled_async_ok =\n"
+            "        snapvm_watchdog_recovery_logged &&\n"
+            "        snapvm_diag_d3d9_rb_ok >= 16ULL &&\n"
+            "        snapvm_diag_last_screen_nz > 0U &&\n"
+            "        snapvm_force_sync_rb_env == 0;\n"
             "    const bool snapvm_forced_cpu_rb = snapvm_force_cpu_readback;\n"
             "    if (snapvm_forced_cpu_rb) {\n"
-            "        allow_async = false;\n"
+            "        if (!snapvm_rb_settled_async_ok) {\n"
+            "            allow_async = false;\n"
+            "        }\n"
             "        snapvm_ensure_console_bound_to_screen_base(s, \"flush-forced-cpu-rb\");\n"
             "    }\n\n"
             "    /* While the old frontend is held, only the exact full-handoff submission"
@@ -4248,7 +4260,14 @@ if vmvga_3d_c.is_file():
             "    bool snapvm_d3d11_ran = false;\n"
             "    if (sid < SVGA3D_MAX_SURFACE_IDS && state->surfaces[sid] != NULL) {\n"
             "        VMSVGA3DSurface *snap_surf = state->surfaces[sid];\n"
-            "        if (snap_surf->mips != NULL && snap_surf->mip_count != 0 && snap_surf->mips[0].data != NULL) {\n"
+            "        const bool snapvm_want_shadow_sample =\n"
+            "            !snapvm_diag_emitted ||\n"
+            "            (snapvm_watchdog_tripped && !snapvm_watchdog_recovery_logged) ||\n"
+            "            (snapvm_forced_cpu_rb && snapvm_diag_last_d3d9_res == 0U && snapvm_diag_last_d3d11_res == 0U) ||\n"
+            "            snapvm_d3d9_rb_log_count < 32U ||\n"
+            "            (snapvm_diag_d3d9_rb_ok & 31ULL) == 0ULL;\n"
+            "        if (snapvm_want_shadow_sample &&\n"
+            "            snap_surf->mips != NULL && snap_surf->mip_count != 0 && snap_surf->mips[0].data != NULL) {\n"
             "            snapvm_diag_last_shadow_nz = snapvm_sample_rgb_stats(\n"
             "                snap_surf->mips[0].data, snap_surf->mips[0].data_size,\n"
             "                snap_surf->mips[0].size.width, snap_surf->mips[0].size.height,\n"
@@ -4383,6 +4402,83 @@ if vmvga_3d_c.is_file():
             "    return true;\n"
             "}"
         )
+        # Detect exact rect field layout in vmsvga3d_screen_target_flush_live_mode for safe dirty-rect unioning.
+        import re as _re_rect
+        _rect_update_c = "        vmvga_console_update(s->vga.con, 0, 0, s->screen_width, s->screen_height);\n"
+        _fn_sig = _re_rect.search(
+            r'vmsvga3d_screen_target_flush_live_mode\s*\([^)]*?const\s+([A-Za-z_]\w*)\s*\*\s*rects\b',
+            out3,
+            _re_rect.DOTALL,
+        )
+        _rect_type = _fn_sig.group(1) if _fn_sig else ""
+        _rect_fields = set()
+        if _rect_type:
+            _search_texts = [out3]
+            _hdr_paths = [
+                root / "hw/display/vmware_vga.h",
+                root / "hw/display/vmware_vga_3d.h",
+                root / "include/hw/display/vmware_vga.h",
+            ]
+            if (root / "hw/display").is_dir():
+                _hdr_paths.extend(sorted((root / "hw/display").glob("*.h")))
+            _seen_hdrs = set()
+            for _hp in _hdr_paths:
+                if _hp in _seen_hdrs or not _hp.is_file():
+                    continue
+                _seen_hdrs.add(_hp)
+                _search_texts.append(_hp.read_text(encoding="utf-8", errors="ignore"))
+            for _txt in _search_texts:
+                _sm = _re_rect.search(
+                    rf'typedef\s+struct\s*\w*\s*\{{([^}}]+)\}}\s*{_re_rect.escape(_rect_type)}\s*;',
+                    _txt,
+                    _re_rect.DOTALL,
+                )
+                if _sm:
+                    _rect_fields = set(_re_rect.findall(r'\b([A-Za-z_]\w*)\s*;', _sm.group(1)))
+                    break
+        if {"x", "y", "w", "h"}.issubset(_rect_fields):
+            _rx0, _ry0, _rx1, _ry1 = "rects[ri].x", "rects[ri].y", "rects[ri].x + rects[ri].w", "rects[ri].y + rects[ri].h"
+        elif {"left", "top", "right", "bottom"}.issubset(_rect_fields):
+            _rx0, _ry0, _rx1, _ry1 = "rects[ri].left", "rects[ri].top", "rects[ri].right", "rects[ri].bottom"
+        elif {"destx", "desty", "w", "h"}.issubset(_rect_fields):
+            _rx0, _ry0, _rx1, _ry1 = "rects[ri].destx", "rects[ri].desty", "rects[ri].destx + rects[ri].w", "rects[ri].desty + rects[ri].h"
+        else:
+            _rx0 = None
+        if _rx0 is not None:
+            print(f"Dirty-rect union enabled for {_rect_type}: x0={_rx0} y0={_ry0} x1={_rx1} y1={_ry1}")
+            _rect_update_c = (
+                "        if ((!snapvm_forced_cpu_rb || snapvm_rb_settled_async_ok) && rects != NULL && rect_count > 0) {\n"
+                "            int64_t ux0 = (int64_t)s->screen_width;\n"
+                "            int64_t uy0 = (int64_t)s->screen_height;\n"
+                "            int64_t ux1 = 0;\n"
+                "            int64_t uy1 = 0;\n"
+                "            for (uint32_t ri = 0; ri < rect_count; ri++) {\n"
+                f"                int64_t rx0 = (int64_t)({_rx0});\n"
+                f"                int64_t ry0 = (int64_t)({_ry0});\n"
+                f"                int64_t rx1 = (int64_t)({_rx1});\n"
+                f"                int64_t ry1 = (int64_t)({_ry1});\n"
+                "                if (rx0 < 0) rx0 = 0;\n"
+                "                if (ry0 < 0) ry0 = 0;\n"
+                "                if (rx1 > (int64_t)s->screen_width) rx1 = (int64_t)s->screen_width;\n"
+                "                if (ry1 > (int64_t)s->screen_height) ry1 = (int64_t)s->screen_height;\n"
+                "                if (rx1 > rx0 && ry1 > ry0) {\n"
+                "                    if (rx0 < ux0) ux0 = rx0;\n"
+                "                    if (ry0 < uy0) uy0 = ry0;\n"
+                "                    if (rx1 > ux1) ux1 = rx1;\n"
+                "                    if (ry1 > uy1) uy1 = ry1;\n"
+                "                }\n"
+                "            }\n"
+                "            if (ux1 > ux0 && uy1 > uy0) {\n"
+                "                vmvga_console_update(s->vga.con, (int)ux0, (int)uy0, (int)(ux1 - ux0), (int)(uy1 - uy0));\n"
+                "            } else {\n"
+                "                vmvga_console_update(s->vga.con, 0, 0, s->screen_width, s->screen_height);\n"
+                "            }\n"
+                "        } else {\n"
+                "            vmvga_console_update(s->vga.con, 0, 0, s->screen_width, s->screen_height);\n"
+                "        }\n"
+            )
+        else:
+            print(f"NOTE: dirty-rect union skipped for {_rect_type or 'unknown'} (fields={sorted(_rect_fields)}); keeping full-screen update")
         sync_rb_ok_new = (
             "    snapvm_diag_screen_presents++;\n"
             "    if (cpu_direct_surface != NULL) {\n"
@@ -4442,7 +4538,7 @@ if vmvga_3d_c.is_file():
             "    if ((snapvm_forced_cpu_rb || snapvm_d3d9_ran || snapvm_d3d11_ran) && s->vga.con != NULL && s->screen_defined &&\n"
             "        s->screen_width > 0 && s->screen_height > 0) {\n"
             "        snapvm_ensure_console_bound_to_screen_base(s, \"post-present-forced-cpu-rb\");\n"
-            "        vmvga_console_update(s->vga.con, 0, 0, s->screen_width, s->screen_height);\n"
+            + _rect_update_c +
             "    }\n"
             "    if (!snapvm_forced_cpu_rb && cpu_direct_surface != NULL && !s->screen_handoff_active &&\n"
             "        !s->screen_frontend_deferred) {\n"

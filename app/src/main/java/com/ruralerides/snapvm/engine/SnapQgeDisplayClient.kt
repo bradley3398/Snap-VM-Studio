@@ -146,10 +146,28 @@ class SnapQgeDisplayClient(
     private val loggedHostNonZeroFrame = AtomicBoolean(false)
     @Volatile
     private var lastLoggedHostPresentMode: Int = -1
+    @Volatile
+    private var vncFallbackAttached: Boolean = false
     private var monitorJob: Job? = null
 
     val isConnected: Boolean
         get() = _state.value.connected && !_state.value.fallbackTriggered
+
+    fun setVncAttachedState(attached: Boolean) {
+        vncFallbackAttached = attached
+    }
+
+    fun activeOwnerLabel(): String = when {
+        !isConnected -> "VNC_FALLBACK"
+        _state.value.isZeroCopyAhb -> "QGE_3D_AHB"
+        else -> "QGE_2D_MEMFD"
+    }
+
+    fun activeBackendBadgeLabel(): String = when {
+        !isConnected -> "VNC Fallback"
+        _state.value.isZeroCopyAhb -> "QGE 3D-AHB"
+        else -> "QGE 2D-memfd"
+    }
 
     private fun hostPresentModeLabel(mode: Int): String = when (mode) {
         1 -> "2D_BITMAP_HW"
@@ -159,7 +177,7 @@ class SnapQgeDisplayClient(
         else -> "none"
     }
 
-    private fun logHostDiagIfMilestone(handle: Long, forceLog: Boolean = false) {
+    private fun logHostDiagIfMilestone(handle: Long, forceLog: Boolean = false, phase: String = "frame_active") {
         val diagBuf = IntArray(7)
         val ok = runCatching {
             NativeDisplayJniBridge.nativeQgeGetDiag(handle, diagBuf)
@@ -182,10 +200,31 @@ class SnapQgeDisplayClient(
                 lastLoggedHostPresentMode = presentMode
             }
             val rgbHex = (hostRgb.toLong() and 0x00FFFFFFL).toString(16).padStart(6, '0')
+            val backend = if (isConnected) "QGE" else "VNC_FALLBACK"
+            val owner = activeOwnerLabel()
+            val vncFlag = if (vncFallbackAttached) 1 else 0
             onStatusLog(
-                "[SNAPVM-QGE-HOST] frame_active seq=${st.frameSeq} presented=$presentedSeq " +
+                "[SNAPVM-QGE-HOST] $phase backend=$backend owner=$owner vncAttached=$vncFlag " +
+                    "seq=${st.frameSeq} presented=$presentedSeq " +
                     "${st.fbWidth}x${st.fbHeight} shmRecv=$shmRecv ahbRecv=$ahbRecv " +
                     "shmNz=$hostNz/256 firstRgb=0x$rgbHex mode=${hostPresentModeLabel(presentMode)} err=$lastErr"
+            )
+        }
+    }
+
+    fun logPostResumeSummary(phase: String = "post_screen_on") {
+        val handle = nativeHandle
+        if (handle != 0L) {
+            logHostDiagIfMilestone(handle, forceLog = true, phase = phase)
+        } else {
+            val st = _state.value
+            val owner = activeOwnerLabel()
+            val backend = if (isConnected) "QGE" else "VNC_FALLBACK"
+            val vncFlag = if (vncFallbackAttached) 1 else 0
+            onStatusLog(
+                "[SNAPVM-QGE-HOST] $phase backend=$backend owner=$owner vncAttached=$vncFlag " +
+                    "seq=${st.frameSeq} presented=0 ${st.fbWidth}x${st.fbHeight} shmRecv=0 ahbRecv=0 " +
+                    "shmNz=0/256 firstRgb=0x000000 mode=none err=0"
             )
         }
     }

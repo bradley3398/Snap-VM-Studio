@@ -181,6 +181,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ruralerides.snapvm.data.VirtualMachineEntity
@@ -6312,6 +6313,11 @@ internal fun IsolatedVmDisplayCanvas(
     val activeQgeClient by remember(appCtx) {
         com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(appCtx).activeQgeDisplayClient
     }.collectAsStateWithLifecycle()
+    val qgeStateFlow = remember(activeQgeClient) { activeQgeClient?.state }
+    val activeQgeState = qgeStateFlow?.collectAsStateWithLifecycle()?.value
+    val qgeOwnsDisplay = activeQgeClient != null &&
+        activeQgeState?.connected == true &&
+        activeQgeState.fallbackTriggered != true
     val activeWineXServer by remember(appCtx) {
         com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(appCtx).activeXServerFlow
     }.collectAsStateWithLifecycle()
@@ -6339,10 +6345,14 @@ internal fun IsolatedVmDisplayCanvas(
                             attachQgeClient(null)
                             attachClient(wineVnc)
                             attachH264Bridge(null)
+                        } else if (qgeOwnsDisplay) {
+                            detachClient()
+                            attachH264Bridge(null)
+                            attachQgeClient(activeQgeClient)
                         } else {
+                            attachQgeClient(activeQgeClient)
                             attachClient(vncClient)
                             attachH264Bridge(h264Bridge)
-                            attachQgeClient(activeQgeClient)
                         }
                         updateTargetRefreshRate(vncTargetFps, arrSyncEnabled, pushToQge = false)
                         updateRenderScale(renderScale)
@@ -6359,10 +6369,14 @@ internal fun IsolatedVmDisplayCanvas(
                         view.attachQgeClient(null)
                         view.attachClient(wineVnc)
                         view.attachH264Bridge(null)
+                    } else if (qgeOwnsDisplay) {
+                        view.detachClient()
+                        view.attachH264Bridge(null)
+                        view.attachQgeClient(activeQgeClient)
                     } else {
+                        view.attachQgeClient(activeQgeClient)
                         view.attachClient(vncClient)
                         view.attachH264Bridge(h264Bridge)
-                        view.attachQgeClient(activeQgeClient)
                     }
                     view.updateTargetRefreshRate(vncTargetFps, arrSyncEnabled, pushToQge = false)
                     view.updateRenderScale(renderScale)
@@ -6402,6 +6416,25 @@ internal fun IsolatedVmDisplayCanvas(
                 showPrecisionCrosshair = showPrecisionCrosshair,
                 displayShaderFilter = displayShaderFilter
             )
+        }
+        if (activeWineXServer == null && activeWineVncClient == null) {
+            val badgeLabel = activeQgeClient?.activeBackendBadgeLabel() ?: "VNC Fallback"
+            val badgeAccent = if (qgeOwnsDisplay) Color(0xFF4ADE80) else Color(0xFFFBBF24)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .testTag("active_display_backend_badge")
+            ) {
+                Text(
+                    text = badgeLabel,
+                    color = badgeAccent,
+                    fontSize = 10.sp,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

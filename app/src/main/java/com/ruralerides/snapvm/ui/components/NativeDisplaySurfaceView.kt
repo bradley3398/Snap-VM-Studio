@@ -396,15 +396,20 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
     fun attachClient(client: VncClient) {
         if (attachedXServer != null) detachXServer()
-        if (attachedClient === client) return
+        if (attachedClient === client) {
+            attachedQgeClient?.setVncAttachedState(true)
+            return
+        }
         attachedClient?.removeNativeFrameListener(frameListener)
         attachedClient = client
         client.addNativeFrameListener(frameListener)
+        attachedQgeClient?.setVncAttachedState(true)
     }
 
     fun detachClient() {
         attachedClient?.removeNativeFrameListener(frameListener)
         attachedClient = null
+        attachedQgeClient?.setVncAttachedState(false)
     }
 
     fun attachXServer(xServer: WinlatorXServer?) {
@@ -492,6 +497,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         }
         attachedQgeClient = client
         if (client != null) {
+            client.setVncAttachedState(attachedClient != null)
             if (surfaceReady && client.state.value.isZeroCopyAhb) {
                 val activeSurface = holder.surface?.takeIf { it.isValid }
                 val (fbW, fbH) = client.currentFramebufferSize()
@@ -671,7 +677,9 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             }
             startQgeChoreographer()
         }
-        attachedClient?.latestNativeBitmap()?.let { latestBitmap = it }
+        if (!isQgeZeroCopyActive()) {
+            attachedClient?.latestNativeBitmap()?.let { latestBitmap = it }
+        }
         attachedXServer?.latestNativeBitmap()?.let { latestBitmap = it }
         if (!h264HardwareDecodeActive && !isQgeZeroCopyActive()) {
             requestRender()
