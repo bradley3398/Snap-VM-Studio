@@ -85,7 +85,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build-phase2/work-qemu-vmvga/sysroot
-          key: qemu-arm64-sysroot-v3-bti-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-ffi3.4.7-glib2.82.4-pixman0.46.4-slirp4.9.1
+          key: qemu-arm64-sysroot-v3-bti-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-ffi3.4.7-glib2.82.4-pixman0.46.4-slirp4.9.1-resolv1
 
       - name: Compile NDK r27c+ 16 KB BTI JNI libraries
         if: steps.phase2-cache.outputs.cache-hit != 'true'
@@ -103,7 +103,7 @@ jobs:
             -Wl,--build-id=sha1
           )
           for src_pair in \
-            "snap_display_host.cpp:libsnap_display_host.so:-landroid -llog" \
+            "snap_display_host.cpp:libsnap_display_host.so:-landroid -llog -ljnigraphics" \
             "snap_audio_aaudio.cpp:libsnap_audio_aaudio.so:-laaudio -llog" \
             "snap_vulkan_probe.cpp:libsnap_vulkan_probe.so:-lvulkan -ldl -llog"; do
             IFS=':' read -r src_name out_so libs <<< "${src_pair}"

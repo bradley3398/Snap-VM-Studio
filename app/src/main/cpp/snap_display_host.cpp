@@ -2038,6 +2038,7 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetAhbE
     std::lock_guard<std::mutex> guard(ctx->lock);
     ctx->qgeAhbEnabled = (enabled == JNI_TRUE);
     ctx->qgePresentedSeq = 0; // force immediate re-present on live path toggle
+    ctx->qgePresentMode = 0; // clear stale mode until first post-toggle frame presents
     if (!ctx->qgeAhbEnabled) {
         ctx->qgeLatestIsAhb = false;
         if (ctx->qgeAhbAcquireFenceFd >= 0) {

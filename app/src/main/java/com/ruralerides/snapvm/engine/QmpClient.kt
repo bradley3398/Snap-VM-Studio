@@ -76,6 +76,9 @@ class QmpClient {
     suspend fun powerdownVm(socketPath: String): QmpResponse =
         executeCommand(socketPath, """{"execute":"system_powerdown"}""", "ACPI Powerdown signal sent via QMP")
 
+    suspend fun quitVm(socketPath: String, timeoutMs: Int = 2_000): QmpResponse =
+        executeCommand(socketPath, """{"execute":"quit"}""", "QEMU Quit dispatched via QMP", timeoutMs = timeoutMs)
+
     suspend fun saveSnapshot(socketPath: String, tag: String): QmpResponse {
         val safeTag = sanitizeQmpString(tag)
         val payload = """{"execute":"human-monitor-command","arguments":{"command-line":"savevm $safeTag"}}"""

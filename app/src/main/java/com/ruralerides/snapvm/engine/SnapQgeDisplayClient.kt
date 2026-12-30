@@ -176,9 +176,9 @@ class SnapQgeDisplayClient(
 
         val firstPresented = presentedSeq > 0 && loggedHostFirstFrame.compareAndSet(false, true)
         val firstNonZero = hostNz > 0 && presentedSeq > 0 && loggedHostNonZeroFrame.compareAndSet(false, true)
-        val modeChanged = presentMode != 0 && presentMode != lastLoggedHostPresentMode
+        val modeChanged = presentedSeq > 0 && presentMode != 0 && presentMode != lastLoggedHostPresentMode
         if (forceLog || firstPresented || firstNonZero || modeChanged) {
-            if (presentMode != 0) {
+            if (presentedSeq > 0 && presentMode != 0) {
                 lastLoggedHostPresentMode = presentMode
             }
             val rgbHex = (hostRgb.toLong() and 0x00FFFFFFL).toString(16).padStart(6, '0')

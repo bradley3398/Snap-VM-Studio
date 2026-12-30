@@ -599,6 +599,7 @@ class QemuProcessManager(
                 return@launch
             }
             if (currentProcess != null) {
+                attemptGracefulQmpQuitSuspend(_activeQmpSocketPath.value, currentProcess, "Pre-launch clean QEMU quit")
                 forceKillProcessInternal()
             }
             val vmRunDir = File(context.filesDir, "vms/vm_${vm.id}")
@@ -1550,18 +1551,19 @@ class QemuProcessManager(
                 }
 
                 val vmSessionDir = EngineModeRouter.qemuVmDir(context.filesDir, effectiveVm.id).apply { mkdirs() }
-                val mirrorResolvToSessionDir: (AndroidHostDnsSync.SyncResult) -> Unit = { syncRes ->
+                val mirrorResolvToSessionDir: (AndroidHostDnsSync.SyncResult) -> String? = { syncRes ->
                     runCatching {
                         val sessionResolv = File(vmSessionDir, AndroidHostDnsSync.RESOLV_CONF_FILENAME)
                         val body = syncRes.resolvConfFile.readText(Charsets.UTF_8)
                         sessionResolv.writeText(body, Charsets.UTF_8)
                         sessionResolv.setLastModified(System.currentTimeMillis() + 1000L)
-                    }
+                        sessionResolv.absolutePath
+                    }.getOrNull()
                 }
 
-                // Sync live Android Wi-Fi / 5G DNS servers into <filesDir>/resolv.conf and <vmSessionDir>/resolv.conf for libslirp.so
+                // Sync live Android Wi-Fi / 5G DNS servers into <filesDir>/resolv.conf and <vmSessionDir>/resolv.conf for libslirp
                 val dnsSync = hostDnsSync.syncNow()
-                mirrorResolvToSessionDir(dnsSync)
+                val sessionResolvConfPath = mirrorResolvToSessionDir(dnsSync) ?: dnsSync.resolvConfFile.absolutePath
                 appendLog(
                     "SYSTEM",
                     "[NET] Synced live Android DNS (${dnsSync.hostDetectedCount} host + fallback) -> ${dnsSync.resolvConfFile.name}: ${dnsSync.activeDnsServers.joinToString(", ")}"
@@ -1752,13 +1754,16 @@ class QemuProcessManager(
                         put("SNAPVM_QGE_SOCK", activeQgeSocketPathForEnv)
                         put("SNAPVM_QGE_REFRESH_HZ", launchRefreshHz.toString())
                         put("SNAPVM_QGE_AHB", if (launchAhbEnabled) "1" else "0")
-                        put("SNAPVM_QGE_BLACKSCREEN_MS", "2000")
+                        put("SNAPVM_QGE_BLACKSCREEN_MS", resolveQgeBlackscreenMs(usesVmvgaSideBySideBinary).toString())
                     }
                     if (usesVmvgaSideBySideBinary) {
                         put("SNAPVM_DXVK_DEFAULT_W", launchResW.toString())
                         put("SNAPVM_DXVK_DEFAULT_H", launchResH.toString())
                         put("SNAPVM_DXVK_DEFAULT_HZ", launchRefreshHz.toString())
-                        put("SNAPVM_VMVGA_BLACKSCREEN_WATCHDOG_MS", "3000")
+                        put("SNAPVM_VMVGA_BLACKSCREEN_WATCHDOG_MS", resolveVmvgaBlackscreenWatchdogMs().toString())
+                    }
+                    if (sessionResolvConfPath.isNotBlank()) {
+                        put("SNAPVM_RESOLV_CONF", sessionResolvConfPath)
                     }
                     if (effectiveVmForPlan.highPriorityEmulation) {
                         put("SNAPVM_HIGH_PRIORITY", "1")
@@ -3455,12 +3460,15 @@ class QemuProcessManager(
                 if (SnapDisplayPortPool.activeSessions.value.none { it.engine != SnapDisplayPortPool.EngineKind.QEMU }) {
                     runCatching { com.ruralerides.snapvm.service.SnapVmSessionService.stop(context) }
                 }
+                if (!sockPath.isNullOrBlank() && currentProcess != null) {
+                    attemptGracefulQmpQuitSuspend(sockPath, currentProcess, "Clean QEMU quit before force stop")
+                }
                 forceKillProcessInternal()
                 _lastError.value = null
                 _processState.value = QemuProcessState.STOPPED
                 onProgress?.invoke("Stopped virtual machine cleanly")
             } else {
-                // First tap: send {"execute":"system_powerdown"} and wait up to 15s
+                // First tap: send {"execute":"system_powerdown"} and wait up to 45s for Windows TCG ACPI flush
                 _isShuttingDownCleanly.value = true
                 val cleanMsg = "Shutting down cleanly..."
                 appendLog("SYSTEM", cleanMsg)
@@ -3476,15 +3484,27 @@ class QemuProcessManager(
                 shutdownTimeoutJob?.cancel()
                 shutdownTimeoutJob = scope.launch(Dispatchers.IO) {
                     var elapsed = 0
-                    while (elapsed < 15 && currentProcess != null && _isShuttingDownCleanly.value) {
+                    while (elapsed < CLEAN_SHUTDOWN_ACPI_TIMEOUT_SEC && currentProcess?.isAlive == true && _isShuttingDownCleanly.value) {
                         kotlinx.coroutines.delay(1000L)
                         elapsed++
                     }
-                    if (currentProcess != null && _isShuttingDownCleanly.value) {
-                        appendLog("SYSTEM", "Clean shutdown timed out after 15s — force killing QEMU process...")
-                        try {
-                            currentProcess?.destroyForcibly()
-                        } catch (_: Exception) {
+                    val stillRunning = currentProcess
+                    if (stillRunning != null && stillRunning.isAlive && _isShuttingDownCleanly.value) {
+                        appendLog(
+                            "SYSTEM",
+                            "ACPI shutdown timed out after ${CLEAN_SHUTDOWN_ACPI_TIMEOUT_SEC}s — flushing QCOW2 via QMP quit before force kill..."
+                        )
+                        val exitedCleanly = attemptGracefulQmpQuitSuspend(
+                            sockPath = sockPath,
+                            proc = stillRunning,
+                            reason = "Timeout QCOW2 flush quit"
+                        )
+                        if (!exitedCleanly && stillRunning.isAlive) {
+                            appendLog("SYSTEM", "QMP quit timed out — force killing QEMU process...")
+                            try {
+                                stillRunning.destroyForcibly()
+                            } catch (_: Exception) {
+                            }
                         }
                         cleanupAfterExit()
                     }
@@ -4148,13 +4168,45 @@ class QemuProcessManager(
         }
         val proc = currentProcess
         if (proc != null) {
-            appendLog("SYSTEM", "Force terminating ${_activeEngineId.value} process (PID=${_activePid.value ?: "?"})...")
-            try {
-                proc.destroyForcibly()
-            } catch (_: Exception) {
+            if (proc.isAlive) {
+                appendLog("SYSTEM", "Terminating ${_activeEngineId.value} process (PID=${_activePid.value ?: "?"})...")
+                try {
+                    proc.destroy()
+                    val onMainThread = runCatching {
+                        android.os.Looper.getMainLooper()?.thread == Thread.currentThread()
+                    }.getOrDefault(false)
+                    if (!onMainThread) {
+                        proc.waitFor(SIGTERM_GRACE_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    }
+                } catch (_: Exception) {
+                }
+                if (proc.isAlive) {
+                    appendLog("SYSTEM", "Force killing ${_activeEngineId.value} process (PID=${_activePid.value ?: "?"})...")
+                    try {
+                        proc.destroyForcibly()
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
         cleanupAfterExit()
+    }
+
+    private suspend fun attemptGracefulQmpQuitSuspend(
+        sockPath: String?,
+        proc: Process?,
+        reason: String
+    ): Boolean {
+        if (sockPath.isNullOrBlank() || proc == null || !proc.isAlive) return true
+        val quitRes = runCatching { qmpClient.quitVm(sockPath) }.getOrNull()
+        if (quitRes != null) {
+            appendLog("QMP", "$reason: ${quitRes.message}")
+        }
+        val deadlineMs = System.currentTimeMillis() + QMP_QUIT_GRACE_WAIT_MS
+        while (proc.isAlive && System.currentTimeMillis() < deadlineMs) {
+            kotlinx.coroutines.delay(150L)
+        }
+        return !proc.isAlive
     }
 
     /**
@@ -4267,6 +4319,17 @@ class QemuProcessManager(
     }
 
     companion object {
+        internal const val CLEAN_SHUTDOWN_ACPI_TIMEOUT_SEC = 45
+        internal const val QMP_QUIT_GRACE_WAIT_MS = 3_000L
+        internal const val SIGTERM_GRACE_WAIT_MS = 1_500L
+        internal const val VMVGA_WDDM_WATCHDOG_MS = 8_000
+        internal const val DEFAULT_QGE_BLACKSCREEN_MS = 2_000
+
+        internal fun resolveQgeBlackscreenMs(usesVmvgaSideBySideBinary: Boolean): Int =
+            if (usesVmvgaSideBySideBinary) VMVGA_WDDM_WATCHDOG_MS else DEFAULT_QGE_BLACKSCREEN_MS
+
+        internal fun resolveVmvgaBlackscreenWatchdogMs(): Int = VMVGA_WDDM_WATCHDOG_MS
+
         private val ANSI_CSI_OSC_REGEX = Regex("\\u001B\\[[0-9;?=<>]*[A-Za-z]|\\u001B\\][^\\u0007]*\\u0007|\\u001B[()AB012]")
 
         internal fun injectAdBlockGuestFwdIfNeeded(args: List<String>, tcpPort: Int?): List<String> {

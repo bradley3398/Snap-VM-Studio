@@ -269,6 +269,36 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 qgeForceRedraw = false
                 latestBitmap = bmp
                 drawBitmapToSurfaceLocked(bmp)
+            } else if (force && qgeLastCopiedSeq == 0) {
+                clearSurfaceToBlackLocked()
+            }
+        }
+    }
+
+    private fun clearSurfaceToBlackLocked() {
+        val surface = holder.surface
+        if (surface == null || !surface.isValid) return
+        var canvas: Canvas? = null
+        try {
+            canvas = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                holder.lockHardwareCanvas()
+            } else {
+                holder.lockCanvas()
+            }
+        } catch (_: Exception) {
+            canvas = try {
+                holder.lockCanvas()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (canvas == null) return
+        try {
+            canvas.drawColor(Color.BLACK)
+        } finally {
+            try {
+                holder.unlockCanvasAndPost(canvas)
+            } catch (_: Exception) {
             }
         }
     }
@@ -304,6 +334,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     private val frameListener = VncClient.NativeFrameListener { bmp, w, h ->
+        if (isQgeZeroCopyActive()) return@NativeFrameListener
         val resized = (w != lastRenderedFbW || h != lastRenderedFbH)
         latestBitmap = bmp
         if (!h264HardwareDecodeActive && (resized || surfaceReady)) {
@@ -437,11 +468,28 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     fun attachQgeClient(client: SnapQgeDisplayClient?) {
-        if (attachedQgeClient === client) return
+        if (attachedQgeClient === client) {
+            if (client != null) {
+                lastQgePresentNs = 0L
+                qgeForceRedraw = true
+                if (surfaceReady && !client.state.value.isZeroCopyAhb) {
+                    requestQgeShmRender(client)
+                }
+            }
+            return
+        }
         attachedQgeClient?.bindSurface(null, 1, 1)
         qgeSurfaceBoundForAhb = false
         qgeLastCopiedSeq = 0
+        lastQgePresentNs = 0L
         qgeForceRedraw = true
+        synchronized(drawLock) {
+            if (client != null) {
+                latestBitmap = null
+            }
+            runCatching { qgeShmBitmap?.recycle() }
+            qgeShmBitmap = null
+        }
         attachedQgeClient = client
         if (client != null) {
             if (surfaceReady && client.state.value.isZeroCopyAhb) {
@@ -451,8 +499,12 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             }
             targetRefreshHz = client.state.value.targetRefreshHz.coerceIn(30, 144)
             startQgeChoreographer()
+            if (surfaceReady && !client.state.value.isZeroCopyAhb) {
+                requestQgeShmRender(client)
+            }
         } else {
             stopQgeChoreographer()
+            attachedClient?.latestNativeBitmap()?.let { latestBitmap = it }
             if (surfaceReady && !h264HardwareDecodeActive) {
                 requestRender()
             }
@@ -464,7 +516,12 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         attachedQgeClient?.bindSurface(null, 1, 1)
         qgeSurfaceBoundForAhb = false
         qgeLastCopiedSeq = 0
+        lastQgePresentNs = 0L
         qgeForceRedraw = true
+        synchronized(drawLock) {
+            runCatching { qgeShmBitmap?.recycle() }
+            qgeShmBitmap = null
+        }
         attachedQgeClient = null
     }
 
@@ -727,10 +784,10 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     private fun renderFrameInternal() {
-        if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
+        if (renderReleased || !surfaceReady || h264HardwareDecodeActive || isQgeZeroCopyActive()) return
 
         synchronized(drawLock) {
-            if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
+            if (renderReleased || !surfaceReady || h264HardwareDecodeActive || isQgeZeroCopyActive()) return
             var bmp = latestBitmap
             if (bmp == null || bmp.isRecycled) {
                 bmp = attachedXServer?.latestNativeBitmap()

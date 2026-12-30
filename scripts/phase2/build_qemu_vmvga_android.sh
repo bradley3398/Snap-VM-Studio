@@ -3078,6 +3078,7 @@ if vmvga_c.is_file():
             "static uint32_t snapvm_mob_diag_log_count = 0;\n"
             "static uint32_t snapvm_surf_life_log_count = 0;\n"
             "static uint32_t snapvm_d3d9_rb_log_count = 0;\n"
+            "static uint32_t snapvm_d3d9_rb_last_sid = 0xffffffffU;\n"
             "static uint32_t snapvm_build_fp_logged = 0;\n"
             "static uint32_t snapvm_last_cpu_shadow_sid = 0xffffffffU;\n"
             "static uint64_t snapvm_cmd_draw_prim = 0;\n"
@@ -3232,7 +3233,7 @@ if vmvga_c.is_file():
             "{\n"
             "    static uint64_t cached_ns = 0;\n"
             "    if (cached_ns == 0) {\n"
-            "        uint64_t ms = 3000ULL;\n"
+            "        uint64_t ms = 8000ULL;\n"
             "        const char *env = getenv(\"SNAPVM_VMVGA_BLACKSCREEN_WATCHDOG_MS\");\n"
             "        if (env != NULL && env[0] != '\\0') {\n"
             "            char *endp = NULL;\n"
@@ -3303,6 +3304,7 @@ if vmvga_c.is_file():
             '                  snapvm_watchdog_tripped = false;\n'
             '                  snapvm_watchdog_recovery_logged = false;\n'
             '                  snapvm_d3d9_rb_log_count = 0;\n'
+            '                  snapvm_d3d9_rb_last_sid = 0xffffffffU;\n'
             '                  snapvm_suppress_black_log_count = 0;\n'
             '                  snapvm_suppress_black_last_sid = 0xffffffffU;\n'
             '                  snapvm_suppress_black_last_ns = 0;\n'
@@ -3592,9 +3594,11 @@ if vmvga_c.is_file():
             "                        snapvm_cmd_last_rt0_sid);\n"
             "            }\n"
             "            const bool qge_black = (&snapqge_is_blackscreen_tripped != NULL && snapqge_is_blackscreen_tripped());\n"
-            "            const bool has_live_readback = (snapvm_diag_d3d9_rb_ok > 0 || snapvm_diag_d3d11_rb_ok > 0 || (snapvm_diag_screen_presents > 0 && snapvm_diag_last_screen_nz > 0));\n"
+            "            const bool has_live_pixels = (diag_qge_last_nz > 0 || snapvm_diag_last_screen_nz > 0);\n"
+            "            const bool has_live_d3d9_pipeline = ((snapvm_cmd_draw_ok > 0 || snapvm_diag_last_d3d9_res > 0 || snapvm_diag_last_d3d11_res > 0) && has_live_pixels);\n"
+            "            const bool has_live_readback = (snapvm_diag_d3d9_rb_ok > 0 || snapvm_diag_d3d11_rb_ok > 0 || (snapvm_diag_screen_presents > 0 && has_live_pixels) || has_live_d3d9_pipeline);\n"
             "            const bool zero_3d_frames = (s->screen_defined && snapvm_diag_presents == 0 && ahb_sent == 0 && !has_live_readback);\n"
-            "            if (!snapvm_watchdog_tripped && (zero_3d_frames || qge_black)) {\n"
+            "            if (!snapvm_watchdog_tripped && (zero_3d_frames || (qge_black && !has_live_pixels))) {\n"
             "                const char *reason = zero_3d_frames ? \"zero_presents_and_zero_ahb\" : \"sustained_all_black_pixels\";\n"
             "                snapvm_watchdog_tripped = true;\n"
             "                snapvm_force_cpu_readback = true;\n"
@@ -4258,6 +4262,7 @@ if vmvga_3d_c.is_file():
             "        snapvm_last_enable_w = s->screen_width;\n"
             "        snapvm_last_enable_h = s->screen_height;\n"
             "        snapvm_d3d9_rb_log_count = 0;\n"
+            "        snapvm_d3d9_rb_last_sid = 0xffffffffU;\n"
             "        snapvm_suppress_black_log_count = 0;\n"
             "        snapvm_suppress_black_last_sid = 0xffffffffU;\n"
             "        snapvm_suppress_black_last_ns = 0;\n"
@@ -4403,7 +4408,12 @@ if vmvga_3d_c.is_file():
             "        snapvm_diag_d3d9_rb_ok++;\n"
             "        snapvm_diag_sync_rb_ok++;\n"
             "        snapvm_diag_readback_ok++;\n"
-            "        if (snapvm_d3d9_rb_log_count < 16U) {\n"
+            "        if (sid != snapvm_d3d9_rb_last_sid) {\n"
+            "            snapvm_d3d9_rb_last_sid = sid;\n"
+            "            snapvm_d3d9_rb_log_count = 0;\n"
+            "        }\n"
+            "        const bool want_d3d9_rb_log = (snapvm_d3d9_rb_log_count < 32U);\n"
+            "        if (want_d3d9_rb_log || (snapvm_diag_d3d9_rb_ok & 31ULL) == 0ULL) {\n"
             "            uint32_t rb_scr_nz = 0, rb_scr_rgb = 0;\n"
             "            uint8_t *rb_scr_base = NULL;\n"
             "            size_t rb_scr_size = 0;\n"
@@ -4413,14 +4423,16 @@ if vmvga_3d_c.is_file():
             "                snapvm_diag_last_screen_nz = rb_scr_nz;\n"
             "                snapvm_diag_last_screen_rgb = rb_scr_rgb;\n"
             "            }\n"
-            "            snapvm_d3d9_rb_log_count++;\n"
-            "            fprintf(stderr,\n"
-            "                    \"[SNAPVM-VMVGA-READBACK] d3d9_rb sid=%u rbOk=%llu shadowNz=%u firstRgb=0x%06x \"\n"
-            "                    \"screenNz=%u screenRgb=0x%06x cap_reached=%u\\n\",\n"
-            "                    sid, (unsigned long long)snapvm_diag_d3d9_rb_ok,\n"
-            "                    snapvm_diag_last_shadow_nz, snapvm_diag_last_shadow_rgb,\n"
-            "                    rb_scr_nz, rb_scr_rgb,\n"
-            "                    (unsigned)(snapvm_d3d9_rb_log_count >= 16U ? 1U : 0U));\n"
+            "            if (want_d3d9_rb_log) {\n"
+            "                snapvm_d3d9_rb_log_count++;\n"
+            "                fprintf(stderr,\n"
+            "                        \"[SNAPVM-VMVGA-READBACK] d3d9_rb sid=%u rbOk=%llu shadowNz=%u firstRgb=0x%06x \"\n"
+            "                        \"screenNz=%u screenRgb=0x%06x cap_reached=%u\\n\",\n"
+            "                        sid, (unsigned long long)snapvm_diag_d3d9_rb_ok,\n"
+            "                        snapvm_diag_last_shadow_nz, snapvm_diag_last_shadow_rgb,\n"
+            "                        rb_scr_nz, rb_scr_rgb,\n"
+            "                        (unsigned)(snapvm_d3d9_rb_log_count >= 32U ? 1U : 0U));\n"
+            "            }\n"
             "        }\n"
             "    } else if (snapvm_d3d11_ran) {\n"
             "        snapvm_diag_d3d11_rb_ok++;\n"
@@ -6050,16 +6062,155 @@ if [[ ! -f "${SYSROOT}/lib/pkgconfig/pixman-1.pc" ]]; then
   ninja -C "${DEPS_DIR}/pixman-build" -j"$(nproc)" install
 fi
 
-if [[ ! -f "${SYSROOT}/lib/pkgconfig/slirp.pc" ]]; then
-  echo "=== Building libslirp ${LIBSLIRP_VER} (Android ARM64, 16 KB) ==="
+if [[ ! -f "${SYSROOT}/lib/pkgconfig/slirp.pc" || ! -f "${SYSROOT}/.snapvm_slirp_resolv_v1" ]]; then
+  echo "=== Building libslirp ${LIBSLIRP_VER} (Android ARM64, 16 KB, SNAPVM_RESOLV_CONF patch) ==="
   rm -rf "${DEPS_DIR}/slirp" "${DEPS_DIR}/slirp-build"
   git clone --depth 1 --branch "v${LIBSLIRP_VER}" \
     "https://gitlab.freedesktop.org/slirp/libslirp.git" "${DEPS_DIR}/slirp"
+  python3 - "${DEPS_DIR}/slirp/src/slirp.c" <<'PY'
+import pathlib, re, sys
+
+slirp_c = pathlib.Path(sys.argv[1])
+if not slirp_c.is_file():
+    raise SystemExit(f"ERROR: Missing libslirp source file: {slirp_c}")
+
+src = slirp_c.read_text(encoding="utf-8")
+if "SNAPVM_SLIRP_RESOLV_CONF" not in src:
+    if '"/etc/resolv.conf"' not in src:
+        raise SystemExit("ERROR: Expected \"/etc/resolv.conf\" literal not found in libslirp src/slirp.c")
+
+    # Replace non-comment "/etc/resolv.conf" literals BEFORE inserting helper
+    # so the helper's own "/etc/resolv.conf" check never recurses.
+    def replace_outside_comments(text: str) -> tuple[str, int]:
+        out = []
+        i = 0
+        n = len(text)
+        replaced = 0
+        in_block = False
+        while i < n:
+            if in_block:
+                if text.startswith("*/", i):
+                    out.append("*/")
+                    i += 2
+                    in_block = False
+                else:
+                    out.append(text[i])
+                    i += 1
+                continue
+            if text.startswith("/*", i):
+                out.append("/*")
+                i += 2
+                in_block = True
+                continue
+            if text.startswith("//", i):
+                nl = text.find("\n", i)
+                if nl == -1:
+                    out.append(text[i:])
+                    break
+                out.append(text[i:nl + 1])
+                i = nl + 1
+                continue
+            if text.startswith('"/etc/resolv.conf"', i):
+                out.append("snapvm_slirp_resolv_conf_path()")
+                i += len('"/etc/resolv.conf"')
+                replaced += 1
+                continue
+            out.append(text[i])
+            i += 1
+        return "".join(out), replaced
+
+    src, replaced_count = replace_outside_comments(src)
+    if replaced_count == 0:
+        raise SystemExit("ERROR: Replaced 0 occurrences of \"/etc/resolv.conf\" in libslirp src/slirp.c")
+
+    # Route fopen(snapvm_slirp_resolv_conf_path(), "r") through fallback-safe wrapper
+    fopen_pat = re.compile(r'\bfopen\s*\(\s*snapvm_slirp_resolv_conf_path\(\)\s*,\s*"r"\s*\)')
+    src, fopen_count = fopen_pat.subn('snapvm_slirp_fopen_resolv(snapvm_slirp_resolv_conf_path(), "r")', src)
+
+    # Log first parsed nameserver string in get_dns_addr_resolv_conf when sscanf matches
+    sscanf_pat = re.compile(r'(if\s*\(\s*sscanf\s*\(\s*buff\s*,\s*"nameserver%\*\[ \\t\]%256s"\s*,\s*buff2\s*\)\s*==\s*1\s*\)\s*\{)')
+    src, sscanf_count = sscanf_pat.subn(
+        r'\1\n        snapvm_slirp_log_dns_loaded(buff2, snapvm_slirp_resolv_conf_path());',
+        src,
+        count=1,
+    )
+    if fopen_count == 0:
+        raise SystemExit("ERROR: Expected fopen(snapvm_slirp_resolv_conf_path(), \"r\") not found in libslirp src/slirp.c")
+    if sscanf_count == 0:
+        raise SystemExit("ERROR: Expected sscanf(buff, \"nameserver%*[ \\t]%256s\", buff2) not found in libslirp src/slirp.c")
+
+    # Insert helper unconditionally right after `#include "slirp.h"` (top-level header, outside #ifdef blocks)
+    helper = (
+        "\n/* SNAPVM_SLIRP_RESOLV_CONF */\n"
+        "#include <unistd.h>\n"
+        "#include <string.h>\n"
+        "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "static const char *snapvm_slirp_resolv_conf_path(void)\n"
+        "{\n"
+        "    static char last_logged[512] = \"\";\n"
+        "    const char *env = getenv(\"SNAPVM_RESOLV_CONF\");\n"
+        "    const char *chosen = \"/etc/resolv.conf\";\n"
+        "    if (env != NULL && env[0] != '\\0' && access(env, R_OK) == 0) {\n"
+        "        chosen = env;\n"
+        "    } else if (access(\"resolv.conf\", R_OK) == 0) {\n"
+        "        chosen = \"resolv.conf\";\n"
+        "    } else if (access(\"/etc/resolv.conf\", R_OK) == 0) {\n"
+        "        chosen = \"/etc/resolv.conf\";\n"
+        "    }\n"
+        "    if (strncmp(last_logged, chosen, sizeof(last_logged) - 1) != 0) {\n"
+        "        strncpy(last_logged, chosen, sizeof(last_logged) - 1);\n"
+        "        last_logged[sizeof(last_logged) - 1] = '\\0';\n"
+        "        if (access(chosen, R_OK) == 0) {\n"
+        "            fprintf(stderr, \"[SNAPVM-SLIRP] resolv.conf=%s\\n\", chosen);\n"
+        "        } else {\n"
+        "            fprintf(stderr, \"[SNAPVM-SLIRP] warning: no readable resolv.conf (tried SNAPVM_RESOLV_CONF, ./resolv.conf, /etc/resolv.conf)\\n\");\n"
+        "        }\n"
+        "    }\n"
+        "    return chosen;\n"
+        "}\n"
+        "static FILE *snapvm_slirp_fopen_resolv(const char *path, const char *mode)\n"
+        "{\n"
+        "    static const char fallback_resolv[] = \"nameserver 8.8.8.8\\n\";\n"
+        "    static int warned_mem = 0;\n"
+        "    FILE *fp = fopen(path, mode);\n"
+        "    if (fp != NULL) {\n"
+        "        return fp;\n"
+        "    }\n"
+        "    if (!warned_mem) {\n"
+        "        warned_mem = 1;\n"
+        "        fprintf(stderr, \"[SNAPVM-SLIRP] warning: fopen(%s) failed — using fallback nameserver 8.8.8.8\\n\", path);\n"
+        "    }\n"
+        "    return fmemopen((void *)fallback_resolv, sizeof(fallback_resolv) - 1, \"r\");\n"
+        "}\n"
+        "static void snapvm_slirp_log_dns_loaded(const char *dns_str, const char *src_path)\n"
+        "{\n"
+        "    static char last_dns[128] = \"\";\n"
+        "    if (dns_str != NULL && dns_str[0] != '\\0' &&\n"
+        "        strncmp(last_dns, dns_str, sizeof(last_dns) - 1) != 0) {\n"
+        "        strncpy(last_dns, dns_str, sizeof(last_dns) - 1);\n"
+        "        last_dns[sizeof(last_dns) - 1] = '\\0';\n"
+        "        fprintf(stderr, \"[SNAPVM-SLIRP] loaded DNS=%s from %s\\n\", dns_str, src_path);\n"
+        "    }\n"
+        "}\n"
+    )
+    anchor_m = re.search(r'(?m)^#include\s+"slirp\.h"\s*$', src)
+    if not anchor_m:
+        anchor_m = re.search(r'(?m)^#include\s+[<"][^>"]+[>"]\s*$', src)
+    if not anchor_m:
+        raise SystemExit("ERROR: Could not find #include \"slirp.h\" anchor in libslirp src/slirp.c")
+    insert_at = anchor_m.end()
+    src = src[:insert_at] + "\n" + helper + src[insert_at:]
+
+    slirp_c.write_text(src, encoding="utf-8")
+    print(f"Patched {slirp_c}: replaced={replaced_count} fopen_wrapped={fopen_count} dns_log={sscanf_count}")
+PY
   meson setup "${DEPS_DIR}/slirp-build" "${DEPS_DIR}/slirp" \
     --cross-file "${DEPS_CROSS}" \
     --prefix="${SYSROOT}" \
     --default-library=static
   ninja -C "${DEPS_DIR}/slirp-build" -j"$(nproc)" install
+  touch "${SYSROOT}/.snapvm_slirp_resolv_v1"
 fi
 
 if [[ -n "${DXVK_NATIVE_DIR}" && -d "${DXVK_NATIVE_DIR}" ]]; then
