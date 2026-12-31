@@ -1044,6 +1044,9 @@ class AllInOneHardeningAndWiringAuditTest {
         assertTrue(unifiedWorkflowText.contains("gh release upload Vmvga"))
         assertTrue(unifiedWorkflowText.contains("--clobber"))
         assertTrue(unifiedWorkflowText.contains("SNAPVM_CI_PHASE2_STRICT: \"true\""))
+        assertTrue(unifiedWorkflowText.contains("id-token: write"))
+        assertTrue(unifiedWorkflowText.contains("attestations: write"))
+        assertTrue(unifiedWorkflowText.contains("actions/attest-build-provenance@v2"))
 
         val phase2WorkflowText = File(repoRoot, ".github/workflows/snapvm-native-phase2.yml").readText()
         assertTrue(phase2WorkflowText.contains("publish-release:"))

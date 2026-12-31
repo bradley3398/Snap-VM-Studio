@@ -2902,12 +2902,14 @@ class QemuProcessManager(
                 return@launch
             }
             _isShuttingDownCleanly.value = true
+            hwBridgeClient.markShuttingDown()
             val saveRes = qmpClient.saveSnapshot(sockPath, tag)
             appendLog("QMP", "[WARM-BOOT] ${saveRes.message}")
             if (saveRes.success) {
                 qmpClient.executeCommand(sockPath, """{"execute":"quit"}""", "Quit QEMU for Warm-Boot")
             } else {
                 _isShuttingDownCleanly.value = false
+                hwBridgeClient.clearShuttingDown()
             }
             onResult?.invoke(saveRes)
         }
@@ -3503,6 +3505,7 @@ class QemuProcessManager(
 
     fun stopActiveVm(force: Boolean = false, onProgress: ((String) -> Unit)? = null) {
         userRequestedStop = true
+        hwBridgeClient.markShuttingDown()
         _lastError.value = null
         scope.launch(Dispatchers.IO) {
             val avf = activeAvfSession

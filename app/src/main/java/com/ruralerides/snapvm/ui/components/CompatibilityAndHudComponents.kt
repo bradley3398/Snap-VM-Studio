@@ -1086,7 +1086,7 @@ fun VmProToolsSheet(
                 color = tokens.textPrimary
             )
             Text(
-                text = "${vm.name} • ${vm.architecture} • ${vm.ramLimitMb} MB RAM • ${vm.vgaCard}",
+                text = "${vm.name} • ${vm.architecture} • ${com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine.formatVmSpecSummary(vm)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.textSecondary
             )

@@ -55,7 +55,7 @@ snapvm_print_fwcfg_line(const char *label, const char *path)
 static void
 snapvm_print_snapbios_banner(void)
 {
-    printf("SnapBIOS — SnapVM Studio (Bradley Callison)\n");
+    printf("SnapBIOS - SnapVM Studio (Bradley Callison)\n");
     snapvm_print_fwcfg_line("  Vendor  : ", "opt/com.snapvm/vendor");
     snapvm_print_fwcfg_line("  Firmware: ", "opt/com.snapvm/firmware");
     snapvm_print_fwcfg_line("  Device  : ", "opt/com.snapvm/host_device");
@@ -136,7 +136,7 @@ CONFIG_OPTIONROMS=y
 EOF
 
 make -C "${SRC_DIR}" olddefconfig
-make -C "${SRC_DIR}" -j"$(nproc)" EXTRAVERSION="-SnapBIOS-BradleyCallison"
+make -C "${SRC_DIR}" -j"$(nproc)" EXTRAVERSION="-SnapBIOS"
 
 BUILT_BIN="${SRC_DIR}/out/bios.bin"
 if [[ ! -f "${BUILT_BIN}" ]]; then

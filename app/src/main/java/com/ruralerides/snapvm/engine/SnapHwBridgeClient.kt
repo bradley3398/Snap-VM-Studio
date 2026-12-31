@@ -18,8 +18,15 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+enum class HwBridgeIoDisposition {
+    BENIGN_STARTUP_WAIT,
+    BENIGN_SHUTDOWN,
+    REAL_ERROR
+}
 
 enum class HwBridgeConnectionState {
     DISCONNECTED,
@@ -195,6 +202,8 @@ object SnapHwBridgeProtocol {
 class SnapHwBridgeClient {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = AtomicBoolean(false)
+    private val shuttingDown = AtomicBoolean(false)
+    private val everConnected = AtomicBoolean(false)
     private val writeLock = Any()
 
     private val _connectionState = MutableStateFlow(HwBridgeConnectionState.DISCONNECTED)
@@ -229,18 +238,22 @@ class SnapHwBridgeClient {
         stop()
         logFn = onLog
         running.set(true)
+        shuttingDown.set(false)
+        everConnected.set(false)
         _lastError.value = null
         _connectionState.value = HwBridgeConnectionState.CONNECTING
 
         readerJob = scope.launch {
             var attempt = 0
-            while (running.get()) {
+            var loggedStartupWait = false
+            while (running.get() && !shuttingDown.get()) {
                 val localSock = LocalSocket()
                 try {
                     localSock.connect(LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM))
                     socket = localSock
                     outputStream = localSock.outputStream
                     attempt = 0
+                    everConnected.set(true)
                     _connectionState.value = HwBridgeConnectionState.CONNECTED
                     _lastError.value = null
                     logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] connected port=${SnapHwBridgeProtocol.PORT_NAME} sock=$socketPath")
@@ -249,7 +262,7 @@ class SnapHwBridgeClient {
                     initialBattery?.let { sendRawFrame(SnapHwBridgeProtocol.encodeBatteryFrame(it)) }
 
                     val input = localSock.inputStream
-                    while (running.get()) {
+                    while (running.get() && !shuttingDown.get()) {
                         val frame = SnapHwBridgeProtocol.readFrame(input)
                         _rxFrames.incrementAndGet()
                         when (frame.msgType) {
@@ -266,19 +279,42 @@ class SnapHwBridgeClient {
                     }
                 } catch (eof: EOFException) {
                     if (running.get()) {
-                        recordError("Peer closed hwbridge socket: ${eof.message}")
+                        when (classifyIoFailure(eof, everConnected.get(), shuttingDown.get())) {
+                            HwBridgeIoDisposition.BENIGN_SHUTDOWN -> {
+                                logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] peer closed cleanly during shutdown (${eof.message})")
+                                break
+                            }
+                            else -> recordError("Peer closed hwbridge socket: ${eof.message}")
+                        }
                     }
                 } catch (io: IOException) {
                     if (running.get()) {
-                        attempt++
-                        val backoffMs = (250L * attempt.coerceAtMost(8)).coerceAtMost(2000L)
-                        if (attempt == 1 || attempt % 5 == 0) {
-                            recordError("hwbridge connect/io error (attempt=$attempt): ${io.message}")
+                        when (classifyIoFailure(io, everConnected.get(), shuttingDown.get())) {
+                            HwBridgeIoDisposition.BENIGN_SHUTDOWN -> {
+                                logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] disconnected cleanly during shutdown (${io.message})")
+                                break
+                            }
+                            HwBridgeIoDisposition.BENIGN_STARTUP_WAIT -> {
+                                attempt++
+                                if (!loggedStartupWait) {
+                                    loggedStartupWait = true
+                                    logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] waiting for QEMU to bind socket (ENOENT)...")
+                                }
+                                val backoffMs = (250L * attempt.coerceAtMost(8)).coerceAtMost(2000L)
+                                delay(backoffMs)
+                            }
+                            HwBridgeIoDisposition.REAL_ERROR -> {
+                                attempt++
+                                val backoffMs = (250L * attempt.coerceAtMost(8)).coerceAtMost(2000L)
+                                if (attempt == 1 || attempt % 5 == 0) {
+                                    recordError("hwbridge connect/io error (attempt=$attempt): ${io.message}")
+                                }
+                                delay(backoffMs)
+                            }
                         }
-                        delay(backoffMs)
                     }
                 } catch (e: Exception) {
-                    if (running.get()) {
+                    if (running.get() && !shuttingDown.get()) {
                         recordError("hwbridge unexpected error: ${e.message}")
                         delay(1000L)
                     }
@@ -291,6 +327,31 @@ class SnapHwBridgeClient {
                 }
             }
             _connectionState.value = HwBridgeConnectionState.DISCONNECTED
+        }
+    }
+
+    fun markShuttingDown() {
+        shuttingDown.set(true)
+    }
+
+    fun clearShuttingDown() {
+        shuttingDown.set(false)
+    }
+
+    companion object {
+        internal fun classifyIoFailure(
+            throwable: Throwable,
+            everConnected: Boolean,
+            isShuttingDown: Boolean
+        ): HwBridgeIoDisposition {
+            if (isShuttingDown) {
+                return HwBridgeIoDisposition.BENIGN_SHUTDOWN
+            }
+            val msg = throwable.message?.lowercase(Locale.ROOT).orEmpty()
+            if (!everConnected && (msg.contains("enoent") || msg.contains("no such file or directory"))) {
+                return HwBridgeIoDisposition.BENIGN_STARTUP_WAIT
+            }
+            return HwBridgeIoDisposition.REAL_ERROR
         }
     }
 
@@ -331,7 +392,12 @@ class SnapHwBridgeClient {
             _txFrames.incrementAndGet()
             true
         } catch (io: IOException) {
-            recordError("hwbridge tx failed: ${io.message}")
+            when (classifyIoFailure(io, everConnected.get(), shuttingDown.get())) {
+                HwBridgeIoDisposition.BENIGN_SHUTDOWN -> {
+                    logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] tx skipped during shutdown (${io.message})")
+                }
+                else -> recordError("hwbridge tx failed: ${io.message}")
+            }
             false
         }
     }

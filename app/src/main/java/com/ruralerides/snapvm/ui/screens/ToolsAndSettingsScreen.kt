@@ -1077,7 +1077,7 @@ private fun ToolsSectionContent(
                                         )
                                         val firstFinding = report.findings.firstOrNull()
                                         Text(
-                                            text = firstFinding?.title ?: "Optimal config (${vm.cpuCores}c • ${vm.ramLimitMb}M • ${vm.vgaCard})",
+                                            text = firstFinding?.title ?: "Optimal config (${com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine.formatVmSpecSummary(vm)})",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (firstFinding?.severity == HealthFindingSeverity.WARNING) {
                                                 MaterialTheme.colorScheme.error
@@ -4032,7 +4032,7 @@ private fun TrueOsThemeLivePreviewCard(tokens: SnapVmThemeTokens) {
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "4 vCPU • 4096 MB • TPM 2.0 • VNC 60 FPS",
+                            text = "Sample Preview • 4 vCPU • 4096 MB • TPM 2.0",
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.textSecondary,
                             maxLines = 1,

@@ -1856,7 +1856,7 @@ private fun VmConfigCard(
                         text = if (isWineEnv) {
                             "Userspace Wine Container • ${vm.displayResolution} • ${vm.box64DynarecPreset.ifBlank { "COMPATIBILITY" }}"
                         } else {
-                            "${vm.cpuCores} vCPU • ${vm.ramLimitMb} MB • ${vm.vgaCard}${if (vm.enable3dAcceleration) " 3D" else ""} • ${vm.displayResolution}"
+                            "${com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine.formatVmSpecSummary(vm)} • ${vm.displayResolution}"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

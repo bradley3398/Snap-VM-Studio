@@ -52,6 +52,22 @@ object QemuNextGenGpuAndAeroEngine {
         }
     }
 
+    fun formatVmGpuDisplayLabel(vm: VirtualMachineEntity): String = when (vm.vgaCard) {
+        CARD_VMVGA_AERO_DXVK -> {
+            val vgpu = resolveVgpuGeneration(vm)
+            val dxvkSuffix = if (vm.gpuAccelMode == VMVGA_VGPU_MODE_AUTO || isExplicitVgpuOverride(vm.gpuAccelMode)) {
+                " • DXVK"
+            } else {
+                ""
+            }
+            "vmvga.vgpu=$vgpu$dxvkSuffix"
+        }
+        else -> "${vm.vgaCard}${if (vm.enable3dAcceleration) " 3D" else ""}"
+    }
+
+    fun formatVmSpecSummary(vm: VirtualMachineEntity): String =
+        "${vm.cpuCores} vCPU • ${vm.ramLimitMb} MB • ${formatVmGpuDisplayLabel(vm)}"
+
     /** Valid power-of-two VRAM (`vgamem_mb`) sizes matching QEMU, libvirt, and QubeVM conventions. */
     val VRAM_SIZE_OPTIONS: List<Pair<Int, String>> = listOf(
         0 to "Auto",
