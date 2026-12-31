@@ -420,6 +420,10 @@ class Phase2D3d9ScreenTargetAhbTest {
             "snapvm_vmvga_wsi_get_diag is defined non-weak in vmware_vga_dxvk_wsi.c (same unity TU) and must never be re-declared weak",
             vmvgaScript.contains("extern void snapvm_vmvga_wsi_get_diag(uint64_t *acquire_ok, uint64_t *acquire_err, uint64_t *ahb_sent) __attribute__((weak));")
         )
+        assertTrue(
+            "re.subn must use lambda _: _wsi_fn_new so \\n is not turned into a literal newline",
+            vmvgaScript.contains("_wsi_fn_pat.subn(lambda _: _wsi_fn_new, patched, count=1)")
+        )
         assertFalse(
             "vmware_vga_3d.c call site must pass surface->dxvk_surface, not state->surfaces[sid]",
             vmvgaScript.contains("vmsvga3d_dxvk_present_surface_ahb(s->dxvk, state->surfaces[sid]")

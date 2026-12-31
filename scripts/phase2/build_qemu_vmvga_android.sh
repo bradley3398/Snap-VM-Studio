@@ -155,7 +155,7 @@ _wsi_fn_new = '''static bool vmsvga3d_dxvk_set_wsi_environment(bool *restore,
     return true;
 #endif
 }'''
-patched, _wsi_subs = _wsi_fn_pat.subn(_wsi_fn_new, patched, count=1)
+patched, _wsi_subs = _wsi_fn_pat.subn(lambda _: _wsi_fn_new, patched, count=1)
 if _wsi_subs <= 0:
     raise SystemExit("ERROR: Failed to patch vmsvga3d_dxvk_set_wsi_environment() with snapvm_dxvk_wsi_driver_value()")
 applied += 1
