@@ -354,6 +354,7 @@ class Phase2D3d9ScreenTargetAhbTest {
         assertFalse(dxvkScript.contains("DxvkExtMode::Disabled"))
         for (marker in listOf(
             "[SNAPVM-VMVGA-WSI] init hint=",
+            "chosenName = b->name.c_str();",
             "[SNAPVM-VMVGA-WSI] getInstanceExtensions driver=",
             "[SNAPVM-VMVGA-WSI] Sdl2WsiDriver host dlopen:",
             "[SNAPVM-VMVGA-WSI] createSdl2WsiDriver failed:",

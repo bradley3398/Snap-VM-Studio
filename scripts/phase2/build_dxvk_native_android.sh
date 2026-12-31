@@ -484,7 +484,7 @@ new_wsi_loop = '''    bool success = false;
     for (const WsiBootstrap *b : wsiBootstrap) {
       if (hint == b->name && b->createDriver(&s_driver)) {
         success = true;
-        chosenName = b->name;
+        chosenName = b->name.c_str();
         break;
       }
     }
