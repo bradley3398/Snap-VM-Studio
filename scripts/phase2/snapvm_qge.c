@@ -28,6 +28,10 @@ void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height);
 __attribute__((visibility("default")))
 void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd);
 __attribute__((visibility("default")))
+bool snapqge_submit_ahb_fence_ex(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd);
+__attribute__((visibility("default")))
+bool snapqge_is_ahb_enabled(void);
+__attribute__((visibility("default")))
 bool snapqge_is_blackscreen_tripped(void);
 __attribute__((visibility("default")))
 void snapqge_force_2d_memfd(const char *reason);
@@ -188,6 +192,7 @@ static int g_qge_cursor_y = 0;
 static bool g_qge_cursor_on = false;
 
 /* Dynamic AHardwareBuffer_sendHandleToUnixSocket + swapchain slot cache */
+static void *g_libandroid_handle = NULL;
 static SnapAhbSendHandleFn g_ahb_send_fn = NULL;
 static bool g_ahb_probed = false;
 static void *g_ahb_cache[SNAPQGE_AHB_CACHE_SLOTS];
@@ -1552,29 +1557,76 @@ void snapqge_get_diag(uint64_t *shm_frames, uint64_t *ahb_frames,
     snapqge_unlock();
 }
 
+static void snapqge_probe_libandroid_ahb_locked(void)
+{
+    if (g_ahb_probed) {
+        return;
+    }
+    g_ahb_probed = true;
+    const char *lib_paths[2] = { "libandroid.so", "/system/lib64/libandroid.so" };
+    const char *loaded_path = NULL;
+    for (int i = 0; i < 2 && g_libandroid_handle == NULL; i++) {
+        (void)dlerror();
+        void *handle = dlopen(lib_paths[i], RTLD_NOW | RTLD_LOCAL);
+        if (handle != NULL) {
+            g_libandroid_handle = handle;
+            loaded_path = lib_paths[i];
+        } else {
+            const char *err = dlerror();
+            fprintf(stderr,
+                    "[SNAPVM-QGE] dlopen(%s) for AHardwareBuffer_sendHandleToUnixSocket failed: %s\n",
+                    lib_paths[i], err != NULL ? err : "unknown dlerror");
+        }
+    }
+    if (g_libandroid_handle != NULL) {
+        (void)dlerror();
+        void *sym = dlsym(g_libandroid_handle, "AHardwareBuffer_sendHandleToUnixSocket");
+        const char *sym_err = dlerror();
+        if (sym != NULL) {
+            g_ahb_send_fn = (SnapAhbSendHandleFn)sym;
+            fprintf(stderr,
+                    "[SNAPVM-QGE] Resolved AHardwareBuffer_sendHandleToUnixSocket from %s\n",
+                    loaded_path != NULL ? loaded_path : "libandroid.so");
+        } else {
+            fprintf(stderr,
+                    "[SNAPVM-QGE] dlsym(AHardwareBuffer_sendHandleToUnixSocket) from %s failed: %s\n",
+                    loaded_path != NULL ? loaded_path : "libandroid.so",
+                    sym_err != NULL ? sym_err : "symbol not found");
+        }
+    }
+}
+
+__attribute__((visibility("default"), used))
+bool snapqge_is_ahb_enabled(void)
+{
+    bool enabled;
+    if (!snapqge_is_active()) {
+        return false;
+    }
+    snapqge_lock();
+    enabled = g_qge_ahb_enabled;
+    snapqge_unlock();
+    return enabled;
+}
+
 /*
  * Zero-copy GPU AHardwareBuffer submission hook (with GPU acquire sync fence fd) called
  * from vmware_vga_dxvk_wsi.c whenever DXVK presents a live Vulkan swapchain frame.
  * Always takes ownership of acquire_fence_fd and closes it before returning.
+ * Returns true ONLY when the packet and any required AHB handle were actually sent.
  */
 __attribute__((visibility("default")))
-void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd)
+bool snapqge_submit_ahb_fence_ex(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd)
 {
     if (!snapqge_is_active() || !g_qge_ahb_enabled ||
         ahb_ptr == NULL || width == 0 || height == 0) {
         if (acquire_fence_fd >= 0) {
             close(acquire_fence_fd);
         }
-        return;
+        return false;
     }
     snapqge_lock();
-    if (!g_ahb_probed) {
-        g_ahb_probed = true;
-        void *lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
-        if (lib != NULL) {
-            g_ahb_send_fn = (SnapAhbSendHandleFn)dlsym(lib, "AHardwareBuffer_sendHandleToUnixSocket");
-        }
-    }
+    snapqge_probe_libandroid_ahb_locked();
     if (g_ahb_send_fn == NULL) {
         if (!g_qge_ahb_unavail_logged) {
             g_qge_ahb_unavail_logged = true;
@@ -1584,9 +1636,9 @@ void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, in
             close(acquire_fence_fd);
         }
         snapqge_unlock();
-        return;
+        return false;
     }
-    /* BQL SAFETY: snapqge_submit_ahb_fence() runs on Android's MediaNDK AImageReader callback thread
+    /* BQL SAFETY: snapqge_submit_ahb_fence_ex() runs on Android's MediaNDK AImageReader callback thread
      * (BQL NOT held). NEVER call snapqge_try_connect_locked() or qemu_set_fd_handler() here; let
      * QEMU's main-loop snapqge_dpy_refresh() handle reconnects and deferred fd-handler teardown. */
     if (g_qge_fd < 0) {
@@ -1594,7 +1646,7 @@ void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, in
             close(acquire_fence_fd);
         }
         snapqge_unlock();
-        return;
+        return false;
     }
     if (g_ahb_cache_w != width || g_ahb_cache_h != height) {
         snapqge_reset_ahb_cache_locked();
@@ -1666,12 +1718,25 @@ void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, in
         }
     }
     snapqge_unlock();
+    return ok;
+}
+
+__attribute__((visibility("default")))
+void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd)
+{
+    if (!snapqge_is_active()) {
+        if (acquire_fence_fd >= 0) {
+            close(acquire_fence_fd);
+        }
+        return;
+    }
+    (void)snapqge_submit_ahb_fence_ex(ahb_ptr, width, height, acquire_fence_fd);
 }
 
 __attribute__((visibility("default")))
 void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height)
 {
-    snapqge_submit_ahb_fence(ahb_ptr, width, height, -1);
+    (void)snapqge_submit_ahb_fence_ex(ahb_ptr, width, height, -1);
 }
 
 __attribute__((visibility("default")))
@@ -1726,6 +1791,17 @@ __attribute__((visibility("default")))
 void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd)
 {
     (void)ahb_ptr; (void)width; (void)height; (void)acquire_fence_fd;
+}
+__attribute__((visibility("default")))
+bool snapqge_submit_ahb_fence_ex(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd)
+{
+    (void)ahb_ptr; (void)width; (void)height; (void)acquire_fence_fd;
+    return false;
+}
+__attribute__((visibility("default")))
+bool snapqge_is_ahb_enabled(void)
+{
+    return false;
 }
 __attribute__((visibility("default")))
 bool snapqge_is_blackscreen_tripped(void)

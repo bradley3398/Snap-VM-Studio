@@ -2116,6 +2116,8 @@ typedef int32_t (*VMSVGA3DAImageReaderSetListener)(void *reader, VMSVGA3DAImageR
 
 extern void snapqge_submit_ahb(void *ahb_ptr, uint32_t width, uint32_t height) __attribute__((weak));
 extern void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd) __attribute__((weak));
+extern bool snapqge_submit_ahb_fence_ex(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd) __attribute__((weak));
+extern bool snapqge_is_ahb_enabled(void) __attribute__((weak));
 
 static void *vmsvga3d_dxvk_mediandk;
 static VMSVGA3DAImageReaderNew vmsvga3d_aireader_new;
@@ -2216,9 +2218,10 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
     if (acq_rc == 0 && img != NULL) {
         __atomic_fetch_add(&snapvm_wsi_acquire_ok, 1, __ATOMIC_RELAXED);
         ahb_env = getenv("SNAPVM_QGE_AHB");
-        ahb_allowed = (ahb_env == NULL || ahb_env[0] != '0');
+        ahb_allowed = (ahb_env == NULL || ahb_env[0] != '0') &&
+                      (&snapqge_is_ahb_enabled == NULL || snapqge_is_ahb_enabled());
         if (ahb_allowed &&
-            (&snapqge_submit_ahb_fence != NULL || &snapqge_submit_ahb != NULL) &&
+            (&snapqge_submit_ahb_fence_ex != NULL || &snapqge_submit_ahb_fence != NULL || &snapqge_submit_ahb != NULL) &&
             vmsvga3d_aimage_get_ahb != NULL) {
             void *ahb = NULL;
             int32_t iw = 0;
@@ -2238,10 +2241,15 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
                                 "[SNAPVM-VMVGA-WSI] first AHB image drained %dx%d fence=%d\\n",
                                 (int)iw, (int)ih, acquire_fence_fd);
                     }
-                    if (&snapqge_submit_ahb_fence != NULL) {
+                    if (&snapqge_submit_ahb_fence_ex != NULL) {
+                        bool ahb_sent_ok = snapqge_submit_ahb_fence_ex(ahb, (uint32_t)iw, (uint32_t)ih, acquire_fence_fd);
+                        acquire_fence_fd = -1; /* ownership transferred */
+                        if (ahb_sent_ok) {
+                            __atomic_fetch_add(&snapvm_wsi_ahb_sent, 1, __ATOMIC_RELAXED);
+                        }
+                    } else if (&snapqge_submit_ahb_fence != NULL) {
                         snapqge_submit_ahb_fence(ahb, (uint32_t)iw, (uint32_t)ih, acquire_fence_fd);
                         acquire_fence_fd = -1; /* ownership transferred */
-                        __atomic_fetch_add(&snapvm_wsi_ahb_sent, 1, __ATOMIC_RELAXED);
                     } else {
                         if (acquire_fence_fd >= 0) {
                             struct pollfd pfd;
@@ -2253,7 +2261,6 @@ static void vmsvga3d_dxvk_drain_aireader_cb(void *context, void *reader)
                             acquire_fence_fd = -1;
                         }
                         snapqge_submit_ahb(ahb, (uint32_t)iw, (uint32_t)ih);
-                        __atomic_fetch_add(&snapvm_wsi_ahb_sent, 1, __ATOMIC_RELAXED);
                     }
                 }
             } else if (!vmsvga3d_dxvk_ahb_drain_err_logged) {
@@ -3458,6 +3465,7 @@ if vmvga_c.is_file():
             "static uint32_t snapvm_diag_last_shadow_rgb = 0;\n"
             "static uint32_t snapvm_diag_last_screen_rgb = 0;\n"
             "static uint64_t snapvm_diag_enable_ns = 0;\n"
+            "static uint64_t snapvm_diag_ahb_arm_ns = 0;\n"
             "static uint64_t snapvm_diag_followup_due_ns = 0;\n"
             "static uint64_t snapvm_diag_qge_black_last_ns = 0;\n"
             "static uint32_t snapvm_diag_qge_black_count = 0;\n"
@@ -3691,6 +3699,7 @@ if vmvga_c.is_file():
             '                              (unsigned)(s->svga3d_dx_capable ? 1U : 0U));\n'
             '                  }\n'
             '                  snapvm_diag_enable_ns = snapvm_diag_now_ns();\n'
+            '                  snapvm_diag_ahb_arm_ns = 0;\n'
             '                  snapvm_diag_followup_due_ns = 0;\n'
             '                  snapvm_diag_d3d9_res_due_ns = 0;\n'
             '                  snapvm_diag_d3d9_res_emitted = false;\n'
@@ -4010,7 +4019,25 @@ if vmvga_c.is_file():
             "                (now_ns - snapvm_diag_enable_ns) < (delay_ns + 4000000000ULL) &&\n"
             "                snapvm_diag_grace_last_progress_ns != 0 &&\n"
             "                (now_ns - snapvm_diag_grace_last_progress_ns) < 2500000000ULL);\n"
-            "            const bool zero_3d_frames = (s->screen_defined && snapvm_diag_presents == 0 && ahb_sent == 0 && !has_live_readback && !screen_target_grace_active);\n"
+            "            if (snapvm_diag_ahb_arm_ns == 0 && (snapvm_diag_last_d3d9_res > 0 || snapvm_diag_presents > 0)) {\n"
+            "                snapvm_diag_ahb_arm_ns = now_ns;\n"
+            "            }\n"
+            "            const bool has_2d_welcome_pixels = (\n"
+            "                snapvm_diag_last_d3d9_res == 0 &&\n"
+            "                snapvm_diag_presents == 0 &&\n"
+            "                (has_live_pixels || diag_qge_shm_frames > 0));\n"
+            "            const bool ahb_delivery_timed_out = (\n"
+            "                snapvm_diag_ahb_arm_ns != 0 &&\n"
+            "                now_ns > snapvm_diag_ahb_arm_ns &&\n"
+            "                (now_ns - snapvm_diag_ahb_arm_ns) >= delay_ns);\n"
+            "            const bool zero_3d_frames = (\n"
+            "                s->screen_defined &&\n"
+            "                snapvm_diag_presents == 0 &&\n"
+            "                ahb_sent == 0 &&\n"
+            "                !has_live_readback &&\n"
+            "                !screen_target_grace_active &&\n"
+            "                !has_2d_welcome_pixels &&\n"
+            "                ahb_delivery_timed_out);\n"
             "            if (!snapvm_watchdog_tripped && (zero_3d_frames || (qge_black && !has_live_pixels))) {\n"
             "                const char *reason = zero_3d_frames ? \"zero_presents_and_zero_ahb\" : \"sustained_all_black_pixels\";\n"
             "                snapvm_watchdog_tripped = true;\n"
@@ -4084,6 +4111,7 @@ if vmvga_c.is_file():
             "        qemu_bh_cancel(s->cb_bh);\n"
             "    }\n"
             "    snapvm_diag_armed = false;\n"
+            "    snapvm_diag_ahb_arm_ns = 0;\n"
             "    snapvm_diag_emitted = false;\n"
             "    snapvm_diag_followup_emitted = false;\n"
             "    snapvm_diag_followup_due_ns = 0;\n"

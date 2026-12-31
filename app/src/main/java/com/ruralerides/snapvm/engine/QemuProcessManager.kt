@@ -2416,7 +2416,16 @@ class QemuProcessManager(
                                                 "[SNAPVM-QGE] Skipping Auto-Heal AHB quirk persistence (ahb=$launchAhbEnabled, alreadyRecorded=${resolvedTunerConfig.autoHealAhbFallback}, realAhbFail=$isRealAhbFailure, mode=${_liveDisplayPathMode.value.storageKey}, source=stderr_watchdog)"
                                             )
                                         }
-                                        _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
+                                        if (shouldDemoteLiveDisplayPathOnWatchdog(text, _liveDisplayPathMode.value)) {
+                                            _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
+                                        }
+                                    } else if (shouldRestoreAutoAhbOnLiveFrame(
+                                            line = text,
+                                            launchDisplayPath = effectiveLaunchDisplayPath,
+                                            currentMode = _liveDisplayPathMode.value
+                                        )
+                                    ) {
+                                        _liveDisplayPathMode.value = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
                                     }
                                     when {
                                         isBenignWarning -> {
@@ -5817,6 +5826,20 @@ class QemuProcessManager(
             val wsiErr = Regex("""lastWsiRc=(-?\d+)""").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
             return vkErr != 0 || wsiErr != 0
         }
+
+        fun shouldDemoteLiveDisplayPathOnWatchdog(
+            line: String,
+            currentMode: LiveDisplayPathMode
+        ): Boolean = currentMode == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD &&
+            isAhbOrWsiWatchdogFailure(line)
+
+        fun shouldRestoreAutoAhbOnLiveFrame(
+            line: String,
+            launchDisplayPath: LiveDisplayPathMode,
+            currentMode: LiveDisplayPathMode
+        ): Boolean = launchDisplayPath == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD &&
+            currentMode == LiveDisplayPathMode.MEMFD_2D_SAFE &&
+            line.contains("[SNAPVM-QGE] Active frame path -> 3D-AHB-ZeroCopy")
 
         fun evaluateBackgroundBalloonShrink(
             isBackground: Boolean,

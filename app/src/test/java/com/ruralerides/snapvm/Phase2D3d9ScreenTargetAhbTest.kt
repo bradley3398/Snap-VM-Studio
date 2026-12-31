@@ -308,8 +308,8 @@ class Phase2D3d9ScreenTargetAhbTest {
         assertTrue(qgeC.contains("snapqge_disconnect_deferred_locked"))
         assertTrue(qgeC.contains("snapqge_flush_deferred_disconnect_locked"))
         assertTrue(qgeC.contains("snapqge_send_all_ex_locked"))
-        val submitBlockStart = qgeC.indexOf("void snapqge_submit_ahb_fence(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd)\n{")
-        val submitBlockEnd = qgeC.indexOf("void snapqge_submit_ahb(void *ahb_ptr", submitBlockStart)
+        val submitBlockStart = qgeC.indexOf("bool snapqge_submit_ahb_fence_ex(void *ahb_ptr, uint32_t width, uint32_t height, int acquire_fence_fd)\n{")
+        val submitBlockEnd = qgeC.indexOf("void snapqge_submit_ahb_fence(void *ahb_ptr", submitBlockStart)
         assertTrue(submitBlockStart > 0 && submitBlockEnd > submitBlockStart)
         val submitFnCode = qgeC.substring(submitBlockStart, submitBlockEnd)
             .replace(Regex("""/\*[\s\S]*?\*/"""), "")
@@ -437,5 +437,86 @@ class Phase2D3d9ScreenTargetAhbTest {
         assertTrue("targetSdk = 28 must remain untouched", appGradle.contains("targetSdk = 28"))
         assertTrue("rev=vmvga_rev_2026_12_30_b must remain untouched", vmvgaScript.contains("vmvga_rev_2026_12_30_b"))
         assertTrue("slirp4.9.1-resolv1 cache key must remain untouched", buildWorkflow.contains("slirp4.9.1-resolv1"))
+    }
+
+    @Test
+    fun testAhbSocketResolutionHonestAccountingAndWelcomeWatchdogFix() {
+        val qgeC = File("../scripts/phase2/snapvm_qge.c").readText()
+        val displayCpp = File("src/main/cpp/snap_display_host.cpp").readText()
+        val vmvgaScript = File("../scripts/phase2/build_qemu_vmvga_android.sh").readText()
+
+        // 1. Explicit dlopen("libandroid.so") + /system/lib64/libandroid.so fallback + dlerror() logging
+        assertTrue(qgeC.contains("\"libandroid.so\", \"/system/lib64/libandroid.so\""))
+        assertTrue(qgeC.contains("dlopen(lib_paths[i], RTLD_NOW | RTLD_LOCAL)"))
+        assertTrue(qgeC.contains("dlsym(g_libandroid_handle, \"AHardwareBuffer_sendHandleToUnixSocket\")"))
+        assertTrue(qgeC.contains("dlopen(%s) for AHardwareBuffer_sendHandleToUnixSocket failed: %s"))
+        assertTrue(qgeC.contains("dlsym(AHardwareBuffer_sendHandleToUnixSocket) from %s failed: %s"))
+        assertFalse(
+            "snapvm_qge.c must never disable AHardwareBuffer_sendHandleToUnixSocket behind __ANDROID_API__",
+            qgeC.contains("__ANDROID_API__")
+        )
+        assertTrue(displayCpp.contains("{\"libandroid.so\", \"/system/lib64/libandroid.so\"}"))
+        assertTrue(displayCpp.contains("dlsym(AHardwareBuffer_recvHandleFromUnixSocket) from %s failed: %s"))
+        assertTrue(displayCpp.contains("AHardwareBuffer_recvHandleFromUnixSocket unavailable (dlsym returned NULL)"))
+        assertTrue(displayCpp.contains("cursor ASurfaceControl_createFromWindow(SnapQGE-Cursor) failed"))
+        assertTrue(displayCpp.contains("3D_SC_AHB ASurfaceTransaction_create failed"))
+
+        // 2. Honest ahbSent accounting: only increment when snapqge_submit_ahb_fence_ex returns true
+        assertTrue(qgeC.contains("bool snapqge_submit_ahb_fence_ex("))
+        assertTrue(qgeC.contains("bool snapqge_is_ahb_enabled(void)"))
+        assertTrue(vmvgaScript.contains("extern bool snapqge_submit_ahb_fence_ex("))
+        assertTrue(vmvgaScript.contains("extern bool snapqge_is_ahb_enabled(void)"))
+        assertTrue(vmvgaScript.contains("if (ahb_sent_ok) {"))
+        val wsiStart = vmvgaScript.indexOf("if (&snapqge_submit_ahb_fence_ex != NULL) {")
+        val wsiEnd = vmvgaScript.indexOf("} else if (!vmsvga3d_dxvk_ahb_drain_err_logged)", wsiStart)
+        assertTrue(wsiStart > 0 && wsiEnd > wsiStart)
+        val wsiDispatchBlock = vmvgaScript.substring(wsiStart, wsiEnd)
+        assertEquals(
+            "snapvm_wsi_ahb_sent must only be incremented once inside the ahb_sent_ok branch",
+            1,
+            Regex("""__atomic_fetch_add\(&snapvm_wsi_ahb_sent,\s*1""").findAll(wsiDispatchBlock).count()
+        )
+
+        // 3. No premature AUTO_AHB_TO_MEMFD -> MEMFD_2D_SAFE demotion during 2D Welcome
+        assertTrue(vmvgaScript.contains("snapvm_diag_ahb_arm_ns"))
+        assertTrue(vmvgaScript.contains("has_2d_welcome_pixels"))
+        assertTrue(vmvgaScript.contains("ahb_delivery_timed_out"))
+        assertTrue(vmvgaScript.contains("!has_2d_welcome_pixels"))
+        assertTrue(vmvgaScript.contains("(qge_black && !has_live_pixels)"))
+
+        val benignWelcomeLine =
+            "[SNAPVM-VMVGA-WATCHDOG] fallback=cpu_readback reason=zero_presents_and_zero_ahb delayMs=8000 dxvkD3d11Ready=1 dxCapable=1 d3d11Hr=0x00000000 d3d11Fl=0xb000 lastVkResult=0 lastWsiRc=0 screenDef=1 presents=0 ahbSent=0"
+        assertFalse(
+            "Benign 2D Welcome zero_presents_and_zero_ahb must NOT demote AUTO_AHB_TO_MEMFD",
+            QemuProcessManager.shouldDemoteLiveDisplayPathOnWatchdog(
+                benignWelcomeLine,
+                LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
+            )
+        )
+        val realAhbFailureLine =
+            "[SNAPVM-QGE] AHB fallback -> 2D-memfd (reason=ahb_recv_handle_failed)"
+        assertTrue(
+            "Real AHB receiver failure MUST demote AUTO_AHB_TO_MEMFD",
+            QemuProcessManager.shouldDemoteLiveDisplayPathOnWatchdog(
+                realAhbFailureLine,
+                LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
+            )
+        )
+        assertTrue(
+            "AUTO_AHB_TO_MEMFD session must restore when real 3D-AHB frames begin arriving",
+            QemuProcessManager.shouldRestoreAutoAhbOnLiveFrame(
+                line = "[SNAPVM-QGE] Active frame path -> 3D-AHB-ZeroCopy (1280x720)",
+                launchDisplayPath = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD,
+                currentMode = LiveDisplayPathMode.MEMFD_2D_SAFE
+            )
+        )
+        assertFalse(
+            "User-selected MEMFD_2D_SAFE session must NOT auto-switch to AUTO_AHB_TO_MEMFD",
+            QemuProcessManager.shouldRestoreAutoAhbOnLiveFrame(
+                line = "[SNAPVM-QGE] Active frame path -> 3D-AHB-ZeroCopy (1280x720)",
+                launchDisplayPath = LiveDisplayPathMode.MEMFD_2D_SAFE,
+                currentMode = LiveDisplayPathMode.MEMFD_2D_SAFE
+            )
+        )
     }
 }

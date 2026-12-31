@@ -74,9 +74,20 @@ struct AhbApi {
     void initOnce() {
         static std::once_flag flag;
         std::call_once(flag, [this]() {
-            void* handle = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+            const char* libPaths[2] = {"libandroid.so", "/system/lib64/libandroid.so"};
+            void* handle = nullptr;
+            const char* loadedPath = nullptr;
+            for (const char* path : libPaths) {
+                (void)dlerror();
+                handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+                if (handle) {
+                    loadedPath = path;
+                    break;
+                }
+                const char* err = dlerror();
+                LOGE("[SNAPVM-QGE] dlopen(%s) for AHB failed: %s", path, err ? err : "unknown dlerror");
+            }
             if (!handle) {
-                LOGE("[SNAPVM-QGE] dlopen(libandroid.so) for AHB failed: %s", dlerror());
                 return;
             }
             allocate = reinterpret_cast<FnAhbAllocate>(dlsym(handle, "AHardwareBuffer_allocate"));
@@ -84,8 +95,22 @@ struct AhbApi {
             lock = reinterpret_cast<FnAhbLock>(dlsym(handle, "AHardwareBuffer_lock"));
             unlock = reinterpret_cast<FnAhbUnlock>(dlsym(handle, "AHardwareBuffer_unlock"));
             describe = reinterpret_cast<FnAhbDescribe>(dlsym(handle, "AHardwareBuffer_describe"));
+            (void)dlerror();
             sendHandleToUnixSocket = reinterpret_cast<FnAhbSendHandle>(dlsym(handle, "AHardwareBuffer_sendHandleToUnixSocket"));
+            if (!sendHandleToUnixSocket) {
+                const char* err = dlerror();
+                LOGE("[SNAPVM-QGE] dlsym(AHardwareBuffer_sendHandleToUnixSocket) from %s failed: %s",
+                     loadedPath, err ? err : "symbol not found");
+            }
+            (void)dlerror();
             recvHandleFromUnixSocket = reinterpret_cast<FnAhbRecvHandle>(dlsym(handle, "AHardwareBuffer_recvHandleFromUnixSocket"));
+            if (!recvHandleFromUnixSocket) {
+                const char* err = dlerror();
+                LOGE("[SNAPVM-QGE] dlsym(AHardwareBuffer_recvHandleFromUnixSocket) from %s failed: %s",
+                     loadedPath, err ? err : "symbol not found");
+            } else {
+                LOGI("[SNAPVM-QGE] Resolved AHardwareBuffer_recvHandleFromUnixSocket from %s", loadedPath);
+            }
             ready = (allocate && release && lock && unlock && describe);
             if (!ready) {
                 LOGE("[SNAPVM-QGE] AHB symbols incomplete (alloc=%d rel=%d lock=%d unlock=%d desc=%d)",
@@ -137,9 +162,18 @@ struct SurfaceControlApi {
     void initOnce() {
         static std::once_flag flag;
         std::call_once(flag, [this]() {
-            void* handle = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+            const char* libPaths[2] = {"libandroid.so", "/system/lib64/libandroid.so"};
+            void* handle = nullptr;
+            for (const char* path : libPaths) {
+                (void)dlerror();
+                handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+                if (handle) {
+                    break;
+                }
+                const char* err = dlerror();
+                LOGE("[SNAPVM-QGE] dlopen(%s) for SurfaceControl failed: %s", path, err ? err : "unknown dlerror");
+            }
             if (!handle) {
-                LOGE("[SNAPVM-QGE] dlopen(libandroid.so) for SurfaceControl failed: %s", dlerror());
                 return;
             }
             createFromWindow = reinterpret_cast<FnAscCreateFromWindow>(dlsym(handle, "ASurfaceControl_createFromWindow"));
@@ -575,6 +609,11 @@ struct NativeDisplayContext {
         if (!cursorSurfaceControl) {
             cursorSurfaceControl = gScApi.createFromWindow(window, "SnapQGE-Cursor");
             if (!cursorSurfaceControl) {
+                if (hostErrLogCount < 16u) {
+                    hostErrLogCount++;
+                    LOGE("[SNAPVM-QGE] cursor ASurfaceControl_createFromWindow(SnapQGE-Cursor) failed cap_reached=%u",
+                         hostErrLogCount >= 16u ? 1u : 0u);
+                }
                 cursorShapeDirty = false;
                 cursorPosDirty = false;
                 return;
@@ -605,6 +644,11 @@ struct NativeDisplayContext {
                 allocRc = gAhbApi.allocate(&desc, &cursorAhb);
             }
             if (allocRc != 0 || !cursorAhb) {
+                if (hostErrLogCount < 16u) {
+                    hostErrLogCount++;
+                    LOGE("[SNAPVM-QGE] cursor AHardwareBuffer_allocate %dx%d failed rc=%d cap_reached=%u",
+                         cursorWidth, cursorHeight, allocRc, hostErrLogCount >= 16u ? 1u : 0u);
+                }
                 cursorAhb = nullptr;
                 cursorShapeDirty = false;
                 cursorPosDirty = false;
@@ -644,6 +688,10 @@ struct NativeDisplayContext {
                     gScApi.setBufferTransparency(tx, cursorSurfaceControl, 0 /* TRANSLUCENT */);
                 }
                 cursorShapeDirty = false;
+            } else if (hostErrLogCount < 16u) {
+                hostErrLogCount++;
+                LOGE("[SNAPVM-QGE] cursor AHardwareBuffer_lock %dx%d failed rc=%d cap_reached=%u",
+                     cursorWidth, cursorHeight, lockRc, hostErrLogCount >= 16u ? 1u : 0u);
             }
         }
         const double scaleX = static_cast<double>(std::max(1, dstRight - dstLeft)) / static_cast<double>(qgeFbW);
@@ -910,6 +958,9 @@ struct NativeDisplayContext {
                                      recvRc, err, strerror(err));
                                 incoming = nullptr;
                             }
+                        } else {
+                            LOGE("[SNAPVM-QGE] AHardwareBuffer_recvHandleFromUnixSocket unavailable (dlsym returned NULL)");
+                            incoming = nullptr;
                         }
                     }
                     std::lock_guard<std::mutex> g(lock);
@@ -1245,11 +1296,13 @@ struct NativeDisplayContext {
                             qgeLastDstB = dstBottom;
                             return static_cast<int>(qgePresentedSeq);
                         } else {
+                            LOGE("[SNAPVM-QGE] 3D_SC_AHB ASurfaceTransaction_create failed");
                             if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
                             tripAhbWatchdogLocked("surface_tx_create_failed");
                             ahbHealthy = false;
                         }
                     } else {
+                        LOGE("[SNAPVM-QGE] 3D_SC_AHB ASurfaceControl_createFromWindow(SnapQGE) failed");
                         if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
                         tripAhbWatchdogLocked("surface_control_create_failed");
                         ahbHealthy = false;
