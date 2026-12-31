@@ -56,6 +56,7 @@ data class HostSystemSpecs(
     val displayDensityDpi: Int = 0,
     val batteryPercent: Int = -1,
     val batteryTempC: Float = 0f,
+    val socTempC: Float = 0f,
     val batteryVoltageMv: Int = 0,
     val batteryCharging: Boolean = false,
     val thermalStatusLabel: String = "Normal",
@@ -226,7 +227,10 @@ class ProcTelemetryReader(private val context: Context) {
 
         val (displayRes, activeHz, supportedHz, densityDpi) = readDisplayInfo()
         val (battPct, rawBattTempC, battVoltMv, battCharging) = readBatteryInfo()
-        val battTempC = if (rawBattTempC > 0f) rawBattTempC else readThermalZoneTempFallbackC()
+        // Keep batteryTempC strictly bound to BatteryManager.EXTRA_TEMPERATURE so CPU/SoC
+        // thermal zones cannot mask battery heat (or trigger 55C SoC limits on battery cells).
+        val battTempC = if (rawBattTempC > 0f && rawBattTempC.isFinite()) rawBattTempC else 0f
+        val socTempC = readSocThermalZoneTempC()
         val thermalCode = readThermalStatusCode()
         val thermalLabel = readThermalStatusLabel(thermalCode)
 
@@ -277,6 +281,7 @@ class ProcTelemetryReader(private val context: Context) {
             displayDensityDpi = densityDpi,
             batteryPercent = battPct,
             batteryTempC = battTempC,
+            socTempC = socTempC,
             batteryVoltageMv = battVoltMv,
             batteryCharging = battCharging,
             thermalStatusLabel = thermalLabel,
@@ -357,24 +362,29 @@ class ProcTelemetryReader(private val context: Context) {
         }
     }
 
-    private fun readThermalZoneTempFallbackC(): Float {
-        try {
+    private fun readSocThermalZoneTempC(): Float {
+        return try {
             val thermalDir = File("/sys/class/thermal")
             val zones = thermalDir.listFiles { f -> f.isDirectory && f.name.startsWith("thermal_zone") }
                 ?: return 0f
-            var bestTemp = 0f
+            val readings = mutableListOf<Pair<String, Float>>()
             for (zone in zones) {
                 val tempFile = File(zone, "temp")
                 if (!tempFile.exists() || !tempFile.canRead()) continue
-                val raw = tempFile.readText().trim().toFloatOrNull() ?: continue
+                val raw = runCatching { tempFile.readText().trim().toFloatOrNull() }.getOrNull() ?: continue
                 val celsius = if (raw > 200f) raw / 1000f else raw
-                if (celsius in 15f..110f && celsius > bestTemp) {
-                    bestTemp = celsius
+                if (celsius !in 15f..115f) continue
+                val typeFile = File(zone, "type")
+                val zoneType = if (typeFile.exists() && typeFile.canRead()) {
+                    runCatching { typeFile.readText().trim() }.getOrDefault("")
+                } else {
+                    ""
                 }
+                readings.add(zoneType to celsius)
             }
-            return bestTemp
+            selectSocThermalZoneTempC(readings)
         } catch (_: Exception) {
-            return 0f
+            0f
         }
     }
 
@@ -639,6 +649,33 @@ class ProcTelemetryReader(private val context: Context) {
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     companion object {
+        private val BATTERY_OR_PERIPHERAL_ZONE_TOKENS = listOf(
+            "battery", "batt", "bms", "chg", "charger", "usb", "flash", "skin", "quiet", "xo-therm", "wlc"
+        )
+        private val SOC_CPU_GPU_ZONE_TOKENS = listOf(
+            "cpu", "soc", "tsens", "gpu", "gpuss", "ap_", "ap-", "big", "prime", "cluster", "core", "nspss", "ddr"
+        )
+
+        /**
+         * Selects the hottest valid SoC/CPU/GPU thermal zone reading in °C while explicitly
+         * excluding battery/charger/skin sensors so CPU and battery limits stay strictly separated.
+         */
+        fun selectSocThermalZoneTempC(readings: List<Pair<String, Float>>): Float {
+            val valid = readings.filter { (_, c) -> c.isFinite() && c in 15f..115f }
+            if (valid.isEmpty()) return 0f
+            val nonBattery = valid.filter { (type, _) ->
+                val low = type.lowercase()
+                BATTERY_OR_PERIPHERAL_ZONE_TOKENS.none { token -> low.contains(token) }
+            }
+            if (nonBattery.isEmpty()) return 0f
+            val socMatches = nonBattery.filter { (type, _) ->
+                val low = type.lowercase()
+                SOC_CPU_GPU_ZONE_TOKENS.any { token -> low.contains(token) }
+            }
+            val pool = if (socMatches.isNotEmpty()) socMatches else nonBattery
+            return pool.maxOf { it.second }
+        }
+
         /**
          * Reads real Linux kernel sysfs cpuinfo_max_freq entries to identify Prime/Big performance cores
          * on big.LITTLE / DynamiQ ARM64 SoCs and returns (coreIndices, tasksetHexMask).

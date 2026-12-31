@@ -887,12 +887,16 @@ struct NativeDisplayContext {
         const size_t rowCopyBytes = static_cast<size_t>(qgeShmW) * 4u;
         const size_t dstStride = static_cast<size_t>(info.stride);
         const size_t srcStride = static_cast<size_t>(qgeShmStride);
-        for (int row = 0; row < qgeShmH; ++row) {
-            std::memcpy(
-                dstBytes + (static_cast<size_t>(row) * dstStride),
-                slotPtr + (static_cast<size_t>(row) * srcStride),
-                rowCopyBytes
-            );
+        if (dstStride == srcStride && srcStride == rowCopyBytes) {
+            std::memcpy(dstBytes, slotPtr, rowCopyBytes * static_cast<size_t>(qgeShmH));
+        } else {
+            for (int row = 0; row < qgeShmH; ++row) {
+                std::memcpy(
+                    dstBytes + (static_cast<size_t>(row) * dstStride),
+                    slotPtr + (static_cast<size_t>(row) * srcStride),
+                    rowCopyBytes
+                );
+            }
         }
         compositeCursorLocked(
             reinterpret_cast<uint32_t*>(dstPixels),
@@ -902,7 +906,7 @@ struct NativeDisplayContext {
         );
         AndroidBitmap_unlockPixels(env, bitmap);
 
-        if (qgeHostSampleNz == 0u || qgeLastSampledSeq != qgeFrameSeq) {
+        if (qgeHostSampleNz == 0u || (qgeLastSampledSeq != qgeFrameSeq && (qgeFrameSeq & 31u) == 0u)) {
             sampleQgeShmLocked(slotPtr, qgeShmW, qgeShmH, qgeShmStride);
         }
         if (surfaceControl) {

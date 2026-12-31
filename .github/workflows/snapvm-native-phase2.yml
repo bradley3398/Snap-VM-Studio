@@ -447,6 +447,95 @@ jobs:
           Zero proprietary VMware or Microsoft redistributable binaries are included.
           EOF
 
+          if [[ -d "scripts/guest-helpers" ]]; then
+            mkdir -p "${STAGE}/HWBRIDGE"
+            find scripts/guest-helpers -maxdepth 1 -type f -exec cp -vf {} "${STAGE}/HWBRIDGE/" \;
+          fi
+          if [[ -d "scripts/guest-helpers/display" ]]; then
+            mkdir -p "${STAGE}/DISPLAY"
+            find scripts/guest-helpers/display -maxdepth 1 -type f -exec cp -vf {} "${STAGE}/DISPLAY/" \;
+          fi
+
+          cat > "${STAGE}/README_HELPERS.TXT" <<'EOF'
+          SnapVM Studio Guest Helpers & Drivers (SnapDrivers.iso)
+          =======================================================
+          Run START_HERE.CMD (as Administrator on Windows 7 / 10 / 11) for one-click launch:
+
+          - AERO\SETUP_AERO.CMD
+            Installs VMVGA / VirtIO drivers, KB4474419 (Win7), and unlocks Windows Aero Glass.
+
+          - HWBRIDGE\
+            Live host-to-guest hardware bridge helpers (battery telemetry, shared clipboard,
+            and XInput / controller forwarding over virtio-serial org.snapvm.hwbridge.0).
+            Includes snapvm_hwbridge_win.py, snapvm_hwbridge_win.c, snapvm_hwbridge_linux.py,
+            and HWBRIDGE\README.md.
+
+          - DISPLAY\
+            * PROBE_MODES_WIN7.CMD / PROBE_MODES_WIN7.PS1 : Probe supported Win7 display modes
+            * ULTRA_MODE_WIN10_11.PS1                     : Add/apply ultrawide Win10/11 modes
+            * ROLLBACK_DISPLAY_WIN.CMD                    : Safe fallback to 1280x720 / 60Hz
+
+          - VIRTIO\ , VMDISP9X\ , SOFTGPU\ , LICENSES\
+            Signed open-source VirtIO drivers, legacy Win9x display drivers, and notices.
+          EOF
+
+          cat > "${STAGE}/START_HERE.CMD" <<'EOF'
+          @echo off
+          setlocal EnableExtensions
+          title SnapVM Studio - Guest Helpers & Drivers Launcher
+          set "ROOT=%~dp0"
+          :MENU
+          cls
+          echo ====================================================================
+          echo   SnapVM Studio - Guest Helpers ^& Drivers (SnapDrivers.iso)
+          echo ====================================================================
+          echo.
+          echo   [1] Install Aero Glass ^& VirtIO Drivers   (AERO\SETUP_AERO.CMD)
+          echo   [2] Probe Windows 7 Display Modes         (DISPLAY\PROBE_MODES_WIN7.CMD)
+          echo   [3] Apply Win10/11 Ultrawide Display Mode (DISPLAY\ULTRA_MODE_WIN10_11.PS1)
+          echo   [4] Rollback Windows Display Settings     (DISPLAY\ROLLBACK_DISPLAY_WIN.CMD)
+          echo   [5] Launch HWBridge Python Agent          (HWBRIDGE\snapvm_hwbridge_win.py)
+          echo   [6] Open Helper Guide                     (README_HELPERS.TXT)
+          echo   [0] Exit
+          echo.
+          set /p CHOICE=Select an option [0-6]: 
+          if "%CHOICE%"=="1" (
+              call "%ROOT%AERO\SETUP_AERO.CMD"
+              pause
+              goto MENU
+          )
+          if "%CHOICE%"=="2" (
+              call "%ROOT%DISPLAY\PROBE_MODES_WIN7.CMD"
+              pause
+              goto MENU
+          )
+          if "%CHOICE%"=="3" (
+              powershell -ExecutionPolicy Bypass -File "%ROOT%DISPLAY\ULTRA_MODE_WIN10_11.PS1"
+              pause
+              goto MENU
+          )
+          if "%CHOICE%"=="4" (
+              call "%ROOT%DISPLAY\ROLLBACK_DISPLAY_WIN.CMD"
+              pause
+              goto MENU
+          )
+          if "%CHOICE%"=="5" (
+              if exist "%ROOT%HWBRIDGE\snapvm_hwbridge_win.py" (
+                  python "%ROOT%HWBRIDGE\snapvm_hwbridge_win.py"
+              ) else (
+                  echo HWBRIDGE\snapvm_hwbridge_win.py not found.
+              )
+              pause
+              goto MENU
+          )
+          if "%CHOICE%"=="6" (
+              notepad "%ROOT%README_HELPERS.TXT"
+              goto MENU
+          )
+          if "%CHOICE%"=="0" exit /b 0
+          goto MENU
+          EOF
+
           xorriso -as mkisofs \
             -V "SNAPDRIVERS" \
             -J -R -l \
@@ -519,7 +608,13 @@ jobs:
           iso = open(sys.argv[1], "rb").read()
           assert len(iso) > 0x8006 and iso[0x8001:0x8006] == b"CD001", "SnapDrivers.iso missing ISO-9660 CD001 signature"
           assert b"SETUP_AERO.CMD" in iso, "SnapDrivers.iso missing SETUP_AERO.CMD"
-          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes)")
+          assert b"AERO\\SETUP_AERO.CMD" in iso, "SnapDrivers.iso START_HERE.CMD missing AERO\\SETUP_AERO.CMD path"
+          assert b"%ROOT%SETUP_AERO.CMD" not in iso, "SnapDrivers.iso START_HERE.CMD still references broken %ROOT%SETUP_AERO.CMD"
+          assert b"START_HERE.CMD" in iso, "SnapDrivers.iso missing START_HERE.CMD"
+          assert b"README_HELPERS.TXT" in iso, "SnapDrivers.iso missing README_HELPERS.TXT"
+          assert b"HWBRIDGE" in iso, "SnapDrivers.iso missing HWBRIDGE directory"
+          assert b"DISPLAY" in iso, "SnapDrivers.iso missing DISPLAY directory"
+          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes, HWBRIDGE + DISPLAY + START_HERE.CMD + AERO\\SETUP_AERO.CMD present)")
           PY
           if [[ -f "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" && ! -f "${UPLOAD_DIR}/libqemu-system-x86_64.so" ]]; then
             cp -vf "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" "${UPLOAD_DIR}/libqemu-system-x86_64.so"

@@ -296,6 +296,7 @@ object EngineModeRouter {
             "wine_drives_bridge",
             "wine_prefixes_bridge",
             "custom_gpu_drivers",
+            "dxvk_state_cache",
             "mesa_shader_cache",
             "box64_jit_cache",
             "fex_disk_cache",

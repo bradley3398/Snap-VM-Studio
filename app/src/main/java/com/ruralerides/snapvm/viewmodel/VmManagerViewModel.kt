@@ -50,12 +50,14 @@ import com.ruralerides.snapvm.engine.QemuBundledFileEntry
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.QemuDiskCreator
 import com.ruralerides.snapvm.engine.QemuFirmwareManager
+import com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
 import com.ruralerides.snapvm.engine.QemuProcessManager
 import com.ruralerides.snapvm.engine.QemuProcessState
 import com.ruralerides.snapvm.engine.QemuVmBundleManager
 import com.ruralerides.snapvm.engine.QmpClient
 import com.ruralerides.snapvm.engine.QmpLiveInspectorSnapshot
+import com.ruralerides.snapvm.engine.SnapRealFirmwareEngine
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
@@ -2294,7 +2296,22 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val thermalThrottleEnabled: StateFlow<Boolean> = _thermalThrottleEnabled.asStateFlow()
 
     private val _thermalThresholdC = MutableStateFlow(
-        prefs.getFloat("thermal_threshold_c", ThermalThrottleGovernor.DEFAULT_THRESHOLD_C).coerceIn(35f, 55f)
+        run {
+            val minSoc = ThermalThrottleGovernor.MIN_USER_SOC_THRESHOLD_C
+            val maxSoc = ThermalThrottleGovernor.MAX_USER_SOC_THRESHOLD_C
+            val saved = prefs.getFloat("thermal_threshold_c", ThermalThrottleGovernor.DEFAULT_THRESHOLD_C)
+            val migrated = if (!prefs.getBoolean("thermal_default_v3_75c_soc", false)) {
+                val next = if (saved <= 55f) ThermalThrottleGovernor.DEFAULT_THRESHOLD_C else saved
+                prefs.edit()
+                    .putFloat("thermal_threshold_c", next.coerceIn(minSoc, maxSoc))
+                    .putBoolean("thermal_default_v3_75c_soc", true)
+                    .apply()
+                next
+            } else {
+                saved
+            }
+            migrated.coerceIn(minSoc, maxSoc)
+        }
     )
     val thermalThresholdC: StateFlow<Float> = _thermalThresholdC.asStateFlow()
 
@@ -2690,16 +2707,20 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         val throttledFpsCap = _thermalThrottledFps.value
         val vcpuCap = _thermalThrottledVcpuCap.value
         val wasThrottled = _thermalThrottleStatus.value.isThrottled
+        val wasBatteryWarning = _thermalThrottleStatus.value.batteryWarning
 
         val shouldThrottle = ThermalThrottleGovernor.evaluateShouldThrottle(
             enabled = enabled,
             currentlyThrottled = wasThrottled,
-            currentTempC = specs.batteryTempC,
+            currentTempC = specs.socTempC,
             thresholdC = thresholdC,
             thermalStatusCode = specs.thermalStatusCode,
             batteryLevelPercent = specs.batteryPercent,
-            isCharging = specs.batteryCharging
+            isCharging = specs.batteryCharging,
+            batteryTempC = specs.batteryTempC
         )
+        val batteryWarning = ThermalThrottleGovernor.isBatteryTempWarning(specs.batteryTempC)
+        val batteryTempTriggered = ThermalThrottleGovernor.isBatteryTempProtected(specs.batteryTempC)
 
         val baseVcpus = activeVm?.cpuCores ?: 0
         val effectiveVcpus = if (shouldThrottle && actionMode != ThermalThrottleAction.REDUCE_FPS_ONLY && baseVcpus > 0) {
@@ -2723,14 +2744,15 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             val reason = ThermalThrottleGovernor.buildTriggerReason(
-                currentTempC = specs.batteryTempC,
+                currentTempC = specs.socTempC,
                 thresholdC = thresholdC,
                 thermalStatusCode = specs.thermalStatusCode,
                 thermalStatusLabel = specs.thermalStatusLabel,
                 batteryLevelPercent = specs.batteryPercent,
-                isCharging = specs.batteryCharging
+                isCharging = specs.batteryCharging,
+                batteryTempC = specs.batteryTempC
             )
-            _statusBanner.value = "Eco Guard Active: $reason -> ${actionMode.label}"
+            _statusBanner.value = "Thermal Guard Active: $reason -> ${actionMode.label}"
         } else if (wasThrottled && !shouldThrottle) {
             _lastThermalTransitionMs = System.currentTimeMillis()
             val restoreFps = _preThrottleTargetFps
@@ -2741,7 +2763,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val pinRestore = activeVm?.pinPerformanceCores ?: _globalPinPerformanceCores.value
             processManager.applyThermalScheduling(throttled = false, pinBigCoresOnRestore = pinRestore)
 
-            _statusBanner.value = "Eco Guard Cleared (${String.format(java.util.Locale.US, "%.1f", specs.batteryTempC)}°C, ${specs.batteryPercent}%): restored ${restoreFps} FPS & normal vCPU clocks"
+            val socText = if (specs.socTempC > 0f) "SoC ${String.format(java.util.Locale.US, "%.1f", specs.socTempC)}°C, " else ""
+            _statusBanner.value = "Thermal Guard Cleared (${socText}Batt ${String.format(java.util.Locale.US, "%.1f", specs.batteryTempC)}°C, ${specs.batteryPercent}%): restored ${restoreFps} FPS & normal vCPU clocks"
         } else if (shouldThrottle) {
             // Ensure active caps reflect setting edits immediately even while already throttled
             if (actionMode != ThermalThrottleAction.REDUCE_VCPU_ONLY) {
@@ -2751,16 +2774,19 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     vncClient.setTargetFps(targetCap)
                 }
             }
+        } else if (!wasBatteryWarning && batteryWarning && enabled) {
+            _statusBanner.value = "Battery Warm Warning (${String.format(java.util.Locale.US, "%.1f", specs.batteryTempC)}°C >= ${ThermalThrottleGovernor.BATTERY_WARNING_C.toInt()}°C; hard guard engages at ${ThermalThrottleGovernor.BATTERY_PROTECT_C.toInt()}°C)"
         }
 
         val triggerReason = if (shouldThrottle) {
             ThermalThrottleGovernor.buildTriggerReason(
-                currentTempC = specs.batteryTempC,
+                currentTempC = specs.socTempC,
                 thresholdC = thresholdC,
                 thermalStatusCode = specs.thermalStatusCode,
                 thermalStatusLabel = specs.thermalStatusLabel,
                 batteryLevelPercent = specs.batteryPercent,
-                isCharging = specs.batteryCharging
+                isCharging = specs.batteryCharging,
+                batteryTempC = specs.batteryTempC
             )
         } else {
             null
@@ -2772,12 +2798,16 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             enabled = enabled,
             isThrottled = shouldThrottle,
             triggerReason = triggerReason,
-            currentTempC = specs.batteryTempC,
+            currentTempC = if (specs.socTempC > 0f) specs.socTempC else specs.batteryTempC,
+            socTempC = specs.socTempC,
+            batteryTempC = specs.batteryTempC,
+            batteryWarning = batteryWarning,
+            batteryTempTriggered = batteryTempTriggered,
             thresholdC = thresholdC,
             thermalStatusLabel = specs.thermalStatusLabel,
             thermalStatusCode = specs.thermalStatusCode,
             batteryLevelPercent = specs.batteryPercent,
-            batteryTriggered = batteryLow,
+            batteryTriggered = batteryLow || batteryTempTriggered,
             isCharging = specs.batteryCharging,
             actionMode = actionMode,
             originalFps = _preThrottleTargetFps,
@@ -2801,7 +2831,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setThermalThresholdC(thresholdC: Float) {
-        val clamped = thresholdC.coerceIn(35f, 55f)
+        val clamped = thresholdC.coerceIn(
+            ThermalThrottleGovernor.MIN_USER_SOC_THRESHOLD_C,
+            ThermalThrottleGovernor.MAX_USER_SOC_THRESHOLD_C
+        )
         _thermalThresholdC.value = clamped
         prefs.edit().putFloat("thermal_threshold_c", clamped).apply()
         evaluateThermalThrottling()
@@ -6473,7 +6506,17 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 audioBackend = "android_live",
                 audioDevice = soundCard,
                 ethernetEnabled = true,
-                bootloaderMode = if (useLegacyBios) "SEABIOS_LEGACY" else "UEFI_EDK2",
+                bootloaderMode = when {
+                    !useLegacyBios -> "UEFI_EDK2"
+                    vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true) ||
+                        assetId in setOf(
+                            VmAssetId.REACTOS_WIN_LIVE_GUI_ISO,
+                            VmAssetId.REACTOS_WIN_INSTALLER_ISO,
+                            VmAssetId.FREEDOS_13_LIVE_CD_ISO,
+                            VmAssetId.KOLIBRIOS_INSTANT_GUI_ISO
+                        ) -> "SEABIOS_LEGACY"
+                    else -> SnapRealFirmwareEngine.BOOTLOADER_SNAPBIOS_LEGACY_REAL
+                },
                 bootOrder = if (isIso) "dc" else "cd",
                 bootMenuEnabled = true,
                 performancePreset = "TURBO_MAX",
@@ -8544,7 +8587,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     primaryImageSizeBytes = createdDisk?.file?.length() ?: 0L,
                     driverIsoUri = autoVirtioFile?.absolutePath,
                     driverIsoName = autoVirtioFile?.name,
-                    bootloaderMode = if (preset.uefiBoot) "UEFI_EDK2" else "SEABIOS_LEGACY",
+                    bootloaderMode = if (preset.uefiBoot) "UEFI_EDK2" else SnapRealFirmwareEngine.BOOTLOADER_SNAPBIOS_LEGACY_REAL,
                     vgaCard = when (preset) {
                         QemuVmBundleManager.BundleOsPreset.WINDOWS_11_ARM64 -> "ramfb"
                         QemuVmBundleManager.BundleOsPreset.WINDOWS_10_X86_64 -> "std"

@@ -3054,7 +3054,8 @@ object QemuCommandBuilder {
         hwBridgeSocketPath: String? = null,
         bootSplashOptIn: Boolean = false,
         hostHardwareSummary: SnapRealFirmwareEngine.HostHardwareSplashSummary? = null,
-        attachedUsbRedirDevices: List<AttachedUsbRedirDevice> = emptyList()
+        attachedUsbRedirDevices: List<AttachedUsbRedirDevice> = emptyList(),
+        forceStockBiosNoSplash: Boolean = false
     ): List<String> {
         val selectedBinaryName = binaryFileNameForVm(
             vm = vm,
@@ -3646,15 +3647,27 @@ object QemuCommandBuilder {
                 codeFile.name.equals(QemuFirmwareManager.SNAPBIOS_256K, ignoreCase = true) ||
                 codeFile.name.equals(QemuFirmwareManager.STOCK_SEABIOS_256K, ignoreCase = true)
             ) {
-                // Prefer verified 262,144-byte snapbios-256k.bin, falling back to stock bios-256k.bin,
-                // then bios.bin (131,072 bytes), or omitting -bios so QEMU uses -L <qemu-share>.
-                val snapCandidate = codeFile.parentFile
-                    ?.let { File(it, QemuFirmwareManager.SNAPBIOS_256K) }
-                    ?.takeIf { it.exists() && it.length() == 262_144L }
+                // Prefer verified 262,144-byte snapbios-256k.bin unless the automatic crash
+                // rollback guard (forceStockBiosNoSplash) pinned this VM to stock bios-256k.bin.
+                val snapCandidate = if (forceStockBiosNoSplash) {
+                    null
+                } else {
+                    codeFile.parentFile
+                        ?.let { File(it, QemuFirmwareManager.SNAPBIOS_256K) }
+                        ?.takeIf { it.exists() && it.length() == 262_144L }
+                }
                 val stockCandidate = codeFile.parentFile
                     ?.let { File(it, QemuFirmwareManager.STOCK_SEABIOS_256K) }
                     ?.takeIf { it.exists() && it.length() == 262_144L }
-                val chosen256k = snapCandidate ?: codeFile.takeIf { it.exists() && it.length() == 262_144L } ?: stockCandidate
+                val chosen256k = if (forceStockBiosNoSplash) {
+                    stockCandidate
+                        ?: codeFile.takeIf {
+                            it.exists() && it.length() == 262_144L &&
+                                !it.name.equals(QemuFirmwareManager.SNAPBIOS_256K, ignoreCase = true)
+                        }
+                } else {
+                    snapCandidate ?: codeFile.takeIf { it.exists() && it.length() == 262_144L } ?: stockCandidate
+                }
                 if (chosen256k != null) {
                     args.add("-bios")
                     args.add(chosen256k.absolutePath)
@@ -3707,11 +3720,12 @@ object QemuCommandBuilder {
             isVmvgaBoot = usesVmvgaSideBySideBinary ||
                 vm.vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true),
             bootSplashOptIn = bootSplashOptIn,
-            splashPath = vm.bootSplashImagePath
+            splashPath = vm.bootSplashImagePath,
+            splashFallbackStockBios = forceStockBiosNoSplash
         )
         val splashSuffix = if (splashPath != null) ",splash=${escapeQemuOpt(splashPath)}" else ""
-        if ((isSeaBiosLegacy || skipUefiForLegacyXp) && splashPath == null) {
-            // SEABIOS_LEGACY strictly omits splash-time= and splash= by default to prevent fw_cfg BMP unaligned access / SIGBUS.
+        if ((isSeaBiosLegacy || skipUefiForLegacyXp || forceStockBiosNoSplash) && splashPath == null) {
+            // SEABIOS_LEGACY / rollback-guarded VMs strictly omit splash-time= and splash= to prevent fw_cfg BMP SIGBUS.
             args.add("-boot")
             args.add(if (vm.bootMenuEnabled) "order=$safeBootOrder,menu=on" else "order=$safeBootOrder")
         } else if (isX86Family || isLegacyBiosMode) {
@@ -4698,7 +4712,7 @@ object QemuCommandBuilder {
             if (resolvedAudioBackend == "wav" && !audioStreamWavPath.isNullOrBlank()) {
                 args.add("wav,id=snd0,path=${escapeQemuOpt(audioStreamWavPath)},out.fixed-settings=on,out.frequency=44100,out.channels=2,out.format=s16")
             } else if (resolvedAudioBackend == "aaudio") {
-                args.add("aaudio,id=snd0,out.fixed-settings=on,out.frequency=48000,out.channels=2,out.format=s16,out.buffer-length=120000,timer-period=20000")
+                args.add("aaudio,id=snd0,out.fixed-settings=on,out.frequency=48000,out.channels=2,out.format=s16,out.buffer-length=240000,timer-period=15000")
             } else {
                 args.add("$resolvedAudioBackend,id=snd0")
             }

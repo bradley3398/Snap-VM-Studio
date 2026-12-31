@@ -626,11 +626,11 @@ object SnappyVmFeaturePack {
 
     fun loadThermalGuardC(context: Context): Float =
         context.getSharedPreferences(STUDIO_PREFS_NAME, Context.MODE_PRIVATE)
-            .getFloat("thermal_guard_c", 43.0f)
+            .getFloat("thermal_guard_c", ThermalThrottleGovernor.DEFAULT_THRESHOLD_C)
 
     fun saveThermalGuardC(context: Context, celsius: Float) {
         context.getSharedPreferences(STUDIO_PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putFloat("thermal_guard_c", celsius.coerceIn(36f, 52f))
+            .putFloat("thermal_guard_c", celsius.coerceIn(36f, ThermalThrottleGovernor.MAX_USER_SOC_THRESHOLD_C))
             .apply()
     }
 

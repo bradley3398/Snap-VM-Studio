@@ -614,6 +614,51 @@ interface VirtualizationEngine {
         luksPassphrase: String? = null,
         lanVncBindAll: Boolean = false
     ): EngineLaunchPlan
+
+    fun prepareLaunchPlanWithUsbRedir(
+        context: Context,
+        vm: VirtualMachineEntity,
+        nativeLibraryDir: String,
+        kvmAccessible: Boolean,
+        primaryImagePath: String,
+        driverIsoPath: String? = null,
+        uefiBiosPath: String? = null,
+        qmpSocketPath: String? = null,
+        sharedFolderHostPath: String? = null,
+        kernelPath: String? = null,
+        initrdPath: String? = null,
+        dtbPath: String? = null,
+        guestAgentSocketPath: String? = null,
+        audioStreamWavPath: String? = null,
+        qemuCapabilities: QemuCapabilities = QemuCapabilities(),
+        vncUnixSocketPath: String? = null,
+        loadVmTag: String? = null,
+        sandboxSnapshotMode: Boolean = false,
+        luksPassphrase: String? = null,
+        lanVncBindAll: Boolean = false,
+        attachedUsbRedirDevices: List<AttachedUsbRedirDevice> = emptyList()
+    ): EngineLaunchPlan = prepareLaunchPlan(
+        context = context,
+        vm = vm,
+        nativeLibraryDir = nativeLibraryDir,
+        kvmAccessible = kvmAccessible,
+        primaryImagePath = primaryImagePath,
+        driverIsoPath = driverIsoPath,
+        uefiBiosPath = uefiBiosPath,
+        qmpSocketPath = qmpSocketPath,
+        sharedFolderHostPath = sharedFolderHostPath,
+        kernelPath = kernelPath,
+        initrdPath = initrdPath,
+        dtbPath = dtbPath,
+        guestAgentSocketPath = guestAgentSocketPath,
+        audioStreamWavPath = audioStreamWavPath,
+        qemuCapabilities = qemuCapabilities,
+        vncUnixSocketPath = vncUnixSocketPath,
+        loadVmTag = loadVmTag,
+        sandboxSnapshotMode = sandboxSnapshotMode,
+        luksPassphrase = luksPassphrase,
+        lanVncBindAll = lanVncBindAll
+    )
 }
 
 /**
@@ -831,6 +876,52 @@ class QemuVirtualizationEngine : VirtualizationEngine {
         sandboxSnapshotMode: Boolean,
         luksPassphrase: String?,
         lanVncBindAll: Boolean
+    ): EngineLaunchPlan = prepareLaunchPlanWithUsbRedir(
+        context = context,
+        vm = vm,
+        nativeLibraryDir = nativeLibraryDir,
+        kvmAccessible = kvmAccessible,
+        primaryImagePath = primaryImagePath,
+        driverIsoPath = driverIsoPath,
+        uefiBiosPath = uefiBiosPath,
+        qmpSocketPath = qmpSocketPath,
+        sharedFolderHostPath = sharedFolderHostPath,
+        kernelPath = kernelPath,
+        initrdPath = initrdPath,
+        dtbPath = dtbPath,
+        guestAgentSocketPath = guestAgentSocketPath,
+        audioStreamWavPath = audioStreamWavPath,
+        qemuCapabilities = qemuCapabilities,
+        vncUnixSocketPath = vncUnixSocketPath,
+        loadVmTag = loadVmTag,
+        sandboxSnapshotMode = sandboxSnapshotMode,
+        luksPassphrase = luksPassphrase,
+        lanVncBindAll = lanVncBindAll,
+        attachedUsbRedirDevices = emptyList()
+    )
+
+    override fun prepareLaunchPlanWithUsbRedir(
+        context: Context,
+        vm: VirtualMachineEntity,
+        nativeLibraryDir: String,
+        kvmAccessible: Boolean,
+        primaryImagePath: String,
+        driverIsoPath: String?,
+        uefiBiosPath: String?,
+        qmpSocketPath: String?,
+        sharedFolderHostPath: String?,
+        kernelPath: String?,
+        initrdPath: String?,
+        dtbPath: String?,
+        guestAgentSocketPath: String?,
+        audioStreamWavPath: String?,
+        qemuCapabilities: QemuCapabilities,
+        vncUnixSocketPath: String?,
+        loadVmTag: String?,
+        sandboxSnapshotMode: Boolean,
+        luksPassphrase: String?,
+        lanVncBindAll: Boolean,
+        attachedUsbRedirDevices: List<AttachedUsbRedirDevice>
     ): EngineLaunchPlan {
         val qemuShareDir = QemuFirmwareManager.ensureFirmwareExtracted(context)
         val resolvedFirmwarePath = QemuFirmwareManager.resolveFirmwarePath(
@@ -906,15 +997,21 @@ class QemuVirtualizationEngine : VirtualizationEngine {
         }.getOrNull()
         val sessionDirForSplash = qmpSocketPath?.let { File(it).parentFile }
             ?: EngineModeRouter.qemuVmDir(context.filesDir, vm.id)
-        val resolvedSplashPath = withUnattendVm.bootSplashImagePath?.takeIf { it.isNotBlank() && File(it).exists() }
-            ?: SnapRealFirmwareEngine.ensureSessionBootSplashBmp(
-                context = context,
-                sessionDir = sessionDirForSplash,
-                vesaMode = splashVesaMode,
-                hostSummary = hostHardwareSummary
-            )?.absolutePath
-            ?: SnapRealFirmwareEngine.ensureBootSplashBmp(context)?.absolutePath
-        val effectiveVm = if (!resolvedSplashPath.isNullOrBlank()) {
+        val resolvedSplashPath = if (tunerConfig.splashFallbackStockBios) {
+            null
+        } else {
+            withUnattendVm.bootSplashImagePath?.takeIf { it.isNotBlank() && File(it).exists() }
+                ?: SnapRealFirmwareEngine.ensureSessionBootSplashBmp(
+                    context = context,
+                    sessionDir = sessionDirForSplash,
+                    vesaMode = splashVesaMode,
+                    hostSummary = hostHardwareSummary
+                )?.absolutePath
+                ?: SnapRealFirmwareEngine.ensureBootSplashBmp(context)?.absolutePath
+        }
+        val effectiveVm = if (tunerConfig.splashFallbackStockBios) {
+            withUnattendVm.copy(bootSplashImagePath = null)
+        } else if (!resolvedSplashPath.isNullOrBlank()) {
             withUnattendVm.copy(bootSplashImagePath = resolvedSplashPath)
         } else {
             withUnattendVm
@@ -958,7 +1055,9 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             pcapOutputPath = pcapPath,
             hwBridgeSocketPath = hwBridgeSocketPath,
             bootSplashOptIn = tunerConfig.bootSplashOptInEnabled,
-            hostHardwareSummary = hostHardwareSummary
+            hostHardwareSummary = hostHardwareSummary,
+            forceStockBiosNoSplash = tunerConfig.splashFallbackStockBios,
+            attachedUsbRedirDevices = attachedUsbRedirDevices
         )
         val extraQemuEnv = linkedMapOf<String, String>()
         if (args.any { it.contains("virtio-gpu-gl") || it.contains("virtio-gpu-rutabaga") }) {

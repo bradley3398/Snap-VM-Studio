@@ -391,8 +391,10 @@ object SnapRealFirmwareEngine {
         skipUefiForLegacyXp: Boolean,
         isVmvgaBoot: Boolean,
         bootSplashOptIn: Boolean,
-        splashPath: String?
+        splashPath: String?,
+        splashFallbackStockBios: Boolean = false
     ): String? {
+        if (splashFallbackStockBios) return null
         val trimmed = splashPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val requiresOptIn = isSeaBiosLegacy || skipUefiForLegacyXp || isVmvgaBoot
         return if (requiresOptIn && !bootSplashOptIn) null else trimmed

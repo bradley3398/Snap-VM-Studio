@@ -49,6 +49,10 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
     private val srcRect = Rect()
     private val dstRect = Rect()
+    private val cursorArrowPath = android.graphics.Path()
+    private var lastCursorArrowDensity: Float = -1f
+    private var lastCursorArrowX: Float = Float.NaN
+    private var lastCursorArrowY: Float = Float.NaN
 
     @Volatile
     private var surfaceReady: Boolean = false
@@ -161,15 +165,16 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 return
             }
             val minIntervalNs = (1_000_000_000L / targetRefreshHz.coerceIn(30, 144).toLong())
-            if (surfaceReady && qge.isConnected && (frameTimeNanos - lastQgePresentNs) >= (minIntervalNs * 85L / 100L)) {
-                val (fbW, fbH) = qge.currentFramebufferSize()
+            if (surfaceReady && qge.isConnected && (frameTimeNanos - lastQgePresentNs) >= (minIntervalNs * 75L / 100L)) {
+                val qgeState = qge.state.value
+                val fbW = qgeState.fbWidth
+                val fbH = qgeState.fbHeight
                 if (fbW > 0 && fbH > 0 && (fbW != lastQgeFbW || fbH != lastQgeFbH)) {
                     lastQgeFbW = fbW
                     lastQgeFbH = fbH
                     qgeForceRedraw = true
                     onFramebufferSizeChanged?.invoke(fbW, fbH)
                 }
-                val qgeState = qge.state.value
                 if (!qgeState.isZeroCopyAhb) {
                     // 2D-memfd path: draw directly through SurfaceView lockHardwareCanvas() + drawBitmap()
                     // (identical to proven VNC pipeline) to avoid Android 17 child-ASurfaceControl occlusion
@@ -179,11 +184,12 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                         qgeSurfaceBoundForAhb = false
                         qgeForceRedraw = true
                     }
-                    if (qgeState.fbWidth > 0 && qgeState.fbHeight > 0 && qgeState.frameSeq > 0 &&
+                    if (fbW > 0 && fbH > 0 && qgeState.frameSeq > 0 &&
                         (qgeForceRedraw || qgeState.frameSeq != qgeLastCopiedSeq)
                     ) {
-                        lastQgePresentNs = frameTimeNanos
-                        requestQgeShmRender(qge)
+                        if (requestQgeShmRender(qge)) {
+                            lastQgePresentNs = frameTimeNanos
+                        }
                     }
                 } else {
                     // True 3D-AHB path: lazily bind Surface for hardened ASurfaceControl (setZOrder + setCrop/Position/Scale)
@@ -213,11 +219,13 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                     )
                     if (presented > 0) {
                         lastQgePresentNs = frameTimeNanos
-                        val (liveW, liveH) = qge.currentFramebufferSize()
-                        if (liveW > 0 && liveH > 0 && (liveW != lastQgeFbW || liveH != lastQgeFbH)) {
-                            lastQgeFbW = liveW
-                            lastQgeFbH = liveH
-                            onFramebufferSizeChanged?.invoke(liveW, liveH)
+                        val latestState = qge.state.value
+                        if (latestState.fbWidth > 0 && latestState.fbHeight > 0 &&
+                            (latestState.fbWidth != lastQgeFbW || latestState.fbHeight != lastQgeFbH)
+                        ) {
+                            lastQgeFbW = latestState.fbWidth
+                            lastQgeFbH = latestState.fbHeight
+                            onFramebufferSizeChanged?.invoke(latestState.fbWidth, latestState.fbHeight)
                         }
                     }
                 }
@@ -228,18 +236,25 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         }
     }
 
-    private fun requestQgeShmRender(qge: SnapQgeDisplayClient) {
-        if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
+    private fun requestQgeShmRender(qge: SnapQgeDisplayClient): Boolean {
+        if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return false
         if (qgeShmRenderScheduled.compareAndSet(false, true)) {
-            runCatching {
+            val result = runCatching {
                 ensureRenderExecutor().execute {
-                    qgeShmRenderScheduled.set(false)
-                    renderQgeShmFrameInternal(qge)
+                    try {
+                        renderQgeShmFrameInternal(qge)
+                    } finally {
+                        qgeShmRenderScheduled.set(false)
+                    }
                 }
-            }.onFailure {
-                qgeShmRenderScheduled.set(false)
             }
+            if (result.isFailure) {
+                qgeShmRenderScheduled.set(false)
+                return false
+            }
+            return true
         }
+        return false
     }
 
     private fun renderQgeShmFrameInternal(qge: SnapQgeDisplayClient) {
@@ -248,7 +263,9 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         synchronized(drawLock) {
             if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
             if (!qge.isConnected || qge.state.value.isZeroCopyAhb) return
-            val (fbW, fbH) = qge.currentFramebufferSize()
+            val cached = qge.state.value
+            val fbW = cached.fbWidth
+            val fbH = cached.fbHeight
             if (fbW <= 0 || fbH <= 0) return
             var bmp = qgeShmBitmap
             if (bmp == null || bmp.isRecycled || bmp.width != fbW || bmp.height != fbH) {
@@ -321,7 +338,12 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     private fun createRenderExecutor(): ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "SnapVM-SurfaceRender").apply { isDaemon = true }
+        Thread({
+            runCatching {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            }
+            runnable.run()
+        }, "SnapVM-SurfaceRender").apply { isDaemon = true }
     }
 
     private fun ensureRenderExecutor(): ExecutorService = synchronized(executorLock) {
@@ -868,7 +890,14 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                     lastRenderedFbH = fh
                     lastRenderedConfig = bmp.config
                 }
-                canvas.drawRect(0f, 0f, cw, ch, bgPaint)
+                val dstL = dstRect.left.toFloat()
+                val dstT = dstRect.top.toFloat()
+                val dstR = dstRect.right.toFloat()
+                val dstB = dstRect.bottom.toFloat()
+                if (dstT > 0f) canvas.drawRect(0f, 0f, cw, dstT, bgPaint)
+                if (dstB < ch) canvas.drawRect(0f, dstB, cw, ch, bgPaint)
+                if (dstL > 0f) canvas.drawRect(0f, dstT.coerceAtLeast(0f), dstL, dstB.coerceAtMost(ch), bgPaint)
+                if (dstR < cw) canvas.drawRect(dstR, dstT.coerceAtLeast(0f), cw, dstB.coerceAtMost(ch), bgPaint)
                 if (bmp.isRecycled) return
                 srcRect.set(0, 0, fw, fh)
                 try {
@@ -903,20 +932,24 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                         canvas.drawLine(cx, cy + 3f * density, cx, cy + arm, ringPaint)
                     }
                     // Crisp OS-style arrow pointer anchored precisely at hotspot (cx, cy)
-                    val arrow = android.graphics.Path().apply {
-                        moveTo(cx, cy)
-                        lineTo(cx, cy + 16f * density)
-                        lineTo(cx + 4.5f * density, cy + 12f * density)
-                        lineTo(cx + 8f * density, cy + 18f * density)
-                        lineTo(cx + 10.5f * density, cy + 16.5f * density)
-                        lineTo(cx + 7f * density, cy + 10.5f * density)
-                        lineTo(cx + 12f * density, cy + 10f * density)
-                        close()
+                    if (density != lastCursorArrowDensity || cx != lastCursorArrowX || cy != lastCursorArrowY) {
+                        cursorArrowPath.rewind()
+                        cursorArrowPath.moveTo(cx, cy)
+                        cursorArrowPath.lineTo(cx, cy + 16f * density)
+                        cursorArrowPath.lineTo(cx + 4.5f * density, cy + 12f * density)
+                        cursorArrowPath.lineTo(cx + 8f * density, cy + 18f * density)
+                        cursorArrowPath.lineTo(cx + 10.5f * density, cy + 16.5f * density)
+                        cursorArrowPath.lineTo(cx + 7f * density, cy + 10.5f * density)
+                        cursorArrowPath.lineTo(cx + 12f * density, cy + 10f * density)
+                        cursorArrowPath.close()
+                        lastCursorArrowDensity = density
+                        lastCursorArrowX = cx
+                        lastCursorArrowY = cy
                     }
                     ringOutlinePaint.strokeWidth = 3f * density
-                    canvas.drawPath(arrow, ringOutlinePaint)
+                    canvas.drawPath(cursorArrowPath, ringOutlinePaint)
                     dotPaint.color = if (isLeftDown || isRightDown) ringColor else Color.WHITE
-                    canvas.drawPath(arrow, dotPaint)
+                    canvas.drawPath(cursorArrowPath, dotPaint)
                     ringOutlinePaint.strokeWidth = 2.2f * density
                     ringPaint.color = ringColor
                     canvas.drawCircle(cx, cy, 4.5f * density, ringOutlinePaint)

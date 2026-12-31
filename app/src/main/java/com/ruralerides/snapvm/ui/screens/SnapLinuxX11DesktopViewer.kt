@@ -2007,7 +2007,7 @@ fun SnapLinuxX11DesktopViewer(
                         OutlinedTextField(
                             value = keyboardText,
                             onValueChange = { keyboardText = it },
-                            label = { Text("Type text to Linux Desktop") },
+                            label = { Text("Type text...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(onSend = {

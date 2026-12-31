@@ -119,6 +119,12 @@ class SnapQgeDisplayClient(
     val state: StateFlow<SnapQgeDisplayState> = _state.asStateFlow()
 
     private val hostLock = Any()
+    private val pollLock = Any()
+    private val pollScratch = IntArray(5)
+    private val diagScratch = IntArray(7)
+    private val shmInfoScratch = IntArray(6)
+    @Volatile
+    private var diagPollCounter: Int = 0
     @Volatile
     private var nativeHandle: Long = 0L
     @Volatile
@@ -178,18 +184,30 @@ class SnapQgeDisplayClient(
     }
 
     private fun logHostDiagIfMilestone(handle: Long, forceLog: Boolean = false, phase: String = "frame_active") {
-        val diagBuf = IntArray(7)
-        val ok = runCatching {
-            NativeDisplayJniBridge.nativeQgeGetDiag(handle, diagBuf)
-        }.getOrDefault(false)
-        if (!ok) return
-        val presentedSeq = diagBuf[0]
-        val shmRecv = diagBuf[1]
-        val ahbRecv = diagBuf[2]
-        val hostNz = diagBuf[3]
-        val hostRgb = diagBuf[4]
-        val presentMode = diagBuf[5]
-        val lastErr = diagBuf[6]
+        if (!forceLog && loggedHostFirstFrame.get() && loggedHostNonZeroFrame.get() && lastLoggedHostPresentMode > 0) {
+            diagPollCounter = (diagPollCounter + 1) and 0x7FFF
+            if ((diagPollCounter and 0x1F) != 0) return
+        }
+        val presentedSeq: Int
+        val shmRecv: Int
+        val ahbRecv: Int
+        val hostNz: Int
+        val hostRgb: Int
+        val presentMode: Int
+        val lastErr: Int
+        synchronized(pollLock) {
+            val ok = runCatching {
+                NativeDisplayJniBridge.nativeQgeGetDiag(handle, diagScratch)
+            }.getOrDefault(false)
+            if (!ok) return
+            presentedSeq = diagScratch[0]
+            shmRecv = diagScratch[1]
+            ahbRecv = diagScratch[2]
+            hostNz = diagScratch[3]
+            hostRgb = diagScratch[4]
+            presentMode = diagScratch[5]
+            lastErr = diagScratch[6]
+        }
         val st = _state.value
 
         val firstPresented = presentedSeq > 0 && loggedHostFirstFrame.compareAndSet(false, true)
@@ -367,7 +385,13 @@ class SnapQgeDisplayClient(
                         break
                     }
                 }
-                delay(50L)
+                val pollDelayMs = when {
+                    !announcedConnect.get() -> 16L
+                    _state.value.targetRefreshHz >= 90 -> 8L
+                    _state.value.targetRefreshHz >= 60 -> 10L
+                    else -> 16L
+                }
+                delay(pollDelayMs)
             }
         }
     }
@@ -409,7 +433,9 @@ class SnapQgeDisplayClient(
             NativeDisplayJniBridge.nativeQgePresentPending(handle, dstLeft, dstTop, dstRight, dstBottom)
         }.getOrDefault(0)
         if (presented > 0) {
-            pollAndPublishNativeState(handle, IntArray(5))
+            synchronized(pollLock) {
+                pollAndPublishNativeState(handle, pollScratch)
+            }
             logHostDiagIfMilestone(handle, forceLog = false)
         }
         return presented
@@ -423,12 +449,15 @@ class SnapQgeDisplayClient(
     fun copyLatestShmInto(targetBitmap: Bitmap, forceCopy: Boolean = false): Int {
         val handle = nativeHandle
         if (handle == 0L || !isConnected || targetBitmap.isRecycled) return 0
-        val infoBuf = IntArray(6)
-        val seq = runCatching {
-            NativeDisplayJniBridge.nativeQgeCopyLatestShmToBitmap(handle, targetBitmap, forceCopy, infoBuf)
-        }.getOrDefault(0)
+        val seq = synchronized(pollLock) {
+            runCatching {
+                NativeDisplayJniBridge.nativeQgeCopyLatestShmToBitmap(handle, targetBitmap, forceCopy, shmInfoScratch)
+            }.getOrDefault(0)
+        }
         if (seq > 0) {
-            pollAndPublishNativeState(handle, IntArray(5))
+            synchronized(pollLock) {
+                pollAndPublishNativeState(handle, pollScratch)
+            }
             logHostDiagIfMilestone(handle, forceLog = false)
         }
         return seq
@@ -437,8 +466,9 @@ class SnapQgeDisplayClient(
     fun currentFramebufferSize(): Pair<Int, Int> {
         val handle = nativeHandle
         if (handle != 0L && _state.value.active) {
-            val pollBuf = IntArray(5)
-            pollAndPublishNativeState(handle, pollBuf)
+            synchronized(pollLock) {
+                pollAndPublishNativeState(handle, pollScratch)
+            }
         }
         val st = _state.value
         val w = st.fbWidth.takeIf { it > 0 } ?: initialFallbackWidth

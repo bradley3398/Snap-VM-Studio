@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -113,6 +114,7 @@ fun LiveDisplayInputTunerDialog(
     showVmvgaVulkanIcdToggle: Boolean = false,
     turnipIcdAvailable: Boolean = false,
     turnipIcdLabel: String? = null,
+    turnipIcdExtensionSummary: String? = null,
     scalingMode: ResolutionScalingMode = ResolutionScalingMode.FIT_ASPECT,
     onSelectScalingMode: ((ResolutionScalingMode) -> Unit)? = null,
     onDismiss: () -> Unit
@@ -508,13 +510,74 @@ fun LiveDisplayInputTunerDialog(
                             }
                             Text(
                                 text = if (turnipIcdAvailable) {
-                                    "Staged Turnip ICD ready (${turnipIcdLabel ?: "freedreno_icd.json"}) — default remains Android /system/lib64/libvulkan.so unless opted in."
+                                    val extSuffix = turnipIcdExtensionSummary?.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+                                    "Staged Turnip ICD ready (${turnipIcdLabel ?: "freedreno_icd.json"}$extSuffix) — default remains Android /system/lib64/libvulkan.so unless opted in."
                                 } else {
                                     "No compatible Turnip ICD with VK_KHR_surface is staged yet — default Android /system/lib64/libvulkan.so will be used."
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tokens.textSecondary
                             )
+                            if (config.vmvgaVulkanIcdMode == VmvgaVulkanIcdMode.TURNIP_CUSTOM) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "Turnip Sysmem Fallback (TU_DEBUG=sysmem)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.textPrimary
+                                        )
+                                        Text(
+                                            text = "Optional Adreno 830 A/B workaround if GMEM tiling glitches under Turnip. Never applied to System Vulkan.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                    }
+                                    Switch(
+                                        checked = config.vmvgaTurnipSysmemFallback,
+                                        onCheckedChange = { enabled ->
+                                            onUpdateConfig(config.copy(vmvgaTurnipSysmemFallback = enabled))
+                                        },
+                                        modifier = Modifier.testTag("live_tuner_vmvga_turnip_sysmem_switch")
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "Force Sync Readback (Safe Rollback)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.textPrimary
+                                    )
+                                    Text(
+                                        text = "Reverts Aero readback to synchronous full-screen copy (applies on next launch) if async/direct readback glitches.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = config.vmvgaForceSyncReadback,
+                                    onCheckedChange = { enabled ->
+                                        onUpdateConfig(config.copy(vmvgaForceSyncReadback = enabled))
+                                    },
+                                    modifier = Modifier.testTag("live_tuner_vmvga_force_sync_rb_switch")
+                                )
+                            }
                         }
                     }
 

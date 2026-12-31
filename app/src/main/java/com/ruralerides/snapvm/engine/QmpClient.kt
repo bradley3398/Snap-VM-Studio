@@ -357,6 +357,61 @@ class QmpClient {
         return delRes
     }
 
+    suspend fun hotPlugUsbRedir(
+        socketPath: String,
+        deviceId: Int,
+        usbRedirSocketPath: String,
+        usbBusName: String? = null
+    ): QmpResponse {
+        val chId = "usbredir_ch_$deviceId"
+        val devId = "usbredir_dev_$deviceId"
+        val escapedPath = usbRedirSocketPath.replace("\\", "\\\\").replace("\"", "\\\"")
+        val chardevPayload =
+            """{"execute":"chardev-add","arguments":{"id":"$chId","backend":{"type":"socket","data":{"addr":{"type":"unix","data":{"path":"$escapedPath"}},"server":true,"wait":false}}}}"""
+        val chRes = executeCommand(
+            socketPath,
+            chardevPayload,
+            "Added usb-redir chardev '$chId'"
+        )
+        if (!chRes.success) return chRes
+        val safeBus = usbBusName?.let { sanitizeQmpString(it) }?.takeIf { it.isNotBlank() }
+        val busPart = if (safeBus != null) ""","bus":"$safeBus"""" else ""
+        val devPayload =
+            """{"execute":"device_add","arguments":{"driver":"usb-redir","id":"$devId","chardev":"$chId"$busPart}}"""
+        val devRes = executeCommand(
+            socketPath,
+            devPayload,
+            "Hot-plugged usb-redir device '$devId'"
+        )
+        if (!devRes.success) {
+            executeCommand(
+                socketPath,
+                """{"execute":"chardev-remove","arguments":{"id":"$chId"}}""",
+                "Rolled back usb-redir chardev '$chId'"
+            )
+        }
+        return devRes
+    }
+
+    suspend fun hotUnplugUsbRedir(
+        socketPath: String,
+        deviceId: Int
+    ): QmpResponse {
+        val chId = "usbredir_ch_$deviceId"
+        val devId = "usbredir_dev_$deviceId"
+        val delRes = executeCommand(
+            socketPath,
+            """{"execute":"device_del","arguments":{"id":"$devId"}}""",
+            "Removed hot-plugged usb-redir device '$devId'"
+        )
+        executeCommand(
+            socketPath,
+            """{"execute":"chardev-remove","arguments":{"id":"$chId"}}""",
+            "Removed usb-redir chardev '$chId'"
+        )
+        return delRes
+    }
+
     suspend fun injectNmi(socketPath: String): QmpResponse {
         return executeCommand(socketPath, """{"execute":"inject-nmi"}""", "Injected Non-Maskable Interrupt (NMI) via QMP")
     }

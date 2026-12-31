@@ -3139,7 +3139,7 @@ private fun SettingsSectionContent(
                                     thermalThrottleStatus.isThrottled ->
                                         "ACTIVE THROTTLE: ${thermalThrottleStatus.triggerReason ?: "Over threshold"}"
                                     thermalThrottleEnabled ->
-                                        "STANDBY (COOL): Threshold ${thermalThresholdC.toInt()}°C • Releases at ${(thermalThresholdC - ThermalThrottleGovernor.DEFAULT_HYSTERESIS_C).toInt()}°C"
+                                        "STANDBY (COOL): SoC limit ${thermalThresholdC.toInt()}°C (releases ${(thermalThresholdC - ThermalThrottleGovernor.DEFAULT_HYSTERESIS_C).toInt()}°C) • Battery guard ${ThermalThrottleGovernor.BATTERY_PROTECT_C.toInt()}°C"
                                     else ->
                                         "DISABLED: Full speed unrestricted regardless of device temperature"
                                 },
@@ -3148,7 +3148,7 @@ private fun SettingsSectionContent(
                                 color = statusColor
                             )
                             Text(
-                                text = "Temp: $tempText • Battery: ${thermalThrottleStatus.batteryLevelPercent}% • Auto-Eco triggers at >= ${thermalThresholdC.toInt()}°C or < 15% battery • Target: ${thermalThrottleStatus.effectiveFps} FPS",
+                                text = "Temp: $tempText • Battery: ${thermalThrottleStatus.batteryLevelPercent}% • Auto-Eco triggers at SoC >= ${thermalThresholdC.toInt()}°C, Batt >= ${ThermalThrottleGovernor.BATTERY_PROTECT_C.toInt()}°C, or < 15% battery • Target: ${thermalThrottleStatus.effectiveFps} FPS",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -3162,7 +3162,7 @@ private fun SettingsSectionContent(
                             testTag = "settings_toggle_thermal_throttle"
                         )
 
-                        Text("Trigger Temperature Threshold", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Text("CPU/SoC Trigger Threshold (55–85°C)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             ThermalThrottleGovernor.SELECTABLE_THRESHOLDS_C.forEach { threshold ->
                                 val isSel = kotlin.math.abs(thermalThresholdC - threshold) < 0.5f

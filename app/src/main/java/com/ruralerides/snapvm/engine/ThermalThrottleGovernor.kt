@@ -36,7 +36,11 @@ data class ThermalThrottleStatus(
     val isThrottled: Boolean = false,
     val triggerReason: String? = null,
     val currentTempC: Float = 0f,
-    val thresholdC: Float = 42f,
+    val socTempC: Float = 0f,
+    val batteryTempC: Float = 0f,
+    val batteryWarning: Boolean = false,
+    val batteryTempTriggered: Boolean = false,
+    val thresholdC: Float = ThermalThrottleGovernor.DEFAULT_THRESHOLD_C,
     val thermalStatusLabel: String = "Cool (Nominal)",
     val thermalStatusCode: Int = 0,
     val actionMode: ThermalThrottleAction = ThermalThrottleAction.REDUCE_BOTH,
@@ -53,20 +57,33 @@ data class ThermalThrottleStatus(
 
 /**
  * Pure, deterministic Automated Thermal & Battery Throttling governor for QEMU VMs.
- * Evaluates device temperature (battery / thermal zone), low battery (< 15%), plus Android
- * PowerManager thermal status with hysteresis recovery, and computes throttled vCPU + display FPS targets safely.
+ * Separates SoC/CPU thermal head-room (default 75°C user threshold, 55–85°C range aligned with
+ * SnapThermalGovernor's 60/72/82°C zones) from lithium-ion battery safety limits (45°C warning,
+ * 48°C hard protect, 46°C hysteresis release), alongside low battery (< 15%) and Android
+ * PowerManager thermal status.
  */
 object ThermalThrottleGovernor {
 
-    const val DEFAULT_THRESHOLD_C = 42f
+    const val DEFAULT_THRESHOLD_C = 75f
+    const val MIN_USER_SOC_THRESHOLD_C = 55f
+    const val MAX_USER_SOC_THRESHOLD_C = 85f
     const val DEFAULT_HYSTERESIS_C = 2.0f
+    const val BATTERY_WARNING_C = 45f
+    const val BATTERY_PROTECT_C = 48f
+    const val BATTERY_RELEASE_C = 46f
     const val DEFAULT_LOW_BATTERY_PERCENT = 15
     const val DEFAULT_THROTTLED_FPS = 30
     const val DEFAULT_THROTTLED_VCPU_CAP = 2
 
-    val SELECTABLE_THRESHOLDS_C = listOf(38f, 40f, 42f, 45f, 48f)
+    val SELECTABLE_THRESHOLDS_C = listOf(55f, 65f, 70f, 75f, 80f, 85f)
     val SELECTABLE_THROTTLED_FPS = listOf(15, 24, 30, 45)
     val SELECTABLE_VCPU_CAPS = listOf(1, 2, 3, 4)
+
+    fun isBatteryTempWarning(batteryTempC: Float): Boolean =
+        batteryTempC > 0f && batteryTempC.isFinite() && batteryTempC >= BATTERY_WARNING_C
+
+    fun isBatteryTempProtected(batteryTempC: Float): Boolean =
+        batteryTempC > 0f && batteryTempC.isFinite() && batteryTempC >= BATTERY_PROTECT_C
 
     fun evaluateShouldThrottle(
         enabled: Boolean,
@@ -76,17 +93,20 @@ object ThermalThrottleGovernor {
         thermalStatusCode: Int,
         hysteresisC: Float = DEFAULT_HYSTERESIS_C,
         batteryLevelPercent: Int = 100,
-        isCharging: Boolean = false
+        isCharging: Boolean = false,
+        batteryTempC: Float = 0f
     ): Boolean {
         if (!enabled) return false
 
-        val clampedThreshold = thresholdC.coerceIn(35f, 55f)
-        val hasValidTemp = currentTempC > 0f && currentTempC.isFinite()
-        val tempTriggered = hasValidTemp && currentTempC >= clampedThreshold
+        val clampedThreshold = thresholdC.coerceIn(35f, MAX_USER_SOC_THRESHOLD_C)
+        val hasValidSocTemp = currentTempC > 0f && currentTempC.isFinite()
+        val socTempTriggered = hasValidSocTemp && currentTempC >= clampedThreshold
+        val hasValidBatteryTemp = batteryTempC > 0f && batteryTempC.isFinite()
+        val batteryTempTriggered = hasValidBatteryTemp && batteryTempC >= BATTERY_PROTECT_C
         val osThermalSevere = thermalStatusCode >= PowerManager.THERMAL_STATUS_SEVERE
         val lowBatteryTriggered = !isCharging && batteryLevelPercent in 1 until DEFAULT_LOW_BATTERY_PERCENT
 
-        if (tempTriggered || osThermalSevere || lowBatteryTriggered) {
+        if (socTempTriggered || batteryTempTriggered || osThermalSevere || lowBatteryTriggered) {
             return true
         }
 
@@ -94,12 +114,13 @@ object ThermalThrottleGovernor {
             return false
         }
 
-        // Hysteresis prevents rapid toggling right on the threshold boundary
-        val releaseTempLimit = clampedThreshold - hysteresisC.coerceAtLeast(0.5f)
-        val tempCooled = !hasValidTemp || currentTempC <= releaseTempLimit
+        // Hysteresis prevents rapid toggling right on the SoC or Battery threshold boundaries
+        val releaseSocTempLimit = clampedThreshold - hysteresisC.coerceAtLeast(0.5f)
+        val socTempCooled = !hasValidSocTemp || currentTempC <= releaseSocTempLimit
+        val batteryTempCooled = !hasValidBatteryTemp || batteryTempC <= BATTERY_RELEASE_C
         val osThermalRecovered = thermalStatusCode < PowerManager.THERMAL_STATUS_SEVERE
         val batteryRecovered = isCharging || batteryLevelPercent <= 0 || batteryLevelPercent >= (DEFAULT_LOW_BATTERY_PERCENT + 3)
-        return !(tempCooled && osThermalRecovered && batteryRecovered)
+        return !(socTempCooled && batteryTempCooled && osThermalRecovered && batteryRecovered)
     }
 
     fun buildTriggerReason(
@@ -108,17 +129,28 @@ object ThermalThrottleGovernor {
         thermalStatusCode: Int,
         thermalStatusLabel: String,
         batteryLevelPercent: Int = 100,
-        isCharging: Boolean = false
+        isCharging: Boolean = false,
+        batteryTempC: Float = 0f
     ): String {
-        val tempHit = currentTempC >= thresholdC && currentTempC > 0f
+        val socTempHit = currentTempC >= thresholdC && currentTempC > 0f && currentTempC.isFinite()
+        val battTempHit = isBatteryTempProtected(batteryTempC)
         val osHit = thermalStatusCode >= PowerManager.THERMAL_STATUS_SEVERE
-        val batteryHit = !isCharging && batteryLevelPercent in 1 until DEFAULT_LOW_BATTERY_PERCENT
+        val lowBatteryHit = !isCharging && batteryLevelPercent in 1 until DEFAULT_LOW_BATTERY_PERCENT
         return when {
-            batteryHit && tempHit -> "Battery ${batteryLevelPercent}% (<15%) & ${String.format(java.util.Locale.US, "%.1f", currentTempC)}°C >= ${thresholdC.toInt()}°C"
-            batteryHit -> "Low Battery ${batteryLevelPercent}% (<15%) -> Eco Mode"
-            tempHit && osHit -> "${String.format(java.util.Locale.US, "%.1f", currentTempC)}°C >= ${thresholdC.toInt()}°C & $thermalStatusLabel"
-            tempHit -> "Device temperature ${String.format(java.util.Locale.US, "%.1f", currentTempC)}°C reached ${thresholdC.toInt()}°C limit"
+            battTempHit && socTempHit ->
+                "Battery guard ${String.format(java.util.Locale.US, "%.1f", batteryTempC)}°C >= ${BATTERY_PROTECT_C.toInt()}°C & SoC ${String.format(java.util.Locale.US, "%.1f", currentTempC)}°C >= ${thresholdC.toInt()}°C"
+            battTempHit ->
+                "Battery thermal guard ${String.format(java.util.Locale.US, "%.1f", batteryTempC)}°C reached ${BATTERY_PROTECT_C.toInt()}°C safe limit"
+            lowBatteryHit && socTempHit ->
+                "Battery ${batteryLevelPercent}% (<15%) & ${String.format(java.util.Locale.US, "%.1f", currentTempC)}°C >= ${thresholdC.toInt()}°C"
+            lowBatteryHit -> "Low Battery ${batteryLevelPercent}% (<15%) -> Eco Mode"
+            socTempHit && osHit ->
+                "SoC ${String.format(java.util.Locale.US, "%.1f", currentTempC)}°C >= ${thresholdC.toInt()}°C & $thermalStatusLabel"
+            socTempHit ->
+                "SoC temperature ${String.format(java.util.Locale.US, "%.1f", currentTempC)}°C reached ${thresholdC.toInt()}°C limit"
             osHit -> "Android thermal state: $thermalStatusLabel"
+            batteryTempC > BATTERY_RELEASE_C && batteryTempC.isFinite() ->
+                "Battery thermal cooldown hold (${String.format(java.util.Locale.US, "%.1f", batteryTempC)}°C > ${BATTERY_RELEASE_C.toInt()}°C release)"
             else -> "Eco/Thermal cooldown hold (below ${thresholdC.toInt()}°C hysteresis)"
         }
     }

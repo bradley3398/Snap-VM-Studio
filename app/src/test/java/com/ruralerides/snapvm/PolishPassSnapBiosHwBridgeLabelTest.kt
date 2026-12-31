@@ -136,4 +136,16 @@ class PolishPassSnapBiosHwBridgeLabelTest {
         val std2d = makeVm(vgaCard = "std", gpuAccelMode = "VIRTIO_2D", enable3d = false)
         assertEquals("std", QemuNextGenGpuAndAeroEngine.formatVmGpuDisplayLabel(std2d))
     }
+
+    @Test
+    fun qemuWorkerPriorityStaysBelowDisplayAndAudio() {
+        val ladder = com.ruralerides.snapvm.engine.QemuProcessManager.resolveQemuWorkerPriorityLadder()
+        assertTrue(ladder.isNotEmpty())
+        assertTrue(
+            "QEMU worker nice values must stay strictly above -8 (THREAD_PRIORITY_URGENT_DISPLAY) to avoid starving display/audio: ${ladder.contentToString()}",
+            ladder.all { it > -8 && it < 0 }
+        )
+        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.QEMU_WORKER_TARGET_NICE > -8)
+        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.QEMU_WORKER_TARGET_NICE < 0)
+    }
 }

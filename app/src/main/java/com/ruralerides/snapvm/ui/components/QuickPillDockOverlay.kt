@@ -78,6 +78,7 @@ fun QuickPillDockOverlay(
     onToggleAiOrbVisible: (() -> Unit)? = null,
     onHideDock: (() -> Unit)? = null,
     onShowDock: (() -> Unit)? = null,
+    applyStatusBarsPadding: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -100,7 +101,7 @@ fun QuickPillDockOverlay(
     if (!enabled || tuckedToEdge) {
         Box(
             modifier = modifier
-                .statusBarsPadding()
+                .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
                 .heightIn(min = 48.dp)
                 .clickable {
                     if (!enabled) {
@@ -127,8 +128,15 @@ fun QuickPillDockOverlay(
 
     Surface(
         modifier = modifier
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .then(
+                if (applyStatusBarsPadding) {
+                    Modifier
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                } else {
+                    Modifier
+                }
+            ),
         shape = RoundedCornerShape(28.dp),
         color = scheme.surface.copy(alpha = 0.92f),
         contentColor = scheme.onSurface,

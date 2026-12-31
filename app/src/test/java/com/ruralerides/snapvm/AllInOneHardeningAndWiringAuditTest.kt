@@ -871,8 +871,8 @@ class AllInOneHardeningAndWiringAuditTest {
                 it.startsWith("aaudio,id=snd0,") &&
                     it.contains("out.fixed-settings=on") &&
                     it.contains("out.frequency=48000") &&
-                    it.contains("out.buffer-length=120000") &&
-                    it.contains("timer-period=20000")
+                    it.contains("out.buffer-length=240000") &&
+                    it.contains("timer-period=15000")
             }
         )
         assertFalse(vmvgaAAudioCmd.any { it.startsWith("pa,") || it.startsWith("wav,") || it.startsWith("spice,") })

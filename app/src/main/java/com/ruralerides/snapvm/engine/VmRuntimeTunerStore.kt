@@ -66,11 +66,20 @@ data class VmRuntimeTunerConfig(
     val autoHealVncFallback: Boolean = false,
     val autoHealVncReason: String? = null,
     val vmvgaVulkanIcdMode: VmvgaVulkanIcdMode = VmvgaVulkanIcdMode.SYSTEM_DEFAULT,
+    val vmvgaTurnipSysmemFallback: Boolean = false,
+    val vmvgaForceSyncReadback: Boolean = false,
     val bootSplashOptInEnabled: Boolean = false,
-    val bootSplashVesaMode: String = "640x480"
+    val bootSplashVesaMode: String = "640x480",
+    val splashFallbackStockBios: Boolean = false,
+    val splashFallbackReason: String? = null
 ) {
     val hasActiveAutoHealQuirk: Boolean
-        get() = autoHealAhbFallback || autoHealVncFallback
+        get() = autoHealAhbFallback || autoHealVncFallback || splashFallbackStockBios
+
+    fun isAhbAutoHealBypassedForTurnip(): Boolean =
+        vmvgaVulkanIcdMode == VmvgaVulkanIcdMode.TURNIP_CUSTOM &&
+            displayPathMode == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD &&
+            autoHealAhbFallback
 
     fun clamped(): VmRuntimeTunerConfig = copy(
         refreshRateHz = SnapQgeDisplayClient.normalizeRefreshRateHz(refreshRateHz),
@@ -84,13 +93,17 @@ data class VmRuntimeTunerConfig(
     /**
      * Resolves the effective display path for launch, honoring any non-destructive per-VM
      * Auto-Heal quirk saved after a previous compositor/socket fallback.
+     * When [vmvgaVulkanIcdMode] is explicitly opted into [VmvgaVulkanIcdMode.TURNIP_CUSTOM],
+     * a stale System-Vulkan [autoHealAhbFallback] quirk is bypassed so 3D-AHB can be A/B tested
+     * cleanly without altering [VmvgaVulkanIcdMode.SYSTEM_DEFAULT] behavior.
      */
     fun effectiveLaunchDisplayPath(supportsAhbDirect: Boolean = true): LiveDisplayPathMode {
+        val applyAutoHealAhb = autoHealAhbFallback && vmvgaVulkanIcdMode != VmvgaVulkanIcdMode.TURNIP_CUSTOM
         return when {
             displayPathMode == LiveDisplayPathMode.VNC_FALLBACK -> LiveDisplayPathMode.VNC_FALLBACK
             autoHealVncFallback -> LiveDisplayPathMode.VNC_FALLBACK
             displayPathMode == LiveDisplayPathMode.MEMFD_2D_SAFE -> LiveDisplayPathMode.MEMFD_2D_SAFE
-            autoHealAhbFallback -> LiveDisplayPathMode.MEMFD_2D_SAFE
+            applyAutoHealAhb -> LiveDisplayPathMode.MEMFD_2D_SAFE
             !supportsAhbDirect -> LiveDisplayPathMode.MEMFD_2D_SAFE
             else -> LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
         }
@@ -177,10 +190,14 @@ object VmRuntimeTunerStore {
             autoHealVncFallback = sp.getBoolean("${p}quirk_vnc_fb", false),
             autoHealVncReason = sp.getString("${p}quirk_vnc_reason", null),
             vmvgaVulkanIcdMode = VmvgaVulkanIcdMode.fromKey(sp.getString("${p}vmvga_vk_icd", null)),
+            vmvgaTurnipSysmemFallback = sp.getBoolean("${p}vmvga_turnip_sysmem", false),
+            vmvgaForceSyncReadback = sp.getBoolean("${p}vmvga_force_sync_rb", false),
             bootSplashOptInEnabled = sp.getBoolean("${p}boot_splash_optin", false),
             bootSplashVesaMode = SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(
                 sp.getString("${p}boot_splash_vesa", null)
-            ).key
+            ).key,
+            splashFallbackStockBios = sp.getBoolean("${p}quirk_splash_stock_bios", false),
+            splashFallbackReason = sp.getString("${p}quirk_splash_stock_bios_reason", null)
         ).clamped()
     }
 
@@ -207,8 +224,12 @@ object VmRuntimeTunerStore {
             .putBoolean("${p}quirk_vnc_fb", c.autoHealVncFallback)
             .putString("${p}quirk_vnc_reason", c.autoHealVncReason)
             .putString("${p}vmvga_vk_icd", c.vmvgaVulkanIcdMode.storageKey)
+            .putBoolean("${p}vmvga_turnip_sysmem", c.vmvgaTurnipSysmemFallback)
+            .putBoolean("${p}vmvga_force_sync_rb", c.vmvgaForceSyncReadback)
             .putBoolean("${p}boot_splash_optin", c.bootSplashOptInEnabled)
             .putString("${p}boot_splash_vesa", SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(c.bootSplashVesaMode).key)
+            .putBoolean("${p}quirk_splash_stock_bios", c.splashFallbackStockBios)
+            .putString("${p}quirk_splash_stock_bios_reason", c.splashFallbackReason)
             .apply()
         return c
     }
@@ -294,6 +315,33 @@ object VmRuntimeTunerStore {
         )
     }
 
+    fun recordSplashFallbackStockBios(
+        context: Context,
+        vmId: Int,
+        reason: String
+    ): VmRuntimeTunerConfig = recordSplashFallbackStockBiosInPrefs(
+        sp = prefs(context),
+        vmId = vmId,
+        reason = reason
+    )
+
+    fun recordSplashFallbackStockBiosInPrefs(
+        sp: SharedPreferences,
+        vmId: Int,
+        reason: String
+    ): VmRuntimeTunerConfig {
+        val current = loadFromPrefs(sp, vmId)
+        return saveToPrefs(
+            sp,
+            vmId,
+            current.copy(
+                splashFallbackStockBios = true,
+                splashFallbackReason = reason.take(140),
+                bootSplashOptInEnabled = false
+            )
+        )
+    }
+
     fun resetAutoHeal(context: Context, vmId: Int): VmRuntimeTunerConfig {
         return resetAutoHealInPrefs(prefs(context), vmId)
     }
@@ -308,7 +356,9 @@ object VmRuntimeTunerStore {
                 autoHealAhbFallback = false,
                 autoHealAhbReason = null,
                 autoHealVncFallback = false,
-                autoHealVncReason = null
+                autoHealVncReason = null,
+                splashFallbackStockBios = false,
+                splashFallbackReason = null
             )
         )
     }

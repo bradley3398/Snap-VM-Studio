@@ -245,6 +245,9 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
         val selectedLatency = _latencyMode.value
 
         streamJob = scope.launch(Dispatchers.IO) {
+            runCatching {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            }
             var audioTrack: AudioTrack? = null
             var raf: RandomAccessFile? = null
             try {
@@ -281,16 +284,11 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                     "[AUDIO] Connected to guest PCM output (${fmt.sampleRateHz}Hz ${fmt.channels}ch, buf=${bufBytes / 1024}KB)"
                 )
 
-                val chunkBuf = ByteArray(if (isSmooth) 8192 else 4096)
+                val chunkBuf = ByteArray(if (isSmooth) 16384 else 4096)
                 var lastPcmWriteMs = System.currentTimeMillis()
                 var trackPausedForIdle = false
 
                 while (isActive) {
-                    if (!wavFile.exists()) {
-                        delay(80L)
-                        continue
-                    }
-                    val diskLen = wavFile.length()
                     var fileLen = try {
                         raf?.length() ?: 0L
                     } catch (_: Exception) {
@@ -298,7 +296,12 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                     }
 
                     // Reopen if QEMU recreated/truncated the WAV file (e.g. guest reboot or HDA reset)
-                    if (raf == null || diskLen < readOffset || fileLen < readOffset) {
+                    if (raf == null || fileLen < readOffset) {
+                        if (!wavFile.exists()) {
+                            delay(80L)
+                            continue
+                        }
+                        val diskLen = wavFile.length()
                         try {
                             raf?.close()
                         } catch (_: Exception) {
@@ -393,7 +396,7 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                             } catch (_: Exception) {
                             }
                         }
-                        delay(if (isSmooth) 12L else 6L)
+                        delay(if (isSmooth) 6L else 4L)
                     }
                 }
             } catch (e: Exception) {

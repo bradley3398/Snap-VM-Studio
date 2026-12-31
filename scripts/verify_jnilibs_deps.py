@@ -74,9 +74,20 @@ def parse_elf64(path):
     with open(path, "rb") as f:
         data = f.read()
     if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
-        return [], [], None, [], [], []
+        return [], [], None, [], [], [], 0, []
+    file_size = len(data)
     e_phoff = struct.unpack_from("<Q", data, 32)[0]
-    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+    e_shoff = struct.unpack_from("<Q", data, 40)[0]
+    e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from("<HHHH", data, 54)
+    truncation_errors = []
+    if e_phoff and e_phoff + e_phentsize * e_phnum > file_size:
+        truncation_errors.append(
+            f"phdr_end={e_phoff + e_phentsize * e_phnum} > size={file_size}"
+        )
+    if e_shoff and e_shoff + e_shentsize * e_shnum > file_size:
+        truncation_errors.append(
+            f"shdr_end={e_shoff + e_shentsize * e_shnum} > size={file_size}"
+        )
     aligns, loads = [], []
     dyn_off = dyn_sz = 0
     for i in range(e_phnum):
@@ -85,6 +96,10 @@ def parse_elf64(path):
             break
         p_type, _, p_offset, p_vaddr, _, p_filesz, _, p_align = struct.unpack_from("<IIQQQQQQ", ph, 0)
         if p_type == 1:
+            if p_offset + p_filesz > file_size:
+                truncation_errors.append(
+                    f"PT_LOAD[{i}] end={p_offset + p_filesz} > size={file_size}"
+                )
             aligns.append(p_align)
             loads.append((p_vaddr, p_vaddr + p_filesz, p_offset))
         elif p_type == 2:
@@ -156,6 +171,7 @@ def parse_elf64(path):
         runpaths,
         traps,
         benign_termux_refs,
+        truncation_errors,
     )
 
 
@@ -168,13 +184,15 @@ def main():
     bundled = {os.path.basename(f) for f in files}
     aliases = load_runtime_aliases()
     sonames, parsed = {}, {}
-    align_failures, verneed_failures, runpath_leaks, trap_failures = [], [], [], []
+    align_failures, verneed_failures, runpath_leaks, trap_failures, trunc_failures = [], [], [], [], []
     benign_lib_count = 0
 
     for path in files:
         name = os.path.basename(path)
-        aligns, needed, soname, verneed_files, runpaths, traps, benign_refs = parse_elf64(path)
+        aligns, needed, soname, verneed_files, runpaths, traps, benign_refs, trunc_errs = parse_elf64(path)
         parsed[name] = needed
+        if trunc_errs:
+            trunc_failures.append((name, trunc_errs))
         if benign_refs > 0 and not traps:
             benign_lib_count += 1
         if soname:
@@ -215,6 +233,7 @@ def main():
     print(f"Verneed mismatches   : {len(verneed_failures)}")
     print(f"Termux DT_RUNPATH    : {len(runpath_leaks)}")
     print(f"Termux runtime traps : {len(trap_failures)} (benign env-overridden fallbacks in {benign_lib_count} libs)")
+    print(f"Truncated ELF64 libs : {len(trunc_failures)}")
 
     for name, al in align_failures:
         print(f"  FAIL [16KB]: {name} -> {al}")
@@ -226,10 +245,12 @@ def main():
         print(f"  FAIL [RUNPATH]: {name} leaks hardcoded DT_RUNPATH '{rp}'")
     for name, trap in trap_failures:
         print(f"  FAIL [TRAP]: {name} hardcodes Termux runtime trap '{trap}'")
+    for name, terrs in trunc_failures:
+        print(f"  FAIL [TRUNCATED]: {name} -> {', '.join(terrs)}")
 
-    if align_failures or unresolved or verneed_failures or runpath_leaks or trap_failures:
+    if align_failures or unresolved or verneed_failures or runpath_leaks or trap_failures or trunc_failures:
         sys.exit(1)
-    print("PASS: 100% 16 KB ELF alignment, 0 unresolved DT_NEEDED, 0 DT_VERNEED mismatches, 0 Termux DT_RUNPATH leaks, 0 runtime traps.")
+    print("PASS: 100% intact 16 KB ELF64 alignment, 0 truncated libs, 0 unresolved DT_NEEDED, 0 DT_VERNEED mismatches, 0 Termux DT_RUNPATH leaks, 0 runtime traps.")
 
 
 if __name__ == "__main__":

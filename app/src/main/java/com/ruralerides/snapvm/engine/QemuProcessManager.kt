@@ -11,10 +11,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -62,6 +64,21 @@ class QemuProcessManager(
     private val gamepadXInputBridge = com.ruralerides.snapvm.core.input.SnapGamepadXInputBridge()
     private val webcamBridge = PhoneCameraWebcamBridge(context, scope)
     private val adBlockDnsServer = LocalAdBlockDnsServer()
+    private val usbOtgManager = UsbOtgHelper(context)
+
+    private data class ActiveUsbRedirSession(
+        val deviceId: Int,
+        val vidPidHex: String,
+        val displayLabel: String,
+        val socketPath: String,
+        val connection: android.hardware.usb.UsbDeviceConnection,
+        val nativeHandle: Long
+    )
+
+    private val pendingUsbRedirDevices = java.util.concurrent.ConcurrentHashMap<Int, UsbOtgDeviceInfo>()
+    private val activeUsbRedirSessions = java.util.concurrent.ConcurrentHashMap<Int, ActiveUsbRedirSession>()
+    private val _attachedUsbDeviceIds = MutableStateFlow<Set<Int>>(emptySet())
+    val attachedUsbDeviceIds: StateFlow<Set<Int>> = _attachedUsbDeviceIds.asStateFlow()
 
     val audioStreaming: StateFlow<Boolean> = audioBridge.isStreaming
     val audioMuted: StateFlow<Boolean> = audioBridge.isMuted
@@ -1203,26 +1220,34 @@ class QemuProcessManager(
                 )
             } else {
                 val splashTuner = VmRuntimeTunerStore.load(context, baseAdjustedVm.id, baseAdjustedVm.targetGuestRefreshRateHz)
-                val splashVesaMode = SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(splashTuner.bootSplashVesaMode)
-                val autoSplash = if (baseAdjustedVm.bootSplashImagePath.isNullOrBlank()) {
-                    val hostSummary = runCatching {
-                        SnapRealFirmwareEngine.HostHardwareSplashSummary.fromDeviceProfile(
-                            DeviceHardwareProfiler.getOrProbeProfile(context)
-                        )
-                    }.getOrNull()
-                    SnapRealFirmwareEngine.ensureSessionBootSplashBmp(
-                        context = context,
-                        sessionDir = vmRuntimeDir,
-                        vesaMode = splashVesaMode,
-                        hostSummary = hostSummary
-                    )?.absolutePath ?: SnapRealFirmwareEngine.ensureBootSplashBmp(context)?.absolutePath
+                if (splashTuner.splashFallbackStockBios) {
+                    appendLog(
+                        "SYSTEM",
+                        "[SNAPBIOS-ROLLBACK] Active stock-BIOS fallback guard for VM #${baseAdjustedVm.id} (${splashTuner.splashFallbackReason ?: "previous early boot crash"}) — using stock bios-256k.bin with splash disabled"
+                    )
+                    baseAdjustedVm.copy(bootSplashImagePath = null)
                 } else {
-                    baseAdjustedVm.bootSplashImagePath
-                }
-                if (autoSplash != baseAdjustedVm.bootSplashImagePath) {
-                    baseAdjustedVm.copy(bootSplashImagePath = autoSplash)
-                } else {
-                    baseAdjustedVm
+                    val splashVesaMode = SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(splashTuner.bootSplashVesaMode)
+                    val autoSplash = if (baseAdjustedVm.bootSplashImagePath.isNullOrBlank()) {
+                        val hostSummary = runCatching {
+                            SnapRealFirmwareEngine.HostHardwareSplashSummary.fromDeviceProfile(
+                                DeviceHardwareProfiler.getOrProbeProfile(context)
+                            )
+                        }.getOrNull()
+                        SnapRealFirmwareEngine.ensureSessionBootSplashBmp(
+                            context = context,
+                            sessionDir = vmRuntimeDir,
+                            vesaMode = splashVesaMode,
+                            hostSummary = hostSummary
+                        )?.absolutePath ?: SnapRealFirmwareEngine.ensureBootSplashBmp(context)?.absolutePath
+                    } else {
+                        baseAdjustedVm.bootSplashImagePath
+                    }
+                    if (autoSplash != baseAdjustedVm.bootSplashImagePath) {
+                        baseAdjustedVm.copy(bootSplashImagePath = autoSplash)
+                    } else {
+                        baseAdjustedVm
+                    }
                 }
             }
             val audioStreamWavPath = if (wantsLiveWavAudio) audioWavFile.absolutePath else null
@@ -1288,8 +1313,18 @@ class QemuProcessManager(
                 customDriverIsoUri = customDriverTarget?.pathForQemu ?: repairedVmForLaunch.customDriverIsoUri
             )
 
+            val usbRuntimeDir = File(context.cacheDir, "vm_runtime")
+            val attachedUsbSpecs = buildAttachedUsbRedirSpecsForVm(
+                vmId = effectiveVmForPlan.id,
+                usbRuntimeDir = usbRuntimeDir,
+                devices = pendingUsbRedirDevices.values
+            )
+            attachedUsbSpecs.forEach { spec ->
+                runCatching { File(spec.socketPath).delete() }
+            }
+
             var plan = try {
-                engine.prepareLaunchPlan(
+                engine.prepareLaunchPlanWithUsbRedir(
                     context = context,
                     vm = effectiveVmForPlan,
                     nativeLibraryDir = preFlight.nativeLibraryDir,
@@ -1309,7 +1344,8 @@ class QemuProcessManager(
                     loadVmTag = effectiveLoadVmTag,
                     sandboxSnapshotMode = effectiveSandboxSnapshotFlag,
                     luksPassphrase = luksPassphrase,
-                    lanVncBindAll = lanVncBindAll
+                    lanVncBindAll = lanVncBindAll,
+                    attachedUsbRedirDevices = attachedUsbSpecs
                 )
             } catch (e: Exception) {
                 releaseOpenStorageTargets()
@@ -1355,7 +1391,7 @@ class QemuProcessManager(
                 _activeVncSocketPath.value = fallbackVncSock
                 val bridgedVm = applyEngineBridgeProfile(originalEngineId, effectiveVm, preFlight.nativeLibraryDir)
                 plan = try {
-                    engine.prepareLaunchPlan(
+                    engine.prepareLaunchPlanWithUsbRedir(
                         context = context,
                         vm = bridgedVm,
                         nativeLibraryDir = preFlight.nativeLibraryDir,
@@ -1375,7 +1411,8 @@ class QemuProcessManager(
                         loadVmTag = effectiveLoadVmTag,
                         sandboxSnapshotMode = sandboxSnapshotMode,
                         luksPassphrase = luksPassphrase,
-                        lanVncBindAll = lanVncBindAll
+                        lanVncBindAll = lanVncBindAll,
+                        attachedUsbRedirDevices = attachedUsbSpecs
                     )
                 } catch (e: Exception) {
                     releaseOpenStorageTargets()
@@ -1706,7 +1743,12 @@ class QemuProcessManager(
                     _qgeFallbackEvent.value = "VNC Fallback ($autoNote)"
                 }
                 if (wantsSnapQge) {
-                    if (resolvedTunerConfig.autoHealAhbFallback && effectiveLaunchDisplayPath == LiveDisplayPathMode.MEMFD_2D_SAFE) {
+                    if (resolvedTunerConfig.isAhbAutoHealBypassedForTurnip()) {
+                        appendLog(
+                            "SYSTEM",
+                            "[SNAPVM-QGE] Bypassing stale System-Vulkan Auto-Heal AHB quirk (${resolvedTunerConfig.autoHealAhbReason ?: "previous AHB fallback"}) for opt-in TURNIP_CUSTOM A/B test (SNAPVM_QGE_AHB=1)"
+                        )
+                    } else if (resolvedTunerConfig.autoHealAhbFallback && effectiveLaunchDisplayPath == LiveDisplayPathMode.MEMFD_2D_SAFE) {
                         appendLog(
                             "SYSTEM",
                             "[SNAPVM-QGE] Auto-Heal quirk active -> launching directly on 2D-memfd Safe (${resolvedTunerConfig.autoHealAhbReason ?: "previous AHB fallback"})"
@@ -1792,6 +1834,10 @@ class QemuProcessManager(
                         put("SNAPVM_DXVK_DEFAULT_H", launchResH.toString())
                         put("SNAPVM_DXVK_DEFAULT_HZ", launchRefreshHz.toString())
                         put("SNAPVM_VMVGA_BLACKSCREEN_WATCHDOG_MS", resolveVmvgaBlackscreenWatchdogMs().toString())
+                        if (resolvedTunerConfig.vmvgaForceSyncReadback) {
+                            put("SNAPVM_VMVGA_FORCE_SYNC_RB", "1")
+                            put("SNAPVM_FORCE_SYNC_READBACK", "1")
+                        }
                     }
                     if (sessionResolvConfPath.isNotBlank()) {
                         put("SNAPVM_RESOLV_CONF", sessionResolvConfPath)
@@ -1802,6 +1848,7 @@ class QemuProcessManager(
                 }
                 val cleanQemuEnv = if (usesVmvgaSideBySideBinary) {
                     val optInTurnipIcd = resolvedTunerConfig.vmvgaVulkanIcdMode == VmvgaVulkanIcdMode.TURNIP_CUSTOM
+                    val activeTurnipDriverId = VulkanDriverManager.getActiveDriverId(context).orEmpty()
                     val vmvgaEnvConfig = buildVmvgaAttemptEnvironment(
                         nativeLibraryDir = preFlight.nativeLibraryDir,
                         cacheDir = context.cacheDir,
@@ -1809,7 +1856,10 @@ class QemuProcessManager(
                         filesDir = context.filesDir,
                         extraEnv = plan.environmentVars + baseExtraEnv,
                         useVmvgaTurnipIcdFallback = useVmvgaTurnipIcdFallback || optInTurnipIcd,
-                        disableGlAndSdlFallback = disableGlAndSdlFallback
+                        disableGlAndSdlFallback = disableGlAndSdlFallback,
+                        activeTurnipDriverId = activeTurnipDriverId,
+                        enableTurnipSysmemFallback = resolvedTunerConfig.vmvgaTurnipSysmemFallback,
+                        forceSyncReadback = resolvedTunerConfig.vmvgaForceSyncReadback
                     )
                     appendLog("SYSTEM", vmvgaEnvConfig.diagnosticSummary)
                     vmvgaEnvConfig.cleanEnv
@@ -1961,6 +2011,15 @@ class QemuProcessManager(
                         },
                         onLog = { stream, msg -> appendLog(stream, msg) }
                     )
+                }
+                if (attachedUsbSpecs.isNotEmpty()) {
+                    scope.launch(Dispatchers.IO) {
+                        attachedUsbSpecs.forEach { spec ->
+                            if (currentProcess === process) {
+                                startNativeUsbRedirBridgeForSpec(spec, waitForSocketMs = 4_000L)
+                            }
+                        }
+                    }
                 }
                 batteryBridge.startMonitoring(
                     qmpSocketPath = qmpPath,
@@ -2465,6 +2524,27 @@ class QemuProcessManager(
                             )
                             return@launch
                         }
+                        val launchedWithSnapBiosOrSplash = plan.commandArgs.any { arg ->
+                            arg.contains(QemuFirmwareManager.SNAPBIOS_256K, ignoreCase = true) ||
+                                arg.contains("splash=", ignoreCase = true)
+                        }
+                        val isEarlySnapBiosCrash = launchedWithSnapBiosOrSplash &&
+                            exitCode != 0 &&
+                            elapsedMs < 4_000L &&
+                            !resolvedTunerConfig.splashFallbackStockBios &&
+                            VirtualizationEngineType.isQemuBackedRuntime(engine.engineId)
+                        if (isEarlySnapBiosCrash) {
+                            val rollbackReason = "Early boot exit=$exitCode (${elapsedMs}ms) with SnapBIOS/splash"
+                            VmRuntimeTunerStore.recordSplashFallbackStockBios(
+                                context = context,
+                                vmId = effectiveVm.id,
+                                reason = rollbackReason
+                            )
+                            appendLog(
+                                "SYSTEM",
+                                "[SNAPBIOS-ROLLBACK] $rollbackReason — automatically pinning VM #${effectiveVm.id} to stock bios-256k.bin + splash-off"
+                            )
+                        }
                         val isSigbusOrSigsegvEarly = (exitCode == 135 || exitCode == 139) &&
                             elapsedMs < 3_000L &&
                             VirtualizationEngineType.isQemuBackedRuntime(engine.engineId)
@@ -2501,7 +2581,7 @@ class QemuProcessManager(
                             ) {
                                 appendLog(
                                     "SYSTEM",
-                                    "[QEMU-SIGBUS-PROBE] Binary healthy — retrying with minimal Safe SeaBIOS profile"
+                                    "[QEMU-SIGBUS-PROBE] Binary healthy — retrying with minimal Safe SeaBIOS profile (stock bios-256k.bin, splash-off)"
                                 )
                                 _lastError.value = null
                                 cleanupAfterExit(preserveActiveStateForRecovery = true)
@@ -2519,6 +2599,26 @@ class QemuProcessManager(
                                 )
                                 return@launch
                             }
+                        } else if (isEarlySnapBiosCrash && recoveryAttemptCount < 1 && !safeSeaBiosMinimalFallback) {
+                            appendLog(
+                                "SYSTEM",
+                                "[SNAPBIOS-ROLLBACK] Retrying VM #${effectiveVm.id} immediately with stock bios-256k.bin and splash disabled"
+                            )
+                            _lastError.value = null
+                            cleanupAfterExit(preserveActiveStateForRecovery = true)
+                            launchVmInternal(
+                                vm = vm,
+                                disableGlAndSdlFallback = disableGlAndSdlFallback,
+                                bypassWarmBoot = true,
+                                sandboxSnapshotMode = sandboxSnapshotMode,
+                                luksPassphrase = luksPassphrase,
+                                lanVncBindAll = lanVncBindAll,
+                                disableAudioFallback = disableAudioFallback,
+                                overrideRamLimitMb = overrideRamLimitMb,
+                                recoveryAttemptCount = recoveryAttemptCount + 1,
+                                safeSeaBiosMinimalFallback = false
+                            )
+                            return@launch
                         }
                         val hasExplicitGlError = fullStderrLow.contains("egl") ||
                             fullStderrLow.contains("render node") ||
@@ -2572,7 +2672,8 @@ class QemuProcessManager(
                         if (isVmvgaVulkanExtensionFailure) {
                             val turnipIcd = resolveVmvgaTurnipIcdJson(
                                 filesDir = context.filesDir,
-                                nativeLibraryDir = preFlight.nativeLibraryDir
+                                nativeLibraryDir = preFlight.nativeLibraryDir,
+                                activeTurnipDriverId = VulkanDriverManager.getActiveDriverId(context).orEmpty()
                             )
                             if (turnipIcd != null && verifyTurnipIcdSupportsSurface(turnipIcd)) {
                                 appendLog(
@@ -3442,7 +3543,7 @@ class QemuProcessManager(
                         if (pinnedEff) " & moved workers to efficiency cores $effCores ($effMask)" else ""
                 )
             } else {
-                val count = setProcessThreadsPriority(pid, -16)
+                val count = setProcessThreadsPriority(pid, QEMU_WORKER_TARGET_NICE)
                 if (pinBigCoresOnRestore) {
                     val (fastCores, fastMask) = ProcTelemetryReader.readPerformanceCpuMask()
                     pinProcessTreeToMask(pid, fastMask)
@@ -3641,6 +3742,135 @@ class QemuProcessManager(
         return sb.toString()
     }
 
+    private suspend fun startNativeUsbRedirBridgeForSpec(
+        spec: AttachedUsbRedirDevice,
+        waitForSocketMs: Long
+    ): Result<String> {
+        val deadline = System.currentTimeMillis() + waitForSocketMs.coerceAtLeast(250L)
+        val sockFile = File(spec.socketPath)
+        while (!sockFile.exists() && System.currentTimeMillis() < deadline) {
+            delay(50L)
+        }
+        val (conn, fd) = usbOtgManager.openDeviceFd(spec.deviceId)
+        if (conn == null || fd < 0) {
+            val msg = "Could not open USB OTG FD for ${spec.displayLabel} (permission missing or disconnected)"
+            appendLog("STDERR", "[USBREDIR] $msg")
+            return Result.failure(IllegalStateException(msg))
+        }
+        stopAndCloseUsbRedirSession(spec.deviceId, unplugQmp = false)
+        val startResult = SnapUsbRedirNativeBridge.startBridge(
+            socketPath = spec.socketPath,
+            androidUsbFd = fd,
+            label = spec.displayLabel
+        )
+        return startResult.fold(
+            onSuccess = { handle ->
+                activeUsbRedirSessions[spec.deviceId] = ActiveUsbRedirSession(
+                    deviceId = spec.deviceId,
+                    vidPidHex = spec.vidPidHex,
+                    displayLabel = spec.displayLabel,
+                    socketPath = spec.socketPath,
+                    connection = conn,
+                    nativeHandle = handle
+                )
+                refreshAttachedUsbDeviceIds()
+                val msg = "Attached ${spec.displayLabel} -> usb-redir (${sockFile.name}, fd=$fd)"
+                appendLog("SYSTEM", "[USBREDIR] $msg")
+                Result.success(msg)
+            },
+            onFailure = { err ->
+                runCatching { conn.close() }
+                val msg = "USB OTG bridge failed for ${spec.displayLabel}: ${err.message}"
+                appendLog("STDERR", "[USBREDIR] $msg")
+                Result.failure(IllegalStateException(msg, err))
+            }
+        )
+    }
+
+    private fun refreshAttachedUsbDeviceIds() {
+        _attachedUsbDeviceIds.value = (pendingUsbRedirDevices.keys + activeUsbRedirSessions.keys).toSet()
+    }
+
+    private fun stopAndCloseUsbRedirSession(deviceId: Int, unplugQmp: Boolean) {
+        val session = activeUsbRedirSessions.remove(deviceId)
+        if (session != null) {
+            runCatching { SnapUsbRedirNativeBridge.stopBridge(session.nativeHandle) }
+            runCatching { session.connection.close() }
+            runCatching { File(session.socketPath).delete() }
+            appendLog("SYSTEM", "[USBREDIR] Stopped USB OTG bridge & closed FD for ${session.displayLabel}")
+        }
+        if (unplugQmp) {
+            val qmpPath = _activeQmpSocketPath.value
+            if (!qmpPath.isNullOrBlank() && _processState.value == QemuProcessState.RUNNING) {
+                scope.launch(Dispatchers.IO) {
+                    val res = qmpClient.hotUnplugUsbRedir(qmpPath, deviceId)
+                    appendLog("QMP", "[USBREDIR] Unplug id=$deviceId: ${res.message}")
+                }
+            }
+        }
+        refreshAttachedUsbDeviceIds()
+    }
+
+    private fun stopAllUsbRedirSessions() {
+        val ids = activeUsbRedirSessions.keys.toList()
+        ids.forEach { devId ->
+            stopAndCloseUsbRedirSession(devId, unplugQmp = false)
+        }
+        refreshAttachedUsbDeviceIds()
+    }
+
+    suspend fun attachUsbOtgDevice(dev: UsbOtgDeviceInfo): Result<String> = withContext(Dispatchers.IO) {
+        if (!dev.hasPermission) {
+            return@withContext Result.failure(
+                IllegalStateException("Grant Android USB permission for ${dev.displayLabel} first.")
+            )
+        }
+        pendingUsbRedirDevices[dev.deviceId] = dev
+        refreshAttachedUsbDeviceIds()
+        val runningVmId = _activeVmId.value
+        val qmpPath = _activeQmpSocketPath.value
+        if (_processState.value == QemuProcessState.RUNNING && runningVmId != null && !qmpPath.isNullOrBlank()) {
+            val vmRuntimeDir = File(context.cacheDir, "vm_runtime").apply { mkdirs() }
+            val spec = buildAttachedUsbRedirSpecsForVm(runningVmId, vmRuntimeDir, listOf(dev)).first()
+            runCatching { File(spec.socketPath).delete() }
+            val busName = resolveQmpUsbBusName(_activeUsbController.value)
+            val qmpRes = qmpClient.hotPlugUsbRedir(
+                socketPath = qmpPath,
+                deviceId = dev.deviceId,
+                usbRedirSocketPath = spec.socketPath,
+                usbBusName = busName
+            )
+            if (!qmpRes.success) {
+                pendingUsbRedirDevices.remove(dev.deviceId)
+                refreshAttachedUsbDeviceIds()
+                val err = "QEMU usb-redir hot-attach failed: ${qmpRes.message}"
+                appendLog("STDERR", "[USBREDIR] $err")
+                return@withContext Result.failure(IllegalStateException(err))
+            }
+            val bridgeRes = startNativeUsbRedirBridgeForSpec(spec, waitForSocketMs = 1_500L)
+            if (bridgeRes.isFailure) {
+                pendingUsbRedirDevices.remove(dev.deviceId)
+                qmpClient.hotUnplugUsbRedir(qmpPath, dev.deviceId)
+                runCatching { File(spec.socketPath).delete() }
+                refreshAttachedUsbDeviceIds()
+            }
+            return@withContext bridgeRes
+        }
+        val stagedMsg = "Staged ${dev.displayLabel} for next VM launch (usb-redir)"
+        appendLog("SYSTEM", "[USBREDIR] $stagedMsg")
+        Result.success(stagedMsg)
+    }
+
+    fun detachUsbOtgDevice(deviceId: Int): Result<String> {
+        val removed = pendingUsbRedirDevices.remove(deviceId)
+        val hadActive = activeUsbRedirSessions.containsKey(deviceId)
+        stopAndCloseUsbRedirSession(deviceId, unplugQmp = true)
+        val label = removed?.displayLabel ?: "USB #$deviceId"
+        val msg = if (hadActive || removed != null) "Detached $label" else "$label was not attached"
+        appendLog("SYSTEM", "[USBREDIR] $msg")
+        return Result.success(msg)
+    }
+
     private fun cleanupAfterExit(preserveActiveStateForRecovery: Boolean = false) {
         shutdownTimeoutJob?.cancel()
         shutdownTimeoutJob = null
@@ -3659,6 +3889,7 @@ class QemuProcessManager(
         gamepadXInputBridge.setOnStatePacketListener(null)
         gamepadXInputBridge.detachInputManager()
         hwBridgeClient.stop()
+        stopAllUsbRedirSessions()
         webcamBridge.stop()
         audioBridge.stopStreaming()
         adBlockDnsServer.stop()
@@ -3923,7 +4154,7 @@ class QemuProcessManager(
 
     private fun boostProcessThreadsPriority(pid: Int): Int {
         var boostedCount = 0
-        val priorityLadder = intArrayOf(-16, -10, -8, -4, -2)
+        val priorityLadder = resolveQemuWorkerPriorityLadder()
         try {
             val taskDir = File("/proc/$pid/task")
             val tids = taskDir.listFiles()?.mapNotNull { it.name.toIntOrNull() } ?: listOf(pid)
@@ -4405,6 +4636,10 @@ class QemuProcessManager(
     }
 
     companion object {
+        // Keep QEMU TCG/worker threads above normal background apps while strictly below
+        // Android THREAD_PRIORITY_URGENT_DISPLAY (-8) and THREAD_PRIORITY_AUDIO (-16).
+        internal const val QEMU_WORKER_TARGET_NICE = -4
+        internal fun resolveQemuWorkerPriorityLadder(): IntArray = intArrayOf(-4, -2, -1)
         internal const val CLEAN_SHUTDOWN_ACPI_TIMEOUT_SEC = 45
         internal const val QMP_QUIT_GRACE_WAIT_MS = 3_000L
         internal const val SIGTERM_GRACE_WAIT_MS = 1_500L
@@ -4801,9 +5036,43 @@ class QemuProcessManager(
         }
 
         /**
+         * Builds deterministic AF_UNIX socket specs for user-attached USB OTG devices.
+         * Returns `emptyList()` when no USB devices are staged so `vm_15` and all non-USB VMs
+         * keep their exact QEMU command line untouched.
+         */
+        fun buildAttachedUsbRedirSpecsForVm(
+            vmId: Int,
+            usbRuntimeDir: File,
+            devices: Collection<UsbOtgDeviceInfo>
+        ): List<AttachedUsbRedirDevice> {
+            if (devices.isEmpty()) return emptyList()
+            usbRuntimeDir.mkdirs()
+            return devices
+                .sortedBy { it.deviceId }
+                .map { dev ->
+                    AttachedUsbRedirDevice(
+                        deviceId = dev.deviceId,
+                        vidPidHex = dev.vidPidHex,
+                        socketPath = File(usbRuntimeDir, "usbredir_vm_${vmId}_dev_${dev.deviceId}.sock").absolutePath,
+                        displayLabel = dev.displayLabel
+                    )
+                }
+        }
+
+        internal fun resolveQmpUsbBusName(activeUsbController: String?): String? =
+            when (activeUsbController?.lowercase()?.trim()) {
+                "qemu-xhci", "xhci", "nec-usb-xhci" -> "xhci.0"
+                "usb-ehci", "ich9-usb-ehci1", "ehci" -> "ehci.0"
+                "piix3-usb-uhci", "piix4-usb-uhci", "uhci" -> "uhci.0"
+                "pci-ohci", "ohci" -> "ohci.0"
+                else -> null
+            }
+
+        /**
          * Resolves a staged Turnip/Freedreno Vulkan ICD manifest (`freedreno_icd.json` or
          * `freedreno_icd.aarch64.json`) strictly for `vmvga-aero-dxvk` DXVK fallback without
          * touching VirGL or SnapLinux container ICD configurations.
+         * Checks both [TurnipDriverManager] (`turnip_drivers/`) and [VulkanDriverManager] (`drivers/`).
          */
         fun resolveVmvgaTurnipIcdJson(
             filesDir: File,
@@ -4816,12 +5085,28 @@ class QemuProcessManager(
                 if (selectedIcd != null && selectedIcd.isFile) {
                     return selectedIcd
                 }
+                val vkDriverDir = File(File(filesDir, "drivers"), activeTurnipDriverId)
+                listOf(
+                    File(vkDriverDir, "freedreno_icd.aarch64.json"),
+                    File(vkDriverDir, "freedreno_icd.json")
+                ).firstOrNull { it.isFile }?.let { return it }
             }
             val installedCustom = TurnipDriverManager.listCustomDrivers(filesDir)
                 .map { File(it.icdJsonPath) }
                 .firstOrNull { it.isFile }
             if (installedCustom != null) {
                 return installedCustom
+            }
+            val vkDriversRoot = File(filesDir, "drivers")
+            if (vkDriversRoot.isDirectory) {
+                vkDriversRoot.listFiles { f -> f.isDirectory }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.forEach { dir ->
+                        listOf(
+                            File(dir, "freedreno_icd.aarch64.json"),
+                            File(dir, "freedreno_icd.json")
+                        ).firstOrNull { it.isFile }?.let { return it }
+                    }
             }
             val candidateFiles = listOf(
                 File(filesDir, "vmvga_vk_icd/freedreno_icd.json"),
@@ -4870,36 +5155,66 @@ class QemuProcessManager(
             }.getOrNull()
         }
 
+        data class TurnipIcdCapabilities(
+            val icdFile: File,
+            val libraryPath: String,
+            val hasEntryPoints: Boolean,
+            val hasKhrSurface: Boolean,
+            val hasAndroidSurface: Boolean,
+            val hasAndroidAhb: Boolean
+        ) {
+            val supportsSurface: Boolean get() = hasEntryPoints && hasKhrSurface
+
+            fun formatExtensionSummary(): String =
+                "VK_KHR_surface=${if (hasKhrSurface) "yes" else "no"}, " +
+                    "VK_KHR_android_surface=${if (hasAndroidSurface) "yes" else "no"}, " +
+                    "VK_ANDROID_external_memory_android_hardware_buffer=${if (hasAndroidAhb) "yes" else "no"}"
+        }
+
         data class VmvgaVulkanAttemptConfig(
             val cleanEnv: MutableMap<String, String>,
             val usingTurnipFallback: Boolean,
             val loaderDir: File?,
-            val diagnosticSummary: String
+            val diagnosticSummary: String,
+            val turnipIcdCapabilities: TurnipIcdCapabilities? = null
         )
+
+        /**
+         * Inspects a Turnip/Freedreno ICD manifest and its referenced `.so` binary for Vulkan entry
+         * points, `VK_KHR_surface`, `VK_KHR_android_surface`, and
+         * `VK_ANDROID_external_memory_android_hardware_buffer` (3D-AHB direct scanout support).
+         */
+        fun inspectTurnipIcdCapabilities(icdFile: File): TurnipIcdCapabilities? {
+            if (!icdFile.isFile) return null
+            val text = runCatching { icdFile.readText(Charsets.UTF_8) }.getOrNull() ?: return null
+            val match = Regex("\"library_path\"\\s*:\\s*\"([^\"]+)\"").find(text) ?: return null
+            val rawPath = match.groupValues[1].trim()
+            if (rawPath.isEmpty()) return null
+            val libFile = File(rawPath).let { candidate ->
+                if (candidate.isAbsolute) candidate else File(icdFile.parentFile ?: File("."), rawPath)
+            }
+            if (!libFile.isFile || libFile.length() < 16L) return null
+            return runCatching {
+                val content = libFile.readBytes().toString(Charsets.ISO_8859_1)
+                TurnipIcdCapabilities(
+                    icdFile = icdFile,
+                    libraryPath = libFile.absolutePath,
+                    hasEntryPoints = content.contains("vk_icdGetInstanceProcAddr") ||
+                        content.contains("vkGetInstanceProcAddr"),
+                    hasKhrSurface = content.contains("VK_KHR_surface"),
+                    hasAndroidSurface = content.contains("VK_KHR_android_surface"),
+                    hasAndroidAhb = content.contains("VK_ANDROID_external_memory_android_hardware_buffer")
+                )
+            }.getOrNull()
+        }
 
         /**
          * Verifies that a Turnip/Freedreno ICD manifest points to an existing `.so` library that
          * advertises Vulkan entry points (`vk_icdGetInstanceProcAddr` / `vkGetInstanceProcAddr`)
          * and `VK_KHR_surface`, preventing Attempt 2 from loading an incompatible headless-only ICD.
          */
-        fun verifyTurnipIcdSupportsSurface(icdFile: File): Boolean {
-            if (!icdFile.isFile) return false
-            val text = runCatching { icdFile.readText(Charsets.UTF_8) }.getOrNull() ?: return false
-            val match = Regex("\"library_path\"\\s*:\\s*\"([^\"]+)\"").find(text) ?: return false
-            val rawPath = match.groupValues[1].trim()
-            if (rawPath.isEmpty()) return false
-            val libFile = File(rawPath).let { candidate ->
-                if (candidate.isAbsolute) candidate else File(icdFile.parentFile ?: File("."), rawPath)
-            }
-            if (!libFile.isFile || libFile.length() < 16L) return false
-            return runCatching {
-                val content = libFile.readBytes().toString(Charsets.ISO_8859_1)
-                val hasSurface = content.contains("VK_KHR_surface")
-                val hasEntry = content.contains("vk_icdGetInstanceProcAddr") ||
-                    content.contains("vkGetInstanceProcAddr")
-                hasSurface && hasEntry
-            }.getOrDefault(false)
-        }
+        fun verifyTurnipIcdSupportsSurface(icdFile: File): Boolean =
+            inspectTurnipIcdCapabilities(icdFile)?.supportsSurface == true
 
         /**
          * Builds the isolated VMVGA QEMU environment enforcing strict Vulkan loader priority:
@@ -5007,7 +5322,9 @@ class QemuProcessManager(
             extraEnv: Map<String, String> = emptyMap(),
             useVmvgaTurnipIcdFallback: Boolean = false,
             disableGlAndSdlFallback: Boolean = false,
-            activeTurnipDriverId: String = ""
+            activeTurnipDriverId: String = "",
+            enableTurnipSysmemFallback: Boolean = false,
+            forceSyncReadback: Boolean = false
         ): VmvgaVulkanAttemptConfig {
             val vmvgaExtra = linkedMapOf<String, String>()
             extraEnv.forEach { (k, v) ->
@@ -5036,13 +5353,33 @@ class QemuProcessManager(
                 }
                 envMap["DXVK_LOG_LEVEL"] = requestedDxvkLogLevel
                 envMap["DXVK_LOG_PATH"] = requestedDxvkLogPath
+                envMap.putIfAbsent("DXVK_STATE_CACHE", "1")
+                envMap.remove("DXVK_ASYNC")
+                if (forceSyncReadback) {
+                    envMap["SNAPVM_VMVGA_FORCE_SYNC_RB"] = "1"
+                    envMap["SNAPVM_FORCE_SYNC_READBACK"] = "1"
+                }
                 listOf("DXVK_STATE_CACHE_PATH", "DXVK_SHADER_CACHE_PATH").forEach { key ->
                     val candidate = extraEnv[key]?.trim()
                     if (!candidate.isNullOrEmpty() &&
                         !candidate.lowercase().contains("wine_rootfs") &&
                         !candidate.lowercase().contains("bionic_arm64_sysroot")
                     ) {
-                        envMap[key] = candidate
+                        val dir = File(candidate).apply { runCatching { mkdirs() } }
+                        if (dir.isDirectory && dir.canWrite()) {
+                            envMap[key] = dir.absolutePath
+                        }
+                    }
+                }
+                if (envMap["DXVK_STATE_CACHE_PATH"].isNullOrBlank()) {
+                    val persistentDxvkCacheDir = File(filesDir, "dxvk_state_cache").apply { runCatching { mkdirs() } }
+                    val resolvedCacheDir = when {
+                        persistentDxvkCacheDir.isDirectory && persistentDxvkCacheDir.canWrite() -> persistentDxvkCacheDir
+                        else -> File(cacheDir, "dxvk_state_cache").apply { runCatching { mkdirs() } }
+                            .takeIf { it.isDirectory && it.canWrite() }
+                    }
+                    if (resolvedCacheDir != null) {
+                        envMap["DXVK_STATE_CACHE_PATH"] = resolvedCacheDir.absolutePath
                     }
                 }
                 val dxvkNativeCandidate = extraEnv["SNAPVM_DXVK_NATIVE_DIR"]?.trim()
@@ -5077,11 +5414,13 @@ class QemuProcessManager(
                     vmvgaTurnipIcdJsonPath = null
                 ).also(applyVmvgaDxvkEnv)
                 cleanEnv.remove("SNAPVM_DXVK_VULKAN_LIB")
+                cleanEnv.remove("TU_DEBUG")
+                val cacheDiag = "DXVK_STATE_CACHE=${cleanEnv["DXVK_STATE_CACHE"] ?: "0"}, DXVK_STATE_CACHE_PATH=${cleanEnv["DXVK_STATE_CACHE_PATH"] ?: "UNWRITABLE"}"
                 return VmvgaVulkanAttemptConfig(
                     cleanEnv = cleanEnv,
                     usingTurnipFallback = false,
                     loaderDir = null,
-                    diagnosticSummary = "[VMVGA-VULKAN] Attempt 1: using Android system /system/lib64/libvulkan.so (VK_ICD_FILENAMES unset, vmvga_vk_loader disabled, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})"
+                    diagnosticSummary = "[VMVGA-VULKAN] Attempt 1: using Android system /system/lib64/libvulkan.so (VK_ICD_FILENAMES unset, vmvga_vk_loader disabled, $cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})"
                 )
             }
 
@@ -5090,7 +5429,8 @@ class QemuProcessManager(
                 nativeLibraryDir = nativeLibraryDir,
                 activeTurnipDriverId = activeTurnipDriverId
             )
-            val verifiedIcd = turnipIcd?.takeIf { verifyTurnipIcdSupportsSurface(it) }
+            val turnipCaps = turnipIcd?.let { inspectTurnipIcdCapabilities(it) }
+            val verifiedIcd = turnipIcd?.takeIf { turnipCaps?.supportsSurface == true }
             val cleanEnv = EngineModeRouter.buildCleanQemuEnvironment(
                 nativeLibraryDir = nativeLibraryDir,
                 cacheDir = cacheDir,
@@ -5098,6 +5438,7 @@ class QemuProcessManager(
                 extraEnv = vmvgaExtra,
                 vmvgaTurnipIcdJsonPath = verifiedIcd?.absolutePath
             ).also(applyVmvgaDxvkEnv)
+            val cacheDiag = "DXVK_STATE_CACHE=${cleanEnv["DXVK_STATE_CACHE"] ?: "0"}, DXVK_STATE_CACHE_PATH=${cleanEnv["DXVK_STATE_CACHE_PATH"] ?: "UNWRITABLE"}"
             if (verifiedIcd != null && cleanEnv["VK_ICD_FILENAMES"] != null) {
                 val loaderDir = stageVmvgaTurnipVulkanLoaderDir(vmSessionDir, nativeLibraryDir)
                 if (loaderDir != null) {
@@ -5107,21 +5448,31 @@ class QemuProcessManager(
                 } else {
                     cleanEnv.remove("SNAPVM_DXVK_VULKAN_LIB")
                 }
+                if (enableTurnipSysmemFallback) {
+                    cleanEnv["TU_DEBUG"] = "sysmem"
+                } else {
+                    cleanEnv.remove("TU_DEBUG")
+                }
+                val extDiag = turnipCaps?.formatExtensionSummary()?.let { ", $it" }.orEmpty()
+                val sysmemDiag = if (enableTurnipSysmemFallback) ", TU_DEBUG=sysmem" else ""
                 return VmvgaVulkanAttemptConfig(
                     cleanEnv = cleanEnv,
                     usingTurnipFallback = true,
                     loaderDir = loaderDir,
                     diagnosticSummary = "[VMVGA-VULKAN] Attempt 2: verified Turnip/Freedreno ICD active for DXVK: VK_ICD_FILENAMES=${cleanEnv["VK_ICD_FILENAMES"]}" +
                         (if (loaderDir != null) " (Khronos loader=${loaderDir.name}, SNAPVM_DXVK_VULKAN_LIB=${cleanEnv["SNAPVM_DXVK_VULKAN_LIB"]})" else "") +
-                        ", DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]}"
+                        "$extDiag$sysmemDiag, $cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]}",
+                    turnipIcdCapabilities = turnipCaps
                 )
             }
             cleanEnv.remove("SNAPVM_DXVK_VULKAN_LIB")
+            cleanEnv.remove("TU_DEBUG")
             return VmvgaVulkanAttemptConfig(
                 cleanEnv = cleanEnv,
                 usingTurnipFallback = false,
                 loaderDir = null,
-                diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 Turnip ICD unavailable or missing VK_KHR_surface — keeping Android system /system/lib64/libvulkan.so (DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})"
+                diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 Turnip ICD unavailable or missing VK_KHR_surface — keeping Android system /system/lib64/libvulkan.so ($cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})",
+                turnipIcdCapabilities = turnipCaps
             )
         }
 

@@ -61,7 +61,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build-phase2/bundle
-          key: snapvm-phase2-bundle-v11.2.0-${{ env.QEMU_TAG }}-${{ env.DXVK_TAG }}-${{ env.DXVK_WSI_MODE }}-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-${{ hashFiles('scripts/phase2/**', 'app/src/main/cpp/**') }}
+          key: snapvm-phase2-bundle-v11.2.0-${{ env.QEMU_TAG }}-${{ env.DXVK_TAG }}-${{ env.DXVK_WSI_MODE }}-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-${{ hashFiles('scripts/phase2/**', '!scripts/phase2/build_snapbios_seabios.sh', 'app/src/main/cpp/**') }}
 
       - name: Install host cross-build & ELF audit dependencies
         run: |
@@ -323,17 +323,29 @@ jobs:
 
           # Best-effort open-source driver fetches (non-fatal so CI never flakes on mirror hiccups)
           echo "Downloading open-source Fedora virtio-win-guest-tools.exe (best-effort)..."
-          curl -fsSL --retry 2 --max-time 60 \
+          if curl -fsSL --retry 2 --max-time 60 \
             -o "${STAGE}/VIRTIO/virtio-win-guest-tools.exe" \
-            "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win-guest-tools.exe" \
-            || { rm -f "${STAGE}/VIRTIO/virtio-win-guest-tools.exe"; echo "Fetch virtio-win: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/" > "${STAGE}/VIRTIO/README.TXT"; }
+            "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win-guest-tools.exe"; then
+            echo "[OK] virtio-win-guest-tools.exe: $(stat -c%s "${STAGE}/VIRTIO/virtio-win-guest-tools.exe") bytes"
+          else
+            rm -f "${STAGE}/VIRTIO/virtio-win-guest-tools.exe"
+            echo "[WARN] virtio-win-guest-tools.exe download failed; staging README fallback (SnapDrivers.iso will be smaller)."
+            echo "Fetch virtio-win: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/" > "${STAGE}/VIRTIO/README.TXT"
+          fi
 
           echo "Downloading open-source JHRobotics SoftGPU release (best-effort)..."
           SOFTGPU_URL="$(curl -fsSL --retry 2 --max-time 20 https://api.github.com/repos/JHRobotics/softgpu/releases/latest | jq -r '.assets[]? | select(.name | endswith(".iso") or endswith(".zip")) | .browser_download_url' | head -n 1 || true)"
           if [[ -n "${SOFTGPU_URL}" && "${SOFTGPU_URL}" != "null" ]]; then
-            curl -fsSL --retry 2 --max-time 60 -o "${STAGE}/SOFTGPU/$(basename "${SOFTGPU_URL}")" "${SOFTGPU_URL}" || rm -f "${STAGE}/SOFTGPU/$(basename "${SOFTGPU_URL}")"
+            SOFTGPU_DST="${STAGE}/SOFTGPU/$(basename "${SOFTGPU_URL}")"
+            if curl -fsSL --retry 2 --max-time 60 -o "${SOFTGPU_DST}" "${SOFTGPU_URL}"; then
+              echo "[OK] SoftGPU $(basename "${SOFTGPU_URL}"): $(stat -c%s "${SOFTGPU_DST}") bytes"
+            else
+              rm -f "${SOFTGPU_DST}"
+              echo "[WARN] SoftGPU download failed from ${SOFTGPU_URL}; staging README fallback."
+            fi
           fi
           if [[ -z "$(ls -A "${STAGE}/SOFTGPU")" ]]; then
+            echo "[WARN] SoftGPU archive absent; staging README fallback (SnapDrivers.iso will be smaller)."
             echo "Fetch SoftGPU (VMDisp9x): https://github.com/JHRobotics/softgpu/releases" > "${STAGE}/SOFTGPU/README.TXT"
           fi
 
@@ -352,12 +364,92 @@ jobs:
 
           if [[ -d "scripts/guest-helpers" ]]; then
             mkdir -p "${STAGE}/HWBRIDGE"
-            cp -vf scripts/guest-helpers/* "${STAGE}/HWBRIDGE/" 2>/dev/null || true
+            find scripts/guest-helpers -maxdepth 1 -type f -exec cp -vf {} "${STAGE}/HWBRIDGE/" \;
           fi
           if [[ -d "scripts/guest-helpers/display" ]]; then
             mkdir -p "${STAGE}/DISPLAY"
-            cp -vf scripts/guest-helpers/display/* "${STAGE}/DISPLAY/"
+            find scripts/guest-helpers/display -maxdepth 1 -type f -exec cp -vf {} "${STAGE}/DISPLAY/" \;
           fi
+
+          cat > "${STAGE}/README_HELPERS.TXT" <<'EOF'
+          SnapVM Studio Guest Helpers & Drivers (SnapDrivers.iso)
+          =======================================================
+          Run START_HERE.CMD (as Administrator on Windows 7 / 10 / 11) for one-click launch:
+
+          - AERO\SETUP_AERO.CMD
+            Installs VMVGA / VirtIO drivers, KB4474419 (Win7), and unlocks Windows Aero Glass.
+
+          - HWBRIDGE\
+            Live host-to-guest hardware bridge helpers (battery telemetry, shared clipboard,
+            and XInput / controller forwarding over virtio-serial org.snapvm.hwbridge.0).
+            Includes snapvm_hwbridge_win.py, snapvm_hwbridge_win.c, snapvm_hwbridge_linux.py,
+            and HWBRIDGE\README.md.
+
+          - DISPLAY\
+            * PROBE_MODES_WIN7.CMD / PROBE_MODES_WIN7.PS1 : Probe supported Win7 display modes
+            * ULTRA_MODE_WIN10_11.PS1                     : Add/apply ultrawide Win10/11 modes
+            * ROLLBACK_DISPLAY_WIN.CMD                    : Safe fallback to 1280x720 / 60Hz
+
+          - VIRTIO\ , VMDISP9X\ , SOFTGPU\ , LICENSES\
+            Signed open-source VirtIO drivers, legacy Win9x display drivers, and notices.
+          EOF
+
+          cat > "${STAGE}/START_HERE.CMD" <<'EOF'
+          @echo off
+          setlocal EnableExtensions
+          title SnapVM Studio - Guest Helpers & Drivers Launcher
+          set "ROOT=%~dp0"
+          :MENU
+          cls
+          echo ====================================================================
+          echo   SnapVM Studio - Guest Helpers ^& Drivers (SnapDrivers.iso)
+          echo ====================================================================
+          echo.
+          echo   [1] Install Aero Glass ^& VirtIO Drivers   (AERO\SETUP_AERO.CMD)
+          echo   [2] Probe Windows 7 Display Modes         (DISPLAY\PROBE_MODES_WIN7.CMD)
+          echo   [3] Apply Win10/11 Ultrawide Display Mode (DISPLAY\ULTRA_MODE_WIN10_11.PS1)
+          echo   [4] Rollback Windows Display Settings     (DISPLAY\ROLLBACK_DISPLAY_WIN.CMD)
+          echo   [5] Launch HWBridge Python Agent          (HWBRIDGE\snapvm_hwbridge_win.py)
+          echo   [6] Open Helper Guide                     (README_HELPERS.TXT)
+          echo   [0] Exit
+          echo.
+          set /p CHOICE=Select an option [0-6]: 
+          if "%CHOICE%"=="1" (
+              call "%ROOT%AERO\SETUP_AERO.CMD"
+              pause
+              goto MENU
+          )
+          if "%CHOICE%"=="2" (
+              call "%ROOT%DISPLAY\PROBE_MODES_WIN7.CMD"
+              pause
+              goto MENU
+          )
+          if "%CHOICE%"=="3" (
+              powershell -ExecutionPolicy Bypass -File "%ROOT%DISPLAY\ULTRA_MODE_WIN10_11.PS1"
+              pause
+              goto MENU
+          )
+          if "%CHOICE%"=="4" (
+              call "%ROOT%DISPLAY\ROLLBACK_DISPLAY_WIN.CMD"
+              pause
+              goto MENU
+          )
+          if "%CHOICE%"=="5" (
+              if exist "%ROOT%HWBRIDGE\snapvm_hwbridge_win.py" (
+                  python "%ROOT%HWBRIDGE\snapvm_hwbridge_win.py"
+              ) else (
+                  echo HWBRIDGE\snapvm_hwbridge_win.py not found.
+              )
+              pause
+              goto MENU
+          )
+          if "%CHOICE%"=="6" (
+              notepad "%ROOT%README_HELPERS.TXT"
+              goto MENU
+          )
+          if "%CHOICE%"=="0" exit /b 0
+          goto MENU
+          EOF
 
           xorriso -as mkisofs \
             -V "SNAPDRIVERS" \
@@ -377,7 +469,13 @@ jobs:
           iso = open(sys.argv[1], "rb").read()
           assert len(iso) > 0x8006 and iso[0x8001:0x8006] == b"CD001", "SnapDrivers.iso missing ISO-9660 CD001 signature"
           assert b"SETUP_AERO.CMD" in iso, "SnapDrivers.iso missing SETUP_AERO.CMD"
-          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes)")
+          assert b"AERO\\SETUP_AERO.CMD" in iso, "SnapDrivers.iso START_HERE.CMD missing AERO\\SETUP_AERO.CMD path"
+          assert b"%ROOT%SETUP_AERO.CMD" not in iso, "SnapDrivers.iso START_HERE.CMD still references broken %ROOT%SETUP_AERO.CMD"
+          assert b"START_HERE.CMD" in iso, "SnapDrivers.iso missing START_HERE.CMD"
+          assert b"README_HELPERS.TXT" in iso, "SnapDrivers.iso missing README_HELPERS.TXT"
+          assert b"HWBRIDGE" in iso, "SnapDrivers.iso missing HWBRIDGE directory"
+          assert b"DISPLAY" in iso, "SnapDrivers.iso missing DISPLAY directory"
+          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes, HWBRIDGE + DISPLAY + START_HERE.CMD + AERO\\SETUP_AERO.CMD present)")
           PY
 
       - name: Upload verified Phase 2 native bundle artifact
@@ -500,6 +598,9 @@ jobs:
           if [[ -f "phase2-bundle/arm64-v8a/libdxvk_d3d10core.so" ]]; then
             cp -vf "phase2-bundle/arm64-v8a/libdxvk_d3d10core.so" "${JNI_DIR}/libdxvk_d3d10core.so"
             chmod 755 "${JNI_DIR}/libdxvk_d3d10core.so"
+            echo "[OK] Staged optional libdxvk_d3d10core.so ($(stat -c%s "${JNI_DIR}/libdxvk_d3d10core.so") bytes)"
+          else
+            echo "[INFO] Optional libdxvk_d3d10core.so not present in phase2-bundle."
           fi
 
           cp -vf "phase2-bundle/SnapDrivers.iso" "${ASSETS_QEMU}/SnapDrivers.iso"
@@ -542,6 +643,39 @@ jobs:
           if [ -n "${SDK_ROOT}" ] && [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
             (yes || true) | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
+
+      - name: Ensure Android NDK & CMake 3.22.1 are installed for libsnapvm_core.so
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "${SDKMANAGER}" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          NEED_PKGS=()
+          if [ ! -d "${SDK_ROOT}/cmake/3.22.1" ]; then
+            NEED_PKGS+=("cmake;3.22.1")
+          fi
+          if [ ! -d "${SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}" ] && [ -z "$(find "${SDK_ROOT}/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null || true)" ]; then
+            NEED_PKGS+=("ndk;${ANDROID_NDK_VERSION}")
+          fi
+          if [ "${#NEED_PKGS[@]}" -gt 0 ]; then
+            if [ -z "${SDKMANAGER}" ] || [ ! -x "${SDKMANAGER}" ]; then
+              echo "FATAL: sdkmanager not found to install ${NEED_PKGS[*]}" >&2
+              exit 1
+            fi
+            (yes || true) | "${SDKMANAGER}" --install "${NEED_PKGS[@]}"
+          fi
+          test -d "${SDK_ROOT}/cmake/3.22.1"
+          test -n "$(find "${SDK_ROOT}/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null || true)"
+          echo "[OK] Verified Android CMake 3.22.1 and NDK under ${SDK_ROOT}"
+
+      - name: Decode keystores for Gradle build
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          SNAPVM_KEYSTORE_BASE64: ${{ secrets.SNAPVM_KEYSTORE_BASE64 }}
+        run: |
+          set +o pipefail
 
           decode_b64_file() {
             local src="$1"
@@ -611,7 +745,13 @@ jobs:
           iso = open(sys.argv[1], "rb").read()
           assert len(iso) > 0x8006 and iso[0x8001:0x8006] == b"CD001", "SnapDrivers.iso missing ISO-9660 CD001 signature"
           assert b"SETUP_AERO.CMD" in iso, "SnapDrivers.iso missing SETUP_AERO.CMD"
-          print(f"OK staged SnapDrivers.iso verified ({len(iso)} bytes)")
+          assert b"AERO\\SETUP_AERO.CMD" in iso, "SnapDrivers.iso START_HERE.CMD missing AERO\\SETUP_AERO.CMD path"
+          assert b"%ROOT%SETUP_AERO.CMD" not in iso, "SnapDrivers.iso START_HERE.CMD still references broken %ROOT%SETUP_AERO.CMD"
+          assert b"START_HERE.CMD" in iso, "SnapDrivers.iso missing START_HERE.CMD"
+          assert b"README_HELPERS.TXT" in iso, "SnapDrivers.iso missing README_HELPERS.TXT"
+          assert b"HWBRIDGE" in iso, "SnapDrivers.iso missing HWBRIDGE directory"
+          assert b"DISPLAY" in iso, "SnapDrivers.iso missing DISPLAY directory"
+          print(f"OK staged SnapDrivers.iso verified ({len(iso)} bytes, HWBRIDGE + DISPLAY + START_HERE.CMD + AERO\\SETUP_AERO.CMD present)")
           PY
           bash scripts/check_16kb_alignment.sh
 
@@ -798,6 +938,24 @@ jobs:
             cp app/build/outputs/apk/debug/app-debug.apk "${APK_OUT}"
             SIGNING_MODE="Permanent Debug Fallback Key"
           fi
+          python3 - "${APK_OUT}" "${AAB_OUT:-}" <<'PY'
+          import sys, zipfile
+          apk_path = sys.argv[1]
+          aab_path = sys.argv[2] if len(sys.argv) > 2 else ""
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              target = "lib/arm64-v8a/libsnapvm_core.so"
+              assert target in zf.namelist(), f"FATAL: APK is missing {target}"
+              info = zf.getinfo(target)
+              assert info.file_size > 16384, f"FATAL: {target} in APK is suspiciously small ({info.file_size} bytes)"
+              print(f"OK verified {target} packaged in {apk_path} ({info.file_size} bytes)")
+          if aab_path:
+              with zipfile.ZipFile(aab_path, "r") as zf:
+                  aab_target = "base/lib/arm64-v8a/libsnapvm_core.so"
+                  assert aab_target in zf.namelist(), f"FATAL: AAB is missing {aab_target}"
+                  info = zf.getinfo(aab_target)
+                  assert info.file_size > 16384, f"FATAL: {aab_target} in AAB is suspiciously small ({info.file_size} bytes)"
+                  print(f"OK verified {aab_target} packaged in {aab_path} ({info.file_size} bytes)")
+          PY
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
 
           # Extract active signing certificate SHA-256 directly from the staged APK (supports v2/v3 via apksigner).

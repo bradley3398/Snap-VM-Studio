@@ -1335,79 +1335,9 @@ private fun DisplayConsoleBody(
                         onTypeClipboardViaQmp = props.onTypeClipboardViaQmp,
                         onOpenAddMacroDialog = { showAddMacroDialog = true },
                         onSendVncKeyWithModifiers = onSendVncKeyWithModifiers,
-                        onSendVncText = onSendVncText,
                         onSendVncPointer = onSendVncPointer,
                         onSendCtrlAltDel = onSendCtrlAltDel
                     )
-
-                    val latestWatchdogLine = liveWin7DiagReport.watchdogEvents.lastOrNull()
-                    val watchdogSuppressedByRecovery = qgeFallbackEvent == null && liveWin7DiagReport.hasPostWatchdogRecovery
-                    val watchdogTriggerKey = qgeFallbackEvent?.let { "qge_fb:$it" }
-                        ?: latestWatchdogLine?.takeUnless { watchdogSuppressedByRecovery }?.let { "wd:$it" }
-                    val showWatchdogBanner = activeVm != null &&
-                        !isSandboxSession &&
-                        watchdogTriggerKey != null &&
-                        watchdogTriggerKey != dismissedWatchdogKey
-                    val watchdogTitle = when {
-                        qgeFallbackEvent != null -> "Display Fallback Active"
-                        latestWatchdogLine?.contains("[SNAPVM-QGE-WATCHDOG]") == true -> "Black-Screen Watchdog Triggered"
-                        else -> "VMVGA Watchdog Switched to 2D Safe"
-                    }
-                    val watchdogReason = qgeFallbackEvent
-                        ?: liveWin7DiagReport.buildRootCauseHeadline()
-                    val watchdogDiagHint = liveWin7DiagReport.firstD3d9FailureSummary
-                        ?: liveWin7DiagReport.latestDiag?.let { d ->
-                            val screenInfo = d.screenNonZero?.let { "screen=${it}/256" }
-                            val d3dInfo = d.d3d11Hr?.let { "d3d11Hr=$it" }
-                            val vkInfo = d.lastVkResult?.takeIf { it != 0 }?.let { "vk=$it" }
-                            listOfNotNull(d.phase?.let { "phase=$it" }, screenInfo, d3dInfo, vkInfo)
-                                .joinToString(" • ")
-                                .takeIf { it.isNotBlank() }
-                        }
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.TopCenter
-                    ) {
-                        com.ruralerides.snapvm.ui.components.WatchdogRecoveryBanner(
-                            visible = showWatchdogBanner,
-                            title = watchdogTitle,
-                            reasonSummary = watchdogReason,
-                            currentMode = liveDisplayPathMode,
-                            diagHint = watchdogDiagHint,
-                            onRetryAuto3d = {
-                                val vmId = activeVm?.id ?: return@WatchdogRecoveryBanner
-                                liveTunerConfig = runtimeProcessManager.resetAutoHealAndRetest(vmId)
-                                dismissedWatchdogKey = watchdogTriggerKey
-                            },
-                            onSwitchSafe2d = {
-                                val vmId = activeVm?.id ?: return@WatchdogRecoveryBanner
-                                liveTunerConfig = runtimeProcessManager.applyLiveDisplayPathMode(
-                                    vmId,
-                                    com.ruralerides.snapvm.engine.LiveDisplayPathMode.MEMFD_2D_SAFE
-                                )
-                                dismissedWatchdogKey = watchdogTriggerKey
-                            },
-                            onSwitchVnc = {
-                                val vmId = activeVm?.id ?: return@WatchdogRecoveryBanner
-                                liveTunerConfig = runtimeProcessManager.applyLiveDisplayPathMode(
-                                    vmId,
-                                    com.ruralerides.snapvm.engine.LiveDisplayPathMode.VNC_FALLBACK
-                                )
-                                onConnectVnc(displayPort)
-                                dismissedWatchdogKey = watchdogTriggerKey
-                            },
-                            onExportDiag = {
-                                com.ruralerides.snapvm.ui.components.launchSanitizedDiagBundleShare(
-                                    context = context,
-                                    vm = activeVm,
-                                    rawLaunchCommandArgs = activeCommandLine.split(Regex("\\s+")).filter { it.isNotBlank() },
-                                    recentLogLines = consoleLogs.map { it.text }
-                                )
-                            },
-                            onDismiss = { dismissedWatchdogKey = watchdogTriggerKey },
-                            modifier = Modifier.widthIn(max = 560.dp)
-                        )
-                    }
                 }
             } else {
                 DisplayConsoleSerialAndLogPane(
@@ -1424,6 +1354,78 @@ private fun DisplayConsoleBody(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                )
+            }
+        }
+
+        if (showDisplayView) {
+            val latestWatchdogLine = liveWin7DiagReport.watchdogEvents.lastOrNull()
+            val watchdogSuppressedByRecovery = qgeFallbackEvent == null && liveWin7DiagReport.hasPostWatchdogRecovery
+            val watchdogTriggerKey = qgeFallbackEvent?.let { "qge_fb:$it" }
+                ?: latestWatchdogLine?.takeUnless { watchdogSuppressedByRecovery }?.let { "wd:$it" }
+            val showWatchdogBanner = activeVm != null &&
+                !isSandboxSession &&
+                watchdogTriggerKey != null &&
+                watchdogTriggerKey != dismissedWatchdogKey
+            if (showWatchdogBanner) {
+                val watchdogTitle = when {
+                    qgeFallbackEvent != null -> "Display Fallback Active"
+                    latestWatchdogLine?.contains("[SNAPVM-QGE-WATCHDOG]") == true -> "Black-Screen Watchdog Triggered"
+                    else -> "VMVGA Watchdog Switched to 2D Safe"
+                }
+                val watchdogReason = qgeFallbackEvent
+                    ?: liveWin7DiagReport.buildRootCauseHeadline()
+                val watchdogDiagHint = liveWin7DiagReport.firstD3d9FailureSummary
+                    ?: liveWin7DiagReport.latestDiag?.let { d ->
+                        val screenInfo = d.screenNonZero?.let { "screen=${it}/256" }
+                        val d3dInfo = d.d3d11Hr?.let { "d3d11Hr=$it" }
+                        val vkInfo = d.lastVkResult?.takeIf { it != 0 }?.let { "vk=$it" }
+                        listOfNotNull(d.phase?.let { "phase=$it" }, screenInfo, d3dInfo, vkInfo)
+                            .joinToString(" • ")
+                            .takeIf { it.isNotBlank() }
+                    }
+                com.ruralerides.snapvm.ui.components.WatchdogRecoveryBanner(
+                    visible = true,
+                    title = watchdogTitle,
+                    reasonSummary = watchdogReason,
+                    currentMode = liveDisplayPathMode,
+                    diagHint = watchdogDiagHint,
+                    onRetryAuto3d = {
+                        val vmId = activeVm?.id ?: return@WatchdogRecoveryBanner
+                        liveTunerConfig = runtimeProcessManager.resetAutoHealAndRetest(vmId)
+                        dismissedWatchdogKey = watchdogTriggerKey
+                    },
+                    onSwitchSafe2d = {
+                        val vmId = activeVm?.id ?: return@WatchdogRecoveryBanner
+                        liveTunerConfig = runtimeProcessManager.applyLiveDisplayPathMode(
+                            vmId,
+                            com.ruralerides.snapvm.engine.LiveDisplayPathMode.MEMFD_2D_SAFE
+                        )
+                        dismissedWatchdogKey = watchdogTriggerKey
+                    },
+                    onSwitchVnc = {
+                        val vmId = activeVm?.id ?: return@WatchdogRecoveryBanner
+                        liveTunerConfig = runtimeProcessManager.applyLiveDisplayPathMode(
+                            vmId,
+                            com.ruralerides.snapvm.engine.LiveDisplayPathMode.VNC_FALLBACK
+                        )
+                        onConnectVnc(displayPort)
+                        dismissedWatchdogKey = watchdogTriggerKey
+                    },
+                    onExportDiag = {
+                        com.ruralerides.snapvm.ui.components.launchSanitizedDiagBundleShare(
+                            context = context,
+                            vm = activeVm,
+                            rawLaunchCommandArgs = activeCommandLine.split(Regex("\\s+")).filter { it.isNotBlank() },
+                            recentLogLines = consoleLogs.map { it.text }
+                        )
+                    },
+                    onDismiss = { dismissedWatchdogKey = watchdogTriggerKey },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 48.dp, start = 12.dp, end = 12.dp)
+                        .widthIn(max = 560.dp)
                 )
             }
         }
@@ -1626,17 +1628,30 @@ private fun DisplayConsoleBody(
             scalingMode = scalingMode,
             onSelectScalingMode = onSetScalingMode,
             turnipIcdAvailable = remember(showLiveTunerDialog) {
+                val activeDriverId = com.ruralerides.snapvm.engine.VulkanDriverManager.getActiveDriverId(context).orEmpty()
                 val icd = com.ruralerides.snapvm.engine.QemuProcessManager.resolveVmvgaTurnipIcdJson(
                     filesDir = context.filesDir,
-                    nativeLibraryDir = context.applicationInfo.nativeLibraryDir
+                    nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
+                    activeTurnipDriverId = activeDriverId
                 )
                 icd != null && com.ruralerides.snapvm.engine.QemuProcessManager.verifyTurnipIcdSupportsSurface(icd)
             },
             turnipIcdLabel = remember(showLiveTunerDialog) {
+                val activeDriverId = com.ruralerides.snapvm.engine.VulkanDriverManager.getActiveDriverId(context).orEmpty()
                 com.ruralerides.snapvm.engine.QemuProcessManager.resolveVmvgaTurnipIcdJson(
                     filesDir = context.filesDir,
-                    nativeLibraryDir = context.applicationInfo.nativeLibraryDir
+                    nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
+                    activeTurnipDriverId = activeDriverId
                 )?.name
+            },
+            turnipIcdExtensionSummary = remember(showLiveTunerDialog) {
+                val activeDriverId = com.ruralerides.snapvm.engine.VulkanDriverManager.getActiveDriverId(context).orEmpty()
+                val icd = com.ruralerides.snapvm.engine.QemuProcessManager.resolveVmvgaTurnipIcdJson(
+                    filesDir = context.filesDir,
+                    nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
+                    activeTurnipDriverId = activeDriverId
+                )
+                icd?.let { com.ruralerides.snapvm.engine.QemuProcessManager.inspectTurnipIcdCapabilities(it)?.formatExtensionSummary() }
             },
             onDismiss = { showLiveTunerDialog = false }
         )
@@ -3604,12 +3619,13 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .offset { androidx.compose.ui.unit.IntOffset(0, edgeSliderOffsetY.toInt()) }
-                    .clip(RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
-                    .background(Color(0xD90B101B))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp))
+                    .background(Color(0xA60B101B))
                     .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
+                        width = 0.75.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+                        shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
                     )
                     .pointerInput(Unit) {
                         detectDragGestures(
@@ -3629,42 +3645,42 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                         )
                     }
                     .clickable { onHudExpandedChange(true) }
-                    .padding(start = 10.dp, end = 6.dp, top = 12.dp, bottom = 12.dp)
+                    .padding(start = 8.dp, end = 5.dp, top = 8.dp, bottom = 8.dp)
                     .testTag("fullscreen_hud_expand_button"),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Default.ChevronLeft,
                     contentDescription = "Slide Open Controls",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                    modifier = Modifier.size(16.dp)
                 )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(statusDotColor)
                     )
                     Text(
                         text = "$vncCurrentFps",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (thermalThrottleStatus.isThrottled) Color(0xFFFFC107) else Color.White,
-                        fontWeight = FontWeight.Bold,
+                        color = if (thermalThrottleStatus.isThrottled) Color(0xFFFFC107) else Color.White.copy(alpha = 0.92f),
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .width(3.dp)
-                        .height(28.dp)
+                        .width(2.5.dp)
+                        .height(22.dp)
                         .clip(RoundedCornerShape(99.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.75f))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
                 )
             }
         }
@@ -4314,7 +4330,6 @@ private fun DisplayConsoleProKeyboardToolbar(
     onTypeClipboardViaQmp: () -> Unit,
     onOpenAddMacroDialog: () -> Unit,
     onSendVncKeyWithModifiers: (Int, Boolean, Boolean, Boolean, Boolean) -> Unit,
-    onSendVncText: (String) -> Unit,
     onSendVncPointer: (Int, Int, Int) -> Unit,
     onSendCtrlAltDel: () -> Unit
 ) {
@@ -4324,21 +4339,20 @@ private fun DisplayConsoleProKeyboardToolbar(
     val tokens = LocalSnapVmThemeTokens.current
     var showFunctionKeysRow by remember { mutableStateOf(false) }
     var showQuickMacrosMenu by remember { mutableStateOf(false) }
-    var textToSend by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(if (isImmersiveFullscreen) 0.dp else tokens.cardTopCornerRadius))
-            .background(tokens.surfaceColor.copy(alpha = if (isImmersiveFullscreen) 0.94f else 1f))
+            .background(tokens.surfaceColor.copy(alpha = if (isImmersiveFullscreen) 0.92f else 0.98f))
             .border(
-                1.dp,
-                tokens.borderColor.copy(alpha = 0.65f),
+                0.75.dp,
+                tokens.borderColor.copy(alpha = 0.45f),
                 RoundedCornerShape(if (isImmersiveFullscreen) 0.dp else tokens.cardTopCornerRadius)
             )
-            .padding(8.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
             .testTag("pro_virtual_keyboard_toolbar"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -4490,12 +4504,14 @@ private fun DisplayConsoleProKeyboardToolbar(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
+        if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 ProKeyButton("L-Click") {
                     onSendVncPointer(1, trackpadX.toInt(), trackpadY.toInt())
                     onSendVncPointer(0, trackpadX.toInt(), trackpadY.toInt())
@@ -4504,45 +4520,6 @@ private fun DisplayConsoleProKeyboardToolbar(
                     onSendVncPointer(4, trackpadX.toInt(), trackpadY.toInt())
                     onSendVncPointer(0, trackpadX.toInt(), trackpadY.toInt())
                 }
-            }
-
-            val submitTextOrEnter: () -> Unit = {
-                if (textToSend.isNotEmpty()) {
-                    onSendVncText(textToSend)
-                    textToSend = ""
-                } else {
-                    onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                }
-            }
-
-            OutlinedTextField(
-                value = textToSend,
-                onValueChange = { textToSend = it },
-                singleLine = true,
-                label = { Text("Type text / command to guest") },
-                keyboardOptions = KeyboardOptions(
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Send
-                ),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (textToSend.isNotEmpty()) {
-                            onSendVncText(textToSend + "\n")
-                            textToSend = ""
-                        } else {
-                            onSendVncKeyWithModifiers(0xFF0D, stickyCtrl, stickyAlt, stickyShift, stickySuper)
-                        }
-                    }
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("vnc_keyboard_input")
-            )
-            IconButton(
-                onClick = submitTextOrEnter,
-                modifier = Modifier.testTag("vnc_keyboard_send_button")
-            ) {
-                Icon(Icons.Default.Send, contentDescription = "Send Keys or Enter", tint = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -5445,18 +5422,36 @@ private fun DisplayConsoleDialogsHost(
                         LinearProgressIndicator(progress = { micLevel.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     }
                     HorizontalDivider()
+                    val usbProcessManager = remember(context) {
+                        com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(context.applicationContext)
+                    }
+                    val attachedUsbIds by usbProcessManager.attachedUsbDeviceIds.collectAsStateWithLifecycle()
+                    val usbDialogScope = rememberCoroutineScope()
+                    var usbActionFeedback by remember { mutableStateOf<String?>(null) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Connected USB OTG Devices (${usbDevices.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        OutlinedButton(onClick = onRefreshUsbDevices) { Text("Refresh", style = MaterialTheme.typography.labelSmall) }
+                        OutlinedButton(
+                            onClick = onRefreshUsbDevices,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("Refresh", style = MaterialTheme.typography.labelSmall) }
+                    }
+                    usbActionFeedback?.let { feedback ->
+                        Text(
+                            text = feedback,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("usb_otg_action_feedback")
+                        )
                     }
                     if (usbDevices.isEmpty()) {
                         Text("Plug in a USB-C gamepad, flash drive, or DAC to enumerate OTG devices.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         usbDevices.forEach { dev ->
+                            val isAttached = attachedUsbIds.contains(dev.deviceId)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -5466,15 +5461,46 @@ private fun DisplayConsoleDialogsHost(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                     Text(dev.displayLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                                    Text("${dev.classLabel} • ${dev.interfaceCount} ifaces", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = "${dev.classLabel} • ${dev.interfaceCount} ifaces" + if (isAttached) " • Attached to VM" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isAttached) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                if (dev.hasPermission) {
-                                    Text("Authorized", style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
-                                } else {
-                                    OutlinedButton(onClick = { onRequestUsbPermission(dev.deviceId) }) {
+                                if (!dev.hasPermission) {
+                                    OutlinedButton(
+                                        onClick = { onRequestUsbPermission(dev.deviceId) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
                                         Text("Allow", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                } else if (isAttached) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val res = usbProcessManager.detachUsbOtgDevice(dev.deviceId)
+                                            usbActionFeedback = res.getOrElse { it.message ?: "Detach failed" }
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("usb_otg_detach_${dev.deviceId}")
+                                    ) {
+                                        Text("Detach", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            usbDialogScope.launch {
+                                                val res = usbProcessManager.attachUsbOtgDevice(dev)
+                                                usbActionFeedback = res.getOrElse { it.message ?: "Attach failed" }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("usb_otg_attach_${dev.deviceId}")
+                                    ) {
+                                        Text("Attach", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -6428,9 +6454,11 @@ internal fun IsolatedVmDisplayCanvas(
             val badgeAccent = if (qgeOwnsDisplay) Color(0xFF4ADE80) else Color(0xFFFBBF24)
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .background(Color.Black.copy(alpha = 0.55f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .background(Color.Black.copy(alpha = 0.42f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                    .border(0.75.dp, badgeAccent.copy(alpha = 0.35f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
                     .padding(horizontal = 8.dp, vertical = 3.dp)
                     .testTag("active_display_backend_badge")
             ) {
@@ -6438,6 +6466,7 @@ internal fun IsolatedVmDisplayCanvas(
                     text = badgeLabel,
                     color = badgeAccent,
                     fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1
                 )
             }

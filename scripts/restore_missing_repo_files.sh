@@ -40,8 +40,46 @@ if [ "${SO_COUNT}" -lt 100 ]; then
   needs_restore=1
 fi
 
+# Also check for truncated ELF64 native libraries (e.g., partial snapshot sync)
+TRUNC_COUNT=0
+if [ -d "app/src/main/jniLibs/arm64-v8a" ] && command -v python3 >/dev/null 2>&1; then
+  TRUNC_COUNT=$(python3 - <<'PY'
+import glob, os, struct, sys
+bad = 0
+for p in sorted(glob.glob("app/src/main/jniLibs/arm64-v8a/*.so")):
+    sz = os.path.getsize(p)
+    with open(p, "rb") as f:
+        hdr = f.read(64)
+        if len(hdr) < 64 or hdr[:4] != b"\x7fELF" or hdr[4] != 2:
+            continue
+        e_phoff = struct.unpack_from("<Q", hdr, 32)[0]
+        e_shoff = struct.unpack_from("<Q", hdr, 40)[0]
+        e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from("<HHHH", hdr, 54)
+        need = max(
+            e_phoff + e_phentsize * e_phnum if e_phoff else 0,
+            e_shoff + e_shentsize * e_shnum if e_shoff else 0,
+        )
+        for i in range(e_phnum):
+            f.seek(e_phoff + i * e_phentsize)
+            ph = f.read(56)
+            if len(ph) == 56:
+                p_type, _, p_offset, _, _, p_filesz, _, _ = struct.unpack_from("<IIQQQQQQ", ph, 0)
+                if p_type == 1:
+                    need = max(need, p_offset + p_filesz)
+    if need > sz:
+        print(f"Notice: truncated ELF64 lib {os.path.basename(p)} (size={sz} < expected>={need})", file=sys.stderr)
+        bad += 1
+print(bad)
+PY
+)
+fi
+if [ "${TRUNC_COUNT}" -gt 0 ]; then
+  echo "Notice: found ${TRUNC_COUNT} truncated arm64-v8a .so file(s) in checkout."
+  needs_restore=1
+fi
+
 if [ "${needs_restore}" -eq 0 ]; then
-  echo "Repository tree is complete (Gradle root files, resources, ${SO_COUNT} native libs, and docs verified)."
+  echo "Repository tree is complete (Gradle root files, resources, ${SO_COUNT} intact native libs, and docs verified)."
   exit 0
 fi
 
@@ -81,8 +119,30 @@ missing = []
 for p in paths:
     if not os.path.lexists(p):
         missing.append(p)
+    elif p.startswith("app/src/main/jniLibs/arm64-v8a/") and p.endswith(".so") and os.path.isfile(p):
+        import struct
+        sz = os.path.getsize(p)
+        with open(p, "rb") as f:
+            hdr = f.read(64)
+            if len(hdr) >= 64 and hdr[:4] == b"\x7fELF" and hdr[4] == 2:
+                e_phoff = struct.unpack_from("<Q", hdr, 32)[0]
+                e_shoff = struct.unpack_from("<Q", hdr, 40)[0]
+                e_phentsize, e_phnum, e_shentsize, e_shnum = struct.unpack_from("<HHHH", hdr, 54)
+                need = max(
+                    e_phoff + e_phentsize * e_phnum if e_phoff else 0,
+                    e_shoff + e_shentsize * e_shnum if e_shoff else 0,
+                )
+                for i in range(e_phnum):
+                    f.seek(e_phoff + i * e_phentsize)
+                    ph = f.read(56)
+                    if len(ph) == 56:
+                        p_type, _, p_offset, _, _, p_filesz, _, _ = struct.unpack_from("<IIQQQQQQ", ph, 0)
+                        if p_type == 1:
+                            need = max(need, p_offset + p_filesz)
+                if need > sz:
+                    missing.append(p)
 
-print(f"Ancestor commit {base[:10]} has {len(paths)} files; restoring {len(missing)} missing files (preserving all newer HEAD files)...")
+print(f"Ancestor commit {base[:10]} has {len(paths)} files; restoring {len(missing)} missing/truncated files (preserving all newer intact HEAD files)...")
 chunk_size = 150
 for i in range(0, len(missing), chunk_size):
     chunk = missing[i:i + chunk_size]

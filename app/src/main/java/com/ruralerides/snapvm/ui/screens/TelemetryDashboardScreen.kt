@@ -58,6 +58,7 @@ import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.ProcessTelemetrySnapshot
 import com.ruralerides.snapvm.engine.QemuProcessState
 import com.ruralerides.snapvm.engine.SnappyVmFeaturePack
+import com.ruralerides.snapvm.engine.ThermalThrottleGovernor
 import com.ruralerides.snapvm.engine.ThermalThrottleStatus
 import com.ruralerides.snapvm.ui.components.CircularResourceGauge
 import com.ruralerides.snapvm.ui.components.RealTimeWaveformChart
@@ -78,7 +79,7 @@ fun TelemetryDashboardScreen(
     onToggleShowNetworkStatus: (Boolean) -> Unit,
     thermalThrottleStatus: ThermalThrottleStatus = ThermalThrottleStatus(),
     vncFpsHistory: List<Float> = emptyList(),
-    thermalThresholdC: Float = 43f,
+    thermalThresholdC: Float = ThermalThrottleGovernor.DEFAULT_THRESHOLD_C,
     onUpdateThermalThresholdC: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -87,7 +88,12 @@ fun TelemetryDashboardScreen(
         SnappyVmFeaturePack.computeFramePacingSummary(vncFpsHistory)
     }
     var thermalSliderValue by remember(thermalThresholdC) {
-        mutableFloatStateOf(thermalThresholdC.coerceIn(36f, 52f))
+        mutableFloatStateOf(
+            thermalThresholdC.coerceIn(
+                ThermalThrottleGovernor.MIN_USER_SOC_THRESHOLD_C,
+                ThermalThrottleGovernor.MAX_USER_SOC_THRESHOLD_C
+            )
+        )
     }
     val allocatedRamMb = activeVm?.ramLimitMb?.coerceAtLeast(256) ?: hostSpecs.totalRamMb
     val ramUsagePercent = if (telemetry.isRunning) {
@@ -614,7 +620,7 @@ fun TelemetryDashboardScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
-                            text = "Thermal Guard Trip Threshold",
+                            text = "CPU/SoC Thermal Guard Trip Threshold (Batt hard guard: 48°C)",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -630,11 +636,14 @@ fun TelemetryDashboardScreen(
                         value = thermalSliderValue,
                         onValueChange = { thermalSliderValue = it },
                         onValueChangeFinished = {
-                            val clamped = thermalSliderValue.roundToInt().toFloat().coerceIn(36f, 52f)
+                            val clamped = thermalSliderValue.roundToInt().toFloat().coerceIn(
+                                ThermalThrottleGovernor.MIN_USER_SOC_THRESHOLD_C,
+                                ThermalThrottleGovernor.MAX_USER_SOC_THRESHOLD_C
+                            )
                             SnappyVmFeaturePack.saveThermalGuardC(context, clamped)
                             onUpdateThermalThresholdC(clamped)
                         },
-                        valueRange = 36f..52f,
+                        valueRange = ThermalThrottleGovernor.MIN_USER_SOC_THRESHOLD_C..ThermalThrottleGovernor.MAX_USER_SOC_THRESHOLD_C,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("telemetry_thermal_guard_slider")
