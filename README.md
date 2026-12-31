@@ -12,8 +12,9 @@
 [![Latest Release](https://img.shields.io/github/v/release/bradley3398/Snap-VM-Studio?style=for-the-badge&color=10B981&label=Download%20v79.0.0)](https://github.com/bradley3398/Snap-VM-Studio/releases/latest)
 [![License: GPL-2.0](https://img.shields.io/badge/License-GPL--2.0--only-34D399?style=for-the-badge&logo=gnu&logoColor=white)](GPLv2_SOURCE_OFFER.md)
 [![16 KB Aligned](https://img.shields.io/badge/Android%2015--17-16%20KB%20ELF%20Aligned-38BDF8?style=for-the-badge&logo=android&logoColor=white)](#build--verification)
+<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.aistudio.snapvmstudio.kxmpzq%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fbradley3398%2FSnap-VM-Studio%22%2C%22author%22%3A%22Bradley%20Callison%22%2C%22name%22%3A%22SnapVM%20Studio%22%7D"><img src="docs/assets/badge-obtainium.svg" alt="Get it on Obtainium" height="28" /></a>
 
-[GitHub Pages Site](https://bradley3398.github.io/Snap-VM-Studio/) • [Universal Compatibility Matrix](#universal-device-compatibility-matrix) • [Architecture](#architecture-overview) • [Resource Focus](#resource-focus-adpf--gamestate) • [QEMU 11.2.0 Build Pipeline](#custom-qemu-1120-android-build-pipeline) • [GPLv2 & Legal](#gplv2--trademark-compliance)
+[GitHub Pages Site](https://bradley3398.github.io/Snap-VM-Studio/) • [Trust & Verification](#trust-provenance--honest-expectations) • [Hardware Matrix](#verified-hardware-matrix) • [Architecture](#architecture-overview) • [Resource Focus](#resource-focus-adpf--gamestate) • [GPLv2 & Legal](#gplv2--trademark-compliance)
 
 </div>
 
@@ -47,6 +48,37 @@
 | **Samsung Xclipse (RDNA)** | Native System Vulkan / Verified VirGL | **Never** | Safe AMD RDNA routing |
 | **Imagination PowerVR** | Native System Vulkan / `llvmpipe` | **Never** | Safe fallback guarantee |
 | **Intel / AMD (x86_64 Chromebooks)** | Native Vulkan / `llvmpipe` | **Never** | Routed to `snapvm-runtime-x86_64` pack |
+
+---
+
+## Trust, Provenance & Honest Expectations
+
+### Verify Build Provenance
+Each release APK (and Play AAB when signed with release secrets) publishes `SHA256SUMS.txt`, the active signing certificate SHA-256 in release notes, and a GitHub Artifact Attestation signed via Sigstore/OIDC (`actions/attest-build-provenance`):
+
+```bash
+gh attestation verify SnapVM-Studio-v79.0.0-arm64-v8a.apk --repo bradley3398/Snap-VM-Studio
+```
+
+### Plain-English Install Notes
+- **Why Android warns about an older target SDK (`targetSdk = 28`):** Android 10+ enforces W^X rules that block apps targeting newer API levels from executing bundled binaries directly via `execve()` from `nativeLibraryDir`. Keeping `targetSdk = 28` allows rootless execution of QEMU, Box64, and native helpers without root or workarounds — every bundled `.so` is still verified 16 KB ELF page-aligned for Android 15–17.
+- **Why the APK is ~428 MB:** SnapVM Studio bundles all three runtimes offline so you can install once without external installer scripts: Full QEMU 11.2.0 (`aarch64`, `x86_64`, `x86_64-vmvga`, `i386`, `qemu-img`) + DXVK-Native/AAudio, SnapVM Linux integration helpers, Wine/Box64 runtime libraries, and firmware ROM packs.
+
+### Honest Expectations
+- **QEMU 11.2.0 TCG (full OS emulation, e.g. Windows 7 Aero Glass):** Uses software CPU translation on ARM64 without kernel KVM access. Expect desktop-usable responsiveness for productivity, legacy apps, and Aero Glass UI — not native-speed modern AAA gaming.
+- **Wine / Proton ARM64EC (non-QEMU containers):** Runs directly against Android's kernel and native display/audio with zero QEMU overhead, so supported Windows apps and lighter PC games are substantially faster than full OS emulation.
+- **AVF / pKVM availability:** Hardware virtualization depends on OEM firmware and kernel capability flags exposed on the device; Qualcomm devices commonly expose limited guest/unprotected AVF capabilities, so SnapVM Studio automatically defaults to verified rootless engines.
+
+---
+
+## Verified Hardware Matrix
+
+| Device | SoC / GPU | Android / Build | Verified Lanes & Notes | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **Samsung Galaxy S25+ (`SM-S936U`)** | Snapdragon 8 Elite / Adreno 8xx | Android 15–17 (16 KB check passing) | Full QEMU 11.2.0 `vmvga.vgpu=9` + SnapQGE + Win7 Aero (`vm_15`), SnapVM Linux, Wine/Box64 | **Verified** |
+| **Other Adreno 6xx/7xx/8xx Phones** | Qualcomm Adreno | Android 10–17 | Turnip Vulkan + Zink route with automatic `llvmpipe`/VirGL fallback | Community reports welcome |
+| **ARM Mali / Immortalis / Samsung Xclipse** | Mali / RDNA | Android 10–17 | Guarded zero-KGSL route using native system Vulkan / VirGL | Community reports welcome |
+| **x86_64 Chromebooks / Tablets** | Intel / AMD | ChromeOS / Android | Native Vulkan / `llvmpipe` routing | Community reports welcome |
 
 ---
 

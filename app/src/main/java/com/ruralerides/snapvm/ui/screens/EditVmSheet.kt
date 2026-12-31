@@ -2045,7 +2045,7 @@ fun EditVmBottomSheet(
                                             }
                                         }
                                         Text(
-                                            text = "Note: On Windows 7 WDDM (vmvga.vgpu=9), custom ultrawide modes may also require guest Display Settings or VMwareResolutionSet.",
+                                            text = "Recommended Win7 (vmvga.vgpu=9) default: 16:9/16:10 + FIT_ASPECT or STRETCH_FILL. Custom ultrawide modes depend on vm3dmp.sys — test manually with DISPLAY\\PROBE_MODES_WIN7.CMD (CDS_TEST + 15s auto-revert) and use Relaunch Safe 2D Boot (-vga std) to recover if needed.",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = tokens.textSecondary
                                         )

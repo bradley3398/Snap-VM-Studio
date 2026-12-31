@@ -165,6 +165,9 @@ import com.ruralerides.snapvm.ui.screens.SnapQemuVmViewer
 import com.ruralerides.snapvm.ui.screens.SnapWineDesktopViewer
 import com.ruralerides.snapvm.ui.screens.snapcore.SnapUefiStudioSheet
 import com.ruralerides.snapvm.ui.components.AiVmAdvisorDialog
+import com.ruralerides.snapvm.ui.components.FirstRunLane
+import com.ruralerides.snapvm.ui.components.FirstRunLaneOnboardingStore
+import com.ruralerides.snapvm.ui.components.FirstRunLaneWizardSheet
 import com.ruralerides.snapvm.ui.components.SnapEcosystemLogo
 import com.ruralerides.snapvm.ui.components.SnapEcosystemLogoKind
 import com.ruralerides.snapvm.ui.components.SnapLogoBadgeStyle
@@ -1203,8 +1206,16 @@ fun SnapVmStudioApp(
     var setupInitialSectionOverride by remember { mutableStateOf(0) }
     var showSnapOsSpotlight by remember { mutableStateOf(false) }
     var showSnapOsHudPill by remember { mutableStateOf(false) }
+    var showFirstRunLaneWizard by remember { mutableStateOf(false) }
+    val firstRunScope = rememberCoroutineScope()
 
     LaunchedEffect(context) {
+        val shouldShowWizard = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching { FirstRunLaneOnboardingStore.shouldShowFirstRunWizard(context) }.getOrDefault(false)
+        }
+        if (shouldShowWizard) {
+            showFirstRunLaneWizard = true
+        }
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             runCatching { com.ruralerides.snapvm.engine.SnapApiBridgeServer.start(context) }
         }
@@ -1221,6 +1232,12 @@ fun SnapVmStudioApp(
     // Single persistent root BackHandler (always below child screen/dialog BackHandlers in LIFO order)
     BackHandler(enabled = true) {
         when {
+            showFirstRunLaneWizard -> {
+                showFirstRunLaneWizard = false
+                firstRunScope.launch(Dispatchers.IO) {
+                    runCatching { FirstRunLaneOnboardingStore.markCompleted(context, null) }
+                }
+            }
             showSnapOsSpotlight -> showSnapOsSpotlight = false
             showSnapCoreStudio -> vmViewModel.closeSnapCoreStudio()
             showCommandPalette -> showCommandPalette = false
@@ -2345,6 +2362,39 @@ fun SnapVmStudioApp(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 84.dp)
+            )
+        }
+
+        if (showFirstRunLaneWizard) {
+            FirstRunLaneWizardSheet(
+                onSelectLane = { lane ->
+                    showFirstRunLaneWizard = false
+                    firstRunScope.launch(Dispatchers.IO) {
+                        runCatching { FirstRunLaneOnboardingStore.markCompleted(context, lane) }
+                    }
+                    when (lane) {
+                        FirstRunLane.LINUX_DESKTOP -> {
+                            showSnapOsV2Hub = true
+                        }
+                        FirstRunLane.WINE_PROTON -> {
+                            showSnapOsV2Hub = false
+                            vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.WINE_CONTAINERS)
+                            vmViewModel.selectWineTab(WineWorkspaceTab.CONTAINERS)
+                        }
+                        FirstRunLane.QEMU_FULL_OS -> {
+                            showSnapOsV2Hub = false
+                            vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES)
+                            vmViewModel.selectTab(AppTab.MACHINES)
+                            openCreateVmFromSetup = true
+                        }
+                    }
+                },
+                onSkip = {
+                    showFirstRunLaneWizard = false
+                    firstRunScope.launch(Dispatchers.IO) {
+                        runCatching { FirstRunLaneOnboardingStore.markCompleted(context, null) }
+                    }
+                }
             )
         }
 

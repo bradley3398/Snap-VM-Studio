@@ -196,7 +196,8 @@ object QemuOsIsoCatalog {
     )
 
     /**
-     * Matches the Android viewport aspect ratio to a crisp standard EDID resolution (16:9, 16:10, 4:3, or 20:9).
+     * Matches the Android viewport aspect ratio to a crisp standard or ultrawide EDID resolution,
+     * falling back safely to 1280x720 when viewport dimensions are invalid.
      */
     fun resolveEdidResolutionForViewport(viewportWidthPx: Int, viewportHeightPx: Int): Pair<Int, Int> {
         if (viewportWidthPx <= 0 || viewportHeightPx <= 0) return 1280 to 720
@@ -204,7 +205,11 @@ object QemuOsIsoCatalog {
         val h = minOf(viewportWidthPx, viewportHeightPx)
         val ratio = w.toDouble() / h.toDouble()
         return when {
-            ratio >= 2.05 -> 1600 to 720
+            ratio >= 2.28 && w >= 3200 -> 3440 to 1440
+            ratio >= 2.28 && w >= 2400 -> 2560 to 1080
+            ratio >= 2.28 -> 1680 to 720
+            ratio >= 2.05 && w >= 1500 -> 1560 to 720
+            ratio >= 2.05 -> 1280 to 592
             ratio >= 1.68 -> 1280 to 720
             ratio >= 1.48 -> 1280 to 800
             else -> 1024 to 768

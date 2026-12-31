@@ -348,6 +348,11 @@ fun LiveDisplayInputTunerDialog(
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                 }
+                                Text(
+                                    text = "Win7 (vmvga.vgpu=9) recommended: 16:9/16:10 + FIT_ASPECT/STRETCH_FILL. Test custom ultrawide modes manually via SnapDrivers DISPLAY\\PROBE_MODES_WIN7.CMD (read-only by default, CDS_TEST + 15s auto-revert).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
                             }
                             if (onExportDiagBundle != null) {
                                 OutlinedButton(

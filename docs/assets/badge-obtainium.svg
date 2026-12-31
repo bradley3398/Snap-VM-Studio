@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="184" height="32" viewBox="0 0 184 32" role="img" aria-label="Get it on Obtainium">
+  <title>Get it on Obtainium</title>
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0B1220"/>
+      <stop offset="100%" stop-color="#1E1B4B"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.75" y="0.75" width="182.5" height="30.5" rx="6" fill="url(#bg)" stroke="#6366F1" stroke-width="1.5"/>
+  <g transform="translate(10,6)">
+    <circle cx="10" cy="10" r="9" fill="url(#accent)"/>
+    <path d="M10 5v7m0 0l-3-3m3 3l3-3M6.5 14.5h7" fill="none" stroke="#0B1220" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="36" y="13" fill="#CBD5E1" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="8" font-weight="600" letter-spacing="0.4">GET IT ON</text>
+  <text x="36" y="24" fill="#F8FAFC" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.2">OBTAINIUM</text>
+</svg>

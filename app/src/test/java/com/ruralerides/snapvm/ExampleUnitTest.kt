@@ -185,7 +185,7 @@ class ExampleUnitTest {
         )
         assertTrue(virglWin11Cmd.contains("-vga"))
         assertTrue(virglWin11Cmd.contains("none"))
-        assertTrue(virglWin11Cmd.contains("virtio-gpu-gl-pci,id=gpu0,xres=1280,yres=720"))
+        assertTrue(virglWin11Cmd.contains("virtio-gpu-gl-pci,id=gpu0,edid=on,xres=1280,yres=720"))
         assertTrue(virglWin11Cmd.contains("egl-headless,gl=on"))
 
         val renegadeVm = snapdragonX2Vm.copy(

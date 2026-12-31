@@ -4256,11 +4256,11 @@ object QemuCommandBuilder {
                     val glDeviceBase = if (useVgaGlDevice) "virtio-vga-gl" else "virtio-gpu-gl-pci"
                     val glDeviceArg = when {
                         isVenusToggleActive && requestedVga != "win7-aero-virgl" ->
-                            "$glDeviceBase,id=gpu0,hostmem=2G,blob=true,venus=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
+                            "$glDeviceBase,id=gpu0,edid=on,hostmem=2G,blob=true,venus=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
                         (isHostBlobsActive || vm.nativeContextGpuEnabled) && requestedVga != "win7-aero-virgl" ->
-                            "$glDeviceBase,id=gpu0,hostmem=2G,blob=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
+                            "$glDeviceBase,id=gpu0,edid=on,hostmem=2G,blob=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
                         else ->
-                            "$glDeviceBase,id=gpu0$multiOutOpt,xres=$xres,yres=$yres"
+                            "$glDeviceBase,id=gpu0,edid=on$multiOutOpt,xres=$xres,yres=$yres"
                     }
                     args.add("-device")
                     args.add(glDeviceArg)
@@ -4276,11 +4276,11 @@ object QemuCommandBuilder {
                 isX86Family && (requestedVga == "virtio-vga-gl" || requestedVga == "virtio-vga-venus" || requestedVga == "win7-aero-virgl") -> {
                     val vgaGlArg = when {
                         isVenusToggleActive && requestedVga != "win7-aero-virgl" ->
-                            "virtio-vga-gl,id=gpu0,hostmem=2G,blob=true,venus=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
+                            "virtio-vga-gl,id=gpu0,edid=on,hostmem=2G,blob=true,venus=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
                         (isHostBlobsActive || vm.nativeContextGpuEnabled) && requestedVga != "win7-aero-virgl" ->
-                            "virtio-vga-gl,id=gpu0,hostmem=2G,blob=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
+                            "virtio-vga-gl,id=gpu0,edid=on,hostmem=2G,blob=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres"
                         else ->
-                            "virtio-vga-gl,id=gpu0$multiOutOpt,xres=$xres,yres=$yres"
+                            "virtio-vga-gl,id=gpu0,edid=on$multiOutOpt,xres=$xres,yres=$yres"
                     }
                     args.add("-device")
                     args.add(vgaGlArg)
@@ -4291,15 +4291,15 @@ object QemuCommandBuilder {
                 }
                 isVenusToggleActive -> {
                     args.add("-device")
-                    args.add("virtio-gpu-gl-pci,id=gpu0,hostmem=2G,blob=true,venus=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres")
+                    args.add("virtio-gpu-gl-pci,id=gpu0,edid=on,hostmem=2G,blob=true,venus=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres")
                 }
                 isHostBlobsActive || vm.nativeContextGpuEnabled -> {
                     args.add("-device")
-                    args.add("virtio-gpu-gl-pci,id=gpu0,hostmem=2G,blob=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres")
+                    args.add("virtio-gpu-gl-pci,id=gpu0,edid=on,hostmem=2G,blob=true$nativeContextOpt$multiOutOpt,xres=$xres,yres=$yres")
                 }
                 else -> {
                     args.add("-device")
-                    args.add("virtio-gpu-gl-pci,id=gpu0$multiOutOpt,xres=$xres,yres=$yres")
+                    args.add("virtio-gpu-gl-pci,id=gpu0,edid=on$multiOutOpt,xres=$xres,yres=$yres")
                 }
             }
             args.add("-display")

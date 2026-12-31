@@ -25,6 +25,8 @@ concurrency:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -347,6 +349,15 @@ jobs:
           7. fastchain/vgpu3d: Open-source WDDM guest driver reference
           Zero proprietary VMware or Microsoft redistributable binaries are included.
           EOF
+
+          if [[ -d "scripts/guest-helpers" ]]; then
+            mkdir -p "${STAGE}/HWBRIDGE"
+            cp -vf scripts/guest-helpers/* "${STAGE}/HWBRIDGE/" 2>/dev/null || true
+          fi
+          if [[ -d "scripts/guest-helpers/display" ]]; then
+            mkdir -p "${STAGE}/DISPLAY"
+            cp -vf scripts/guest-helpers/display/* "${STAGE}/DISPLAY/"
+          fi
 
           xorriso -as mkisofs \
             -V "SNAPDRIVERS" \
@@ -673,19 +684,65 @@ jobs:
       - name: Check release signing secrets
         id: signing
         env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASS: ${{ secrets.STORE_PASSWORD }}
           KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_PASS" ]; then
-            if printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "${{ github.workspace }}/my-upload-key.jks" 2>/dev/null && [ -s "${{ github.workspace }}/my-upload-key.jks" ]; then
-              echo "enabled=true" >> "$GITHUB_OUTPUT"
+          set +o pipefail
+          EFFECTIVE_B64="${RELEASE_KEYSTORE_B64:-${KEYSTORE_B64:-}}"
+          EFFECTIVE_STORE_PASS="${RELEASE_STORE_PASS:-${STORE_PASS:-}}"
+          EFFECTIVE_KEY_PASS="${RELEASE_KEY_PASS:-${KEY_PASS:-}}"
+          EFFECTIVE_ALIAS="${RELEASE_ALIAS:-upload}"
+          RAW_KS="${{ github.workspace }}/release-raw-upload.jks"
+          GRADLE_KS="${{ github.workspace }}/my-upload-key.jks"
+          rm -f "$RAW_KS" "$GRADLE_KS"
+
+          if [ -n "$EFFECTIVE_B64" ] && [ -n "$EFFECTIVE_STORE_PASS" ] && [ -n "$EFFECTIVE_KEY_PASS" ]; then
+            if printf '%s' "$EFFECTIVE_B64" | tr -d '[:space:]' | base64 -d > "$RAW_KS" 2>/dev/null && [ -s "$RAW_KS" ]; then
+              if [ "$EFFECTIVE_ALIAS" = "upload" ]; then
+                mv "$RAW_KS" "$GRADLE_KS"
+                echo "enabled=true" >> "$GITHUB_OUTPUT"
+                echo "key_alias=upload" >> "$GITHUB_OUTPUT"
+                echo "STORE_PASSWORD_ACTIVE<<EOF" >> "$GITHUB_ENV"
+                echo "$EFFECTIVE_STORE_PASS" >> "$GITHUB_ENV"
+                echo "EOF" >> "$GITHUB_ENV"
+                echo "KEY_PASSWORD_ACTIVE<<EOF" >> "$GITHUB_ENV"
+                echo "$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
+                echo "EOF" >> "$GITHUB_ENV"
+              else
+                # app/build.gradle.kts signingConfigs.release stays untouched (keyAlias = "upload").
+                # Remap custom RELEASE_KEY_ALIAS into a temporary runner-only keystore so both APK and AAB sign cleanly.
+                if keytool -importkeystore \
+                  -srckeystore "$RAW_KS" -srcstorepass "$EFFECTIVE_STORE_PASS" -srcalias "$EFFECTIVE_ALIAS" -srckeypass "$EFFECTIVE_KEY_PASS" \
+                  -destkeystore "$GRADLE_KS" -deststorepass "$EFFECTIVE_STORE_PASS" -destalias "upload" -destkeypass "$EFFECTIVE_KEY_PASS" \
+                  -noprompt >/dev/null 2>&1; then
+                  rm -f "$RAW_KS"
+                  echo "enabled=true" >> "$GITHUB_OUTPUT"
+                  echo "key_alias=${EFFECTIVE_ALIAS}" >> "$GITHUB_OUTPUT"
+                  echo "STORE_PASSWORD_ACTIVE<<EOF" >> "$GITHUB_ENV"
+                  echo "$EFFECTIVE_STORE_PASS" >> "$GITHUB_ENV"
+                  echo "EOF" >> "$GITHUB_ENV"
+                  echo "KEY_PASSWORD_ACTIVE<<EOF" >> "$GITHUB_ENV"
+                  echo "$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
+                  echo "EOF" >> "$GITHUB_ENV"
+                  echo "Mapped custom RELEASE_KEY_ALIAS into runner-only upload alias keystore."
+                else
+                  rm -f "$RAW_KS" "$GRADLE_KS"
+                  echo "Warning: could not remap RELEASE_KEY_ALIAS='${EFFECTIVE_ALIAS}'; falling back to Debug APK build."
+                  echo "enabled=false" >> "$GITHUB_OUTPUT"
+                fi
+              fi
             else
-              rm -f "${{ github.workspace }}/my-upload-key.jks"
-              echo "Warning: KEYSTORE_BASE64 could not be decoded; falling back to Debug APK build."
+              rm -f "$RAW_KS" "$GRADLE_KS"
+              echo "Warning: release keystore base64 could not be decoded; falling back to Debug APK build."
               echo "enabled=false" >> "$GITHUB_OUTPUT"
             fi
           else
+            echo "No release signing secrets configured; falling back to permanent debug keystore."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -693,8 +750,8 @@ jobs:
         if: steps.signing.outputs.enabled == 'true'
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ env.STORE_PASSWORD_ACTIVE }}
+          KEY_PASSWORD: ${{ env.KEY_PASSWORD_ACTIVE }}
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
@@ -719,22 +776,69 @@ jobs:
 
       - name: Clean up decoded keystore
         if: always()
-        run: rm -f "${{ github.workspace }}/my-upload-key.jks"
+        run: rm -f "${{ github.workspace }}/my-upload-key.jks" "${{ github.workspace }}/release-raw-upload.jks"
 
       - name: Stage public release APK assets & SHA-256 checksums
+        id: stage_assets
         run: |
+          set -euo pipefail
           mkdir -p release-assets
           TAG="${{ steps.version.outputs.tag }}"
+          APK_OUT="release-assets/SnapVM-Studio-${TAG}-arm64-v8a.apk"
+          ATTEST_SUBJECTS="${APK_OUT}"
           if [ "${{ steps.signing.outputs.enabled }}" = "true" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk "release-assets/SnapVM-Studio-${TAG}-arm64-v8a.apk"
+            cp app/build/outputs/apk/release/app-release.apk "${APK_OUT}"
+            SIGNING_MODE="Private Release Key"
             if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
-              cp app/build/outputs/bundle/release/app-release.aab "release-assets/SnapVM-Studio-${TAG}-play-bundle.aab"
+              AAB_OUT="release-assets/SnapVM-Studio-${TAG}-play-bundle.aab"
+              cp app/build/outputs/bundle/release/app-release.aab "${AAB_OUT}"
+              ATTEST_SUBJECTS="${ATTEST_SUBJECTS},${AAB_OUT}"
             fi
           else
-            cp app/build/outputs/apk/debug/app-debug.apk "release-assets/SnapVM-Studio-${TAG}-arm64-v8a.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "${APK_OUT}"
+            SIGNING_MODE="Permanent Debug Fallback Key"
           fi
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
+
+          # Extract active signing certificate SHA-256 directly from the staged APK (supports v2/v3 via apksigner).
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android/sdk}}"
+          APKSIGNER_BIN=""
+          if command -v apksigner >/dev/null 2>&1; then
+            APKSIGNER_BIN="$(command -v apksigner)"
+          elif [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/build-tools" ]; then
+            APKSIGNER_BIN="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          ACTIVE_SHA=""
+          if [ -n "$APKSIGNER_BIN" ]; then
+            RAW_HEX="$("$APKSIGNER_BIN" verify --print-certs "${APK_OUT}" 2>/dev/null | grep -m1 'SHA-256 digest:' | sed -E 's/.*SHA-256 digest:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]' || true)"
+            if [ "${#RAW_HEX}" -eq 64 ]; then
+              ACTIVE_SHA="$(printf '%s' "$RAW_HEX" | sed -E 's/(..)/\1:/g; s/:$//')"
+            fi
+          fi
+          if [ -z "$ACTIVE_SHA" ] && command -v keytool >/dev/null 2>&1; then
+            RAW_HEX="$(keytool -printcert -jarfile "${APK_OUT}" 2>/dev/null | grep -m1 'SHA256:' | sed -E 's/.*SHA256:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:lower:]' '[:upper:]' || true)"
+            if [ "${#RAW_HEX}" -eq 64 ]; then
+              ACTIVE_SHA="$(printf '%s' "$RAW_HEX" | sed -E 's/(..)/\1:/g; s/:$//')"
+            fi
+          fi
+          if [ -z "$ACTIVE_SHA" ]; then
+            echo "ERROR: Could not extract active APK signing certificate SHA-256 from ${APK_OUT}" >&2
+            exit 1
+          fi
+          echo "signing_mode=${SIGNING_MODE}" >> "$GITHUB_OUTPUT"
+          echo "signing_sha256=${ACTIVE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "apk_filename=$(basename "${APK_OUT}")" >> "$GITHUB_OUTPUT"
+          echo "attest_subjects<<EOF" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${ATTEST_SUBJECTS}" | tr ',' '\n' >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+          echo "Active APK signing mode: ${SIGNING_MODE} | SHA-256: ${ACTIVE_SHA}"
           ls -lh release-assets
+
+      - name: Attest build provenance for release artifacts
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.publish_release)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ steps.stage_assets.outputs.attest_subjects }}
 
       - name: Upload workflow build artifacts
         uses: actions/upload-artifact@v4
@@ -798,7 +902,13 @@ jobs:
             - **SnapUEFI Custom Firmware & SnapDrivers Studio**: Branded firmware UI with persistent NVRAM, legacy `0x7C00` BIOS/MBR boot, built-in debugger, COM1 serial console, and open-source `SnapDrivers.iso` Aero/VirtIO/SoftGPU staging
             - **16 KB Page-Size Compliant**: All bundled `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned for Android 15–17, plus `app-debug-androidTest.apk` with 16 KB-aligned ABI marker
 
-            ### Install Instructions & Permanent Signing Verification
-            1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below and install directly over previous SnapVM Studio builds (no uninstall required).
-            2. Permanent Upgrade Signing Key SHA-256: `D6:24:E7:9F:12:BA:4C:DE:BE:7B:6C:EF:12:62:66:A3:E8:05:4B:45:D7:19:98:0B:60:4D:A8:35:2D:88:E3:7F` (Token `D624E79F12BA`).
-            3. Visit **[SnapVM Studio Desktop Site](https://bradley3398.github.io/Snap-VM-Studio/)** or **[SnapVM Studio Mobile App Site](https://bradley3398.github.io/Snap-VM-Studio/mobile.html)** for live Galaxy S25+ screenshots, interactive UI showcase, hardware matrix, and GPL-2.0 source verification.
+            ### Install Instructions & Signing / Provenance Verification
+            1. Download **`${{ steps.stage_assets.outputs.apk_filename }}`** below and install directly over builds signed with the same key.
+            2. Active Signing Mode: **${{ steps.stage_assets.outputs.signing_mode }}**
+            3. Active APK Signing Certificate SHA-256: `${{ steps.stage_assets.outputs.signing_sha256 }}`
+            4. Verify GitHub Build Provenance:
+               ```bash
+               gh attestation verify ${{ steps.stage_assets.outputs.apk_filename }} --repo ${{ github.repository }}
+               ```
+            5. **Quick notes:** Android may display an older-SDK prompt because `targetSdk = 28` is intentionally kept so rootless `execve()` of bundled QEMU/Box64 engines works inside `nativeLibraryDir`. The APK is large (~428 MB) because all three engines (QEMU 11.2.0 + VMVGA/DXVK-Native, SnapVM Linux tools, and Wine/Box64 runtimes) ship offline.
+            6. Visit **[SnapVM Studio Desktop Site](https://bradley3398.github.io/Snap-VM-Studio/)** or **[SnapVM Studio Mobile App Site](https://bradley3398.github.io/Snap-VM-Studio/mobile.html)** for screenshots, hardware matrix, and GPL-2.0 source verification.
