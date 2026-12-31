@@ -519,4 +519,71 @@ class Phase2D3d9ScreenTargetAhbTest {
             )
         )
     }
+
+    @Test
+    fun testD3d9AhbHookRunsBeforeAsyncReadbackAndEmitsPostD3d9Diag() {
+        val vmvgaScript = File("../scripts/phase2/build_qemu_vmvga_android.sh").readText()
+
+        // 1. vmsvga3d_dxvk_ahb_present_allowed helper exists at file scope and must NOT gate on
+        //    snapvm_force_cpu_readback or !s->screen_direct_active
+        val helperStart = vmvgaScript.indexOf("static bool vmsvga3d_dxvk_ahb_present_allowed(")
+        val helperEnd = vmvgaScript.indexOf("static bool vmsvga3d_screen_target_flush_live_mode(", helperStart)
+        assertTrue("Missing vmsvga3d_dxvk_ahb_present_allowed helper", helperStart > 0 && helperEnd > helperStart)
+        val helperBody = vmvgaScript.substring(helperStart, helperEnd)
+        assertFalse(
+            "vmsvga3d_dxvk_ahb_present_allowed must NOT block on snapvm_force_cpu_readback",
+            helperBody.contains("snapvm_force_cpu_readback")
+        )
+        assertFalse(
+            "vmsvga3d_dxvk_ahb_present_allowed must NOT block on screen_direct_active",
+            helperBody.contains("screen_direct_active")
+        )
+
+        // 2. D3D9 Screen-Target 3D-AHB fast-path runs strictly BEFORE async readback branch
+        val ahbHookIdx = vmvgaScript.indexOf(
+            "vmsvga3d_dxvk_present_surface_ahb(s->dxvk, surface->dxvk_surface, s->screen_width, s->screen_height)"
+        )
+        val asyncAnchorIdx = vmvgaScript.indexOf("if (allow_async && async_candidate &&", ahbHookIdx)
+        val syncAnchorIdx = vmvgaScript.indexOf("if (d3d9_resident) {\\n\"\n            \"                batch_readback =")
+        assertTrue("Missing AHB fast-path call inside vmsvga3d_screen_target_flush_live_mode", ahbHookIdx > 0)
+        assertTrue(
+            "AHB fast-path must appear strictly BEFORE async readback branch",
+            asyncAnchorIdx > ahbHookIdx
+        )
+        assertTrue(
+            "AHB fast-path call site must not be duplicated inside the sync readback branch",
+            Regex("""vmsvga3d_dxvk_present_surface_ahb\(s->dxvk,\s*surface->dxvk_surface""")
+                .findAll(vmvgaScript).count() == 1
+        )
+        assertTrue(
+            "AHB fast-path must gate on vmsvga3d_dxvk_ahb_present_allowed",
+            vmvgaScript.contains("vmsvga3d_dxvk_ahb_present_allowed(s, snapvm_force_sync_rb_env)")
+        )
+        assertTrue(
+            "AHB fast-path must clear dirty rects and reset write tracking before returning true",
+            vmvgaScript.substring(ahbHookIdx, asyncAnchorIdx).contains("state->screen_target_dirty_count = 0;") &&
+                vmvgaScript.substring(ahbHookIdx, asyncAnchorIdx).contains("vmsvga3d_screen_target_write_tracking_reset_live(")
+        )
+        assertFalse(
+            "Legacy rb_res_anchor hook must be gone",
+            syncAnchorIdx >= 0 && vmvgaScript.substring(0, syncAnchorIdx).contains("rb_res_anchor =")
+        )
+
+        // 3. post_d3d9_res emits independently of watchdog trips and includes qgeAhbFrames
+        assertTrue(vmvgaScript.contains("bool watchdog_window_due ="))
+        assertTrue(vmvgaScript.contains("if (watchdog_window_due || d3d9_res_due) {"))
+        assertTrue(vmvgaScript.contains("if (watchdog_window_due) {"))
+        assertTrue(
+            "diag_phase must prefer post_d3d9_res over initial when d3d9_res_due fires early",
+            vmvgaScript.contains("followup_due ? \\\"post_watchdog\\\" : (d3d9_res_due ? \\\"post_d3d9_res\\\"")
+        )
+        assertTrue(
+            "snapvm_diag_d3d9_res_emitted must be set on d3d9_res_due even before initial diag",
+            vmvgaScript.contains("} else if (d3d9_res_due) {\\n\"\n            \"                    snapvm_diag_d3d9_res_emitted = true;")
+        )
+        assertTrue(
+            "[SNAPVM-VMVGA-DIAG] must report qgeAhbFrames alongside qgeShmFrames",
+            vmvgaScript.contains("qgeShmFrames=%llu qgeAhbFrames=%llu qgeDpyUpdates=%llu")
+        )
+    }
 }
