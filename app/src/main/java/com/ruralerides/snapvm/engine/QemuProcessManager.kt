@@ -1850,6 +1850,7 @@ class QemuProcessManager(
                 val cleanQemuEnv = if (usesVmvgaSideBySideBinary) {
                     val optInTurnipIcd = resolvedTunerConfig.vmvgaVulkanIcdMode == VmvgaVulkanIcdMode.TURNIP_CUSTOM
                     val activeTurnipDriverId = VulkanDriverManager.getActiveDriverId(context).orEmpty()
+                    val isAdrenoHost = VulkanDriverManager.probeHostGpu(allowEglProbe = false).family.supportsTurnip
                     val vmvgaEnvConfig = buildVmvgaAttemptEnvironment(
                         nativeLibraryDir = preFlight.nativeLibraryDir,
                         cacheDir = context.cacheDir,
@@ -1860,7 +1861,8 @@ class QemuProcessManager(
                         disableGlAndSdlFallback = disableGlAndSdlFallback,
                         activeTurnipDriverId = activeTurnipDriverId,
                         enableTurnipSysmemFallback = resolvedTunerConfig.vmvgaTurnipSysmemFallback,
-                        forceSyncReadback = resolvedTunerConfig.vmvgaForceSyncReadback
+                        forceSyncReadback = resolvedTunerConfig.vmvgaForceSyncReadback,
+                        isAdrenoHost = isAdrenoHost
                     )
                     appendLog("SYSTEM", vmvgaEnvConfig.diagnosticSummary)
                     vmvgaEnvConfig.cleanEnv
@@ -4651,6 +4653,18 @@ class QemuProcessManager(
         forceKillProcessInternal()
     }
 
+    enum class TurnipDriverKind {
+        ANDROID_HAL_ADRENOTOOLS,
+        KHRONOS_ICD_V5,
+        INCOMPATIBLE
+    }
+
+    enum class TurnipLoaderBackend {
+        NONE,
+        ADRENOTOOLS_SHIM,
+        KHRONOS_GENERIC_LOADER
+    }
+
     companion object {
         // Keep QEMU TCG/worker threads above normal background apps while strictly below
         // Android THREAD_PRIORITY_URGENT_DISPLAY (-8) and THREAD_PRIORITY_AUDIO (-16).
@@ -5218,12 +5232,27 @@ class QemuProcessManager(
             val hasEntryPoints: Boolean,
             val hasKhrSurface: Boolean,
             val hasAndroidSurface: Boolean,
-            val hasAndroidAhb: Boolean
+            val hasAndroidAhb: Boolean,
+            val hasIcdGetInstanceProcAddr: Boolean = false,
+            val hasIcdNegotiateVersion: Boolean = false,
+            val hasAndroidHalMarkers: Boolean = false,
+            val isRealElfBinary: Boolean = false,
+            val driverKind: TurnipDriverKind = TurnipDriverKind.INCOMPATIBLE
         ) {
-            val supportsSurface: Boolean get() = hasEntryPoints && hasKhrSurface
+            val isAdrenoToolsHalCandidate: Boolean
+                get() = hasEntryPoints && hasKhrSurface &&
+                    (hasAndroidSurface || hasAndroidAhb || hasAndroidHalMarkers)
+
+            val isKhronosIcdV5Candidate: Boolean
+                get() = hasIcdGetInstanceProcAddr && hasKhrSurface &&
+                    (hasIcdNegotiateVersion || !isRealElfBinary)
+
+            val supportsSurface: Boolean
+                get() = driverKind != TurnipDriverKind.INCOMPATIBLE
 
             fun formatExtensionSummary(): String =
-                "VK_KHR_surface=${if (hasKhrSurface) "yes" else "no"}, " +
+                "kind=${driverKind.name}, " +
+                    "VK_KHR_surface=${if (hasKhrSurface) "yes" else "no"}, " +
                     "VK_KHR_android_surface=${if (hasAndroidSurface) "yes" else "no"}, " +
                     "VK_ANDROID_external_memory_android_hardware_buffer=${if (hasAndroidAhb) "yes" else "no"}"
         }
@@ -5233,13 +5262,41 @@ class QemuProcessManager(
             val usingTurnipFallback: Boolean,
             val loaderDir: File?,
             val diagnosticSummary: String,
-            val turnipIcdCapabilities: TurnipIcdCapabilities? = null
+            val turnipIcdCapabilities: TurnipIcdCapabilities? = null,
+            val loaderBackend: TurnipLoaderBackend = TurnipLoaderBackend.NONE
         )
 
+        private const val SNAP_ADRENOTOOLS_VK_SHIM_SO = "libsnap_adrenotools_vk.so"
+
+        private val SNAP_ADRENOTOOLS_ENV_KEYS = listOf(
+            "SNAPVM_ADRENOTOOLS_DRIVER_DIR",
+            "SNAPVM_ADRENOTOOLS_DRIVER_NAME",
+            "SNAPVM_ADRENOTOOLS_HOOK_DIR",
+            "SNAPVM_ADRENOTOOLS_TMP_DIR",
+            "SNAPVM_ADRENOTOOLS_TURBO"
+        )
+
+        private fun ensureTrailingSlash(path: String): String =
+            if (path.endsWith("/")) path else "$path/"
+
+        internal fun hasAdrenoToolsShimStack(nativeLibraryDir: String): Boolean {
+            if (nativeLibraryDir.isBlank()) return false
+            val dir = File(nativeLibraryDir)
+            if (!dir.isDirectory) return false
+            return listOf(
+                SNAP_ADRENOTOOLS_VK_SHIM_SO,
+                "libadrenotools.so",
+                "libhook_impl.so",
+                "libmain_hook.so"
+            ).all { File(dir, it).isFile }
+        }
+
         /**
-         * Inspects a Turnip/Freedreno ICD manifest and its referenced `.so` binary for Vulkan entry
-         * points, `VK_KHR_surface`, `VK_KHR_android_surface`, and
-         * `VK_ANDROID_external_memory_android_hardware_buffer` (3D-AHB direct scanout support).
+         * Inspects a Turnip/Freedreno ICD manifest and its referenced `.so` binary to classify
+         * whether it is an Android HAL / AdrenoTools driver (`ANDROID_HAL_ADRENOTOOLS`, routed
+         * through `libsnap_adrenotools_vk.so` for Android WSI + 3D-AHB) or a desktop Khronos v5
+         * ICD (`KHRONOS_ICD_V5`, requiring `vk_icdNegotiateLoaderICDInterfaceVersion` +
+         * `vk_icdGetInstanceProcAddr`).
          */
         fun inspectTurnipIcdCapabilities(icdFile: File): TurnipIcdCapabilities? {
             if (!icdFile.isFile) return null
@@ -5267,15 +5324,48 @@ class QemuProcessManager(
             }
             if (!libFile.isFile || libFile.length() < 16L) return null
             return runCatching {
-                val content = libFile.readBytes().toString(Charsets.ISO_8859_1)
+                val bytes = libFile.readBytes()
+                val isRealElf = bytes.size >= 64 &&
+                    bytes[0] == 0x7F.toByte() &&
+                    bytes[1] == 'E'.code.toByte() &&
+                    bytes[2] == 'L'.code.toByte() &&
+                    bytes[3] == 'F'.code.toByte()
+                val content = bytes.toString(Charsets.ISO_8859_1)
+                val hasIcdGipa = content.contains("vk_icdGetInstanceProcAddr")
+                val hasVkGipa = content.contains("vkGetInstanceProcAddr")
+                val hasEntryPoints = hasIcdGipa || hasVkGipa
+                val hasIcdNegotiate = content.contains("vk_icdNegotiateLoaderICDInterfaceVersion")
+                val hasKhrSurface = content.contains("VK_KHR_surface")
+                val hasAndroidSurface = content.contains("VK_KHR_android_surface")
+                val hasAndroidAhb = content.contains("VK_ANDROID_external_memory_android_hardware_buffer")
+                val lowerName = libFile.name.lowercase(Locale.US)
+                val hasAndroidHalMarkers = lowerName.startsWith("vulkan.") ||
+                    content.contains("HMI\u0000") ||
+                    content.contains("libnativewindow.so") ||
+                    content.contains("libhardware.so") ||
+                    content.contains("libandroid.so") ||
+                    content.contains("android_get_application_target_sdk_version")
+
+                val isHal = hasEntryPoints && hasKhrSurface &&
+                    (hasAndroidSurface || hasAndroidAhb || hasAndroidHalMarkers)
+                val isKhronosV5 = hasIcdGipa && hasKhrSurface && (hasIcdNegotiate || !isRealElf)
+                val kind = when {
+                    isHal -> TurnipDriverKind.ANDROID_HAL_ADRENOTOOLS
+                    isKhronosV5 -> TurnipDriverKind.KHRONOS_ICD_V5
+                    else -> TurnipDriverKind.INCOMPATIBLE
+                }
                 TurnipIcdCapabilities(
                     icdFile = icdFile,
                     libraryPath = libFile.absolutePath,
-                    hasEntryPoints = content.contains("vk_icdGetInstanceProcAddr") ||
-                        content.contains("vkGetInstanceProcAddr"),
-                    hasKhrSurface = content.contains("VK_KHR_surface"),
-                    hasAndroidSurface = content.contains("VK_KHR_android_surface"),
-                    hasAndroidAhb = content.contains("VK_ANDROID_external_memory_android_hardware_buffer")
+                    hasEntryPoints = hasEntryPoints,
+                    hasKhrSurface = hasKhrSurface,
+                    hasAndroidSurface = hasAndroidSurface,
+                    hasAndroidAhb = hasAndroidAhb,
+                    hasIcdGetInstanceProcAddr = hasIcdGipa,
+                    hasIcdNegotiateVersion = hasIcdNegotiate,
+                    hasAndroidHalMarkers = hasAndroidHalMarkers,
+                    isRealElfBinary = isRealElf,
+                    driverKind = kind
                 )
             }.getOrNull()
         }
@@ -5283,7 +5373,10 @@ class QemuProcessManager(
         internal fun describeTurnipIcdFailure(
             icdFile: File?,
             caps: TurnipIcdCapabilities?,
-            cleanEnvIcd: String?
+            cleanEnvIcd: String?,
+            isAdrenoHost: Boolean = true,
+            hasAdrenoToolsStack: Boolean = false,
+            hasGenericLoader: Boolean = false
         ): String = when {
             icdFile == null ->
                 "no Turnip ICD JSON or libvulkan_freedreno.so staged in drivers/custom_gpu_drivers/gpu_drivers/jniLibs"
@@ -5293,6 +5386,14 @@ class QemuProcessManager(
                 "${File(caps.libraryPath).name} missing vk_icdGetInstanceProcAddr/vkGetInstanceProcAddr"
             !caps.hasKhrSurface ->
                 "${File(caps.libraryPath).name} missing VK_KHR_surface (${caps.formatExtensionSummary()})"
+            caps.isAdrenoToolsHalCandidate && !isAdrenoHost && !caps.isKhronosIcdV5Candidate ->
+                "${File(caps.libraryPath).name} is an Android Adreno HAL driver (non-Adreno host and missing Khronos v5 vk_icdNegotiateLoaderICDInterfaceVersion)"
+            caps.isAdrenoToolsHalCandidate && !hasAdrenoToolsStack && !caps.isKhronosIcdV5Candidate ->
+                "${File(caps.libraryPath).name} is an Android HAL driver requiring $SNAP_ADRENOTOOLS_VK_SHIM_SO/libadrenotools.so and lacks Khronos v5 vk_icdNegotiateLoaderICDInterfaceVersion"
+            !caps.isAdrenoToolsHalCandidate && !caps.isKhronosIcdV5Candidate ->
+                "${File(caps.libraryPath).name} missing Khronos v5 vk_icdNegotiateLoaderICDInterfaceVersion + vk_icdGetInstanceProcAddr (${caps.formatExtensionSummary()})"
+            caps.isKhronosIcdV5Candidate && !hasGenericLoader ->
+                "Khronos ICD ${File(caps.libraryPath).name} ready but libvulkan_loader_generic.so missing in nativeLibraryDir"
             cleanEnvIcd.isNullOrBlank() ->
                 "ICD path ${icdFile.absolutePath} blocked by EngineModeRouter path policy"
             else -> "unknown"
@@ -5300,8 +5401,8 @@ class QemuProcessManager(
 
         /**
          * Verifies that a Turnip/Freedreno ICD manifest points to an existing `.so` library that
-         * advertises Vulkan entry points (`vk_icdGetInstanceProcAddr` / `vkGetInstanceProcAddr`)
-         * and `VK_KHR_surface`, preventing Attempt 2 from loading an incompatible headless-only ICD.
+         * qualifies as either an Android HAL AdrenoTools driver or a Khronos v5 ICD with
+         * `VK_KHR_surface`, preventing Attempt 2 from loading an incompatible headless-only ICD.
          */
         fun verifyTurnipIcdSupportsSurface(icdFile: File): Boolean =
             inspectTurnipIcdCapabilities(icdFile)?.supportsSurface == true
@@ -5414,7 +5515,8 @@ class QemuProcessManager(
             disableGlAndSdlFallback: Boolean = false,
             activeTurnipDriverId: String = "",
             enableTurnipSysmemFallback: Boolean = false,
-            forceSyncReadback: Boolean = false
+            forceSyncReadback: Boolean = false,
+            isAdrenoHost: Boolean = true
         ): VmvgaVulkanAttemptConfig {
             val vmvgaExtra = linkedMapOf<String, String>()
             extraEnv.forEach { (k, v) ->
@@ -5505,12 +5607,15 @@ class QemuProcessManager(
                 ).also(applyVmvgaDxvkEnv)
                 cleanEnv.remove("SNAPVM_DXVK_VULKAN_LIB")
                 cleanEnv.remove("TU_DEBUG")
+                cleanEnv.remove("VK_LOADER_DEBUG")
+                SNAP_ADRENOTOOLS_ENV_KEYS.forEach { cleanEnv.remove(it) }
                 val cacheDiag = "DXVK_STATE_CACHE=${cleanEnv["DXVK_STATE_CACHE"] ?: "0"}, DXVK_STATE_CACHE_PATH=${cleanEnv["DXVK_STATE_CACHE_PATH"] ?: "UNWRITABLE"}"
                 return VmvgaVulkanAttemptConfig(
                     cleanEnv = cleanEnv,
                     usingTurnipFallback = false,
                     loaderDir = null,
-                    diagnosticSummary = "[VMVGA-VULKAN] Attempt 1: using Android system /system/lib64/libvulkan.so (VK_ICD_FILENAMES unset, vmvga_vk_loader disabled, $cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})"
+                    diagnosticSummary = "[VMVGA-VULKAN] Attempt 1: using Android system /system/lib64/libvulkan.so (VK_ICD_FILENAMES unset, vmvga_vk_loader disabled, $cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})",
+                    loaderBackend = TurnipLoaderBackend.NONE
                 )
             }
 
@@ -5520,54 +5625,131 @@ class QemuProcessManager(
                 activeTurnipDriverId = activeTurnipDriverId
             )
             val turnipCaps = turnipIcd?.let { inspectTurnipIcdCapabilities(it) }
-            val verifiedIcd = turnipIcd?.takeIf { turnipCaps?.supportsSurface == true }
+            val hasAdrenoToolsStack = hasAdrenoToolsShimStack(nativeLibraryDir)
+            val hasGenericLoader = File(nativeLibraryDir, "libvulkan_loader_generic.so").isFile
+
+            // Path 2: Route AdrenoTools / Android-HAL Turnip drivers on Adreno devices through our
+            // 16 KB-aligned libsnap_adrenotools_vk.so shim (preserving VK_KHR_android_surface +
+            // VK_ANDROID_external_memory_android_hardware_buffer for 3D-AHB).
+            // CRITICAL recursion guard: NEVER stage a shadowing vmvga_vk_loader/libvulkan.so on
+            // LD_LIBRARY_PATH so adrenotools_open_libvulkan() opens /system/lib64/libvulkan.so cleanly.
+            if (isAdrenoHost && turnipCaps != null && turnipCaps.isAdrenoToolsHalCandidate && hasAdrenoToolsStack) {
+                val driverSoFile = File(turnipCaps.libraryPath)
+                val driverParentDir = driverSoFile.parentFile
+                val driverPathAllowed = driverParentDir != null &&
+                    EngineModeRouter.isAllowedQemuEnvEntry("SNAPVM_ADRENOTOOLS_DRIVER_DIR", driverParentDir.absolutePath)
+                if (driverPathAllowed) {
+                    val cleanEnv = EngineModeRouter.buildCleanQemuEnvironment(
+                        nativeLibraryDir = nativeLibraryDir,
+                        cacheDir = cacheDir,
+                        filesDir = vmSessionDir,
+                        extraEnv = vmvgaExtra,
+                        vmvgaTurnipIcdJsonPath = null
+                    ).also(applyVmvgaDxvkEnv)
+                    cleanEnv.remove("VK_ICD_FILENAMES")
+                    cleanEnv.remove("VK_DRIVER_FILES")
+                    cleanEnv.remove("VK_LOADER_DEBUG")
+                    val adrenoTmpDir = File(cacheDir, "adrenotools_tmp").apply { runCatching { mkdirs() } }
+                    val shimFile = File(nativeLibraryDir, SNAP_ADRENOTOOLS_VK_SHIM_SO)
+                    cleanEnv["SNAPVM_DXVK_VULKAN_LIB"] = shimFile.absolutePath
+                    cleanEnv["SNAPVM_ADRENOTOOLS_DRIVER_DIR"] = ensureTrailingSlash(driverParentDir.absolutePath)
+                    cleanEnv["SNAPVM_ADRENOTOOLS_DRIVER_NAME"] = driverSoFile.name
+                    cleanEnv["SNAPVM_ADRENOTOOLS_HOOK_DIR"] = ensureTrailingSlash(nativeLibraryDir.trim())
+                    cleanEnv["SNAPVM_ADRENOTOOLS_TMP_DIR"] = ensureTrailingSlash(adrenoTmpDir.absolutePath)
+                    if (enableTurnipSysmemFallback) {
+                        cleanEnv["TU_DEBUG"] = "sysmem"
+                    } else {
+                        cleanEnv.remove("TU_DEBUG")
+                    }
+                    val cacheDiag = "DXVK_STATE_CACHE=${cleanEnv["DXVK_STATE_CACHE"] ?: "0"}, DXVK_STATE_CACHE_PATH=${cleanEnv["DXVK_STATE_CACHE_PATH"] ?: "UNWRITABLE"}"
+                    val extDiag = ", ${turnipCaps.formatExtensionSummary()}"
+                    val sysmemDiag = if (enableTurnipSysmemFallback) ", TU_DEBUG=sysmem" else ""
+                    return VmvgaVulkanAttemptConfig(
+                        cleanEnv = cleanEnv,
+                        usingTurnipFallback = true,
+                        loaderDir = null,
+                        diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 (AdrenoTools Android-WSI HAL): driver=${driverSoFile.name}, SNAPVM_DXVK_VULKAN_LIB=${shimFile.absolutePath} (no vmvga_vk_loader shadowing)$extDiag$sysmemDiag, $cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]}",
+                        turnipIcdCapabilities = turnipCaps,
+                        loaderBackend = TurnipLoaderBackend.ADRENOTOOLS_SHIM
+                    )
+                }
+            }
+
+            // Path 1: Khronos v5 ICD fallback via libvulkan_loader_generic.so with driver-dir
+            // LD_LIBRARY_PATH + VK_LOADER_DEBUG=error,warn,driver diagnostics.
+            val khronosVerifiedIcd = turnipIcd?.takeIf { turnipCaps?.isKhronosIcdV5Candidate == true }
             val cleanEnv = EngineModeRouter.buildCleanQemuEnvironment(
                 nativeLibraryDir = nativeLibraryDir,
                 cacheDir = cacheDir,
                 filesDir = vmSessionDir,
                 extraEnv = vmvgaExtra,
-                vmvgaTurnipIcdJsonPath = verifiedIcd?.absolutePath
+                vmvgaTurnipIcdJsonPath = khronosVerifiedIcd?.absolutePath
             ).also(applyVmvgaDxvkEnv)
+            SNAP_ADRENOTOOLS_ENV_KEYS.forEach { cleanEnv.remove(it) }
             val cacheDiag = "DXVK_STATE_CACHE=${cleanEnv["DXVK_STATE_CACHE"] ?: "0"}, DXVK_STATE_CACHE_PATH=${cleanEnv["DXVK_STATE_CACHE_PATH"] ?: "UNWRITABLE"}"
-            if (verifiedIcd != null && cleanEnv["VK_ICD_FILENAMES"] != null) {
+            if (khronosVerifiedIcd != null && turnipCaps != null && cleanEnv["VK_ICD_FILENAMES"] != null && hasGenericLoader) {
                 val loaderDir = stageVmvgaTurnipVulkanLoaderDir(vmSessionDir, nativeLibraryDir)
                 if (loaderDir != null) {
-                    cleanEnv["LD_LIBRARY_PATH"] = "${loaderDir.absolutePath}:${cleanEnv["LD_LIBRARY_PATH"]}"
+                    val driverParentDir = File(turnipCaps.libraryPath).parentFile?.absolutePath
+                        ?.takeIf { it.isNotBlank() && EngineModeRouter.isAllowedQemuEnvEntry("LD_LIBRARY_PATH", it) }
+                    val ldParts = linkedSetOf<String>()
+                    ldParts.add(loaderDir.absolutePath)
+                    cleanEnv["LD_LIBRARY_PATH"].orEmpty()
+                        .split(':')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach { ldParts.add(it) }
+                    if (!driverParentDir.isNullOrBlank()) {
+                        ldParts.add(driverParentDir)
+                    }
+                    cleanEnv["LD_LIBRARY_PATH"] = ldParts.joinToString(":")
                     val stagedVulkanSo = File(loaderDir, "libvulkan.so")
                     cleanEnv["SNAPVM_DXVK_VULKAN_LIB"] = stagedVulkanSo.absolutePath
+                    cleanEnv["VK_LOADER_DEBUG"] = "error,warn,driver"
                 } else {
                     cleanEnv.remove("SNAPVM_DXVK_VULKAN_LIB")
+                    cleanEnv.remove("VK_LOADER_DEBUG")
                 }
                 if (enableTurnipSysmemFallback) {
                     cleanEnv["TU_DEBUG"] = "sysmem"
                 } else {
                     cleanEnv.remove("TU_DEBUG")
                 }
-                val extDiag = turnipCaps?.formatExtensionSummary()?.let { ", $it" }.orEmpty()
+                val extDiag = ", ${turnipCaps.formatExtensionSummary()}"
                 val sysmemDiag = if (enableTurnipSysmemFallback) ", TU_DEBUG=sysmem" else ""
                 return VmvgaVulkanAttemptConfig(
                     cleanEnv = cleanEnv,
                     usingTurnipFallback = true,
                     loaderDir = loaderDir,
-                    diagnosticSummary = "[VMVGA-VULKAN] Attempt 2: verified Turnip/Freedreno ICD active for DXVK: VK_ICD_FILENAMES=${cleanEnv["VK_ICD_FILENAMES"]}" +
-                        (if (loaderDir != null) " (Khronos loader=${loaderDir.name}, SNAPVM_DXVK_VULKAN_LIB=${cleanEnv["SNAPVM_DXVK_VULKAN_LIB"]})" else "") +
+                    diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 (Khronos ICD v5): verified Turnip/Freedreno ICD active for DXVK: VK_ICD_FILENAMES=${cleanEnv["VK_ICD_FILENAMES"]}" +
+                        (if (loaderDir != null) " (Khronos loader=${loaderDir.name}, SNAPVM_DXVK_VULKAN_LIB=${cleanEnv["SNAPVM_DXVK_VULKAN_LIB"]}, VK_LOADER_DEBUG=error,warn,driver)" else "") +
                         "$extDiag$sysmemDiag, $cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]}",
-                    turnipIcdCapabilities = turnipCaps
+                    turnipIcdCapabilities = turnipCaps,
+                    loaderBackend = TurnipLoaderBackend.KHRONOS_GENERIC_LOADER
                 )
             }
+            val preCleanEnvIcd = cleanEnv["VK_ICD_FILENAMES"]
+            cleanEnv.remove("VK_ICD_FILENAMES")
+            cleanEnv.remove("VK_DRIVER_FILES")
+            cleanEnv.remove("VK_LOADER_DEBUG")
             cleanEnv.remove("SNAPVM_DXVK_VULKAN_LIB")
             cleanEnv.remove("TU_DEBUG")
+            SNAP_ADRENOTOOLS_ENV_KEYS.forEach { cleanEnv.remove(it) }
             val failureReason = describeTurnipIcdFailure(
                 icdFile = turnipIcd,
                 caps = turnipCaps,
-                cleanEnvIcd = cleanEnv["VK_ICD_FILENAMES"]
+                cleanEnvIcd = if (khronosVerifiedIcd != null) preCleanEnvIcd else null,
+                isAdrenoHost = isAdrenoHost,
+                hasAdrenoToolsStack = hasAdrenoToolsStack,
+                hasGenericLoader = hasGenericLoader
             )
             return VmvgaVulkanAttemptConfig(
                 cleanEnv = cleanEnv,
                 usingTurnipFallback = false,
                 loaderDir = null,
-                diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 Turnip ICD unavailable or missing VK_KHR_surface — keeping Android system /system/lib64/libvulkan.so (reason=$failureReason, $cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})",
-                turnipIcdCapabilities = turnipCaps
+                diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 Turnip ICD unavailable or incompatible — keeping Android system /system/lib64/libvulkan.so (reason=$failureReason, $cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})",
+                turnipIcdCapabilities = turnipCaps,
+                loaderBackend = TurnipLoaderBackend.NONE
             )
         }
 

@@ -7,6 +7,7 @@ import com.ruralerides.snapvm.engine.ThermalThrottleGovernor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -207,11 +208,11 @@ class TurnipIcdAndThermalStabilityTest {
                 headlessCfg.diagnosticSummary.contains("missing VK_KHR_surface")
             )
 
-            // 3. Valid Turnip ICD (even with escaped slashes in JSON) -> Attempt 2 activates Turnip fallback!
+            // 3. Valid Khronos v5 Turnip ICD (even with escaped slashes in JSON) -> Attempt 2 activates Path 1!
             headlessSo.writeBytes(
                 buildSyntheticElf64(
                     pAlign = 0x1000L,
-                    embeddedAscii = "vk_icdGetInstanceProcAddr\u0000VK_KHR_surface\u0000VK_KHR_android_surface\u0000"
+                    embeddedAscii = "vk_icdGetInstanceProcAddr\u0000vk_icdNegotiateLoaderICDInterfaceVersion\u0000VK_KHR_surface\u0000"
                 )
             )
             val validCfg = QemuProcessManager.buildVmvgaAttemptEnvironment(
@@ -222,14 +223,243 @@ class TurnipIcdAndThermalStabilityTest {
                 useVmvgaTurnipIcdFallback = true
             )
             assertTrue(
-                "Attempt 2 must activate Turnip fallback when valid ICD exists: ${validCfg.diagnosticSummary}",
+                "Attempt 2 must activate Khronos v5 Turnip fallback when valid ICD exists: ${validCfg.diagnosticSummary}",
                 validCfg.usingTurnipFallback
             )
+            assertEquals(QemuProcessManager.TurnipLoaderBackend.KHRONOS_GENERIC_LOADER, validCfg.loaderBackend)
             assertEquals(icdFile.absolutePath, validCfg.cleanEnv["VK_ICD_FILENAMES"])
             assertEquals(icdFile.absolutePath, validCfg.cleanEnv["VK_DRIVER_FILES"])
+            assertEquals("error,warn,driver", validCfg.cleanEnv["VK_LOADER_DEBUG"])
+            assertTrue(
+                "Khronos v5 path must append driver directory to LD_LIBRARY_PATH",
+                validCfg.cleanEnv["LD_LIBRARY_PATH"].orEmpty().split(':').contains(driverDir.absolutePath)
+            )
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    private fun stageAdrenoToolsNativeStack(nativeDir: File) {
+        val elf16k = buildSyntheticElf64(pAlign = 0x4000L)
+        listOf(
+            "libsnap_adrenotools_vk.so",
+            "libadrenotools.so",
+            "libhook_impl.so",
+            "libmain_hook.so"
+        ).forEach { name ->
+            File(nativeDir, name).writeBytes(elf16k)
+        }
+    }
+
+    @Test
+    fun buildVmvgaAttemptEnvironment_path2AdrenoToolsHalWiresShimAndEnforcesRecursionGuard() {
+        val root = Files.createTempDirectory("snapvm_adrenotools_path2").toFile()
+        try {
+            val filesDir = File(root, "files").apply { mkdirs() }
+            val cacheDir = File(root, "cache").apply { mkdirs() }
+            val sessionDir = File(root, "session").apply { mkdirs() }
+            val nativeDir = File(root, "native").apply { mkdirs() }
+            stageAdrenoToolsNativeStack(nativeDir)
+            File(nativeDir, "libvulkan_loader_generic.so").writeBytes(buildSyntheticElf64(pAlign = 0x4000L))
+
+            val driverId = "Turnip_v27.0.0-R4-Unified_1798058550"
+            val driverDir = File(filesDir, "custom_gpu_drivers/$driverId").apply { mkdirs() }
+            val turnipSo = File(driverDir, "vulkan.ad0830.so").apply {
+                writeBytes(
+                    buildSyntheticElf64(
+                        pAlign = 0x4000L,
+                        embeddedAscii = "vk_icdGetInstanceProcAddr\u0000VK_KHR_surface\u0000VK_KHR_android_surface\u0000VK_ANDROID_external_memory_android_hardware_buffer\u0000libnativewindow.so\u0000"
+                    )
+                )
+            }
+            File(driverDir, "freedreno_icd.json").writeText(
+                """{"file_format_version":"1.0.0","ICD":{"library_path":"${turnipSo.absolutePath}","api_version":"1.3.296"}}"""
+            )
+
+            // Path 2 active on Adreno host
+            val cfg = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = nativeDir.absolutePath,
+                cacheDir = cacheDir,
+                vmSessionDir = sessionDir,
+                filesDir = filesDir,
+                useVmvgaTurnipIcdFallback = true,
+                activeTurnipDriverId = driverId,
+                enableTurnipSysmemFallback = true,
+                isAdrenoHost = true
+            )
+            assertTrue("Path 2 AdrenoTools HAL must activate: ${cfg.diagnosticSummary}", cfg.usingTurnipFallback)
+            assertEquals(QemuProcessManager.TurnipLoaderBackend.ADRENOTOOLS_SHIM, cfg.loaderBackend)
+            assertEquals(QemuProcessManager.TurnipDriverKind.ANDROID_HAL_ADRENOTOOLS, cfg.turnipIcdCapabilities?.driverKind)
+            assertEquals(File(nativeDir, "libsnap_adrenotools_vk.so").absolutePath, cfg.cleanEnv["SNAPVM_DXVK_VULKAN_LIB"])
+            assertEquals("${driverDir.absolutePath}/", cfg.cleanEnv["SNAPVM_ADRENOTOOLS_DRIVER_DIR"])
+            assertEquals(turnipSo.name, cfg.cleanEnv["SNAPVM_ADRENOTOOLS_DRIVER_NAME"])
+            assertEquals("${nativeDir.absolutePath}/", cfg.cleanEnv["SNAPVM_ADRENOTOOLS_HOOK_DIR"])
+            val tmpDir = cfg.cleanEnv["SNAPVM_ADRENOTOOLS_TMP_DIR"]
+            assertNotNull(tmpDir)
+            assertTrue("SNAPVM_ADRENOTOOLS_TMP_DIR must end with '/'", tmpDir!!.endsWith("/"))
+            assertTrue("SNAPVM_ADRENOTOOLS_TMP_DIR must exist", File(tmpDir).isDirectory)
+            assertEquals("sysmem", cfg.cleanEnv["TU_DEBUG"])
+
+            // CRITICAL recursion guard: NO vmvga_vk_loader shadowing and NO Khronos ICD env vars
+            assertNull("Path 2 must never stage vmvga_vk_loader", cfg.loaderDir)
+            assertFalse(
+                "LD_LIBRARY_PATH must never contain vmvga_vk_loader under Path 2",
+                cfg.cleanEnv["LD_LIBRARY_PATH"].orEmpty().contains("vmvga_vk_loader")
+            )
+            assertNull(cfg.cleanEnv["VK_ICD_FILENAMES"])
+            assertNull(cfg.cleanEnv["VK_DRIVER_FILES"])
+            assertNull(cfg.cleanEnv["VK_LOADER_DEBUG"])
+
+            // SYSTEM_DEFAULT (Attempt 1) must strip all AdrenoTools and Turnip env vars
+            val sysCfg = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = nativeDir.absolutePath,
+                cacheDir = cacheDir,
+                vmSessionDir = sessionDir,
+                filesDir = filesDir,
+                extraEnv = mapOf(
+                    "SNAPVM_DXVK_VULKAN_LIB" to "/should/be/stripped.so",
+                    "SNAPVM_ADRENOTOOLS_DRIVER_DIR" to "/should/be/stripped/",
+                    "TU_DEBUG" to "sysmem"
+                ),
+                useVmvgaTurnipIcdFallback = false,
+                activeTurnipDriverId = driverId,
+                isAdrenoHost = true
+            )
+            assertFalse(sysCfg.usingTurnipFallback)
+            assertEquals(QemuProcessManager.TurnipLoaderBackend.NONE, sysCfg.loaderBackend)
+            assertNull(sysCfg.cleanEnv["SNAPVM_DXVK_VULKAN_LIB"])
+            assertNull(sysCfg.cleanEnv["SNAPVM_ADRENOTOOLS_DRIVER_DIR"])
+            assertNull(sysCfg.cleanEnv["SNAPVM_ADRENOTOOLS_DRIVER_NAME"])
+            assertNull(sysCfg.cleanEnv["SNAPVM_ADRENOTOOLS_HOOK_DIR"])
+            assertNull(sysCfg.cleanEnv["SNAPVM_ADRENOTOOLS_TMP_DIR"])
+            assertNull(sysCfg.cleanEnv["TU_DEBUG"])
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun buildVmvgaAttemptEnvironment_classifiesAndSafelyFallsBackOnIncompatibleOrNonAdrenoDrivers() {
+        val root = Files.createTempDirectory("snapvm_turnip_safeguards").toFile()
+        try {
+            val filesDir = File(root, "files").apply { mkdirs() }
+            val cacheDir = File(root, "cache").apply { mkdirs() }
+            val sessionDir = File(root, "session").apply { mkdirs() }
+            val nativeWithGenericOnly = File(root, "native_generic_only").apply { mkdirs() }
+            File(nativeWithGenericOnly, "libvulkan_loader_generic.so").writeBytes(buildSyntheticElf64(pAlign = 0x4000L))
+            val nativeWithFullStack = File(root, "native_full").apply { mkdirs() }
+            stageAdrenoToolsNativeStack(nativeWithFullStack)
+            File(nativeWithFullStack, "libvulkan_loader_generic.so").writeBytes(buildSyntheticElf64(pAlign = 0x4000L))
+
+            // Case 1: Real ELF Android HAL Turnip driver (no vk_icdNegotiateLoaderICDInterfaceVersion)
+            // when AdrenoTools shim is missing -> MUST NOT pass to libvulkan_loader_generic.so (-9 prevention)
+            val halDir = File(filesDir, "custom_gpu_drivers/hal_only").apply { mkdirs() }
+            val halSo = File(halDir, "vulkan.adreno.so").apply {
+                writeBytes(
+                    buildSyntheticElf64(
+                        pAlign = 0x4000L,
+                        embeddedAscii = "vk_icdGetInstanceProcAddr\u0000VK_KHR_surface\u0000VK_KHR_android_surface\u0000HMI\u0000"
+                    )
+                )
+            }
+            File(halDir, "freedreno_icd.json").writeText(
+                """{"file_format_version":"1.0.0","ICD":{"library_path":"${halSo.absolutePath}","api_version":"1.3.0"}}"""
+            )
+            val missingShimCfg = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = nativeWithGenericOnly.absolutePath,
+                cacheDir = cacheDir,
+                vmSessionDir = sessionDir,
+                filesDir = filesDir,
+                useVmvgaTurnipIcdFallback = true,
+                activeTurnipDriverId = "hal_only",
+                isAdrenoHost = true
+            )
+            assertFalse("HAL driver must not fall through to Khronos generic loader", missingShimCfg.usingTurnipFallback)
+            assertEquals(QemuProcessManager.TurnipLoaderBackend.NONE, missingShimCfg.loaderBackend)
+            assertNull(missingShimCfg.cleanEnv["VK_ICD_FILENAMES"])
+            assertNull(missingShimCfg.cleanEnv["SNAPVM_DXVK_VULKAN_LIB"])
+            assertTrue(
+                "Expected missing AdrenoTools stack reason: ${missingShimCfg.diagnosticSummary}",
+                missingShimCfg.diagnosticSummary.contains("libsnap_adrenotools_vk.so")
+            )
+
+            // Case 2: Same Android HAL driver on non-Adreno host -> clean fallback to System Vulkan
+            val nonAdrenoCfg = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = nativeWithFullStack.absolutePath,
+                cacheDir = cacheDir,
+                vmSessionDir = sessionDir,
+                filesDir = filesDir,
+                useVmvgaTurnipIcdFallback = true,
+                activeTurnipDriverId = "hal_only",
+                isAdrenoHost = false
+            )
+            assertFalse("Android HAL Turnip must not load on non-Adreno host", nonAdrenoCfg.usingTurnipFallback)
+            assertEquals(QemuProcessManager.TurnipLoaderBackend.NONE, nonAdrenoCfg.loaderBackend)
+            assertTrue(
+                "Expected non-Adreno host reason: ${nonAdrenoCfg.diagnosticSummary}",
+                nonAdrenoCfg.diagnosticSummary.contains("non-Adreno")
+            )
+
+            // Case 3: Real ELF lacking both Android HAL markers and vk_icdNegotiateLoaderICDInterfaceVersion -> INCOMPATIBLE
+            val brokenDir = File(filesDir, "custom_gpu_drivers/broken_elf").apply { mkdirs() }
+            val brokenSo = File(brokenDir, "libvulkan_broken.so").apply {
+                writeBytes(
+                    buildSyntheticElf64(
+                        pAlign = 0x4000L,
+                        embeddedAscii = "vk_icdGetInstanceProcAddr\u0000VK_KHR_surface\u0000"
+                    )
+                )
+            }
+            val brokenIcd = File(brokenDir, "freedreno_icd.json").apply {
+                writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"${brokenSo.absolutePath}","api_version":"1.3.0"}}""")
+            }
+            val brokenCaps = QemuProcessManager.inspectTurnipIcdCapabilities(brokenIcd)
+            assertNotNull(brokenCaps)
+            assertEquals(QemuProcessManager.TurnipDriverKind.INCOMPATIBLE, brokenCaps!!.driverKind)
+            val brokenCfg = QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = nativeWithFullStack.absolutePath,
+                cacheDir = cacheDir,
+                vmSessionDir = sessionDir,
+                filesDir = filesDir,
+                useVmvgaTurnipIcdFallback = true,
+                activeTurnipDriverId = "broken_elf",
+                isAdrenoHost = true
+            )
+            assertFalse(brokenCfg.usingTurnipFallback)
+            assertEquals(QemuProcessManager.TurnipLoaderBackend.NONE, brokenCfg.loaderBackend)
+            assertTrue(
+                "Expected missing vk_icdNegotiateLoaderICDInterfaceVersion reason: ${brokenCfg.diagnosticSummary}",
+                brokenCfg.diagnosticSummary.contains("vk_icdNegotiateLoaderICDInterfaceVersion")
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun adrenoToolsShim_cmakeAndCiPackagingContractsAreWired() {
+        val repoRoot = listOf(File("."), File("..")).firstOrNull {
+            File(it, "app/src/main/cpp/CMakeLists.txt").isFile
+        } ?: error("Unable to locate repository root")
+
+        val cmakeText = File(repoRoot, "app/src/main/cpp/CMakeLists.txt").readText()
+        assertTrue(cmakeText.contains("add_library(\n    snap_adrenotools_vk"))
+        assertTrue(cmakeText.contains("snap_adrenotools_vk.cpp"))
+        assertTrue(cmakeText.contains("max-page-size=16384"))
+
+        val shimCpp = File(repoRoot, "app/src/main/cpp/snap_adrenotools_vk.cpp").readText()
+        assertTrue(shimCpp.contains("adrenotools_open_libvulkan"))
+        assertTrue(shimCpp.contains("SNAPVM_ADRENOTOOLS_DRIVER_DIR"))
+        assertTrue(shimCpp.contains("/system/lib64/libvulkan.so"))
+        assertTrue(shimCpp.contains("vkCreateAndroidSurfaceKHR"))
+
+        val buildYml = File(repoRoot, ".github/workflows/build.yml").readText()
+        assertTrue(buildYml.contains("lib/arm64-v8a/libsnap_adrenotools_vk.so"))
+        assertTrue(buildYml.contains("base/lib/arm64-v8a/libsnap_adrenotools_vk.so"))
+        assertTrue(buildYml.contains("verify_elf64_16kb"))
+
+        val prePush = File(repoRoot, "scripts/verify_pre_push.sh").readText()
+        assertTrue(prePush.contains("app/src/main/cpp/snap_adrenotools_vk.cpp"))
     }
 
     @Test

@@ -939,22 +939,54 @@ jobs:
             SIGNING_MODE="Permanent Debug Fallback Key"
           fi
           python3 - "${APK_OUT}" "${AAB_OUT:-}" <<'PY'
-          import sys, zipfile
+          import struct, sys, zipfile
           apk_path = sys.argv[1]
           aab_path = sys.argv[2] if len(sys.argv) > 2 else ""
+
+          def verify_elf64_16kb(blob: bytes, label: str) -> None:
+              assert len(blob) >= 64 and blob[:4] == b"\x7fELF", f"FATAL: {label} is not a valid ELF"
+              assert blob[4] == 2 and blob[5] == 1, f"FATAL: {label} is not 64-bit little-endian ELF"
+              e_phoff = struct.unpack_from("<Q", blob, 32)[0]
+              e_phentsize, e_phnum = struct.unpack_from("<HH", blob, 54)
+              load_count = 0
+              for i in range(e_phnum):
+                  off = e_phoff + i * e_phentsize
+                  p_type, _p_flags, p_offset, p_vaddr, _p_paddr, _p_filesz, _p_memsz, p_align = struct.unpack_from("<IIQQQQQQ", blob, off)
+                  if p_type == 1:  # PT_LOAD
+                      load_count += 1
+                      assert p_align >= 0x4000 and (p_align % 0x4000) == 0, (
+                          f"FATAL: {label} PT_LOAD[{i}] p_align=0x{p_align:x} is not 16 KB aligned"
+                      )
+                      assert (p_offset % 0x4000) == (p_vaddr % 0x4000), (
+                          f"FATAL: {label} PT_LOAD[{i}] offset/vaddr mod 16KB mismatch"
+                      )
+              assert load_count > 0, f"FATAL: {label} has no PT_LOAD segments"
+
+          required_apk_libs = [
+              ("lib/arm64-v8a/libsnapvm_core.so", 16384),
+              ("lib/arm64-v8a/libsnap_adrenotools_vk.so", 8192),
+          ]
           with zipfile.ZipFile(apk_path, "r") as zf:
-              target = "lib/arm64-v8a/libsnapvm_core.so"
-              assert target in zf.namelist(), f"FATAL: APK is missing {target}"
-              info = zf.getinfo(target)
-              assert info.file_size > 16384, f"FATAL: {target} in APK is suspiciously small ({info.file_size} bytes)"
-              print(f"OK verified {target} packaged in {apk_path} ({info.file_size} bytes)")
+              names = set(zf.namelist())
+              for target, min_size in required_apk_libs:
+                  assert target in names, f"FATAL: APK is missing {target}"
+                  info = zf.getinfo(target)
+                  assert info.file_size > min_size, f"FATAL: {target} in APK is suspiciously small ({info.file_size} bytes)"
+                  verify_elf64_16kb(zf.read(target), f"APK:{target}")
+                  print(f"OK verified {target} packaged in {apk_path} ({info.file_size} bytes, 16KB-aligned)")
           if aab_path:
+              required_aab_libs = [
+                  ("base/lib/arm64-v8a/libsnapvm_core.so", 16384),
+                  ("base/lib/arm64-v8a/libsnap_adrenotools_vk.so", 8192),
+              ]
               with zipfile.ZipFile(aab_path, "r") as zf:
-                  aab_target = "base/lib/arm64-v8a/libsnapvm_core.so"
-                  assert aab_target in zf.namelist(), f"FATAL: AAB is missing {aab_target}"
-                  info = zf.getinfo(aab_target)
-                  assert info.file_size > 16384, f"FATAL: {aab_target} in AAB is suspiciously small ({info.file_size} bytes)"
-                  print(f"OK verified {aab_target} packaged in {aab_path} ({info.file_size} bytes)")
+                  names = set(zf.namelist())
+                  for aab_target, min_size in required_aab_libs:
+                      assert aab_target in names, f"FATAL: AAB is missing {aab_target}"
+                      info = zf.getinfo(aab_target)
+                      assert info.file_size > min_size, f"FATAL: {aab_target} in AAB is suspiciously small ({info.file_size} bytes)"
+                      verify_elf64_16kb(zf.read(aab_target), f"AAB:{aab_target}")
+                      print(f"OK verified {aab_target} packaged in {aab_path} ({info.file_size} bytes, 16KB-aligned)")
           PY
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
 

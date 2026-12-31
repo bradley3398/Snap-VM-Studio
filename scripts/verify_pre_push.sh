@@ -569,12 +569,13 @@ if [[ -z "$NDK_CLANGXX" || -z "$NDK_CLANG" ]]; then
 else
   echo "  Using NDK compiler: ${NDK_CLANGXX}"
 
-  # (5a) Compile-check all 5 app/src/main/cpp/*.cpp JNI sources directly
+  # (5a) Compile-check all 6 app/src/main/cpp/*.cpp JNI/NDK sources directly
   for cpp_file in app/src/main/cpp/snap_display_host.cpp \
                   app/src/main/cpp/snap_audio_aaudio.cpp \
                   app/src/main/cpp/snap_vulkan_probe.cpp \
                   app/src/main/cpp/snap_thermal_adpf.cpp \
-                  app/src/main/cpp/snap_memory_hygiene.cpp; do
+                  app/src/main/cpp/snap_memory_hygiene.cpp \
+                  app/src/main/cpp/snap_adrenotools_vk.cpp; do
     "$NDK_CLANGXX" -std=c++20 -fsyntax-only -Wall -Wextra -Wno-unused-parameter \
       -Iapp/src/main/cpp "$cpp_file"
     echo "  [PASS] NDK clang++ -fsyntax-only ${cpp_file}"

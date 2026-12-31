@@ -65,3 +65,37 @@ target_link_libraries(
     ${log-lib}
     dl
 )
+
+# Standalone 16 KB-aligned AdrenoTools Android-WSI Vulkan loader shim for VMVGA/DXVK
+# (loaded dynamically via SNAPVM_DXVK_VULKAN_LIB without shadowing libvulkan.so on LD_LIBRARY_PATH)
+add_library(
+    snap_adrenotools_vk
+    SHARED
+    snap_adrenotools_vk.cpp
+)
+
+target_compile_options(
+    snap_adrenotools_vk
+    PRIVATE
+    -O2
+    -fvisibility=hidden
+    -ffunction-sections
+    -fdata-sections
+    -Wall
+    -Wextra
+    -Wno-unused-parameter
+)
+
+target_link_options(
+    snap_adrenotools_vk
+    PRIVATE
+    "-Wl,--gc-sections"
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,-z,common-page-size=16384"
+)
+
+target_link_libraries(
+    snap_adrenotools_vk
+    ${log-lib}
+    dl
+)
