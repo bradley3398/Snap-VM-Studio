@@ -451,12 +451,62 @@ class TurnipIcdAndThermalStabilityTest {
         assertTrue(shimCpp.contains("adrenotools_open_libvulkan"))
         assertTrue(shimCpp.contains("SNAPVM_ADRENOTOOLS_DRIVER_DIR"))
         assertTrue(shimCpp.contains("/system/lib64/libvulkan.so"))
-        assertTrue(shimCpp.contains("vkCreateAndroidSurfaceKHR"))
+        assertTrue(shimCpp.contains("backend=adrenotools_turnip"))
+        assertTrue(shimCpp.contains("backend=system_vulkan_fallback"))
+
+        val requiredVkExports = listOf(
+            "vkGetInstanceProcAddr",
+            "vkGetDeviceProcAddr",
+            "vkEnumerateInstanceVersion",
+            "vkCreateInstance",
+            "vkDestroyInstance",
+            "vkEnumerateInstanceExtensionProperties",
+            "vkEnumerateInstanceLayerProperties",
+            "vkEnumeratePhysicalDevices",
+            "vkEnumeratePhysicalDeviceGroups",
+            "vkEnumerateDeviceExtensionProperties",
+            "vkEnumerateDeviceLayerProperties",
+            "vkGetPhysicalDeviceProperties",
+            "vkGetPhysicalDeviceProperties2",
+            "vkGetPhysicalDeviceFeatures",
+            "vkGetPhysicalDeviceFeatures2",
+            "vkGetPhysicalDeviceQueueFamilyProperties",
+            "vkGetPhysicalDeviceQueueFamilyProperties2",
+            "vkGetPhysicalDeviceMemoryProperties",
+            "vkGetPhysicalDeviceMemoryProperties2",
+            "vkGetPhysicalDeviceFormatProperties",
+            "vkGetPhysicalDeviceFormatProperties2",
+            "vkGetPhysicalDeviceImageFormatProperties",
+            "vkGetPhysicalDeviceImageFormatProperties2",
+            "vkGetPhysicalDeviceSparseImageFormatProperties",
+            "vkGetPhysicalDeviceSparseImageFormatProperties2",
+            "vkGetPhysicalDeviceExternalBufferProperties",
+            "vkGetPhysicalDeviceExternalFenceProperties",
+            "vkGetPhysicalDeviceExternalSemaphoreProperties",
+            "vkCreateDevice",
+            "vkDestroyDevice",
+            "vkCreateAndroidSurfaceKHR",
+            "vkCreateHeadlessSurfaceEXT",
+            "vkDestroySurfaceKHR",
+            "vkGetPhysicalDeviceSurfaceSupportKHR",
+            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+            "vkGetPhysicalDeviceSurfaceFormatsKHR",
+            "vkGetPhysicalDeviceSurfacePresentModesKHR"
+        )
+        requiredVkExports.forEach { sym ->
+            val exportRegex = Regex("""SNAP_VK_EXPORT\s+\S+\s+$sym\s*\(""")
+            assertTrue(
+                "snap_adrenotools_vk.cpp must export $sym via SNAP_VK_EXPORT",
+                exportRegex.containsMatchIn(shimCpp)
+            )
+        }
 
         val buildYml = File(repoRoot, ".github/workflows/build.yml").readText()
         assertTrue(buildYml.contains("lib/arm64-v8a/libsnap_adrenotools_vk.so"))
         assertTrue(buildYml.contains("base/lib/arm64-v8a/libsnap_adrenotools_vk.so"))
         assertTrue(buildYml.contains("verify_elf64_16kb"))
+        assertTrue(buildYml.contains("verify_elf64_dynsym_exports"))
+        assertTrue(buildYml.contains("\"vkEnumerateDeviceExtensionProperties\""))
 
         val prePush = File(repoRoot, "scripts/verify_pre_push.sh").readText()
         assertTrue(prePush.contains("app/src/main/cpp/snap_adrenotools_vk.cpp"))

@@ -962,6 +962,57 @@ jobs:
                       )
               assert load_count > 0, f"FATAL: {label} has no PT_LOAD segments"
 
+          REQUIRED_SHIM_VK_EXPORTS = (
+              "vkGetInstanceProcAddr",
+              "vkGetDeviceProcAddr",
+              "vkEnumerateInstanceVersion",
+              "vkCreateInstance",
+              "vkDestroyInstance",
+              "vkEnumerateInstanceExtensionProperties",
+              "vkEnumerateInstanceLayerProperties",
+              "vkEnumeratePhysicalDevices",
+              "vkEnumerateDeviceExtensionProperties",
+              "vkGetPhysicalDeviceProperties",
+              "vkGetPhysicalDeviceProperties2",
+              "vkGetPhysicalDeviceFeatures",
+              "vkGetPhysicalDeviceFeatures2",
+              "vkGetPhysicalDeviceQueueFamilyProperties",
+              "vkGetPhysicalDeviceMemoryProperties",
+              "vkCreateDevice",
+              "vkDestroyDevice",
+              "vkCreateAndroidSurfaceKHR",
+              "vkCreateHeadlessSurfaceEXT",
+              "vkDestroySurfaceKHR",
+              "vkGetPhysicalDeviceSurfaceSupportKHR",
+              "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+              "vkGetPhysicalDeviceSurfaceFormatsKHR",
+              "vkGetPhysicalDeviceSurfacePresentModesKHR",
+          )
+
+          def verify_elf64_dynsym_exports(blob: bytes, required_syms, label: str) -> None:
+              e_shoff = struct.unpack_from("<Q", blob, 40)[0]
+              e_shentsize, e_shnum = struct.unpack_from("<HH", blob, 58)
+              sections = [
+                  struct.unpack_from("<IIQQQQIIQQ", blob, e_shoff + i * e_shentsize)
+                  for i in range(e_shnum)
+              ]
+              exported = set()
+              for sh in sections:
+                  if sh[1] == 11:  # SHT_DYNSYM
+                      ds_off, ds_sz, ds_link, ds_entsize = sh[4], sh[5], sh[6], sh[9]
+                      str_off = sections[ds_link][4]
+                      for off in range(ds_off, ds_off + ds_sz, ds_entsize):
+                          st_name, st_info, st_other, st_shndx, _st_val, _st_size = struct.unpack_from("<IBBHQQ", blob, off)
+                          bind = st_info >> 4
+                          vis = st_other & 0x3
+                          if st_shndx != 0 and bind in (1, 2) and vis == 0:
+                              end = blob.find(b"\x00", str_off + st_name)
+                              if end > str_off + st_name:
+                                  exported.add(blob[str_off + st_name:end].decode("ascii", "ignore"))
+              missing = [sym for sym in required_syms if sym not in exported]
+              assert not missing, f"FATAL: {label} missing required exported Vulkan symbols: {missing}"
+              print(f"OK verified {len(required_syms)} exported vk* symbols in {label}")
+
           required_apk_libs = [
               ("lib/arm64-v8a/libsnapvm_core.so", 16384),
               ("lib/arm64-v8a/libsnap_adrenotools_vk.so", 8192),
@@ -972,7 +1023,10 @@ jobs:
                   assert target in names, f"FATAL: APK is missing {target}"
                   info = zf.getinfo(target)
                   assert info.file_size > min_size, f"FATAL: {target} in APK is suspiciously small ({info.file_size} bytes)"
-                  verify_elf64_16kb(zf.read(target), f"APK:{target}")
+                  blob = zf.read(target)
+                  verify_elf64_16kb(blob, f"APK:{target}")
+                  if target.endswith("libsnap_adrenotools_vk.so"):
+                      verify_elf64_dynsym_exports(blob, REQUIRED_SHIM_VK_EXPORTS, f"APK:{target}")
                   print(f"OK verified {target} packaged in {apk_path} ({info.file_size} bytes, 16KB-aligned)")
           if aab_path:
               required_aab_libs = [
@@ -985,7 +1039,10 @@ jobs:
                       assert aab_target in names, f"FATAL: AAB is missing {aab_target}"
                       info = zf.getinfo(aab_target)
                       assert info.file_size > min_size, f"FATAL: {aab_target} in AAB is suspiciously small ({info.file_size} bytes)"
-                      verify_elf64_16kb(zf.read(aab_target), f"AAB:{aab_target}")
+                      blob = zf.read(aab_target)
+                      verify_elf64_16kb(blob, f"AAB:{aab_target}")
+                      if aab_target.endswith("libsnap_adrenotools_vk.so"):
+                          verify_elf64_dynsym_exports(blob, REQUIRED_SHIM_VK_EXPORTS, f"AAB:{aab_target}")
                       print(f"OK verified {aab_target} packaged in {aab_path} ({info.file_size} bytes, 16KB-aligned)")
           PY
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
