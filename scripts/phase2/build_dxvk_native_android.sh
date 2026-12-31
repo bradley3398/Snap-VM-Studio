@@ -432,8 +432,13 @@ src = wsi_plat.read_text(encoding="utf-8")
 out = src
 if "extern WsiBootstrap SnapHeadlessWSI;" not in out:
     out = out.replace(
+        "#include \"../util/util_error.h\"",
+        "#include \"../util/util_error.h\"\n#if defined(__ANDROID__)\n#include <cstdio>\n#include <dlfcn.h>\n#include \"../util/log/log.h\"\n#endif",
+        1,
+    )
+    out = out.replace(
         "namespace dxvk::wsi {",
-        "namespace dxvk::wsi {\n  extern WsiBootstrap SnapHeadlessWSI;",
+        "namespace dxvk::wsi {\n  extern WsiBootstrap SnapHeadlessWSI;\n#if defined(__ANDROID__)\n  static const char *s_snapvmChosenWsi = \"none\";\n#endif",
         1,
     )
 if "&SnapHeadlessWSI" not in out:
@@ -464,10 +469,85 @@ if 'throw DxvkError("DXVK_WSI_DRIVER environment variable unset");' in out and "
         '/* SNAPVM_ANDROID_WSI_DEFAULT */\n#if defined(__ANDROID__)\n        hint = "HEADLESS";\n#else\n        throw DxvkError("DXVK_WSI_DRIVER environment variable unset");\n#endif',
         1,
     )
+old_wsi_loop = '''    bool success = false;
+    for (const WsiBootstrap *b : wsiBootstrap) {
+      if (hint == b->name && b->createDriver(&s_driver)) {
+        success = true;
+        break;
+      }
+    }
+
+    if (!success)
+      throw DxvkError("Failed to initialize WSI.");'''
+new_wsi_loop = '''    bool success = false;
+    const char *chosenName = "none";
+    for (const WsiBootstrap *b : wsiBootstrap) {
+      if (hint == b->name && b->createDriver(&s_driver)) {
+        success = true;
+        chosenName = b->name;
+        break;
+      }
+    }
+#if defined(__ANDROID__)
+    s_snapvmChosenWsi = chosenName;
+    int hasSdl2Compiled = 0;
+#if defined(DXVK_WSI_SDL2)
+    hasSdl2Compiled = 1;
+#endif
+    int hasGetExtsSym = 0;
+    int hasCreateSurfSym = 0;
+    void *hostHandle = dlopen(nullptr, RTLD_NOW);
+    if (hostHandle != nullptr) {
+      hasGetExtsSym = dlsym(hostHandle, "SDL_Vulkan_GetInstanceExtensions") != nullptr ? 1 : 0;
+      hasCreateSurfSym = dlsym(hostHandle, "SDL_Vulkan_CreateSurface") != nullptr ? 1 : 0;
+      dlclose(hostHandle);
+    }
+    char wsiMsg[256];
+    std::snprintf(
+        wsiMsg, sizeof(wsiMsg),
+        "[SNAPVM-VMVGA-WSI] init hint=%s chosen=%s sdl2Compiled=%d sdlGetExtsSym=%d sdlCreateSurfSym=%d",
+        hint.c_str(), chosenName, hasSdl2Compiled, hasGetExtsSym, hasCreateSurfSym);
+    std::fprintf(stderr, "%s\\n", wsiMsg);
+    if (success) {
+      Logger::info(wsiMsg);
+    } else {
+      Logger::warn(wsiMsg);
+    }
+#endif
+    if (!success)
+      throw DxvkError("Failed to initialize WSI.");'''
+if old_wsi_loop in out and "[SNAPVM-VMVGA-WSI] init hint=" not in out:
+    out = out.replace(old_wsi_loop, new_wsi_loop, 1)
+old_get_inst_exts = '''  std::vector<const char *> getInstanceExtensions() {
+    return s_driver->getInstanceExtensions();
+  }'''
+new_get_inst_exts = '''  std::vector<const char *> getInstanceExtensions() {
+    auto exts = s_driver->getInstanceExtensions();
+#if defined(__ANDROID__)
+    static bool loggedExts = false;
+    if (!loggedExts) {
+      loggedExts = true;
+      std::string joined;
+      for (size_t i = 0; i < exts.size(); i++) {
+        if (i > 0) joined += ", ";
+        joined += exts[i] ? exts[i] : "<null>";
+      }
+      std::string msg = std::string("[SNAPVM-VMVGA-WSI] getInstanceExtensions driver=") +
+          s_snapvmChosenWsi + " count=" + std::to_string(exts.size()) + " exts=[" + joined + "]";
+      std::fprintf(stderr, "%s\\n", msg.c_str());
+      Logger::info(msg);
+    }
+#endif
+    return exts;
+  }'''
+if old_get_inst_exts in out and "[SNAPVM-VMVGA-WSI] getInstanceExtensions driver=" not in out:
+    out = out.replace(old_get_inst_exts, new_get_inst_exts, 1)
 if "&SnapHeadlessWSI" not in out or 'hint = "HEADLESS";' not in out:
     raise SystemExit("ERROR: src/wsi/wsi_platform.cpp missing &SnapHeadlessWSI or Android HEADLESS default")
+if "[SNAPVM-VMVGA-WSI] init hint=" not in out or "[SNAPVM-VMVGA-WSI] getInstanceExtensions driver=" not in out:
+    raise SystemExit("ERROR: src/wsi/wsi_platform.cpp missing [SNAPVM-VMVGA-WSI] init/extension logging")
 wsi_plat.write_text(out, encoding="utf-8")
-print("Patched src/wsi/wsi_platform.cpp to register HEADLESS WSI driver and Android default.")
+print("Patched src/wsi/wsi_platform.cpp to register HEADLESS WSI driver, Android default & WSI diagnostics.")
 
 # (c) src/d3d9/d3d9_options.cpp: default deferSurfaceCreation = true on Android
 d3d9_opt = root / "src/d3d9/d3d9_options.cpp"
@@ -1023,7 +1103,7 @@ if "SNAPVM_SAFE_CREATE_DIRS" not in src:
     util_env.write_text(out, encoding="utf-8")
     print("Patched src/util/util_env.cpp with non-throwing create_directories.")
 
-# (f) src/wsi/sdl2/wsi_platform_sdl2.cpp: keep Android host-process WSI resolution fallback
+# (f) src/wsi/sdl2/wsi_platform_sdl2.cpp: keep Android host-process WSI resolution fallback & log DxvkError
 wsi_sdl2 = root / "src/wsi/sdl2/wsi_platform_sdl2.cpp"
 if wsi_sdl2.is_file():
     src = wsi_sdl2.read_text(encoding="utf-8")
@@ -1032,7 +1112,7 @@ if wsi_sdl2.is_file():
         if "#include <dlfcn.h>" not in out:
             out = out.replace(
                 "#include <SDL_vulkan.h>",
-                "#include <SDL_vulkan.h>\n#if defined(__ANDROID__)\n#include <dlfcn.h>\n#endif",
+                "#include <SDL_vulkan.h>\n#if defined(__ANDROID__)\n#include <cstdio>\n#include <dlfcn.h>\n#include \"../../util/log/log.h\"\n#endif",
                 1,
             )
         old_load = '''    libsdl = LoadLibraryA( // FIXME: Get soname as string from meson
@@ -1047,7 +1127,13 @@ if wsi_sdl2.is_file():
         new_load = '''    /* SNAPVM_ANDROID_HOST_WSI_PATCH */
 #if defined(__ANDROID__)
     libsdl = reinterpret_cast<HMODULE>(dlopen(nullptr, RTLD_NOW));
-    if (libsdl != nullptr && dlsym(libsdl, "SDL_Vulkan_CreateSurface") == nullptr) {
+    int hasGetExts = (libsdl != nullptr && dlsym(libsdl, "SDL_Vulkan_GetInstanceExtensions") != nullptr) ? 1 : 0;
+    int hasCreateSurf = (libsdl != nullptr && dlsym(libsdl, "SDL_Vulkan_CreateSurface") != nullptr) ? 1 : 0;
+    std::fprintf(stderr, "[SNAPVM-VMVGA-WSI] Sdl2WsiDriver host dlopen: getExts=%d createSurf=%d\\n",
+                 hasGetExts, hasCreateSurf);
+    Logger::info(std::string("[SNAPVM-VMVGA-WSI] Sdl2WsiDriver host dlopen: getExts=") +
+                 std::to_string(hasGetExts) + " createSurf=" + std::to_string(hasCreateSurf));
+    if (libsdl != nullptr && !hasCreateSurf) {
       dlclose(libsdl);
       libsdl = nullptr;
     }
@@ -1065,10 +1151,34 @@ if wsi_sdl2.is_file():
 #endif
       );
 #endif'''
-        if old_load in out:
-            out = out.replace(old_load, new_load, 1)
-            wsi_sdl2.write_text(out, encoding="utf-8")
-            print("Patched src/wsi/sdl2/wsi_platform_sdl2.cpp for Android host-process WSI fallback.")
+        if old_load not in out:
+            raise SystemExit("ERROR: Could not locate LoadLibraryA anchor in src/wsi/sdl2/wsi_platform_sdl2.cpp")
+        out = out.replace(old_load, new_load, 1)
+        old_create_sdl2 = '''  static bool createSdl2WsiDriver(WsiDriver **driver) {
+    try {
+      *driver = new Sdl2WsiDriver();
+    } catch (const DxvkError& e) {
+      return false;
+    }
+    return true;
+  }'''
+        new_create_sdl2 = '''  static bool createSdl2WsiDriver(WsiDriver **driver) {
+    try {
+      *driver = new Sdl2WsiDriver();
+    } catch (const DxvkError& e) {
+#if defined(__ANDROID__)
+      std::fprintf(stderr, "[SNAPVM-VMVGA-WSI] createSdl2WsiDriver failed: %s\\n", e.message().c_str());
+      Logger::warn(std::string("[SNAPVM-VMVGA-WSI] createSdl2WsiDriver failed: ") + e.message());
+#endif
+      return false;
+    }
+    return true;
+  }'''
+        if old_create_sdl2 not in out:
+            raise SystemExit("ERROR: Could not locate createSdl2WsiDriver anchor in src/wsi/sdl2/wsi_platform_sdl2.cpp")
+        out = out.replace(old_create_sdl2, new_create_sdl2, 1)
+        wsi_sdl2.write_text(out, encoding="utf-8")
+        print("Patched src/wsi/sdl2/wsi_platform_sdl2.cpp for Android host-process WSI fallback & error logging.")
 
 # (g) src/d3d11/d3d11_device.cpp: gate desktop-only Vulkan features by supported.* on Android
 #     so Adapter->checkFeatureSupport(features) and vkCreateDevice succeed on Adreno/Mali/Xclipse
@@ -1510,6 +1620,7 @@ for rel_path in (
     "src/wsi/snap_headless/wsi_platform_snap_headless.h",
     "src/wsi/snap_headless/wsi_platform_snap_headless.cpp",
     "src/wsi/wsi_platform.cpp",
+    "src/wsi/sdl2/wsi_platform_sdl2.cpp",
     "src/d3d9/d3d9_options.cpp",
     "src/d3d9/d3d9_device.cpp",
     "src/dxvk/dxvk_extensions.h",
@@ -1530,10 +1641,13 @@ PY
 MESON_OPTS_FILE="${WORK_DIR}/dxvk/meson_options.txt"
 WSI_ARGS=()
 if [[ -f "${MESON_OPTS_FILE}" ]] && grep -q "'native_sdl2'" "${MESON_OPTS_FILE}"; then
-  echo "Detected modern doitsujin/dxvk per-backend WSI options in meson_options.txt (mode=${DXVK_WSI_MODE})."
+  echo "Detected modern doitsujin/dxvk per-backend WSI options in meson_options.txt (mode=${DXVK_WSI_MODE}, keeping native_sdl2=enabled for runtime AHB toggle)."
   for opt in native_sdl2 native_sdl3 native_glfw native_xcb native_wayland; do
     if grep -q "'${opt}'" "${MESON_OPTS_FILE}"; then
-      if [[ "${DXVK_WSI_MODE}" == "sdl2" && "${opt}" == "native_sdl2" ]]; then
+      # Always keep headers-only SDL2 WSI (-DDXVK_WSI_SDL2, zero libSDL2.so DT_NEEDED)
+      # compiled in alongside SnapHeadlessWSI so runtime DXVK_WSI_DRIVER=SDL2 works
+      # when SNAPVM_VMVGA_D3D9_AHB_PRESENT=1 is enabled.
+      if [[ "${opt}" == "native_sdl2" ]]; then
         WSI_ARGS+=("-D${opt}=enabled")
       else
         WSI_ARGS+=("-D${opt}=disabled")
@@ -1541,7 +1655,7 @@ if [[ -f "${MESON_OPTS_FILE}" ]] && grep -q "'native_sdl2'" "${MESON_OPTS_FILE}"
     fi
   done
 elif [[ -f "${MESON_OPTS_FILE}" ]] && grep -q "'dxvk_native_wsi'" "${MESON_OPTS_FILE}"; then
-  echo "Detected legacy dxvk_native_wsi option in meson_options.txt (mode=${DXVK_WSI_MODE})."
+  echo "Detected legacy dxvk_native_wsi option in meson_options.txt (mode=${DXVK_WSI_MODE}, sdl2.pc keeps -DDXVK_WSI_SDL2 enabled alongside SnapHeadlessWSI)."
   if [[ "${DXVK_WSI_MODE}" == "headless" ]]; then
     WSI_ARGS+=("-Ddxvk_native_wsi=headless")
   else
@@ -1619,5 +1733,6 @@ for p in sys.argv[1:]:
     else:
         assert b"DXVK_WSI_SNAP_HEADLESS" in data, f"{p}: missing DXVK_WSI_SNAP_HEADLESS"
         assert b"SnapVM Vulkan Filter" in data, f"{p}: missing SnapVM Vulkan Filter"
-        print(f"OK 16KB aligned + HEADLESS WSI + Adreno Vulkan Filter: {p} ({len(data)} bytes)")
+        assert b"Sdl2WsiDriver" in data, f"{p}: missing Sdl2WsiDriver (needed for runtime DXVK_WSI_DRIVER=SDL2)"
+        print(f"OK 16KB aligned + HEADLESS+SDL2 WSI + Adreno Vulkan Filter: {p} ({len(data)} bytes)")
 PY

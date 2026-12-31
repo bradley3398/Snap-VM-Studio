@@ -5567,8 +5567,10 @@ class QemuProcessManager(
                 val qgeSockMissing = envMap["SNAPVM_QGE_SOCK"].isNullOrBlank()
                 if (enableD3d9AhbPresent && !forceSyncReadback && !qgeAhbDisabled && !qgeSockMissing) {
                     envMap["SNAPVM_VMVGA_D3D9_AHB_PRESENT"] = "1"
+                    envMap["DXVK_WSI_DRIVER"] = "SDL2"
                 } else {
                     envMap.remove("SNAPVM_VMVGA_D3D9_AHB_PRESENT")
+                    envMap["DXVK_WSI_DRIVER"] = "HEADLESS"
                 }
                 listOf("DXVK_STATE_CACHE_PATH", "DXVK_SHADER_CACHE_PATH").forEach { key ->
                     val candidate = extraEnv[key]?.trim()

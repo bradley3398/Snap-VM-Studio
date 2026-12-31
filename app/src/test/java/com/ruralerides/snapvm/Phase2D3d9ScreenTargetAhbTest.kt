@@ -156,18 +156,19 @@ class Phase2D3d9ScreenTargetAhbTest {
             "SNAPVM_QGE_AHB" to "1"
         )
 
-        // Default off: env var must not leak even if caller passed it in extraEnv
+        // Default off: env var must not leak even if caller passed it in extraEnv, and WSI must be HEADLESS
         val offCfg = QemuProcessManager.buildVmvgaAttemptEnvironment(
             nativeLibraryDir = tmpRoot.absolutePath,
             cacheDir = cacheDir,
             vmSessionDir = sessionDir,
             filesDir = filesDir,
-            extraEnv = qgeEnv + ("SNAPVM_VMVGA_D3D9_AHB_PRESENT" to "1"),
+            extraEnv = qgeEnv + ("SNAPVM_VMVGA_D3D9_AHB_PRESENT" to "1") + ("DXVK_WSI_DRIVER" to "SDL2"),
             enableD3d9AhbPresent = false
         )
         assertNull(offCfg.cleanEnv["SNAPVM_VMVGA_D3D9_AHB_PRESENT"])
+        assertEquals("HEADLESS", offCfg.cleanEnv["DXVK_WSI_DRIVER"])
 
-        // Enabled + QGE socket + QGE AHB=1 + sync readback off -> emits =1
+        // Enabled + QGE socket + QGE AHB=1 + sync readback off -> emits =1 and DXVK_WSI_DRIVER=SDL2
         val onCfg = QemuProcessManager.buildVmvgaAttemptEnvironment(
             nativeLibraryDir = tmpRoot.absolutePath,
             cacheDir = cacheDir,
@@ -178,6 +179,7 @@ class Phase2D3d9ScreenTargetAhbTest {
             enableD3d9AhbPresent = true
         )
         assertEquals("1", onCfg.cleanEnv["SNAPVM_VMVGA_D3D9_AHB_PRESENT"])
+        assertEquals("SDL2", onCfg.cleanEnv["DXVK_WSI_DRIVER"])
 
         // Suppressed when Force Sync Readback is on
         val syncSuppressed = QemuProcessManager.buildVmvgaAttemptEnvironment(
@@ -190,6 +192,7 @@ class Phase2D3d9ScreenTargetAhbTest {
             enableD3d9AhbPresent = true
         )
         assertNull(syncSuppressed.cleanEnv["SNAPVM_VMVGA_D3D9_AHB_PRESENT"])
+        assertEquals("HEADLESS", syncSuppressed.cleanEnv["DXVK_WSI_DRIVER"])
         assertEquals("1", syncSuppressed.cleanEnv["SNAPVM_FORCE_SYNC_READBACK"])
 
         // Suppressed when SNAPVM_QGE_AHB=0 (2D-memfd Safe)
@@ -202,6 +205,7 @@ class Phase2D3d9ScreenTargetAhbTest {
             enableD3d9AhbPresent = true
         )
         assertNull(memfdSuppressed.cleanEnv["SNAPVM_VMVGA_D3D9_AHB_PRESENT"])
+        assertEquals("HEADLESS", memfdSuppressed.cleanEnv["DXVK_WSI_DRIVER"])
 
         // Suppressed when SNAPVM_QGE_SOCK is missing (VNC Fallback)
         val vncSuppressed = QemuProcessManager.buildVmvgaAttemptEnvironment(
@@ -213,6 +217,7 @@ class Phase2D3d9ScreenTargetAhbTest {
             enableD3d9AhbPresent = true
         )
         assertNull(vncSuppressed.cleanEnv["SNAPVM_VMVGA_D3D9_AHB_PRESENT"])
+        assertEquals("HEADLESS", vncSuppressed.cleanEnv["DXVK_WSI_DRIVER"])
     }
 
     @Test
@@ -343,28 +348,65 @@ class Phase2D3d9ScreenTargetAhbTest {
         val buildWorkflow = File("../.github/workflows/build.yml").readText()
         val liveTunerSheet = File("src/main/java/com/ruralerides/snapvm/ui/components/LiveDisplayInputTunerSheet.kt").readText()
 
-        // 1. DXVK: khrSwapchain Optional (never Disabled, never Required on Android)
+        // 1. DXVK: khrSwapchain Optional (never Disabled, never Required on Android),
+        //    Sdl2WsiDriver compiled alongside SnapHeadlessWSI, WSI diagnostics & no blocked surface extensions
         assertTrue(dxvkScript.contains("khrSwapchain=Optional, khrSurface=Optional on Android"))
         assertFalse(dxvkScript.contains("DxvkExtMode::Disabled"))
+        for (marker in listOf(
+            "[SNAPVM-VMVGA-WSI] init hint=",
+            "[SNAPVM-VMVGA-WSI] getInstanceExtensions driver=",
+            "[SNAPVM-VMVGA-WSI] Sdl2WsiDriver host dlopen:",
+            "[SNAPVM-VMVGA-WSI] createSdl2WsiDriver failed:",
+            "if [[ \"\${opt}\" == \"native_sdl2\" ]]; then",
+            "assert b\"Sdl2WsiDriver\" in data"
+        )) {
+            assertTrue("build_dxvk_native_android.sh missing $marker", dxvkScript.contains(marker))
+        }
+        assertFalse(
+            "Vulkan filter must never block VK_KHR_surface",
+            dxvkScript.contains("\"VK_KHR_surface\") == 0) return true")
+        )
+        assertFalse(
+            "Vulkan filter must never block VK_KHR_android_surface",
+            dxvkScript.contains("\"VK_KHR_android_surface\") == 0) return true")
+        )
 
         // 2. QEMU VMVGA: runtime SDL2 vs HEADLESS WSI selection, CreateAdditionalSwapChain + StretchRect + Present,
-        //    swapchain-before-AImageReader teardown on resize & reset, 3-failure latch, maxImages >= 4 + media_status log
+        //    swapchain-before-AImageReader teardown on resize & reset, 3-failure latch, zero-AHB-delivery watchdog,
+        //    exported SDL_Vulkan_* visibility, maxImages >= 4 + media_status log
         for (marker in listOf(
             "#define VMSVGA3D_DXVK_WSI_VALUE \"HEADLESS\"",
-            "snapvm_dxvk_wsi_driver_value",
+            "snapvm_dxvk_wsi_driver_value(void)",
+            "if \"snapvm_dxvk_wsi_driver_value(void)\" not in patched:",
+            "g_setenv(VMSVGA3D_DXVK_WSI_ENV, target_wsi, true)",
+            "if _wsi_subs <= 0:",
             "SNAPVM_VMVGA_D3D9_AHB_PRESENT",
             "bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DDxvkSurface *surface, uint32_t width, uint32_t height)",
+            "bool vmsvga3d_dxvk_ahb_check_delivery(VMSVGA3DDxvk *dxvk, uint64_t total_presents)",
             "pp.hDeviceWindow = vmsvga3d_dxvk_wsi_window(dxvk->wsi);",
             "vmsvga3d_dxvk_present_surface_ahb(s->dxvk, surface->dxvk_surface, s->screen_width, s->screen_height)",
+            "vmsvga3d_dxvk_ahb_check_delivery(s->dxvk, snapvm_diag_presents + 1ULL)",
+            "SNAPVM_D3D9_AHB_ZERO_DELIVERY_MAX_PRESENTS      = 16u",
+            "#define SNAPVM_D3D9_AHB_ZERO_DELIVERY_MAX_NS 1000000000ULL",
+            "reason=zero_ahb_delivered_after_presents",
+            "snapvm_ahb_sc.disabled = true;",
+            "snapqge_force_2d_memfd(\"zero_ahb_delivered_after_presents\")",
             "snapvm_dxvk_ahb_swapchain_release_locked",
             "d3d9_ahb_present_failed_3x",
             "snapqge_force_2d_memfd(\"d3d9_ahb_present_failed_3x\")",
+            "SNAPVM_WSI_EXPORT int SDL_Vulkan_GetInstanceExtensions(",
+            "[SNAPVM-VMVGA-WSI] SDL_Vulkan_GetInstanceExtensions -> [%s, %s]",
+            "-Wl,--export-dynamic",
             "AImageReader_newWithUsage",
             "media_status=%d",
             "SNAPVM_AHARDWAREBUFFER_USAGE_ZERO_COPY"
         )) {
             assertTrue("build_qemu_vmvga_android.sh missing $marker", vmvgaScript.contains(marker))
         }
+        assertFalse(
+            "Must not regress to broken snapvm_dxvk_wsi_driver_value() substring check",
+            vmvgaScript.contains("\"snapvm_dxvk_wsi_driver_value()\" in patched")
+        )
         assertFalse(
             "vmsvga3d_dxvk_present_surface_ahb must NEVER use undeclared VMSVGA3DSurface * inside vmware_vga_dxvk.{c,h}",
             vmvgaScript.contains("vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DSurface *surface")
