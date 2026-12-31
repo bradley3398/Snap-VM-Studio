@@ -1628,8 +1628,8 @@ if "vmsvga3d_dxvk_resize_wsi(" not in patched:
 
 #if defined(__ANDROID__) && defined(CONFIG_LINUX) && defined(__ELF__)
 #include <time.h>
-extern void snapvm_vmvga_wsi_get_diag(uint64_t *acquire_ok, uint64_t *acquire_err, uint64_t *ahb_sent) __attribute__((weak));
-extern void snapvm_vmvga_wsi_get_last_errors(int32_t *vk_res_out, int32_t *media_rc_out) __attribute__((weak));
+extern void snapvm_vmvga_wsi_get_diag(uint64_t *acquire_ok, uint64_t *acquire_err, uint64_t *ahb_sent);
+extern void snapvm_vmvga_wsi_get_last_errors(int32_t *vk_res_out, int32_t *media_rc_out);
 extern void snapqge_force_2d_memfd(const char *reason) __attribute__((weak));
 
 typedef struct snapvm_d3d9_present_params_s {
@@ -1757,9 +1757,6 @@ static bool snapvm_dxvk_ahb_check_zero_delivery_locked(VMSVGA3DDxvk *dxvk, uint6
     if (snapvm_ahb_sc.disabled || snapvm_ahb_sc.latched_disabled) {
         return false;
     }
-    if (&snapvm_vmvga_wsi_get_diag == NULL) {
-        return true;
-    }
     snapvm_vmvga_wsi_get_diag(&wsi_ok, &wsi_err, &ahb_sent);
     if (wsi_ok != 0 || ahb_sent != 0) {
         return true;
@@ -1791,9 +1788,7 @@ static void snapvm_dxvk_ahb_record_failure(const char *stage, uint32_t sid, uint
 {
     int32_t vk_res = 0;
     int32_t media_rc = 0;
-    if (&snapvm_vmvga_wsi_get_last_errors != NULL) {
-        snapvm_vmvga_wsi_get_last_errors(&vk_res, &media_rc);
-    }
+    snapvm_vmvga_wsi_get_last_errors(&vk_res, &media_rc);
     snapvm_ahb_sc.consecutive_failures++;
     if (snapvm_ahb_sc.consecutive_failures == 1u ||
         snapvm_ahb_sc.consecutive_failures >= SNAPVM_D3D9_AHB_MAX_FAILURES) {
