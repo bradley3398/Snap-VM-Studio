@@ -24,6 +24,7 @@
 #include <thread>
 #include <vector>
 #include <algorithm>
+#include <cmath>
 #include "snap_spsc_ipc.h"
 
 #define LOG_TAG "SNAPVM-DISPLAY-JNI"
@@ -113,6 +114,7 @@ using FnAstSetZOrder = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, 
 using FnAstSetCrop = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, const ARect&);
 using FnAstSetPosition = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int32_t, int32_t);
 using FnAstSetScale = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, float, float);
+using FnAstSetBufferTransparency = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int8_t);
 
 struct SurfaceControlApi {
     FnAscCreateFromWindow createFromWindow = nullptr;
@@ -129,6 +131,7 @@ struct SurfaceControlApi {
     FnAstSetCrop setCrop = nullptr;
     FnAstSetPosition setPosition = nullptr;
     FnAstSetScale setScale = nullptr;
+    FnAstSetBufferTransparency setBufferTransparency = nullptr;
     bool ready = false;
 
     void initOnce() {
@@ -136,7 +139,7 @@ struct SurfaceControlApi {
         std::call_once(flag, [this]() {
             void* handle = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
             if (!handle) {
-                LOGE("[SNAPVM-QGE] dlopen(libandroid.so) for ASurfaceControl failed: %s", dlerror());
+                LOGE("[SNAPVM-QGE] dlopen(libandroid.so) for SurfaceControl failed: %s", dlerror());
                 return;
             }
             createFromWindow = reinterpret_cast<FnAscCreateFromWindow>(dlsym(handle, "ASurfaceControl_createFromWindow"));
@@ -153,6 +156,7 @@ struct SurfaceControlApi {
             setCrop = reinterpret_cast<FnAstSetCrop>(dlsym(handle, "ASurfaceTransaction_setCrop"));
             setPosition = reinterpret_cast<FnAstSetPosition>(dlsym(handle, "ASurfaceTransaction_setPosition"));
             setScale = reinterpret_cast<FnAstSetScale>(dlsym(handle, "ASurfaceTransaction_setScale"));
+            setBufferTransparency = reinterpret_cast<FnAstSetBufferTransparency>(dlsym(handle, "ASurfaceTransaction_setBufferTransparency"));
             ready = (createFromWindow && releaseControl && createTx && deleteTx &&
                      setBuffer && setVisibility && (setGeometry || (setCrop && setPosition && setScale)) && applyTx);
             if (!ready) {
@@ -168,12 +172,15 @@ constexpr uint32_t SNAPQGE_MAGIC = 0x53514745u;
 constexpr uint32_t SNAPQGE_MSG_SHM_INIT = 1u;
 constexpr uint32_t SNAPQGE_MSG_SHM_FRAME = 2u;
 constexpr uint32_t SNAPQGE_MSG_AHB_FRAME = 3u;
+constexpr uint32_t SNAPQGE_MSG_CURSOR_SHAPE = 4u;
+constexpr uint32_t SNAPQGE_MSG_CURSOR_POS = 5u;
 constexpr uint32_t SNAPQGE_MSG_INPUT_POINTER = 10u;
 constexpr uint32_t SNAPQGE_MSG_INPUT_KEY = 11u;
 constexpr uint32_t SNAPQGE_MSG_SET_REFRESH = 12u;
 constexpr uint32_t SNAPQGE_AHB_FLAG_HANDLE_ATTACHED = 1u;
 constexpr uint32_t SNAPQGE_AHB_FLAG_FENCE_ATTACHED = 2u;
 constexpr int SNAPQGE_AHB_SLOTS = 8;
+constexpr int SNAPQGE_MAX_CURSOR_DIM = 128;
 
 struct __attribute__((packed)) SnapQgePacket {
     uint32_t magic;
@@ -284,7 +291,8 @@ struct NativeDisplayContext {
     snapvm::ipc::InputRing* inputRing = nullptr;
     size_t inputRingBytes = 0;
 
-    // Hardware cursor overlay (prevents drag/resize flicker when composited natively)
+    // Hardware cursor overlay (prevents drag/resize flicker when composited natively,
+    // and provides a dedicated child ASurfaceControl z-order +2 layer above 3D_SC_AHB)
     std::vector<uint32_t> cursorPixels;
     int cursorWidth = 0;
     int cursorHeight = 0;
@@ -293,6 +301,13 @@ struct NativeDisplayContext {
     int cursorX = 0;
     int cursorY = 0;
     bool cursorVisible = false;
+    SnapASurfaceControl* cursorSurfaceControl = nullptr;
+    SnapAHardwareBuffer* cursorAhb = nullptr;
+    int cursorAhbW = 0;
+    int cursorAhbH = 0;
+    bool cursorShapeDirty = false;
+    bool cursorPosDirty = false;
+    bool cursorLayerVisible = false;
 
     void releaseRingsLocked() {
         if (damageRing && damageRingBytes > 0) {
@@ -314,7 +329,35 @@ struct NativeDisplayContext {
         }
     }
 
+    void releaseCursorSurfaceControlLocked() {
+        if (cursorSurfaceControl) {
+            if (gScApi.ready) {
+                SnapASurfaceTransaction* tx = gScApi.createTx();
+                if (tx) {
+                    gScApi.setVisibility(tx, cursorSurfaceControl, 0);
+                    gScApi.setBuffer(tx, cursorSurfaceControl, nullptr, -1);
+                    gScApi.applyTx(tx);
+                    gScApi.deleteTx(tx);
+                }
+            }
+            if (gScApi.releaseControl) {
+                gScApi.releaseControl(cursorSurfaceControl);
+            }
+            cursorSurfaceControl = nullptr;
+        }
+        if (cursorAhb && gAhbApi.release) {
+            gAhbApi.release(cursorAhb);
+            cursorAhb = nullptr;
+        }
+        cursorAhbW = 0;
+        cursorAhbH = 0;
+        cursorLayerVisible = false;
+        cursorShapeDirty = !cursorPixels.empty();
+        cursorPosDirty = false;
+    }
+
     void releaseSurfaceControlLocked() {
+        releaseCursorSurfaceControlLocked();
         if (surfaceControl) {
             if (gScApi.ready) {
                 SnapASurfaceTransaction* tx = gScApi.createTx();
@@ -483,11 +526,12 @@ struct NativeDisplayContext {
         SnapASurfaceTransaction* tx,
         SnapASurfaceControl* sc,
         const ARect& srcR,
-        const ARect& dstR
+        const ARect& dstR,
+        int32_t zOrder = 1
     ) {
         if (!tx || !sc) return;
         if (gScApi.setZOrder) {
-            gScApi.setZOrder(tx, sc, 1);
+            gScApi.setZOrder(tx, sc, zOrder);
         }
         if (gScApi.setCrop && gScApi.setPosition && gScApi.setScale) {
             const int srcW = std::max(1, static_cast<int>(srcR.right - srcR.left));
@@ -502,6 +546,123 @@ struct NativeDisplayContext {
         } else if (gScApi.setGeometry) {
             gScApi.setGeometry(tx, sc, srcR, dstR, 0);
         }
+    }
+
+    void updateAhbCursorOverlayLocked(
+        SnapASurfaceTransaction* tx,
+        int dstLeft, int dstTop, int dstRight, int dstBottom,
+        bool showForAhb
+    ) {
+        if (!tx || !gScApi.ready || !window) return;
+        const bool wantVisible = showForAhb && cursorVisible &&
+            cursorWidth > 0 && cursorHeight > 0 &&
+            qgeFbW > 0 && qgeFbH > 0 &&
+            cursorPixels.size() >= static_cast<size_t>(cursorWidth) * static_cast<size_t>(cursorHeight);
+        if (!wantVisible) {
+            if (cursorSurfaceControl && cursorLayerVisible) {
+                gScApi.setVisibility(tx, cursorSurfaceControl, 0);
+                cursorLayerVisible = false;
+            }
+            cursorPosDirty = false;
+            return;
+        }
+        gAhbApi.initOnce();
+        if (!gAhbApi.ready) {
+            cursorShapeDirty = false;
+            cursorPosDirty = false;
+            return;
+        }
+        if (!cursorSurfaceControl) {
+            cursorSurfaceControl = gScApi.createFromWindow(window, "SnapQGE-Cursor");
+            if (!cursorSurfaceControl) {
+                cursorShapeDirty = false;
+                cursorPosDirty = false;
+                return;
+            }
+            cursorShapeDirty = true;
+        }
+        const bool needRealloc = (!cursorAhb || cursorAhbW != cursorWidth || cursorAhbH != cursorHeight);
+        if (needRealloc) {
+            if (cursorAhb && gAhbApi.release) {
+                gAhbApi.release(cursorAhb);
+                cursorAhb = nullptr;
+            }
+            cursorAhbW = 0;
+            cursorAhbH = 0;
+            SnapAHardwareBufferDesc desc{};
+            desc.width = static_cast<uint32_t>(cursorWidth);
+            desc.height = static_cast<uint32_t>(cursorHeight);
+            desc.layers = 1u;
+            desc.format = SNAP_AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+            desc.usage = SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+                         SNAP_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                         SNAP_AHARDWAREBUFFER_USAGE_COMPOSITOR_OVERLAY;
+            int allocRc = gAhbApi.allocate(&desc, &cursorAhb);
+            if (allocRc != 0 || !cursorAhb) {
+                desc.usage = SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+                             SNAP_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+                cursorAhb = nullptr;
+                allocRc = gAhbApi.allocate(&desc, &cursorAhb);
+            }
+            if (allocRc != 0 || !cursorAhb) {
+                cursorAhb = nullptr;
+                cursorShapeDirty = false;
+                cursorPosDirty = false;
+                return;
+            }
+            cursorAhbW = cursorWidth;
+            cursorAhbH = cursorHeight;
+            cursorShapeDirty = true;
+        }
+        if (cursorShapeDirty && cursorAhb) {
+            SnapAHardwareBufferDesc actual{};
+            gAhbApi.describe(cursorAhb, &actual);
+            void* bits = nullptr;
+            const int lockRc = gAhbApi.lock(
+                cursorAhb, SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &bits
+            );
+            if (lockRc == 0 && bits != nullptr) {
+                const uint32_t stridePx = actual.stride >= static_cast<uint32_t>(cursorWidth)
+                    ? actual.stride : static_cast<uint32_t>(cursorWidth);
+                auto* dst = reinterpret_cast<uint32_t*>(bits);
+                for (int row = 0; row < cursorHeight; ++row) {
+                    std::memcpy(
+                        dst + static_cast<size_t>(row) * static_cast<size_t>(stridePx),
+                        cursorPixels.data() + static_cast<size_t>(row) * static_cast<size_t>(cursorWidth),
+                        static_cast<size_t>(cursorWidth) * sizeof(uint32_t)
+                    );
+                }
+                gAhbApi.unlock(cursorAhb, nullptr);
+                gScApi.setBuffer(tx, cursorSurfaceControl, cursorAhb, -1);
+                if (gScApi.setDataSpace) {
+                    gScApi.setDataSpace(tx, cursorSurfaceControl, SNAP_ADATASPACE_SRGB);
+                }
+                if (gScApi.setBufferTransform) {
+                    gScApi.setBufferTransform(tx, cursorSurfaceControl, 0);
+                }
+                if (gScApi.setBufferTransparency) {
+                    gScApi.setBufferTransparency(tx, cursorSurfaceControl, 0 /* TRANSLUCENT */);
+                }
+                cursorShapeDirty = false;
+            }
+        }
+        const double scaleX = static_cast<double>(std::max(1, dstRight - dstLeft)) / static_cast<double>(qgeFbW);
+        const double scaleY = static_cast<double>(std::max(1, dstBottom - dstTop)) / static_cast<double>(qgeFbH);
+        const int curDstL = dstLeft + static_cast<int>(std::lround(static_cast<double>(cursorX - cursorHotX) * scaleX));
+        const int curDstT = dstTop + static_cast<int>(std::lround(static_cast<double>(cursorY - cursorHotY) * scaleY));
+        const int curDstW = std::max(1, static_cast<int>(std::lround(static_cast<double>(cursorWidth) * scaleX)));
+        const int curDstH = std::max(1, static_cast<int>(std::lround(static_cast<double>(cursorHeight) * scaleY)));
+        ARect curSrcR{};
+        ARect curDstR{};
+        computeClippedSrcDstRects(
+            cursorWidth, cursorHeight,
+            curDstL, curDstT, curDstL + curDstW, curDstT + curDstH,
+            curSrcR, curDstR
+        );
+        gScApi.setVisibility(tx, cursorSurfaceControl, 1);
+        applySurfaceControlGeometryLocked(tx, cursorSurfaceControl, curSrcR, curDstR, 2 /* above 3D_SC_AHB */);
+        cursorLayerVisible = true;
+        cursorPosDirty = false;
     }
 
     void sampleQgeShmLocked(const uint8_t* slotPtr, int w, int h, int strideBytes) {
@@ -613,6 +774,22 @@ struct NativeDisplayContext {
                     if (outReceivedFd >= 0) close(outReceivedFd);
                     outReceivedFd = rfd;
                 }
+            }
+            got += static_cast<size_t>(n);
+        }
+        return true;
+    }
+
+    static bool recvExactBytes(int fd, uint8_t* dst, size_t len) {
+        size_t got = 0;
+        while (got < len) {
+            const ssize_t n = recv(fd, dst + got, len - got, 0);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            if (n == 0) {
+                return false;
             }
             got += static_cast<size_t>(n);
         }
@@ -797,6 +974,53 @@ struct NativeDisplayContext {
                             close(incomingFenceFd);
                         }
                     }
+                } else if (pkt.type == SNAPQGE_MSG_CURSOR_SHAPE) {
+                    if (rfd >= 0) {
+                        close(rfd);
+                        rfd = -1;
+                    }
+                    const int cw = pkt.a;
+                    const int ch = pkt.b;
+                    const int hotX = pkt.c;
+                    const int hotY = pkt.d;
+                    const int payloadBytes = pkt.e;
+                    if (cw == 0 || ch == 0 || payloadBytes == 0) {
+                        std::lock_guard<std::mutex> g(lock);
+                        cursorPixels.clear();
+                        cursorWidth = 0;
+                        cursorHeight = 0;
+                        cursorHotX = 0;
+                        cursorHotY = 0;
+                        cursorShapeDirty = true;
+                    } else if (cw > 0 && ch > 0 &&
+                               cw <= SNAPQGE_MAX_CURSOR_DIM && ch <= SNAPQGE_MAX_CURSOR_DIM &&
+                               payloadBytes == cw * ch * 4) {
+                        std::vector<uint32_t> tmp(static_cast<size_t>(cw) * static_cast<size_t>(ch));
+                        if (!recvExactBytes(cfd, reinterpret_cast<uint8_t*>(tmp.data()), static_cast<size_t>(payloadBytes))) {
+                            break;
+                        }
+                        std::lock_guard<std::mutex> g(lock);
+                        cursorPixels = std::move(tmp);
+                        cursorWidth = cw;
+                        cursorHeight = ch;
+                        cursorHotX = hotX;
+                        cursorHotY = hotY;
+                        cursorShapeDirty = true;
+                    } else if (payloadBytes > 0) {
+                        LOGE("[SNAPVM-QGE] invalid cursor shape dims=%dx%d bytes=%d — resetting stream",
+                             cw, ch, payloadBytes);
+                        break;
+                    }
+                } else if (pkt.type == SNAPQGE_MSG_CURSOR_POS) {
+                    if (rfd >= 0) {
+                        close(rfd);
+                        rfd = -1;
+                    }
+                    std::lock_guard<std::mutex> g(lock);
+                    cursorX = pkt.a;
+                    cursorY = pkt.b;
+                    cursorVisible = (pkt.c != 0);
+                    cursorPosDirty = true;
                 } else if (rfd >= 0) {
                     close(rfd);
                 }
@@ -930,7 +1154,24 @@ struct NativeDisplayContext {
         const bool geomChanged =
             dstLeft != qgeLastDstL || dstTop != qgeLastDstT ||
             dstRight != qgeLastDstR || dstBottom != qgeLastDstB;
-        if (!window || qgeFrameSeq == 0 || (qgeFrameSeq == qgePresentedSeq && !geomChanged)) {
+        const bool ahbActive = (qgeLatestIsAhb && qgeAhbEnabled && !qgeAhbWatchdogTripped);
+        const bool cursorOnlyUpdate = (ahbActive && (cursorShapeDirty || cursorPosDirty));
+        if (!window || qgeFrameSeq == 0 || (qgeFrameSeq == qgePresentedSeq && !geomChanged && !cursorOnlyUpdate)) {
+            return 0;
+        }
+        if (qgeFrameSeq == qgePresentedSeq && !geomChanged && cursorOnlyUpdate) {
+            gScApi.initOnce();
+            if (gScApi.ready && surfaceControl) {
+                SnapASurfaceTransaction* tx = gScApi.createTx();
+                if (tx) {
+                    updateAhbCursorOverlayLocked(tx, dstLeft, dstTop, dstRight, dstBottom, true);
+                    gScApi.applyTx(tx);
+                    gScApi.deleteTx(tx);
+                }
+            } else {
+                cursorShapeDirty = false;
+                cursorPosDirty = false;
+            }
             return 0;
         }
         if (qgeLatestIsAhb && qgeAhbEnabled && !qgeAhbWatchdogTripped &&
@@ -991,7 +1232,8 @@ struct NativeDisplayContext {
                             if (gScApi.setBufferTransform) {
                                 gScApi.setBufferTransform(tx, surfaceControl, 0);
                             }
-                            applySurfaceControlGeometryLocked(tx, surfaceControl, srcR, dstR);
+                            applySurfaceControlGeometryLocked(tx, surfaceControl, srcR, dstR, 1);
+                            updateAhbCursorOverlayLocked(tx, dstLeft, dstTop, dstRight, dstBottom, true);
                             gScApi.applyTx(tx);
                             gScApi.deleteTx(tx);
                             qgePresentedSeq = qgeFrameSeq;
@@ -1109,7 +1351,8 @@ struct NativeDisplayContext {
                             if (gScApi.setBufferTransform) {
                                 gScApi.setBufferTransform(tx, surfaceControl, 0);
                             }
-                            applySurfaceControlGeometryLocked(tx, surfaceControl, srcR, dstR);
+                            applySurfaceControlGeometryLocked(tx, surfaceControl, srcR, dstR, 1);
+                            updateAhbCursorOverlayLocked(tx, dstLeft, dstTop, dstRight, dstBottom, false);
                             gScApi.applyTx(tx);
                             gScApi.deleteTx(tx);
                             qgePresentedSeq = qgeFrameSeq;

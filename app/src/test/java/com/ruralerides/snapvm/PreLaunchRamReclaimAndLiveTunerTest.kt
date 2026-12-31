@@ -618,12 +618,12 @@ class PreLaunchRamReclaimAndLiveTunerTest {
 
     @Test
     fun testWddmDxvkHeadlessFixesPageflipDedupVramCapAndCleanVmvgaEnv() {
-        // 1. DXVK headless WSI & Adreno 830 compatibility fixes
+        // 1. DXVK headless/SDL2 WSI & Adreno 830 compatibility fixes
         val dxvkScript = File("../scripts/phase2/build_dxvk_native_android.sh").readText()
         assertTrue(
-            "build_dxvk_native_android.sh must disable required khrSwapchain and optionalize khrSurface on Android HEADLESS",
+            "build_dxvk_native_android.sh must optionalize both khrSwapchain and khrSurface on Android (supports HEADLESS & opt-in SDL2/AHB)",
             dxvkScript.contains("SNAPVM_ANDROID_HEADLESS_EXTS") &&
-                dxvkScript.contains("DxvkExtMode::Disabled") &&
+                dxvkScript.contains("khrSwapchain=Optional, khrSurface=Optional on Android") &&
                 dxvkScript.contains("DxvkExtMode::Optional")
         )
         assertFalse(

@@ -491,10 +491,10 @@ if "SNAPVM_ANDROID_DEFER_SURFACE" not in src:
     d3d9_opt.write_text(out, encoding="utf-8")
     print("Patched src/d3d9/d3d9_options.cpp: deferSurfaceCreation=true on Android.")
 
-# (c2) src/dxvk/dxvk_extensions.h: surfaceless Android HEADLESS WSI renders 100% offscreen
-#      (no VkSurfaceKHR / VkSwapchainKHR). Requiring VK_KHR_swapchain when SnapHeadlessWsiDriver
-#      returns zero instance extensions violates Vulkan rules on Android 17 / Adreno 830.
-#      Matches QubeVM's ENABLE_EXT(khrSwapchain, false) pattern.
+# (c2) src/dxvk/dxvk_extensions.h: on Android, make khrSwapchain and khrSurface Optional
+#      (never Required) so surfaceless HEADLESS WSI runs cleanly without VK_KHR_swapchain,
+#      while opt-in SDL2/AImageReader 3D-AHB presentation (SNAPVM_VMVGA_D3D9_AHB_PRESENT=1)
+#      can create a live VkSwapchainKHR backed by VK_KHR_android_surface.
 dxvk_ext_h = root / "src/dxvk/dxvk_extensions.h"
 if not dxvk_ext_h.is_file():
     raise SystemExit("ERROR: Missing src/dxvk/dxvk_extensions.h")
@@ -508,7 +508,7 @@ if "SNAPVM_ANDROID_HEADLESS_EXTS" not in src:
     out = out[:m_swap.start()] + (
         "/* SNAPVM_ANDROID_HEADLESS_EXTS */\n"
         "#if defined(__ANDROID__)\n"
-        f"    {m_swap.group(1)}DxvkExtMode::Disabled{m_swap.group(2)}\n"
+        f"    {m_swap.group(1)}DxvkExtMode::Optional{m_swap.group(2)}\n"
         "#else\n"
         f"    {m_swap.group(1)}DxvkExtMode::Required{m_swap.group(2)}\n"
         "#endif"
@@ -527,7 +527,7 @@ if "SNAPVM_ANDROID_HEADLESS_EXTS" not in src:
     ) + out[m_surf.end():]
 
     dxvk_ext_h.write_text(out, encoding="utf-8")
-    print("Patched src/dxvk/dxvk_extensions.h: khrSwapchain=Disabled, khrSurface=Optional on Android HEADLESS.")
+    print("Patched src/dxvk/dxvk_extensions.h: khrSwapchain=Optional, khrSurface=Optional on Android.")
 
 # (d) src/vulkan/vulkan_loader.cpp: Android/Adreno SnapVM Vulkan Filter (QubeVM pattern)
 #     - Loads /system/lib64/libvulkan.so first, then libvulkan.so (never libvulkan.so.1)

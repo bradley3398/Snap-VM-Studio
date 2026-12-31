@@ -578,6 +578,41 @@ fun LiveDisplayInputTunerDialog(
                                     modifier = Modifier.testTag("live_tuner_vmvga_force_sync_rb_switch")
                                 )
                             }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val d3d9AhbSuppressedReason = when {
+                                config.vmvgaForceSyncReadback -> "Auto-suppressed while Force Sync Readback is on."
+                                config.displayPathMode == LiveDisplayPathMode.MEMFD_2D_SAFE -> "Auto-suppressed in 2D-memfd Safe mode."
+                                config.displayPathMode == LiveDisplayPathMode.VNC_FALLBACK || config.autoHealVncFallback -> "Auto-suppressed in VNC Fallback mode."
+                                else -> "Bypasses GPU->CPU readback via D3D9 StretchRect -> AImageReader -> 3D-AHB (applies on next launch; auto-falls back to 2D-memfd on error)."
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "D3D9 Screen-Target 3D-AHB (Experimental)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.textPrimary
+                                    )
+                                    Text(
+                                        text = d3d9AhbSuppressedReason,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = config.vmvgaD3d9AhbPresent,
+                                    onCheckedChange = { enabled ->
+                                        onUpdateConfig(config.copy(vmvgaD3d9AhbPresent = enabled))
+                                    },
+                                    modifier = Modifier.testTag("live_tuner_vmvga_d3d9_ahb_present_switch")
+                                )
+                            }
                         }
                     }
 

@@ -68,6 +68,7 @@ data class VmRuntimeTunerConfig(
     val vmvgaVulkanIcdMode: VmvgaVulkanIcdMode = VmvgaVulkanIcdMode.SYSTEM_DEFAULT,
     val vmvgaTurnipSysmemFallback: Boolean = false,
     val vmvgaForceSyncReadback: Boolean = false,
+    val vmvgaD3d9AhbPresent: Boolean = false,
     val bootSplashOptInEnabled: Boolean = false,
     val bootSplashVesaMode: String = "640x480",
     val splashFallbackStockBios: Boolean = false,
@@ -107,6 +108,17 @@ data class VmRuntimeTunerConfig(
             !supportsAhbDirect -> LiveDisplayPathMode.MEMFD_2D_SAFE
             else -> LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
         }
+    }
+
+    /**
+     * Returns true only when opt-in D3D9 Screen-Target -> AImageReader -> 3D-AHB presentation is
+     * requested AND not auto-suppressed by 2D-memfd Safe, VNC Fallback, Force Sync Readback, or an
+     * active Auto-Heal AHB quirk.
+     */
+    fun isEffectiveD3d9AhbPresentEnabled(supportsAhbDirect: Boolean = true): Boolean {
+        if (!vmvgaD3d9AhbPresent) return false
+        if (vmvgaForceSyncReadback) return false
+        return effectiveLaunchDisplayPath(supportsAhbDirect) == LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
     }
 
     /**
@@ -192,6 +204,7 @@ object VmRuntimeTunerStore {
             vmvgaVulkanIcdMode = VmvgaVulkanIcdMode.fromKey(sp.getString("${p}vmvga_vk_icd", null)),
             vmvgaTurnipSysmemFallback = sp.getBoolean("${p}vmvga_turnip_sysmem", false),
             vmvgaForceSyncReadback = sp.getBoolean("${p}vmvga_force_sync_rb", false),
+            vmvgaD3d9AhbPresent = sp.getBoolean("${p}vmvga_d3d9_ahb_present", false),
             bootSplashOptInEnabled = sp.getBoolean("${p}boot_splash_optin", false),
             bootSplashVesaMode = SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(
                 sp.getString("${p}boot_splash_vesa", null)
@@ -226,6 +239,7 @@ object VmRuntimeTunerStore {
             .putString("${p}vmvga_vk_icd", c.vmvgaVulkanIcdMode.storageKey)
             .putBoolean("${p}vmvga_turnip_sysmem", c.vmvgaTurnipSysmemFallback)
             .putBoolean("${p}vmvga_force_sync_rb", c.vmvgaForceSyncReadback)
+            .putBoolean("${p}vmvga_d3d9_ahb_present", c.vmvgaD3d9AhbPresent)
             .putBoolean("${p}boot_splash_optin", c.bootSplashOptInEnabled)
             .putString("${p}boot_splash_vesa", SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(c.bootSplashVesaMode).key)
             .putBoolean("${p}quirk_splash_stock_bios", c.splashFallbackStockBios)

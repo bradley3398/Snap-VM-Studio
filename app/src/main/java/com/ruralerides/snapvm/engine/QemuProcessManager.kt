@@ -1830,6 +1830,10 @@ class QemuProcessManager(
                         put("SNAPVM_QGE_AHB", if (launchAhbEnabled) "1" else "0")
                         put("SNAPVM_QGE_BLACKSCREEN_MS", resolveQgeBlackscreenMs(usesVmvgaSideBySideBinary).toString())
                     }
+                    val effectiveD3d9AhbPresent = usesVmvgaSideBySideBinary &&
+                        launchAhbEnabled &&
+                        !activeQgeSocketPathForEnv.isNullOrBlank() &&
+                        resolvedTunerConfig.isEffectiveD3d9AhbPresentEnabled(supportsAhbDirect = adapterSupportsAhb)
                     if (usesVmvgaSideBySideBinary) {
                         put("SNAPVM_DXVK_DEFAULT_W", launchResW.toString())
                         put("SNAPVM_DXVK_DEFAULT_H", launchResH.toString())
@@ -1838,6 +1842,9 @@ class QemuProcessManager(
                         if (resolvedTunerConfig.vmvgaForceSyncReadback) {
                             put("SNAPVM_VMVGA_FORCE_SYNC_RB", "1")
                             put("SNAPVM_FORCE_SYNC_READBACK", "1")
+                        }
+                        if (effectiveD3d9AhbPresent) {
+                            put("SNAPVM_VMVGA_D3D9_AHB_PRESENT", "1")
                         }
                     }
                     if (sessionResolvConfPath.isNotBlank()) {
@@ -1851,6 +1858,9 @@ class QemuProcessManager(
                     val optInTurnipIcd = resolvedTunerConfig.vmvgaVulkanIcdMode == VmvgaVulkanIcdMode.TURNIP_CUSTOM
                     val activeTurnipDriverId = VulkanDriverManager.getActiveDriverId(context).orEmpty()
                     val isAdrenoHost = VulkanDriverManager.probeHostGpu(allowEglProbe = false).family.supportsTurnip
+                    val effectiveD3d9AhbPresent = launchAhbEnabled &&
+                        !activeQgeSocketPathForEnv.isNullOrBlank() &&
+                        resolvedTunerConfig.isEffectiveD3d9AhbPresentEnabled(supportsAhbDirect = adapterSupportsAhb)
                     val vmvgaEnvConfig = buildVmvgaAttemptEnvironment(
                         nativeLibraryDir = preFlight.nativeLibraryDir,
                         cacheDir = context.cacheDir,
@@ -1862,6 +1872,7 @@ class QemuProcessManager(
                         activeTurnipDriverId = activeTurnipDriverId,
                         enableTurnipSysmemFallback = resolvedTunerConfig.vmvgaTurnipSysmemFallback,
                         forceSyncReadback = resolvedTunerConfig.vmvgaForceSyncReadback,
+                        enableD3d9AhbPresent = effectiveD3d9AhbPresent,
                         isAdrenoHost = isAdrenoHost
                     )
                     appendLog("SYSTEM", vmvgaEnvConfig.diagnosticSummary)
@@ -5516,6 +5527,7 @@ class QemuProcessManager(
             activeTurnipDriverId: String = "",
             enableTurnipSysmemFallback: Boolean = false,
             forceSyncReadback: Boolean = false,
+            enableD3d9AhbPresent: Boolean = false,
             isAdrenoHost: Boolean = true
         ): VmvgaVulkanAttemptConfig {
             val vmvgaExtra = linkedMapOf<String, String>()
@@ -5550,6 +5562,13 @@ class QemuProcessManager(
                 if (forceSyncReadback) {
                     envMap["SNAPVM_VMVGA_FORCE_SYNC_RB"] = "1"
                     envMap["SNAPVM_FORCE_SYNC_READBACK"] = "1"
+                }
+                val qgeAhbDisabled = envMap["SNAPVM_QGE_AHB"] == "0"
+                val qgeSockMissing = envMap["SNAPVM_QGE_SOCK"].isNullOrBlank()
+                if (enableD3d9AhbPresent && !forceSyncReadback && !qgeAhbDisabled && !qgeSockMissing) {
+                    envMap["SNAPVM_VMVGA_D3D9_AHB_PRESENT"] = "1"
+                } else {
+                    envMap.remove("SNAPVM_VMVGA_D3D9_AHB_PRESENT")
                 }
                 listOf("DXVK_STATE_CACHE_PATH", "DXVK_SHADER_CACHE_PATH").forEach { key ->
                     val candidate = extraEnv[key]?.trim()

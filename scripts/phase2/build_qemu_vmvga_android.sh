@@ -99,7 +99,7 @@ replacements = [
     ('#define VMSVGA3D_DXVK_DXGI_SONAME "libdxvk_dxgi.so.0"', '#define VMSVGA3D_DXVK_DXGI_SONAME "libdxvk_dxgi.so"'),
     ('#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so.1"', '#define VMSVGA3D_DXVK_VULKAN_SONAME "libvulkan.so"'),
     ('#define VMSVGA3D_DXVK_WSI_VALUE "SDL2"',
-     '#ifdef __ANDROID__\n#define VMSVGA3D_DXVK_WSI_VALUE "HEADLESS"\n#else\n#define VMSVGA3D_DXVK_WSI_VALUE "SDL2"\n#endif'),
+     '#ifdef __ANDROID__\n#define VMSVGA3D_DXVK_WSI_VALUE "HEADLESS"\nstatic inline const char *snapvm_dxvk_wsi_driver_value(void)\n{\n    static int cached = -1;\n    if (cached < 0) {\n        const char *ahb_present = getenv("SNAPVM_VMVGA_D3D9_AHB_PRESENT");\n        const char *qge_ahb = getenv("SNAPVM_QGE_AHB");\n        const char *qge_sock = getenv("SNAPVM_QGE_SOCK");\n        const char *sync_a = getenv("SNAPVM_VMVGA_FORCE_SYNC_RB");\n        const char *sync_b = getenv("SNAPVM_FORCE_SYNC_READBACK");\n        const bool opt_in = (ahb_present != NULL && ahb_present[0] == \'1\');\n        const bool qge_on = (qge_sock != NULL && qge_sock[0] != \'\\0\');\n        const bool ahb_on = (qge_ahb == NULL || qge_ahb[0] != \'0\');\n        const bool force_sync = (sync_a != NULL && sync_a[0] == \'1\') || (sync_b != NULL && sync_b[0] == \'1\');\n        cached = (opt_in && qge_on && ahb_on && !force_sync) ? 1 : 0;\n        fprintf(stderr, "[SNAPVM-VMVGA-WSI] DXVK_WSI_DRIVER=%s (d3d9AhbPresent=%d qge=%d ahb=%d forceSync=%d)\\n",\n                cached ? "SDL2" : "HEADLESS", opt_in ? 1 : 0, qge_on ? 1 : 0, ahb_on ? 1 : 0, force_sync ? 1 : 0);\n    }\n    return cached ? "SDL2" : "HEADLESS";\n}\n#else\n#define VMSVGA3D_DXVK_WSI_VALUE "SDL2"\n#endif'),
     ('#define VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE "VK_EXT_headless_surface"',
      '#define VMSVGA3D_DXVK_VK_EXT_HEADLESS_SURFACE "VK_EXT_headless_surface"\n#define VMSVGA3D_DXVK_VK_KHR_ANDROID_SURFACE "VK_KHR_android_surface"'),
 ]
@@ -107,6 +107,19 @@ applied = 0
 for old, new in replacements:
     if old in patched and (new not in patched):
         patched = patched.replace(old, new, 1)
+        applied += 1
+
+import re as _re_wsi
+_wsi_setenv_pat = _re_wsi.compile(
+    r'g_setenv\s*\(\s*VMSVGA3D_DXVK_WSI_ENV\s*,\s*VMSVGA3D_DXVK_WSI_VALUE\s*,'
+)
+if _wsi_setenv_pat.search(patched) and "snapvm_dxvk_wsi_driver_value()" in patched:
+    patched, _wsi_subs = _wsi_setenv_pat.subn(
+        'g_setenv(VMSVGA3D_DXVK_WSI_ENV, snapvm_dxvk_wsi_driver_value(),',
+        patched,
+        count=1,
+    )
+    if _wsi_subs > 0:
         applied += 1
 
 # On Android, surfaceless HEADLESS DXVK requires ZERO Vulkan surface instance extensions
@@ -1575,12 +1588,245 @@ for _name, _old, _new in d3d9_fail_patches:
 if "vmsvga3d_dxvk_resize_wsi(" not in patched:
     patched = patched + '''
 
+#if defined(__ANDROID__) && defined(CONFIG_LINUX) && defined(__ELF__)
+extern void snapvm_vmvga_wsi_get_last_errors(int32_t *vk_res_out, int32_t *media_rc_out) __attribute__((weak));
+extern void snapqge_force_2d_memfd(const char *reason) __attribute__((weak));
+
+typedef struct snapvm_d3d9_present_params_s {
+    uint32_t BackBufferWidth;
+    uint32_t BackBufferHeight;
+    uint32_t BackBufferFormat;
+    uint32_t BackBufferCount;
+    uint32_t MultiSampleType;
+    uint32_t MultiSampleQuality;
+    uint32_t SwapEffect;
+    void    *hDeviceWindow;
+    int32_t  Windowed;
+    int32_t  EnableAutoDepthStencil;
+    uint32_t AutoDepthStencilFormat;
+    uint32_t Flags;
+    uint32_t FullScreen_RefreshRateInHz;
+    uint32_t PresentationInterval;
+} SnapVmD3D9PresentParams;
+_Static_assert(sizeof(SnapVmD3D9PresentParams) == 64, "SnapVmD3D9PresentParams LP64 size mismatch");
+_Static_assert(offsetof(SnapVmD3D9PresentParams, hDeviceWindow) == 32, "SnapVmD3D9PresentParams.hDeviceWindow offset mismatch");
+
+typedef int32_t (*SnapVmD3D9CreateAdditionalSwapChainFn)(
+    void *device, SnapVmD3D9PresentParams *params, void **out_swapchain);
+typedef int32_t (*SnapVmD3D9StretchRectFn)(
+    void *device, void *src_surface, const void *src_rect,
+    void *dst_surface, const void *dst_rect, uint32_t filter);
+typedef int32_t (*SnapVmD3D9SwapChainPresentFn)(
+    void *swapchain, const void *src_rect, const void *dst_rect,
+    void *dst_window_override, const void *dirty_region, uint32_t flags);
+typedef int32_t (*SnapVmD3D9SwapChainGetBackBufferFn)(
+    void *swapchain, uint32_t back_buffer_index, uint32_t type, void **out_back_buffer);
+
+enum {
+    SNAPVM_D3D9_IUNKNOWN_RELEASE                    = 2u,
+    SNAPVM_D3D9_DEVICE_CREATE_ADDITIONAL_SWAP_CHAIN = 13u,
+    SNAPVM_D3D9_DEVICE_STRETCH_RECT                 = 34u,
+    SNAPVM_D3D9_SWAPCHAIN_PRESENT                   = 3u,
+    SNAPVM_D3D9_SWAPCHAIN_GET_BACK_BUFFER           = 5u,
+    SNAPVM_D3D9_FMT_A8R8G8B8                        = 21u,
+    SNAPVM_D3D9_SWAPEFFECT_DISCARD                  = 1u,
+    SNAPVM_D3D9_TEXF_POINT                          = 1u,
+    SNAPVM_D3D9_PRESENT_INTERVAL_IMMEDIATE          = 0x80000000u,
+    SNAPVM_D3D9_AHB_MAX_FAILURES                    = 3u,
+};
+
+typedef struct snapvm_ahb_swapchain_state_s {
+    VMSVGA3DDxvk *owner;
+    void *swapchain;
+    uint32_t width;
+    uint32_t height;
+    uint32_t consecutive_failures;
+    bool latched_disabled;
+    bool active_logged;
+} SnapVmAhbSwapchainState;
+
+static SnapVmAhbSwapchainState snapvm_ahb_sc = { 0 };
+
+static bool snapvm_dxvk_d3d9_ahb_present_opt_in(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char *opt = getenv("SNAPVM_VMVGA_D3D9_AHB_PRESENT");
+        const char *qge_sock = getenv("SNAPVM_QGE_SOCK");
+        const char *qge_ahb = getenv("SNAPVM_QGE_AHB");
+        const char *sync_a = getenv("SNAPVM_VMVGA_FORCE_SYNC_RB");
+        const char *sync_b = getenv("SNAPVM_FORCE_SYNC_READBACK");
+        const bool opt_in = (opt != NULL && opt[0] == '1');
+        const bool qge_on = (qge_sock != NULL && qge_sock[0] != '\\0');
+        const bool ahb_on = (qge_ahb == NULL || qge_ahb[0] != '0');
+        const bool force_sync = (sync_a != NULL && sync_a[0] == '1') || (sync_b != NULL && sync_b[0] == '1');
+        cached = (opt_in && qge_on && ahb_on && !force_sync) ? 1 : 0;
+    }
+    return cached != 0;
+}
+
+static void snapvm_dxvk_ahb_swapchain_release_locked(VMSVGA3DDxvk *dxvk, bool reset_latch)
+{
+    if (snapvm_ahb_sc.swapchain != NULL && (dxvk == NULL || snapvm_ahb_sc.owner == dxvk)) {
+        vmsvga3d_dxvk_release(snapvm_ahb_sc.swapchain, SNAPVM_D3D9_IUNKNOWN_RELEASE);
+        snapvm_ahb_sc.swapchain = NULL;
+    }
+    if (dxvk == NULL || snapvm_ahb_sc.owner == dxvk) {
+        snapvm_ahb_sc.width = 0;
+        snapvm_ahb_sc.height = 0;
+        snapvm_ahb_sc.active_logged = false;
+        if (reset_latch) {
+            snapvm_ahb_sc.owner = NULL;
+            snapvm_ahb_sc.consecutive_failures = 0;
+            snapvm_ahb_sc.latched_disabled = false;
+        }
+    }
+}
+
+static void snapvm_dxvk_ahb_record_failure(const char *stage, uint32_t sid, uint32_t w, uint32_t h, int32_t hr)
+{
+    int32_t vk_res = 0;
+    int32_t media_rc = 0;
+    if (&snapvm_vmvga_wsi_get_last_errors != NULL) {
+        snapvm_vmvga_wsi_get_last_errors(&vk_res, &media_rc);
+    }
+    snapvm_ahb_sc.consecutive_failures++;
+    if (snapvm_ahb_sc.consecutive_failures == 1u ||
+        snapvm_ahb_sc.consecutive_failures >= SNAPVM_D3D9_AHB_MAX_FAILURES) {
+        fprintf(stderr,
+                "[SNAPVM-VMVGA-AHB] %s failed sid=%u %ux%u hr=0x%08x vkRes=%d mediaRc=%d (fail=%u/%u)\\n",
+                stage, sid, w, h, (uint32_t)hr, vk_res, media_rc,
+                snapvm_ahb_sc.consecutive_failures, SNAPVM_D3D9_AHB_MAX_FAILURES);
+    }
+    snapvm_dxvk_ahb_swapchain_release_locked(snapvm_ahb_sc.owner, false);
+    if (snapvm_ahb_sc.consecutive_failures >= SNAPVM_D3D9_AHB_MAX_FAILURES) {
+        snapvm_ahb_sc.latched_disabled = true;
+        fprintf(stderr,
+                "[SNAPVM-VMVGA-AHB] latching safe fallback to d3d9_rb -> 2D-memfd after %u consecutive failures\\n",
+                snapvm_ahb_sc.consecutive_failures);
+        if (&snapqge_force_2d_memfd != NULL) {
+            snapqge_force_2d_memfd("d3d9_ahb_present_failed_3x");
+        }
+    }
+}
+
+bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DSurface *surface, uint32_t width, uint32_t height)
+{
+    void *source_surface = NULL;
+    void *back_buffer = NULL;
+    SnapVmD3D9CreateAdditionalSwapChainFn create_sc = NULL;
+    SnapVmD3D9SwapChainGetBackBufferFn get_bb = NULL;
+    SnapVmD3D9StretchRectFn stretch_rect = NULL;
+    SnapVmD3D9SwapChainPresentFn sc_present = NULL;
+    int32_t hr = 0;
+    const uint32_t sid = (surface != NULL) ? surface->sid : 0u;
+
+    if (!snapvm_dxvk_d3d9_ahb_present_opt_in() || snapvm_ahb_sc.latched_disabled) {
+        return false;
+    }
+    if (!vmsvga3d_dxvk_ready(dxvk) || dxvk->d3d9_device == NULL || dxvk->wsi == NULL ||
+        surface == NULL || !surface->d3d9_resident || surface->d3d9_resource == NULL ||
+        width == 0 || height == 0) {
+        return false;
+    }
+
+    if (snapvm_ahb_sc.owner != dxvk || snapvm_ahb_sc.swapchain == NULL ||
+        snapvm_ahb_sc.width != width || snapvm_ahb_sc.height != height) {
+        /* CRITICAL: release IDirect3DSwapChain9 BEFORE recreating AImageReader/ANativeWindow */
+        snapvm_dxvk_ahb_swapchain_release_locked(snapvm_ahb_sc.owner, false);
+        vmsvga3d_dxvk_wsi_resize(dxvk->wsi, width, height);
+        if (!vmsvga3d_dxvk_get_method(dxvk->d3d9_device, SNAPVM_D3D9_DEVICE_CREATE_ADDITIONAL_SWAP_CHAIN,
+                                      &create_sc, sizeof(create_sc))) {
+            snapvm_dxvk_ahb_record_failure("get_CreateAdditionalSwapChain", sid, width, height, (int32_t)0x80004005u);
+            return false;
+        }
+        SnapVmD3D9PresentParams pp;
+        memset(&pp, 0, sizeof(pp));
+        pp.BackBufferWidth = width;
+        pp.BackBufferHeight = height;
+        pp.BackBufferFormat = SNAPVM_D3D9_FMT_A8R8G8B8;
+        pp.BackBufferCount = 1u;
+        pp.SwapEffect = SNAPVM_D3D9_SWAPEFFECT_DISCARD;
+        pp.hDeviceWindow = dxvk->wsi;
+        pp.Windowed = 1;
+        pp.PresentationInterval = SNAPVM_D3D9_PRESENT_INTERVAL_IMMEDIATE;
+        hr = create_sc(dxvk->d3d9_device, &pp, &snapvm_ahb_sc.swapchain);
+        if (!vmsvga3d_dxvk_succeeded(hr) || snapvm_ahb_sc.swapchain == NULL) {
+            snapvm_ahb_sc.swapchain = NULL;
+            snapvm_dxvk_ahb_record_failure("CreateAdditionalSwapChain", sid, width, height, hr);
+            return false;
+        }
+        snapvm_ahb_sc.owner = dxvk;
+        snapvm_ahb_sc.width = width;
+        snapvm_ahb_sc.height = height;
+    }
+
+    if (!vmsvga3d_dxvk_surface_level_acquire(surface, false, 0, &source_surface) || source_surface == NULL) {
+        snapvm_dxvk_ahb_record_failure("surface_level_acquire", sid, width, height, (int32_t)0x80004005u);
+        return false;
+    }
+    if (!vmsvga3d_dxvk_get_method(snapvm_ahb_sc.swapchain, SNAPVM_D3D9_SWAPCHAIN_GET_BACK_BUFFER,
+                                  &get_bb, sizeof(get_bb)) ||
+        !vmsvga3d_dxvk_get_method(dxvk->d3d9_device, SNAPVM_D3D9_DEVICE_STRETCH_RECT,
+                                  &stretch_rect, sizeof(stretch_rect)) ||
+        !vmsvga3d_dxvk_get_method(snapvm_ahb_sc.swapchain, SNAPVM_D3D9_SWAPCHAIN_PRESENT,
+                                  &sc_present, sizeof(sc_present))) {
+        vmsvga3d_dxvk_release(source_surface, SNAPVM_D3D9_IUNKNOWN_RELEASE);
+        snapvm_dxvk_ahb_record_failure("get_swapchain_methods", sid, width, height, (int32_t)0x80004005u);
+        return false;
+    }
+
+    hr = get_bb(snapvm_ahb_sc.swapchain, 0u, 0u, &back_buffer);
+    if (!vmsvga3d_dxvk_succeeded(hr) || back_buffer == NULL) {
+        vmsvga3d_dxvk_release(source_surface, SNAPVM_D3D9_IUNKNOWN_RELEASE);
+        snapvm_dxvk_ahb_record_failure("SwapChain_GetBackBuffer", sid, width, height, hr);
+        return false;
+    }
+
+    hr = stretch_rect(dxvk->d3d9_device, source_surface, NULL, back_buffer, NULL, SNAPVM_D3D9_TEXF_POINT);
+    vmsvga3d_dxvk_release(back_buffer, SNAPVM_D3D9_IUNKNOWN_RELEASE);
+    vmsvga3d_dxvk_release(source_surface, SNAPVM_D3D9_IUNKNOWN_RELEASE);
+    if (!vmsvga3d_dxvk_succeeded(hr)) {
+        snapvm_dxvk_ahb_record_failure("Device_StretchRect", sid, width, height, hr);
+        return false;
+    }
+
+    hr = sc_present(snapvm_ahb_sc.swapchain, NULL, NULL, NULL, NULL, 0u);
+    if (!vmsvga3d_dxvk_succeeded(hr)) {
+        snapvm_dxvk_ahb_record_failure("SwapChain_Present", sid, width, height, hr);
+        return false;
+    }
+
+    snapvm_ahb_sc.consecutive_failures = 0;
+    if (!snapvm_ahb_sc.active_logged) {
+        snapvm_ahb_sc.active_logged = true;
+        fprintf(stderr,
+                "[SNAPVM-VMVGA-AHB] Live D3D9 Screen-Target -> AImageReader -> 3D-AHB active sid=%u %ux%u\\n",
+                sid, width, height);
+    }
+    return true;
+}
+#else
+bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DSurface *surface, uint32_t width, uint32_t height)
+{
+    (void)dxvk;
+    (void)surface;
+    (void)width;
+    (void)height;
+    return false;
+}
+#endif
+
 void vmsvga3d_dxvk_resize_wsi(VMSVGA3DDxvk *dxvk, uint32_t width, uint32_t height)
 {
 #if defined(CONFIG_LINUX) && defined(__ELF__)
     if (dxvk == NULL || dxvk->wsi == NULL || width == 0 || height == 0) {
         return;
     }
+#ifdef __ANDROID__
+    /* Release IDirect3DSwapChain9 BEFORE recreating AImageReader so VkSurfaceKHR never dangles */
+    snapvm_dxvk_ahb_swapchain_release_locked(dxvk, false);
+#endif
     vmsvga3d_dxvk_wsi_resize(dxvk->wsi, width, height);
 #else
     (void)dxvk;
@@ -1595,6 +1841,10 @@ void vmsvga3d_dxvk_wsi_lock_and_drain(VMSVGA3DDxvk *dxvk)
     if (dxvk == NULL || dxvk->wsi == NULL) {
         return;
     }
+#ifdef __ANDROID__
+    /* Release IDirect3DSwapChain9 BEFORE deleting AImageReader on vmsvga_reset() */
+    snapvm_dxvk_ahb_swapchain_release_locked(dxvk, true);
+#endif
     vmsvga3d_dxvk_wsi_lock_and_drain_wsi(dxvk->wsi);
 #else
     (void)dxvk;
@@ -1622,10 +1872,11 @@ if "vmsvga3d_dxvk_resize_wsi(" not in src:
         raise SystemExit("ERROR: Could not locate #endif in hw/display/include/vmware_vga_dxvk.h")
     decl = (
         "void vmsvga3d_dxvk_resize_wsi(VMSVGA3DDxvk *dxvk, uint32_t width, uint32_t height);\n"
-        "void vmsvga3d_dxvk_wsi_lock_and_drain(VMSVGA3DDxvk *dxvk);\n\n"
+        "void vmsvga3d_dxvk_wsi_lock_and_drain(VMSVGA3DDxvk *dxvk);\n"
+        "bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DSurface *surface, uint32_t width, uint32_t height);\n\n"
     )
     p.write_text(src[:idx] + decl + src[idx:], encoding="utf-8")
-    print("Declared vmsvga3d_dxvk_resize_wsi() & vmsvga3d_dxvk_wsi_lock_and_drain() in hw/display/include/vmware_vga_dxvk.h.")
+    print("Declared vmsvga3d_dxvk_resize_wsi(), vmsvga3d_dxvk_wsi_lock_and_drain() & vmsvga3d_dxvk_present_surface_ahb() in hw/display/include/vmware_vga_dxvk.h.")
 PY
 fi
 
@@ -2015,6 +2266,10 @@ static bool vmsvga3d_dxvk_ensure_android_window(VMSVGA3DDxvkWsi *wsi)
         if (rc == 0 && wsi->android_image_reader != NULL) {
             active_usage = SNAPVM_AHARDWAREBUFFER_USAGE_ZERO_COPY;
         } else {
+            __atomic_store_n(&snapvm_wsi_last_media_rc, (int32_t)rc, __ATOMIC_RELAXED);
+            fprintf(stderr,
+                    "[SNAPVM-VMVGA-WSI] AImageReader_newWithUsage(ZERO_COPY=0x%llx, maxImages=4) failed %dx%d media_status=%d — retrying without COMPOSER_OVERLAY\\n",
+                    (unsigned long long)SNAPVM_AHARDWAREBUFFER_USAGE_ZERO_COPY, w, h, rc);
             wsi->android_image_reader = NULL;
             rc = vmsvga3d_aireader_new_with_usage(
                 w, h, 1,
@@ -2024,6 +2279,11 @@ static bool vmsvga3d_dxvk_ensure_android_window(VMSVGA3DDxvkWsi *wsi)
             if (rc == 0 && wsi->android_image_reader != NULL) {
                 active_usage = SNAPVM_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
                                SNAPVM_AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+            } else {
+                __atomic_store_n(&snapvm_wsi_last_media_rc, (int32_t)rc, __ATOMIC_RELAXED);
+                fprintf(stderr,
+                        "[SNAPVM-VMVGA-WSI] AImageReader_newWithUsage(GPU_ONLY=0x300, maxImages=4) failed %dx%d media_status=%d — falling back to AImageReader_new\\n",
+                        w, h, rc);
             }
         }
     } else {
@@ -4240,6 +4500,19 @@ if vmvga_3d_c.is_file():
             "                if (d3d9_first_ns != 0) {\n"
             "                    snapvm_diag_d3d9_res_due_ns = d3d9_first_ns + 5000000000ULL;\n"
             "                }\n"
+            "            }\n"
+            "            if (d3d9_resident && snapvm_force_sync_rb_env == 0 &&\n"
+            "                s->dxvk != NULL && s->screen_defined &&\n"
+            "                s->screen_width > 0 && s->screen_height > 0 &&\n"
+            "                sid < SVGA3D_MAX_SURFACE_IDS && state->surfaces[sid] != NULL &&\n"
+            "                vmsvga3d_dxvk_present_surface_ahb(s->dxvk, state->surfaces[sid], s->screen_width, s->screen_height)) {\n"
+            "                snapvm_diag_presents++;\n"
+            "                snapvm_diag_screen_presents++;\n"
+            "                snapvm_geometry_dirty = false;\n"
+            "                if (snapvm_resize_settle_frames > 0U) {\n"
+            "                    snapvm_resize_settle_frames--;\n"
+            "                }\n"
+            "                return true;\n"
             "            }\n"
             "            if (d3d9_resident) {\n"
             "                batch_readback ="

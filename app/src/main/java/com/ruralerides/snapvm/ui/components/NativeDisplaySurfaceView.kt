@@ -199,23 +199,23 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                             qgeSurfaceBoundForAhb = true
                         }
                     }
-                    val cw = layoutWidth.takeIf { it > 0 }?.toFloat() ?: width.takeIf { it > 0 }?.toFloat() ?: fbW.toFloat()
-                    val ch = layoutHeight.takeIf { it > 0 }?.toFloat() ?: height.takeIf { it > 0 }?.toFloat() ?: fbH.toFloat()
-                    val vp = TouchInputCalibration.computeDisplayViewportRect(
-                        canvasWidth = cw,
-                        canvasHeight = ch,
+                    val vp = computeNormalizedAhbViewportRect(
+                        layoutWidth = layoutWidth.takeIf { it > 0 } ?: width,
+                        layoutHeight = layoutHeight.takeIf { it > 0 } ?: height,
+                        surfaceWidth = lastSurfaceW,
+                        surfaceHeight = lastSurfaceH,
                         fbWidth = fbW,
                         fbHeight = fbH,
                         scalingMode = scalingMode,
                         zoomScale = zoomScale,
-                        panX = panOffsetX,
-                        panY = panOffsetY
+                        panOffsetX = panOffsetX,
+                        panOffsetY = panOffsetY
                     )
                     val presented = qge.presentPendingFrame(
-                        vp.left.roundToInt(),
-                        vp.top.roundToInt(),
-                        vp.right.roundToInt().coerceAtLeast(vp.left.roundToInt() + 1),
-                        vp.bottom.roundToInt().coerceAtLeast(vp.top.roundToInt() + 1)
+                        vp.left,
+                        vp.top,
+                        vp.right,
+                        vp.bottom
                     )
                     if (presented > 0) {
                         lastQgePresentNs = frameTimeNanos
@@ -961,6 +961,61 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 } catch (_: Exception) {
                 }
             }
+    }
+
+    data class NormalizedAhbViewport(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int
+    )
+
+    companion object {
+        /**
+         * Computes the child ASurfaceControl destination rect in SurfaceView surface-buffer
+         * coordinates, scaling [panOffsetX]/[panOffsetY] whenever [renderScale] < 1.0f shrinks
+         * [surfaceWidth]x[surfaceHeight] relative to [layoutWidth]x[layoutHeight].
+         */
+        fun computeNormalizedAhbViewportRect(
+            layoutWidth: Int,
+            layoutHeight: Int,
+            surfaceWidth: Int,
+            surfaceHeight: Int,
+            fbWidth: Int,
+            fbHeight: Int,
+            scalingMode: ResolutionScalingMode,
+            zoomScale: Float = 1.0f,
+            panOffsetX: Float = 0f,
+            panOffsetY: Float = 0f
+        ): NormalizedAhbViewport {
+            val safeFbW = fbWidth.coerceAtLeast(1)
+            val safeFbH = fbHeight.coerceAtLeast(1)
+            val targetW = surfaceWidth.takeIf { it > 0 }?.toFloat()
+                ?: layoutWidth.takeIf { it > 0 }?.toFloat()
+                ?: safeFbW.toFloat()
+            val targetH = surfaceHeight.takeIf { it > 0 }?.toFloat()
+                ?: layoutHeight.takeIf { it > 0 }?.toFloat()
+                ?: safeFbH.toFloat()
+            val baseLayoutW = layoutWidth.takeIf { it > 0 }?.toFloat() ?: targetW
+            val baseLayoutH = layoutHeight.takeIf { it > 0 }?.toFloat() ?: targetH
+            val scaledPanX = panOffsetX * (targetW / baseLayoutW)
+            val scaledPanY = panOffsetY * (targetH / baseLayoutH)
+            val vp = TouchInputCalibration.computeDisplayViewportRect(
+                canvasWidth = targetW,
+                canvasHeight = targetH,
+                fbWidth = safeFbW,
+                fbHeight = safeFbH,
+                scalingMode = scalingMode,
+                zoomScale = zoomScale,
+                panX = scaledPanX,
+                panY = scaledPanY
+            )
+            val left = vp.left.roundToInt()
+            val top = vp.top.roundToInt()
+            val right = vp.right.roundToInt().coerceAtLeast(left + 1)
+            val bottom = vp.bottom.roundToInt().coerceAtLeast(top + 1)
+            return NormalizedAhbViewport(left = left, top = top, right = right, bottom = bottom)
+        }
     }
 }
 
