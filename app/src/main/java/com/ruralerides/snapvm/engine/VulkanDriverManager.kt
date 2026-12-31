@@ -87,7 +87,7 @@ object VulkanDriverManager {
     private const val KEY_DISABLE_SW_BCN = "disable_software_bcn"
     private const val KEY_VKD3D_NON_BLOCKING_FENCE = "vkd3d_non_blocking_fence_polling"
     private const val KEY_DRIVER_BACKEND_MODE = "adreno_driver_backend_mode"
-    private const val KEY_AUTO_INSTALL_ATTEMPTED = "turnip_auto_install_attempted"
+    private const val KEY_AUTO_INSTALL_ATTEMPTED = "turnip_auto_install_attempted_v2"
 
     private val GITHUB_RELEASE_REPOS = listOf(
         "StevenMXZ/Adreno-Tools-Drivers",
@@ -399,8 +399,8 @@ object VulkanDriverManager {
         context: Context,
         gpuFamily: AdrenoGpuFamily = probeHostGpu().family
     ): TurnipAutoInstallResult {
-        markAutoInstallAttempted(context)
         if (!gpuFamily.supportsTurnip) {
+            markAutoInstallAttempted(context)
             return TurnipAutoInstallResult(
                 success = false,
                 message = "Turnip is Adreno-only (${gpuFamily.label}). System Default Vulkan remains active."
@@ -430,6 +430,7 @@ object VulkanDriverManager {
             val installed = downloadAndInstallCandidate(context, candidate)
             if (installed != null) {
                 setActiveDriverId(context, installed.id)
+                markAutoInstallAttempted(context)
                 return TurnipAutoInstallResult(
                     success = true,
                     driver = installed,
@@ -656,7 +657,10 @@ object VulkanDriverManager {
                             zis.copyTo(fos, 32768)
                         }
                         if (fileName.endsWith(".so", ignoreCase = true)) {
-                            val soAudit = QemuElf16KbInspector.validateAndroidVulkanDriverSo(outFile)
+                            val soAudit = QemuElf16KbInspector.validateAndroidVulkanDriverSo(
+                                soFile = outFile,
+                                require16KbAlignment = QemuElf16KbInspector.isHostKernel16KbPageSize()
+                            )
                             if (!soAudit.isValid) {
                                 runCatching { outFile.delete() }
                                 throw IllegalArgumentException(soAudit.reason)
@@ -676,17 +680,17 @@ object VulkanDriverManager {
 
     private fun writeIcdJson(destDir: File, soAbsPath: String): File {
         val icdFile = File(destDir, "freedreno_icd.aarch64.json")
-        val icd = JSONObject().apply {
-            put("file_format_version", "1.0.0")
-            put(
-                "ICD",
-                JSONObject().apply {
-                    put("library_path", soAbsPath)
-                    put("api_version", "1.3.296")
-                }
-            )
-        }
-        icdFile.writeText(icd.toString(2))
+        val escapedPath = soAbsPath.replace("\\", "\\\\").replace("\"", "\\\"")
+        val content = """
+            {
+              "file_format_version": "1.0.0",
+              "ICD": {
+                "library_path": "$escapedPath",
+                "api_version": "1.3.296"
+              }
+            }
+        """.trimIndent()
+        icdFile.writeText(content, Charsets.UTF_8)
         return icdFile
     }
 

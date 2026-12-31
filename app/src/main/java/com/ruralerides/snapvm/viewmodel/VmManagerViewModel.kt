@@ -2332,6 +2332,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var _preThrottleTargetFps: Int? = null
     private var _lastThermalTransitionMs: Long = 0L
+    private var _smoothedSocTempC: Float = 0f
+    private var _consecutiveSocHotTicks: Int = 0
 
     private val _thermalThrottleStatus = MutableStateFlow(
         ThermalThrottleStatus(
@@ -2552,7 +2554,6 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 _installedTurnipDrivers.value = installedDrivers
                 _activeTurnipDriverId.value = VulkanDriverManager.getActiveDriverId(application)
                 if (probe.family.supportsTurnip && installedDrivers.isEmpty() && !VulkanDriverManager.hasAttemptedAutoInstall(application)) {
-                    VulkanDriverManager.markAutoInstallAttempted(application)
                     _turnipAutoInstallBusy.value = true
                     _turnipStatusMessage.value = "Detected ${probe.rendererString} — fetching optimal Mesa Turnip..."
                     val res = VulkanDriverManager.autoInstallBestTurnipDriver(application, probe.family)
@@ -2709,18 +2710,46 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         val wasThrottled = _thermalThrottleStatus.value.isThrottled
         val wasBatteryWarning = _thermalThrottleStatus.value.batteryWarning
 
+        val nowMs = System.currentTimeMillis()
+        val smoothedSocTempC = ThermalThrottleGovernor.smoothSocTempC(_smoothedSocTempC, specs.socTempC)
+        _smoothedSocTempC = smoothedSocTempC
+        _consecutiveSocHotTicks = ThermalThrottleGovernor.updateConsecutiveHotTicks(
+            previousTicks = _consecutiveSocHotTicks,
+            socTempC = smoothedSocTempC,
+            thresholdC = thresholdC
+        )
+
         val shouldThrottle = ThermalThrottleGovernor.evaluateShouldThrottle(
             enabled = enabled,
             currentlyThrottled = wasThrottled,
-            currentTempC = specs.socTempC,
+            currentTempC = smoothedSocTempC,
             thresholdC = thresholdC,
             thermalStatusCode = specs.thermalStatusCode,
+            hysteresisC = ThermalThrottleGovernor.SOC_HYSTERESIS_C,
             batteryLevelPercent = specs.batteryPercent,
             isCharging = specs.batteryCharging,
-            batteryTempC = specs.batteryTempC
+            batteryTempC = specs.batteryTempC,
+            consecutiveSocHotTicks = _consecutiveSocHotTicks,
+            requiredSocHotTicks = ThermalThrottleGovernor.SOC_CONSECUTIVE_HOT_TICKS,
+            nowMs = nowMs,
+            lastTransitionMs = _lastThermalTransitionMs,
+            minDwellMs = ThermalThrottleGovernor.MIN_THROTTLE_DWELL_MS,
+            osThermalReleaseMaxCode = android.os.PowerManager.THERMAL_STATUS_LIGHT
         )
         val batteryWarning = ThermalThrottleGovernor.isBatteryTempWarning(specs.batteryTempC)
         val batteryTempTriggered = ThermalThrottleGovernor.isBatteryTempProtected(specs.batteryTempC)
+
+        val sensorTriggerSummary = String.format(
+            java.util.Locale.US,
+            "soc=%.1f°C(raw %.1f°C)/thr=%d°C batt=%.1f°C os=%s(%d) ticks=%d",
+            smoothedSocTempC,
+            specs.socTempC,
+            thresholdC.toInt(),
+            specs.batteryTempC,
+            specs.thermalStatusLabel,
+            specs.thermalStatusCode,
+            _consecutiveSocHotTicks
+        )
 
         val baseVcpus = activeVm?.cpuCores ?: 0
         val effectiveVcpus = if (shouldThrottle && actionMode != ThermalThrottleAction.REDUCE_FPS_ONLY && baseVcpus > 0) {
@@ -2730,7 +2759,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         if (!wasThrottled && shouldThrottle) {
-            _lastThermalTransitionMs = System.currentTimeMillis()
+            _lastThermalTransitionMs = nowMs
             val savedNormalFps = prefs.getInt("default_target_fps", vncClient.targetFps.value).coerceIn(15, 144)
             _preThrottleTargetFps = savedNormalFps
 
@@ -2740,11 +2769,15 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             }
             if (actionMode != ThermalThrottleAction.REDUCE_FPS_ONLY) {
                 val pinRestore = activeVm?.pinPerformanceCores ?: _globalPinPerformanceCores.value
-                processManager.applyThermalScheduling(throttled = true, pinBigCoresOnRestore = pinRestore)
+                processManager.applyThermalScheduling(
+                    throttled = true,
+                    pinBigCoresOnRestore = pinRestore,
+                    triggerDetail = sensorTriggerSummary
+                )
             }
 
             val reason = ThermalThrottleGovernor.buildTriggerReason(
-                currentTempC = specs.socTempC,
+                currentTempC = smoothedSocTempC,
                 thresholdC = thresholdC,
                 thermalStatusCode = specs.thermalStatusCode,
                 thermalStatusLabel = specs.thermalStatusLabel,
@@ -2754,16 +2787,20 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             )
             _statusBanner.value = "Thermal Guard Active: $reason -> ${actionMode.label}"
         } else if (wasThrottled && !shouldThrottle) {
-            _lastThermalTransitionMs = System.currentTimeMillis()
+            _lastThermalTransitionMs = nowMs
             val restoreFps = _preThrottleTargetFps
                 ?: prefs.getInt("default_target_fps", 60).coerceIn(15, 144)
             _preThrottleTargetFps = null
             vncClient.setTargetFps(restoreFps)
 
             val pinRestore = activeVm?.pinPerformanceCores ?: _globalPinPerformanceCores.value
-            processManager.applyThermalScheduling(throttled = false, pinBigCoresOnRestore = pinRestore)
+            processManager.applyThermalScheduling(
+                throttled = false,
+                pinBigCoresOnRestore = pinRestore,
+                triggerDetail = sensorTriggerSummary
+            )
 
-            val socText = if (specs.socTempC > 0f) "SoC ${String.format(java.util.Locale.US, "%.1f", specs.socTempC)}°C, " else ""
+            val socText = if (smoothedSocTempC > 0f) "SoC ${String.format(java.util.Locale.US, "%.1f", smoothedSocTempC)}°C, " else ""
             _statusBanner.value = "Thermal Guard Cleared (${socText}Batt ${String.format(java.util.Locale.US, "%.1f", specs.batteryTempC)}°C, ${specs.batteryPercent}%): restored ${restoreFps} FPS & normal vCPU clocks"
         } else if (shouldThrottle) {
             // Ensure active caps reflect setting edits immediately even while already throttled
@@ -2780,7 +2817,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
         val triggerReason = if (shouldThrottle) {
             ThermalThrottleGovernor.buildTriggerReason(
-                currentTempC = specs.socTempC,
+                currentTempC = smoothedSocTempC,
                 thresholdC = thresholdC,
                 thermalStatusCode = specs.thermalStatusCode,
                 thermalStatusLabel = specs.thermalStatusLabel,
@@ -2798,8 +2835,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             enabled = enabled,
             isThrottled = shouldThrottle,
             triggerReason = triggerReason,
-            currentTempC = if (specs.socTempC > 0f) specs.socTempC else specs.batteryTempC,
-            socTempC = specs.socTempC,
+            currentTempC = if (smoothedSocTempC > 0f) smoothedSocTempC else specs.batteryTempC,
+            socTempC = smoothedSocTempC,
             batteryTempC = specs.batteryTempC,
             batteryWarning = batteryWarning,
             batteryTempTriggered = batteryTempTriggered,

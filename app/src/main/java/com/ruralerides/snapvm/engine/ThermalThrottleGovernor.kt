@@ -68,6 +68,10 @@ object ThermalThrottleGovernor {
     const val MIN_USER_SOC_THRESHOLD_C = 55f
     const val MAX_USER_SOC_THRESHOLD_C = 85f
     const val DEFAULT_HYSTERESIS_C = 2.0f
+    const val SOC_HYSTERESIS_C = 5.0f
+    const val MIN_THROTTLE_DWELL_MS = 15_000L
+    const val SOC_CONSECUTIVE_HOT_TICKS = 3
+    const val SOC_EMA_ALPHA = 0.35f
     const val BATTERY_WARNING_C = 45f
     const val BATTERY_PROTECT_C = 48f
     const val BATTERY_RELEASE_C = 46f
@@ -85,6 +89,38 @@ object ThermalThrottleGovernor {
     fun isBatteryTempProtected(batteryTempC: Float): Boolean =
         batteryTempC > 0f && batteryTempC.isFinite() && batteryTempC >= BATTERY_PROTECT_C
 
+    /**
+     * Exponential moving average smoothing for volatile per-core SoC `tsens` hotspots so
+     * 1-second Oryon Prime-core spikes do not cause 1–2s throttle/unthrottle flapping.
+     */
+    fun smoothSocTempC(
+        previousEmaC: Float,
+        rawSocTempC: Float,
+        alpha: Float = SOC_EMA_ALPHA
+    ): Float {
+        if (rawSocTempC <= 0f || !rawSocTempC.isFinite()) return 0f
+        if (previousEmaC <= 0f || !previousEmaC.isFinite()) return rawSocTempC
+        val a = alpha.coerceIn(0.05f, 1.0f)
+        return previousEmaC + a * (rawSocTempC - previousEmaC)
+    }
+
+    /**
+     * Counts consecutive telemetry samples where the smoothed SoC temperature meets or exceeds
+     * [thresholdC]; resets to 0 immediately when below [thresholdC].
+     */
+    fun updateConsecutiveHotTicks(
+        previousTicks: Int,
+        socTempC: Float,
+        thresholdC: Float
+    ): Int {
+        val clampedThreshold = thresholdC.coerceIn(35f, MAX_USER_SOC_THRESHOLD_C)
+        return if (socTempC > 0f && socTempC.isFinite() && socTempC >= clampedThreshold) {
+            (previousTicks.coerceAtLeast(0) + 1).coerceAtMost(1000)
+        } else {
+            0
+        }
+    }
+
     fun evaluateShouldThrottle(
         enabled: Boolean,
         currentlyThrottled: Boolean,
@@ -94,14 +130,23 @@ object ThermalThrottleGovernor {
         hysteresisC: Float = DEFAULT_HYSTERESIS_C,
         batteryLevelPercent: Int = 100,
         isCharging: Boolean = false,
-        batteryTempC: Float = 0f
+        batteryTempC: Float = 0f,
+        consecutiveSocHotTicks: Int = SOC_CONSECUTIVE_HOT_TICKS,
+        requiredSocHotTicks: Int = SOC_CONSECUTIVE_HOT_TICKS,
+        nowMs: Long = 0L,
+        lastTransitionMs: Long = 0L,
+        minDwellMs: Long = 0L,
+        osThermalReleaseMaxCode: Int = PowerManager.THERMAL_STATUS_MODERATE
     ): Boolean {
         if (!enabled) return false
 
         val clampedThreshold = thresholdC.coerceIn(35f, MAX_USER_SOC_THRESHOLD_C)
         val hasValidSocTemp = currentTempC > 0f && currentTempC.isFinite()
-        val socTempTriggered = hasValidSocTemp && currentTempC >= clampedThreshold
+        val socTempExceeded = hasValidSocTemp && currentTempC >= clampedThreshold
+        val socTempTriggered = socTempExceeded &&
+            (currentlyThrottled || consecutiveSocHotTicks >= requiredSocHotTicks.coerceAtLeast(1))
         val hasValidBatteryTemp = batteryTempC > 0f && batteryTempC.isFinite()
+        // Battery hard guard (48°C), OS severe thermal, and low battery (<15%) engage immediately.
         val batteryTempTriggered = hasValidBatteryTemp && batteryTempC >= BATTERY_PROTECT_C
         val osThermalSevere = thermalStatusCode >= PowerManager.THERMAL_STATUS_SEVERE
         val lowBatteryTriggered = !isCharging && batteryLevelPercent in 1 until DEFAULT_LOW_BATTERY_PERCENT
@@ -114,11 +159,16 @@ object ThermalThrottleGovernor {
             return false
         }
 
-        // Hysteresis prevents rapid toggling right on the SoC or Battery threshold boundaries
+        // Enforce minimum throttle dwell time to prevent 1–2s Prime-core affinity flapping.
+        if (minDwellMs > 0L && nowMs > 0L && lastTransitionMs > 0L && (nowMs - lastTransitionMs) < minDwellMs) {
+            return true
+        }
+
+        // Hysteresis prevents rapid toggling right on the SoC, Battery, or Android thermal boundaries
         val releaseSocTempLimit = clampedThreshold - hysteresisC.coerceAtLeast(0.5f)
         val socTempCooled = !hasValidSocTemp || currentTempC <= releaseSocTempLimit
         val batteryTempCooled = !hasValidBatteryTemp || batteryTempC <= BATTERY_RELEASE_C
-        val osThermalRecovered = thermalStatusCode < PowerManager.THERMAL_STATUS_SEVERE
+        val osThermalRecovered = thermalStatusCode <= osThermalReleaseMaxCode
         val batteryRecovered = isCharging || batteryLevelPercent <= 0 || batteryLevelPercent >= (DEFAULT_LOW_BATTERY_PERCENT + 3)
         return !(socTempCooled && batteryTempCooled && osThermalRecovered && batteryRecovered)
     }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -3525,34 +3526,49 @@ class QemuProcessManager(
         appendLog("SYSTEM", if (active) "[AUDIO] Push-to-Talk microphone active" else "[AUDIO] Push-to-Talk microphone released")
     }
 
+    private val thermalSchedulingLock = Any()
+    private var thermalSchedulingJob: Job? = null
+
     /**
      * Dynamically dials down live QEMU worker thread priority and migrates threads onto Little/Efficiency cores
      * during automated thermal throttling, or restores Prime/Big-core affinity once the device cools down.
+     * Transitions are serialized so overlapping coroutines cannot race on thread priority or `taskset`.
      */
-    fun applyThermalScheduling(throttled: Boolean, pinBigCoresOnRestore: Boolean) {
+    fun applyThermalScheduling(
+        throttled: Boolean,
+        pinBigCoresOnRestore: Boolean,
+        triggerDetail: String = ""
+    ) {
         val pid = _activePid.value ?: return
         if (currentProcess == null) return
-        scope.launch(Dispatchers.IO) {
-            if (throttled) {
-                val count = setProcessThreadsPriority(pid, 4)
-                val (effCores, effMask) = ProcTelemetryReader.readEfficiencyCpuMask()
-                val pinnedEff = pinProcessTreeToMask(pid, effMask)
-                appendLog(
-                    "THERMAL",
-                    "Auto-Throttle: lowered priority on $count QEMU threads (PID $pid)" +
-                        if (pinnedEff) " & moved workers to efficiency cores $effCores ($effMask)" else ""
-                )
-            } else {
-                val count = setProcessThreadsPriority(pid, QEMU_WORKER_TARGET_NICE)
-                if (pinBigCoresOnRestore) {
-                    val (fastCores, fastMask) = ProcTelemetryReader.readPerformanceCpuMask()
-                    pinProcessTreeToMask(pid, fastMask)
-                    appendLog("THERMAL", "Thermal Cooled: restored $count threads & Big-Core affinity $fastCores ($fastMask)")
+        val detailSuffix = triggerDetail.trim().takeIf { it.isNotEmpty() }?.let { " [$it]" }.orEmpty()
+        synchronized(thermalSchedulingLock) {
+            val previousJob = thermalSchedulingJob
+            thermalSchedulingJob = scope.launch(Dispatchers.IO) {
+                previousJob?.cancelAndJoin()
+                if (_activePid.value != pid || currentProcess == null) return@launch
+                if (throttled) {
+                    val count = setProcessThreadsPriority(pid, 4)
+                    val (effCores, effMask) = ProcTelemetryReader.readEfficiencyCpuMask()
+                    val pinnedEff = pinProcessTreeToMask(pid, effMask)
+                    appendLog(
+                        "THERMAL",
+                        "Auto-Throttle: lowered priority on $count QEMU threads (PID $pid)" +
+                            (if (pinnedEff) " & moved workers to efficiency cores $effCores ($effMask)" else "") +
+                            detailSuffix
+                    )
                 } else {
-                    val allCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 32)
-                    val allMask = "0x${((1L shl allCores) - 1L).toString(16)}"
-                    pinProcessTreeToMask(pid, allMask)
-                    appendLog("THERMAL", "Thermal Cooled: restored normal scheduler priority on $count threads")
+                    val count = setProcessThreadsPriority(pid, QEMU_WORKER_TARGET_NICE)
+                    if (pinBigCoresOnRestore) {
+                        val (fastCores, fastMask) = ProcTelemetryReader.readPerformanceCpuMask()
+                        pinProcessTreeToMask(pid, fastMask)
+                        appendLog("THERMAL", "Thermal Cooled: restored $count threads & Big-Core affinity $fastCores ($fastMask)$detailSuffix")
+                    } else {
+                        val allCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 32)
+                        val allMask = "0x${((1L shl allCores) - 1L).toString(16)}"
+                        pinProcessTreeToMask(pid, allMask)
+                        appendLog("THERMAL", "Thermal Cooled: restored normal scheduler priority on $count threads$detailSuffix")
+                    }
                 }
             }
         }
@@ -5074,6 +5090,45 @@ class QemuProcessManager(
          * touching VirGL or SnapLinux container ICD configurations.
          * Checks both [TurnipDriverManager] (`turnip_drivers/`) and [VulkanDriverManager] (`drivers/`).
          */
+        private fun ensureIcdJsonForTurnipSo(icdDir: File, soFile: File): File? {
+            if (!soFile.isFile || soFile.length() < 16L) return null
+            icdDir.mkdirs()
+            val icdFile = File(icdDir, TurnipDriverManager.ICD_FILE_NAME)
+            val json = """
+                {
+                  "file_format_version": "1.0.0",
+                  "ICD": {
+                    "library_path": "${soFile.absolutePath}",
+                    "api_version": "1.3.0"
+                  }
+                }
+            """.trimIndent()
+            runCatching { icdFile.writeText(json, Charsets.UTF_8) }
+            return icdFile.takeIf { it.isFile }
+        }
+
+        private fun findTurnipIcdInDirectory(dir: File): File? {
+            if (!dir.isDirectory) return null
+            listOf(
+                File(dir, "freedreno_icd.aarch64.json"),
+                File(dir, "freedreno_icd.json"),
+                File(dir, "snap_icd.json")
+            ).firstOrNull { it.isFile }?.let { return it }
+            val soFile = dir.walkTopDown()
+                .maxDepth(3)
+                .filter { f -> f.isFile && f.name.endsWith(".so", ignoreCase = true) && f.length() >= 1024L }
+                .sortedByDescending { f ->
+                    when {
+                        f.name.startsWith("libvulkan_freedreno", ignoreCase = true) -> 3
+                        f.name.startsWith("vulkan.", ignoreCase = true) -> 2
+                        f.name.contains("vulkan", ignoreCase = true) -> 1
+                        else -> 0
+                    }
+                }
+                .firstOrNull()
+            return soFile?.let { ensureIcdJsonForTurnipSo(dir, it) }
+        }
+
         fun resolveVmvgaTurnipIcdJson(
             filesDir: File,
             nativeLibraryDir: String,
@@ -5085,11 +5140,10 @@ class QemuProcessManager(
                 if (selectedIcd != null && selectedIcd.isFile) {
                     return selectedIcd
                 }
+                val customDriverDir = File(File(filesDir, TurnipDriverManager.GPU_DRIVERS_DIR_NAME), activeTurnipDriverId)
+                findTurnipIcdInDirectory(customDriverDir)?.let { return it }
                 val vkDriverDir = File(File(filesDir, "drivers"), activeTurnipDriverId)
-                listOf(
-                    File(vkDriverDir, "freedreno_icd.aarch64.json"),
-                    File(vkDriverDir, "freedreno_icd.json")
-                ).firstOrNull { it.isFile }?.let { return it }
+                findTurnipIcdInDirectory(vkDriverDir)?.let { return it }
             }
             val installedCustom = TurnipDriverManager.listCustomDrivers(filesDir)
                 .map { File(it.icdJsonPath) }
@@ -5097,16 +5151,31 @@ class QemuProcessManager(
             if (installedCustom != null) {
                 return installedCustom
             }
+            val customDriversRoot = File(filesDir, TurnipDriverManager.GPU_DRIVERS_DIR_NAME)
+            if (customDriversRoot.isDirectory) {
+                customDriversRoot.listFiles { f -> f.isDirectory }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.forEach { dir ->
+                        findTurnipIcdInDirectory(dir)?.let { return it }
+                    }
+            }
             val vkDriversRoot = File(filesDir, "drivers")
             if (vkDriversRoot.isDirectory) {
                 vkDriversRoot.listFiles { f -> f.isDirectory }
                     ?.sortedByDescending { it.lastModified() }
                     ?.forEach { dir ->
-                        listOf(
-                            File(dir, "freedreno_icd.aarch64.json"),
-                            File(dir, "freedreno_icd.json")
-                        ).firstOrNull { it.isFile }?.let { return it }
+                        findTurnipIcdInDirectory(dir)?.let { return it }
                     }
+            }
+            val gpuDriverSlots = listOf(
+                File(filesDir, "gpu_drivers/slots/adrenotools_x11_wsi"),
+                File(filesDir, "gpu_drivers/slots/bionic_wayland_kgsl"),
+                File(filesDir, "gpu_drivers/slots/glibc_linux_icd"),
+                File(filesDir, "wine_turnip_a8xx"),
+                File(filesDir, "wine_turnip_vk")
+            )
+            gpuDriverSlots.forEach { slotDir ->
+                findTurnipIcdInDirectory(slotDir)?.let { return it }
             }
             val candidateFiles = listOf(
                 File(filesDir, "vmvga_vk_icd/freedreno_icd.json"),
@@ -5119,19 +5188,7 @@ class QemuProcessManager(
 
             val bundledFreedrenoSo = File(nativeLibraryDir, "libvulkan_freedreno.so")
             if (bundledFreedrenoSo.isFile) {
-                val icdDir = File(filesDir, "vmvga_vk_icd").apply { mkdirs() }
-                val icdFile = File(icdDir, TurnipDriverManager.ICD_FILE_NAME)
-                val json = """
-                    {
-                      "file_format_version": "1.0.0",
-                      "ICD": {
-                        "library_path": "${bundledFreedrenoSo.absolutePath}",
-                        "api_version": "1.3.0"
-                      }
-                    }
-                """.trimIndent()
-                runCatching { icdFile.writeText(json, Charsets.UTF_8) }
-                if (icdFile.isFile) return icdFile
+                ensureIcdJsonForTurnipSo(File(filesDir, "vmvga_vk_icd"), bundledFreedrenoSo)?.let { return it }
             }
             return null
         }
@@ -5187,8 +5244,23 @@ class QemuProcessManager(
         fun inspectTurnipIcdCapabilities(icdFile: File): TurnipIcdCapabilities? {
             if (!icdFile.isFile) return null
             val text = runCatching { icdFile.readText(Charsets.UTF_8) }.getOrNull() ?: return null
-            val match = Regex("\"library_path\"\\s*:\\s*\"([^\"]+)\"").find(text) ?: return null
-            val rawPath = match.groupValues[1].trim()
+            // Parse via JSONObject first so Android JSONObject.toString() escaped slashes ("\/data\/...")
+            // are properly unescaped; fall back to unescaped regex if JSONObject is unavailable/malformed.
+            val rawPathFromJson = runCatching {
+                org.json.JSONObject(text)
+                    .optJSONObject("ICD")
+                    ?.optString("library_path", "")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+            val rawPath = rawPathFromJson ?: Regex("\"library_path\"\\s*:\\s*\"([^\"]+)\"")
+                .find(text)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.replace("\\/", "/")
+                ?.replace("\\\\", "\\")
+                ?.trim()
+                ?: return null
             if (rawPath.isEmpty()) return null
             val libFile = File(rawPath).let { candidate ->
                 if (candidate.isAbsolute) candidate else File(icdFile.parentFile ?: File("."), rawPath)
@@ -5206,6 +5278,24 @@ class QemuProcessManager(
                     hasAndroidAhb = content.contains("VK_ANDROID_external_memory_android_hardware_buffer")
                 )
             }.getOrNull()
+        }
+
+        internal fun describeTurnipIcdFailure(
+            icdFile: File?,
+            caps: TurnipIcdCapabilities?,
+            cleanEnvIcd: String?
+        ): String = when {
+            icdFile == null ->
+                "no Turnip ICD JSON or libvulkan_freedreno.so staged in drivers/custom_gpu_drivers/gpu_drivers/jniLibs"
+            caps == null ->
+                "ICD ${icdFile.name} references missing or unreadable library_path"
+            !caps.hasEntryPoints ->
+                "${File(caps.libraryPath).name} missing vk_icdGetInstanceProcAddr/vkGetInstanceProcAddr"
+            !caps.hasKhrSurface ->
+                "${File(caps.libraryPath).name} missing VK_KHR_surface (${caps.formatExtensionSummary()})"
+            cleanEnvIcd.isNullOrBlank() ->
+                "ICD path ${icdFile.absolutePath} blocked by EngineModeRouter path policy"
+            else -> "unknown"
         }
 
         /**
@@ -5467,11 +5557,16 @@ class QemuProcessManager(
             }
             cleanEnv.remove("SNAPVM_DXVK_VULKAN_LIB")
             cleanEnv.remove("TU_DEBUG")
+            val failureReason = describeTurnipIcdFailure(
+                icdFile = turnipIcd,
+                caps = turnipCaps,
+                cleanEnvIcd = cleanEnv["VK_ICD_FILENAMES"]
+            )
             return VmvgaVulkanAttemptConfig(
                 cleanEnv = cleanEnv,
                 usingTurnipFallback = false,
                 loaderDir = null,
-                diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 Turnip ICD unavailable or missing VK_KHR_surface — keeping Android system /system/lib64/libvulkan.so ($cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})",
+                diagnosticSummary = "[VMVGA-VULKAN] Attempt 2 Turnip ICD unavailable or missing VK_KHR_surface — keeping Android system /system/lib64/libvulkan.so (reason=$failureReason, $cacheDiag, DXVK_LOG_LEVEL=${cleanEnv["DXVK_LOG_LEVEL"]}, DXVK_LOG_PATH=${cleanEnv["DXVK_LOG_PATH"]})",
                 turnipIcdCapabilities = turnipCaps
             )
         }

@@ -362,7 +362,10 @@ object TurnipDriverManager {
                                     fos.write(buffer, 0, read)
                                 }
                             }
-                            val soAudit = QemuElf16KbInspector.validateAndroidVulkanDriverSo(targetFile)
+                            val soAudit = QemuElf16KbInspector.validateAndroidVulkanDriverSo(
+                                soFile = targetFile,
+                                require16KbAlignment = QemuElf16KbInspector.isHostKernel16KbPageSize()
+                            )
                             if (soAudit.isValid) {
                                 extractedSoFiles.add(targetFile)
                             } else {

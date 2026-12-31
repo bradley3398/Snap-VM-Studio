@@ -206,12 +206,25 @@ object QemuElf16KbInspector {
     )
 
     /**
+     * Queries the running Linux kernel page size (`_SC_PAGESIZE`). Returns `true` on 16 KB+
+     * page-size Android kernels (where 4 KB-aligned `PT_LOAD` `.so` libraries fail `dlopen`),
+     * and `false` on standard 4 KB-page kernels (e.g., SM-S936U).
+     */
+    fun isHostKernel16KbPageSize(): Boolean = runCatching {
+        android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) >= PAGE_SIZE_16KB
+    }.getOrDefault(false)
+
+    /**
      * Validates an Android custom Vulkan/Turnip `.so` driver library before installing/loading:
      * 1. Valid ELF64 magic + `EM_AARCH64` (183) architecture (rejects x86_64, 32-bit, or corrupt files)
      * 2. Rejects desktop Linux glibc/musl Vulkan drivers (e.g. `libc.so.6`, `ld-linux-aarch64.so.1`)
-     * 3. Rejects 4 KB-aligned ELF binaries (`p_align < 0x4000`) when `PT_LOAD` headers are present
+     * 3. When [require16KbAlignment] is true, rejects 4 KB-aligned ELF binaries (`p_align < 0x4000`)
+     *    when `PT_LOAD` headers are present.
      */
-    fun validateAndroidVulkanDriverSo(soFile: File): AndroidVulkanDriverAudit {
+    fun validateAndroidVulkanDriverSo(
+        soFile: File,
+        require16KbAlignment: Boolean = true
+    ): AndroidVulkanDriverAudit {
         if (!soFile.isFile || soFile.length() < 20L) {
             return AndroidVulkanDriverAudit(
                 isValid = false,
@@ -306,7 +319,7 @@ object QemuElf16KbInspector {
         }
 
         val alignCheck = if (soFile.length() >= 64L) inspectElfLoadAlignment(soFile) else null
-        if (alignCheck != null && alignCheck.segmentCount > 0 && !alignCheck.is16KbAligned) {
+        if (require16KbAlignment && alignCheck != null && alignCheck.segmentCount > 0 && !alignCheck.is16KbAligned) {
             return AndroidVulkanDriverAudit(
                 isValid = false,
                 isElf64 = true,
