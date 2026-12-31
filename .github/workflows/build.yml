@@ -878,8 +878,33 @@ jobs:
               --title "SnapVM Studio Phase 2 VMVGA + DXVK-Native (QEMU 11.2.0 Android ARM64)" \
               --notes "Automated Phase 2 16 KB-aligned Android ARM64 build: QEMU 11.2.0 + VMVGA + BTI snapvm_coro_swap (zero autiasp SIGILL) + surfaceless HEADLESS dxvk-native + Adreno Vulkan filter + native AAudio + open-source SnapDrivers.iso."
           fi
-          gh release upload Vmvga "${UPLOAD_DIR}"/* --clobber
-          echo "Published Phase 2 QEMU 11.2.0 bundle to GitHub Release tag Vmvga."
+          shopt -s nullglob
+          ASSETS=("${UPLOAD_DIR}"/*)
+          if [[ ${#ASSETS[@]} -eq 0 ]]; then
+            echo "ERROR: No Phase 2 release assets found in ${UPLOAD_DIR}." >&2
+            exit 1
+          fi
+          for asset in "${ASSETS[@]}"; do
+            asset_name="$(basename "${asset}")"
+            uploaded=0
+            for attempt in 1 2 3 4 5; do
+              echo "Uploading ${asset_name} to release Vmvga (attempt ${attempt}/5)..."
+              if gh release upload Vmvga "${asset}" --clobber; then
+                uploaded=1
+                break
+              fi
+              if [[ "${attempt}" -lt 5 ]]; then
+                sleep_sec=$((5 * (1 << (attempt - 1))))
+                echo "WARNING: Upload of ${asset_name} failed (attempt ${attempt}/5); retrying in ${sleep_sec}s..." >&2
+                sleep "${sleep_sec}"
+              fi
+            done
+            if [[ "${uploaded}" -ne 1 ]]; then
+              echo "ERROR: Failed to upload ${asset_name} to release Vmvga after 5 attempts." >&2
+              exit 1
+            fi
+          done
+          echo "Published ${#ASSETS[@]} Phase 2 asset(s) to GitHub Release tag Vmvga."
 
       - name: Publish public GitHub Release with direct APK download
         if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.publish_release)
