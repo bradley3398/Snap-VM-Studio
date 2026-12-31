@@ -353,7 +353,9 @@ class Phase2D3d9ScreenTargetAhbTest {
             "#define VMSVGA3D_DXVK_WSI_VALUE \"HEADLESS\"",
             "snapvm_dxvk_wsi_driver_value",
             "SNAPVM_VMVGA_D3D9_AHB_PRESENT",
-            "vmsvga3d_dxvk_present_surface_ahb",
+            "bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DDxvkSurface *surface, uint32_t width, uint32_t height)",
+            "pp.hDeviceWindow = vmsvga3d_dxvk_wsi_window(dxvk->wsi);",
+            "vmsvga3d_dxvk_present_surface_ahb(s->dxvk, surface->dxvk_surface, s->screen_width, s->screen_height)",
             "snapvm_dxvk_ahb_swapchain_release_locked",
             "d3d9_ahb_present_failed_3x",
             "snapqge_force_2d_memfd(\"d3d9_ahb_present_failed_3x\")",
@@ -363,6 +365,14 @@ class Phase2D3d9ScreenTargetAhbTest {
         )) {
             assertTrue("build_qemu_vmvga_android.sh missing $marker", vmvgaScript.contains(marker))
         }
+        assertFalse(
+            "vmsvga3d_dxvk_present_surface_ahb must NEVER use undeclared VMSVGA3DSurface * inside vmware_vga_dxvk.{c,h}",
+            vmvgaScript.contains("vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DSurface *surface")
+        )
+        assertFalse(
+            "vmware_vga_3d.c call site must pass surface->dxvk_surface, not state->surfaces[sid]",
+            vmvgaScript.contains("vmsvga3d_dxvk_present_surface_ahb(s->dxvk, state->surfaces[sid]")
+        )
 
         // 3. Live Tuner UI toggle testTag present
         assertTrue(liveTunerSheet.contains("live_tuner_vmvga_d3d9_ahb_present_switch"))

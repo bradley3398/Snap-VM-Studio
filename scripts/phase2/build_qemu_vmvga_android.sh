@@ -1710,7 +1710,7 @@ static void snapvm_dxvk_ahb_record_failure(const char *stage, uint32_t sid, uint
     }
 }
 
-bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DSurface *surface, uint32_t width, uint32_t height)
+bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DDxvkSurface *surface, uint32_t width, uint32_t height)
 {
     void *source_surface = NULL;
     void *back_buffer = NULL;
@@ -1747,7 +1747,7 @@ bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DSurface *surf
         pp.BackBufferFormat = SNAPVM_D3D9_FMT_A8R8G8B8;
         pp.BackBufferCount = 1u;
         pp.SwapEffect = SNAPVM_D3D9_SWAPEFFECT_DISCARD;
-        pp.hDeviceWindow = dxvk->wsi;
+        pp.hDeviceWindow = vmsvga3d_dxvk_wsi_window(dxvk->wsi);
         pp.Windowed = 1;
         pp.PresentationInterval = SNAPVM_D3D9_PRESENT_INTERVAL_IMMEDIATE;
         hr = create_sc(dxvk->d3d9_device, &pp, &snapvm_ahb_sc.swapchain);
@@ -1807,7 +1807,7 @@ bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DSurface *surf
     return true;
 }
 #else
-bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DSurface *surface, uint32_t width, uint32_t height)
+bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DDxvkSurface *surface, uint32_t width, uint32_t height)
 {
     (void)dxvk;
     (void)surface;
@@ -1823,7 +1823,7 @@ void vmsvga3d_dxvk_resize_wsi(VMSVGA3DDxvk *dxvk, uint32_t width, uint32_t heigh
     if (dxvk == NULL || dxvk->wsi == NULL || width == 0 || height == 0) {
         return;
     }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && defined(CONFIG_LINUX) && defined(__ELF__)
     /* Release IDirect3DSwapChain9 BEFORE recreating AImageReader so VkSurfaceKHR never dangles */
     snapvm_dxvk_ahb_swapchain_release_locked(dxvk, false);
 #endif
@@ -1841,7 +1841,7 @@ void vmsvga3d_dxvk_wsi_lock_and_drain(VMSVGA3DDxvk *dxvk)
     if (dxvk == NULL || dxvk->wsi == NULL) {
         return;
     }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && defined(CONFIG_LINUX) && defined(__ELF__)
     /* Release IDirect3DSwapChain9 BEFORE deleting AImageReader on vmsvga_reset() */
     snapvm_dxvk_ahb_swapchain_release_locked(dxvk, true);
 #endif
@@ -1873,7 +1873,7 @@ if "vmsvga3d_dxvk_resize_wsi(" not in src:
     decl = (
         "void vmsvga3d_dxvk_resize_wsi(VMSVGA3DDxvk *dxvk, uint32_t width, uint32_t height);\n"
         "void vmsvga3d_dxvk_wsi_lock_and_drain(VMSVGA3DDxvk *dxvk);\n"
-        "bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DSurface *surface, uint32_t width, uint32_t height);\n\n"
+        "bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DDxvkSurface *surface, uint32_t width, uint32_t height);\n\n"
     )
     p.write_text(src[:idx] + decl + src[idx:], encoding="utf-8")
     print("Declared vmsvga3d_dxvk_resize_wsi(), vmsvga3d_dxvk_wsi_lock_and_drain() & vmsvga3d_dxvk_present_surface_ahb() in hw/display/include/vmware_vga_dxvk.h.")
@@ -4504,8 +4504,8 @@ if vmvga_3d_c.is_file():
             "            if (d3d9_resident && snapvm_force_sync_rb_env == 0 &&\n"
             "                s->dxvk != NULL && s->screen_defined &&\n"
             "                s->screen_width > 0 && s->screen_height > 0 &&\n"
-            "                sid < SVGA3D_MAX_SURFACE_IDS && state->surfaces[sid] != NULL &&\n"
-            "                vmsvga3d_dxvk_present_surface_ahb(s->dxvk, state->surfaces[sid], s->screen_width, s->screen_height)) {\n"
+            "                surface != NULL && surface->dxvk_surface != NULL &&\n"
+            "                vmsvga3d_dxvk_present_surface_ahb(s->dxvk, surface->dxvk_surface, s->screen_width, s->screen_height)) {\n"
             "                snapvm_diag_presents++;\n"
             "                snapvm_diag_screen_presents++;\n"
             "                snapvm_geometry_dirty = false;\n"
