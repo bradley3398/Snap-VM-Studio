@@ -291,4 +291,28 @@ class SnapGuestRelayAndStudioSuiteTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun ciWorkflow_guestStudioLinksUuidAndAllRequiredMingwLibs() {
+        val repoRoot = generateSequence(File(".").absoluteFile) { it.parentFile }
+            .firstOrNull { File(it, ".github/workflows/build.yml").isFile }
+            ?: error("Could not locate repo root")
+        val workflow = File(repoRoot, ".github/workflows/build.yml").readText()
+        val studioLibLines = workflow.lines().filter { it.trimStart().startsWith("STUDIO_LIBS=") }
+        assertTrue("Expected at least 2 STUDIO_LIBS entries in build.yml", studioLibLines.size >= 2)
+        val requiredLibs = listOf(
+            "-lws2_32", "-lcomctl32", "-lcomdlg32", "-lshell32",
+            "-lgdi32", "-lmsimg32", "-luser32", "-ladvapi32",
+            "-lsetupapi", "-lcfgmgr32", "-lwinmm", "-lole32", "-luuid"
+        )
+        for (line in studioLibLines) {
+            for (lib in requiredLibs) {
+                assertTrue("Expected $lib in '$line'", line.contains(lib))
+            }
+            assertTrue(
+                "Expected -luuid after -lole32 in '$line'",
+                line.indexOf("-luuid") > line.indexOf("-lole32")
+            )
+        }
+    }
 }

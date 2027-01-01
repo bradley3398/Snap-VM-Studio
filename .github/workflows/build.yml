@@ -397,8 +397,8 @@ jobs:
             python3 scripts/guest-helpers/generate_studio_icons.py
             STUDIO_DIR="scripts/guest-helpers/snapvm_guest_studio"
             STUDIO_SRCS=$(ls -1 "${STUDIO_DIR}"/*.c)
-            STUDIO_LIBS="-lws2_32 -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lmsimg32 -luser32 -ladvapi32 -lsetupapi -lcfgmgr32 -lwinmm -lole32"
-            x86_64-w64-mingw32-windres "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o "${STAGE}/snapvm_studio_x64.res"
+            STUDIO_LIBS="-lws2_32 -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lmsimg32 -luser32 -ladvapi32 -lsetupapi -lcfgmgr32 -lwinmm -lole32 -luuid"
+            x86_64-w64-mingw32-windres -I"${STUDIO_DIR}" "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o "${STAGE}/snapvm_studio_x64.res"
             x86_64-w64-mingw32-gcc -std=c11 -O2 -s -municode -mwindows -Wall -Wextra \
               -I"${STUDIO_DIR}" ${STUDIO_SRCS} "${STAGE}/snapvm_studio_x64.res" \
               -o "${STAGE}/SnapVMStudio.exe" ${STUDIO_LIBS}
@@ -406,7 +406,7 @@ jobs:
             cp -vf "${STUDIO_DIR}/autorun.inf" "${STAGE}/autorun.inf"
             cp -vf "${STAGE}/SnapVMStudio.exe" "${STAGE}/DISPLAY/SnapVMStudio.exe"
             if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
-              i686-w64-mingw32-windres "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o "${STAGE}/snapvm_studio_x86.res"
+              i686-w64-mingw32-windres -I"${STUDIO_DIR}" "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o "${STAGE}/snapvm_studio_x86.res"
               i686-w64-mingw32-gcc -std=c11 -O2 -s -municode -mwindows -Wall -Wextra \
                 -I"${STUDIO_DIR}" ${STUDIO_SRCS} "${STAGE}/snapvm_studio_x86.res" \
                 -o "${STAGE}/SnapVMStudio_x86.exe" ${STUDIO_LIBS}
@@ -687,15 +687,16 @@ jobs:
           python3 scripts/guest-helpers/generate_studio_icons.py
           STUDIO_DIR="scripts/guest-helpers/snapvm_guest_studio"
           STUDIO_SRCS=$(ls -1 "${STUDIO_DIR}"/*.c)
-          STUDIO_LIBS="-lws2_32 -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lmsimg32 -luser32 -ladvapi32 -lsetupapi -lcfgmgr32 -lwinmm -lole32"
-          x86_64-w64-mingw32-windres "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o /tmp/snapvm_studio_x64.res
+          STUDIO_LIBS="-lws2_32 -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lmsimg32 -luser32 -ladvapi32 -lsetupapi -lcfgmgr32 -lwinmm -lole32 -luuid"
+          x86_64-w64-mingw32-windres -I"${STUDIO_DIR}" "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o /tmp/snapvm_studio_x64.res
           x86_64-w64-mingw32-gcc -std=c11 -O2 -s -municode -mwindows -Wall -Wextra \
             -I"${STUDIO_DIR}" ${STUDIO_SRCS} /tmp/snapvm_studio_x64.res \
             -o "${DISPLAY_ASSETS}/SnapVMStudio.exe" ${STUDIO_LIBS}
-          i686-w64-mingw32-windres "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o /tmp/snapvm_studio_x86.res
+          i686-w64-mingw32-windres -I"${STUDIO_DIR}" "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o /tmp/snapvm_studio_x86.res
           i686-w64-mingw32-gcc -std=c11 -O2 -s -municode -mwindows -Wall -Wextra \
             -I"${STUDIO_DIR}" ${STUDIO_SRCS} /tmp/snapvm_studio_x86.res \
             -o "${DISPLAY_ASSETS}/SnapVMStudio_x86.exe" ${STUDIO_LIBS}
+          rm -f /tmp/snapvm_studio_x64.res /tmp/snapvm_studio_x86.res
           cp -vf "${STUDIO_DIR}/autorun.inf" "${DISPLAY_ASSETS}/autorun.inf"
           python3 - "${DISPLAY_ASSETS}/snapvm_res.exe" "${DISPLAY_ASSETS}/SnapVMStudio.exe" "${DISPLAY_ASSETS}/SnapVMStudio_x86.exe" <<'PY'
           import struct, sys
@@ -720,7 +721,7 @@ jobs:
           if ! python3 - "${ISO_PATH}" <<'PY'
           import sys
           iso = open(sys.argv[1], "rb").read()
-          ok = (b"snapvm_res.exe" in iso and b"SnapVMStudio.exe" in iso and b"autorun.inf" in iso and b"ADD_ULTRAWIDE_WIN7.CMD" in iso)
+          ok = (b"snapvm_res.exe" in iso and b"SnapVMStudio.exe" in iso and b"SnapVMStudio_x86.exe" in iso and b"autorun.inf" in iso and b"ADD_ULTRAWIDE_WIN7.CMD" in iso)
           sys.exit(0 if ok else 1)
           PY
           then
