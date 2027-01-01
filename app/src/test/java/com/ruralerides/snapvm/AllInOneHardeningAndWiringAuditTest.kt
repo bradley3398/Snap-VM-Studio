@@ -2455,7 +2455,10 @@ class AllInOneHardeningAndWiringAuditTest {
         val qgeC = File(repoRoot, "scripts/phase2/snapvm_qge.c").readText()
         assertTrue("snapvm_qge.c must log Active frame path -> 3D-AHB-ZeroCopy", qgeC.contains("Active frame path -> 3D-AHB-ZeroCopy"))
         assertTrue("snapvm_qge.c must wire dpy_gl_scanout_disable for smooth 3D->2D transitions", qgeC.contains(".dpy_gl_scanout_disable = snapqge_dpy_gl_scanout_disable"))
-        assertTrue("snapvm_qge.c must prevent 2D refresh from clobbering active 3D AHB frames", qgeC.contains("SNAPQGE_AHB_HOLD_WINDOW_NS"))
+        assertTrue(
+            "snapvm_qge.c must prevent 2D refresh from clobbering active 3D AHB frames across idle periods",
+            qgeC.contains("if (g_qge_3d_ahb_active) {") && !qgeC.contains("SNAPQGE_AHB_HOLD_WINDOW_NS")
+        )
 
         val cppHost = File(repoRoot, "app/src/main/cpp/snap_display_host.cpp").readText()
         assertTrue(

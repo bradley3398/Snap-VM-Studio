@@ -214,7 +214,6 @@ static uint32_t g_qge_last_non_zero = 0;
 static uint32_t g_qge_last_dst_rgb = 0;
 static uint64_t g_qge_wddm_diag_start_ns = 0;
 static bool g_qge_wddm_diag_logged = false;
-#define SNAPQGE_AHB_HOLD_WINDOW_NS      (500000000ULL)  /* 500 ms */
 #define SNAPQGE_LIVE_SYNC_HEARTBEAT_NS  (250000000ULL)  /* 250 ms live surface heartbeat for WDDM */
 #define SNAPQGE_WDDM_DIAG_DELAY_NS      (2000000000ULL) /* 2 s delayed WDDM sample */
 #define SNAPQGE_SWITCH_COOLDOWN_NS      (1000000000ULL) /* 1 s per-(w,h,src) dedup cooldown */
@@ -1193,7 +1192,17 @@ static void snapqge_dpy_update(DisplayChangeListener *dcl, int x, int y, int w, 
     if (g_qge_wddm_diag_start_ns == 0) {
         g_qge_wddm_diag_start_ns = snapqge_now_ns();
     }
-    (void)snapqge_live_surface_locked(dcl);
+    DisplaySurface *ds = snapqge_live_surface_locked(dcl);
+    if (g_qge_3d_ahb_active) {
+        g_qge_3d_ahb_active = false;
+        g_qge_last_ahb_ns = 0;
+        if (ds != NULL && ds->image != NULL) {
+            snapqge_set_full_dirty_locked(surface_width(ds), surface_height(ds));
+        }
+        fprintf(stderr,
+                "[SNAPVM-QGE] Releasing 3D-AHB latch -> 2D-memfd (reason=dpy_update %dx%d+%d+%d)\n",
+                w, h, x, y);
+    }
     if (!g_qge_dirty) {
         g_qge_dirty = true;
         g_qge_dirty_x0 = x;
@@ -1254,21 +1263,19 @@ static void snapqge_dpy_switch(DisplayChangeListener *dcl, DisplaySurface *new_s
             g_qge_wddm_diag_start_ns = now;
             g_qge_wddm_diag_logged = false;
         }
-        bool ahb_live = g_qge_3d_ahb_active &&
-                        now > 0 && g_qge_last_ahb_ns > 0 &&
-                        (now - g_qge_last_ahb_ns) < SNAPQGE_AHB_HOLD_WINDOW_NS &&
-                        (uint32_t)w == g_ahb_cache_w &&
-                        (uint32_t)h == g_ahb_cache_h;
-        /* Clear stale 3D AHB hold on mode switches OR stale AHB window so WDDM pageflip=1 pushes immediately */
-        if (!ahb_live) {
+        /* Release 3D-AHB latch on a real 2D surface switch / resolution change so the new
+         * DisplaySurface (e.g., shutdown sid or mode switch) pushes immediately to 2D-memfd. */
+        if (g_qge_3d_ahb_active) {
             g_qge_3d_ahb_active = false;
+            g_qge_last_ahb_ns = 0;
+            fprintf(stderr,
+                    "[SNAPVM-QGE] Releasing 3D-AHB latch -> 2D-memfd (reason=dpy_switch %dx%d)\n",
+                    w, h);
         }
         /* Always set full-frame dirty bounds & push immediately even on same-size pageflip=1 */
         snapqge_set_full_dirty_locked(w, h);
-        if (!g_qge_3d_ahb_active) {
-            g_qge_dirty = false;
-            snapqge_push_surface_locked(ds, 0, 0, w, h);
-        }
+        g_qge_dirty = false;
+        snapqge_push_surface_locked(ds, 0, 0, w, h);
     }
     snapqge_unlock();
 }
@@ -1304,32 +1311,24 @@ static void snapqge_dpy_refresh(DisplayChangeListener *dcl)
     DisplaySurface *ds = snapqge_live_surface_locked(dcl);
     uint64_t now = snapqge_now_ns();
     if (g_qge_3d_ahb_active) {
-        if (now > 0 && g_qge_last_ahb_ns > 0 && (now - g_qge_last_ahb_ns) < SNAPQGE_AHB_HOLD_WINDOW_NS) {
-            if (!g_qge_wddm_diag_logged &&
-                g_qge_wddm_diag_start_ns > 0 &&
-                now > g_qge_wddm_diag_start_ns &&
-                (now - g_qge_wddm_diag_start_ns) >= SNAPQGE_WDDM_DIAG_DELAY_NS) {
-                g_qge_wddm_diag_logged = true;
-                fprintf(stderr,
-                        "[SNAPVM-QGE-DIAG] wddm_sample w=%u h=%u nonZero=-1/0 ahbFrames=%llu dpyUpdates=%llu\n",
-                        g_ahb_cache_w, g_ahb_cache_h,
-                        (unsigned long long)g_qge_ahb_frames,
-                        (unsigned long long)g_qge_dpy_updates);
-            }
-            /* Keep active 3D-AHB-ZeroCopy stream intact without 2D clobbering */
-            g_qge_dirty = false;
-            snapqge_unlock();
-            return;
+        if (!g_qge_wddm_diag_logged &&
+            g_qge_wddm_diag_start_ns > 0 &&
+            now > g_qge_wddm_diag_start_ns &&
+            (now - g_qge_wddm_diag_start_ns) >= SNAPQGE_WDDM_DIAG_DELAY_NS) {
+            g_qge_wddm_diag_logged = true;
+            fprintf(stderr,
+                    "[SNAPVM-QGE-DIAG] wddm_sample w=%u h=%u nonZero=-1/0 ahbFrames=%llu dpyUpdates=%llu\n",
+                    g_ahb_cache_w, g_ahb_cache_h,
+                    (unsigned long long)g_qge_ahb_frames,
+                    (unsigned long long)g_qge_dpy_updates);
         }
-        /* 3D AHB stream went idle: smoothly transition back to 2D-memfd-ZeroCopy with full frame */
-        g_qge_3d_ahb_active = false;
-        if (ds != NULL && ds->image != NULL) {
-            g_qge_dirty = true;
-            g_qge_dirty_x0 = 0;
-            g_qge_dirty_y0 = 0;
-            g_qge_dirty_x1 = surface_width(ds);
-            g_qge_dirty_y1 = surface_height(ds);
-        }
+        /* Stay latched on 3D-AHB-ZeroCopy across idle periods indefinitely so stale 2D-memfd
+         * boot pixels never overwrite a static Aero desktop. Only real 2D transitions
+         * (dpy_update, dpy_switch, gl_scanout_disable, force_2d_memfd, or AHB send failure)
+         * release this latch; cursor IPC continues above and via mouse_set/cursor_define. */
+        g_qge_dirty = false;
+        snapqge_unlock();
+        return;
     }
     if (ds != NULL && ds->image != NULL) {
         const void *live_data = surface_data(ds);
@@ -1738,6 +1737,9 @@ bool snapqge_submit_ahb_fence_ex(void *ahb_ptr, uint32_t width, uint32_t height,
             g_qge_active_path = 2;
             fprintf(stderr, "[SNAPVM-QGE] Active frame path -> 3D-AHB-ZeroCopy (%ux%u)\n", width, height);
         }
+    } else {
+        g_qge_3d_ahb_active = false;
+        g_qge_last_ahb_ns = 0;
     }
     snapqge_unlock();
     return ok;

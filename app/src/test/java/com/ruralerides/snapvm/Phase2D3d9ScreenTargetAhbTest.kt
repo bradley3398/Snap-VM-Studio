@@ -615,4 +615,85 @@ class Phase2D3d9ScreenTargetAhbTest {
             vmvgaScript.contains("qgeShmFrames=%llu qgeAhbFrames=%llu qgeDpyUpdates=%llu")
         )
     }
+
+    @Test
+    fun testQgeStaysLatchedOn3dAhbAcrossIdleAndReleasesOnReal2dTransitions() {
+        val qgeC = File("../scripts/phase2/snapvm_qge.c").readText()
+
+        // 1. No 500 ms idle timeout reversion anywhere in snapvm_qge.c
+        assertFalse(
+            "SNAPQGE_AHB_HOLD_WINDOW_NS idle timeout must be removed",
+            qgeC.contains("SNAPQGE_AHB_HOLD_WINDOW_NS")
+        )
+
+        val refreshStart = qgeC.indexOf("static void snapqge_dpy_refresh(DisplayChangeListener *dcl)")
+        val mouseStart = qgeC.indexOf("static void snapqge_dpy_mouse_set(", refreshStart)
+        assertTrue(refreshStart > 0 && mouseStart > refreshStart)
+        val refreshBody = qgeC.substring(refreshStart, mouseStart)
+        assertTrue(refreshBody.contains("if (g_qge_3d_ahb_active) {"))
+        assertFalse(
+            "snapqge_dpy_refresh must NEVER clear g_qge_3d_ahb_active on idle elapsed time",
+            refreshBody.contains("g_qge_3d_ahb_active = false;")
+        )
+        assertFalse(
+            "snapqge_dpy_refresh must NEVER revert on (now - g_qge_last_ahb_ns)",
+            refreshBody.contains("now - g_qge_last_ahb_ns")
+        )
+        assertTrue(
+            "snapqge_dpy_refresh must flush dirty cursor shape before the 3D-AHB early return",
+            refreshBody.indexOf("snapqge_send_cursor_shape_locked();") <
+                refreshBody.indexOf("if (g_qge_3d_ahb_active) {")
+        )
+        assertTrue(
+            "snapqge_dpy_refresh must flush cursor pos before the 3D-AHB early return",
+            refreshBody.indexOf("snapqge_send_cursor_pos_locked();") <
+                refreshBody.indexOf("if (g_qge_3d_ahb_active) {")
+        )
+
+        // 2. Cursor IPC stays unconditional in mouse_set & cursor_define while 3D-AHB is latched
+        val cursorDefineStart = qgeC.indexOf("static void snapqge_dpy_cursor_define(", mouseStart)
+        val opsStart = qgeC.indexOf("static const DisplayChangeListenerOps g_qge_ops", cursorDefineStart)
+        assertTrue(cursorDefineStart > 0 && opsStart > cursorDefineStart)
+        val mouseBody = qgeC.substring(mouseStart, cursorDefineStart)
+        val cursorDefineBody = qgeC.substring(cursorDefineStart, opsStart)
+        assertTrue(
+            mouseBody.indexOf("snapqge_send_cursor_pos_locked();") <
+                mouseBody.indexOf("if (!g_qge_3d_ahb_active)")
+        )
+        assertTrue(
+            cursorDefineBody.indexOf("snapqge_send_cursor_shape_locked();") <
+                cursorDefineBody.indexOf("if (!g_qge_3d_ahb_active)")
+        )
+
+        // 3. Real 2D transitions cleanly release g_qge_3d_ahb_active back to 2D-memfd
+        val updateStart = qgeC.indexOf("static void snapqge_dpy_update(DisplayChangeListener *dcl")
+        val switchStart = qgeC.indexOf("static void snapqge_dpy_switch(DisplayChangeListener *dcl", updateStart)
+        val glDisableStart = qgeC.indexOf("static void snapqge_dpy_gl_scanout_disable(", switchStart)
+        assertTrue(updateStart > 0 && switchStart > updateStart && glDisableStart > switchStart)
+        val updateBody = qgeC.substring(updateStart, switchStart)
+        val switchBody = qgeC.substring(switchStart, glDisableStart)
+        assertTrue(
+            "snapqge_dpy_update with dirty damage must release g_qge_3d_ahb_active",
+            updateBody.contains("if (g_qge_3d_ahb_active) {") &&
+                updateBody.contains("g_qge_3d_ahb_active = false;")
+        )
+        assertTrue(
+            "snapqge_dpy_switch must release g_qge_3d_ahb_active and push new 2D surface",
+            switchBody.contains("g_qge_3d_ahb_active = false;") &&
+                switchBody.contains("snapqge_push_surface_locked(ds, 0, 0, w, h);")
+        )
+        val forceStart = qgeC.indexOf("void snapqge_force_2d_memfd(const char *reason)\n{")
+        val modeSwitchStart = qgeC.indexOf("void snapqge_on_mode_switch(void)\n{", forceStart)
+        assertTrue(forceStart > 0 && modeSwitchStart > forceStart)
+        val forceBody = qgeC.substring(forceStart, modeSwitchStart)
+        assertTrue(
+            "snapqge_force_2d_memfd must reset AHB cache (clearing g_qge_3d_ahb_active) and switch to path 1",
+            forceBody.contains("snapqge_reset_ahb_cache_locked();") &&
+                forceBody.contains("g_qge_active_path = 1;")
+        )
+        assertTrue(
+            "snapqge_submit_ahb_fence_ex must release g_qge_3d_ahb_active on send failure",
+            qgeC.contains("} else {\n        g_qge_3d_ahb_active = false;\n        g_qge_last_ahb_ns = 0;\n    }")
+        )
+    }
 }

@@ -528,7 +528,7 @@ class PreLaunchRamReclaimAndLiveTunerTest {
         assertTrue("snapvm_qge.c must handle PIXMAN_TYPE_ABGR & r5g6b5", qgeC.contains("PIXMAN_TYPE_ABGR") && qgeC.contains("bpp == 2"))
         assertTrue("snapvm_qge.c must fix QEMUCursor R/B byte extraction", qgeC.contains("(uint8_t)((pixel >> 16) & 0xffu)") && qgeC.contains("(uint8_t)(pixel & 0xffu)"))
         assertTrue("snapvm_qge.c must sync initial converted frame to both shm slots", qgeC.contains("next_slot ^ 1"))
-        assertTrue("snapvm_qge.c must clear stale 3D AHB hold on dpy_gfx_switch", qgeC.contains("ahb_live"))
+        assertTrue("snapvm_qge.c must clear 3D AHB latch on dpy_gfx_switch", qgeC.contains("reason=dpy_switch"))
         assertTrue("snapvm_qge.c must log surface_sample & SNAPVM-QGE-INPUT", qgeC.contains("surface_sample") && qgeC.contains("[SNAPVM-QGE-INPUT]"))
 
         val displayCpp = File("src/main/cpp/snap_display_host.cpp").readText()
