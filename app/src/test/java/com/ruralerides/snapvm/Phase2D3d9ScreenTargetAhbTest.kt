@@ -730,8 +730,8 @@ class Phase2D3d9ScreenTargetAhbTest {
         assertTrue(changedBody.contains("requestQgeShmRender(qge)"))
 
         // 3. Socket ownership guards prevent VNC from hijacking active/connecting QGE sessions
-        assertTrue(displayScreenKt.contains("} else if (activeQgeClient != null && activeQgeState?.fallbackTriggered != true) {"))
-        assertTrue(displayScreenKt.contains("if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {"))
+        assertTrue(displayScreenKt.contains("} else if (activeQgeClient != null && !qgeFallbackTriggered) {"))
+        assertTrue(displayScreenKt.contains("androidx.lifecycle.Lifecycle.Event.ON_RESUME -> targetView.onViewerResumed()"))
         assertTrue(displayScreenKt.contains("targetView.onViewerResumed()"))
         assertTrue(viewModelKt.contains("if (qgeClient.isConnected || (qgeState.active && !qgeState.fallbackTriggered))"))
 
@@ -880,5 +880,281 @@ class Phase2D3d9ScreenTargetAhbTest {
         val disableIdx = probeBody.indexOf("g_qge_ahb_enabled = false;", loopEndIdx)
         assertTrue("Must flush buffered dlerror() lines only after all probes fail", loopEndIdx > forLoopIdx && disableIdx > loopEndIdx)
         assertTrue(probeBody.substring(loopEndIdx, disableIdx).contains("fprintf(stderr, \"%s\", probe_errs);"))
+    }
+
+    @Test
+    fun resumeReapplyGatedToGenuineSurfaceAndLifecycleTransitions() {
+        // 1. Exercise QgeSurfaceResumeGate across Compose update recompositions, duplicate callbacks, and genuine transitions
+        val gate = com.ruralerides.snapvm.ui.components.NativeDisplaySurfaceView.QgeSurfaceResumeGate()
+        val clientA = Any()
+        val surface1 = Any()
+        val surface2 = Any()
+
+        // Attaching client before a Surface exists must not fire reapply
+        assertFalse(gate.onAttachClient(clientA))
+
+        // First surfaceCreated with attached client fires once, then marks applied at 1280x720
+        assertTrue(gate.onSurfaceCreated(surface1))
+        gate.markReapplied(surface1, 1280, 720)
+
+        // Repeated AndroidView(update = ...) attaches for the same client (30 Hz recomposition) must NEVER re-fire
+        repeat(50) {
+            assertFalse("Same client attach must never re-fire reapply", gate.onAttachClient(clientA))
+        }
+
+        // Duplicate surfaceChanged with identical Surface instance and identical 1280x720 dimensions must NOT re-fire
+        assertFalse(gate.onSurfaceChanged(surface1, 1280, 720))
+
+        // Initial/duplicate onResumeOrShow on an already-applied, unpaused Surface must NOT re-fire
+        assertFalse(gate.onResumeOrShow(surface1))
+
+        // Genuine ON_PAUSE / background hide -> ON_RESUME transition fires ONCE (then back-to-back visibility/lifecycle resume is deduped)
+        gate.onPauseOrHide()
+        assertTrue("First resume after pause must reapply frame", gate.onResumeOrShow(surface1))
+        gate.markReapplied(surface1, 1280, 720)
+        assertFalse("Duplicate resume callback on same surface must be suppressed", gate.onResumeOrShow(surface1))
+
+        // Genuine dimension change on surfaceChanged (e.g. layout resize / resolution switch) fires ONCE, duplicate does not
+        assertTrue("Changed dimensions must reapply frame once", gate.onSurfaceChanged(surface1, 1560, 720))
+        gate.markReapplied(surface1, 1560, 720)
+        assertFalse("Unchanged dimensions after resize must not re-fire", gate.onSurfaceChanged(surface1, 1560, 720))
+
+        // Genuine surfaceDestroyed -> new surfaceCreated fires ONCE
+        gate.onSurfaceDestroyed()
+        assertTrue("New Surface after surfaceDestroyed must reapply frame once", gate.onSurfaceCreated(surface2))
+        gate.markReapplied(surface2, 1560, 720)
+        assertFalse(gate.onSurfaceChanged(surface2, 1560, 720))
+
+        // Detaching and re-attaching a client while Surface is bound fires ONCE
+        gate.onDetachClient()
+        assertFalse(gate.onSurfaceCreated(surface2))
+        assertTrue("Attaching client to an already-ready surface must restore once", gate.onAttachClient(clientA))
+
+        // 2. Verify SnapQgeDisplayClient.shouldLogResumeReapply suppresses 5x-in-42ms spam on identical seq
+        assertTrue(
+            com.ruralerides.snapvm.engine.SnapQgeDisplayClient.shouldLogResumeReapply(
+                seq = 1396,
+                lastLoggedSeq = -1,
+                nowMs = 10_000L,
+                lastLoggedMs = 0L
+            )
+        )
+        assertFalse(
+            "Same seq within min interval (e.g. 42ms later) must not emit duplicate resume_reapply log",
+            com.ruralerides.snapvm.engine.SnapQgeDisplayClient.shouldLogResumeReapply(
+                seq = 1396,
+                lastLoggedSeq = 1396,
+                nowMs = 10_042L,
+                lastLoggedMs = 10_000L
+            )
+        )
+        assertTrue(
+            "New frame seq after a genuine resume should log again",
+            com.ruralerides.snapvm.engine.SnapQgeDisplayClient.shouldLogResumeReapply(
+                seq = 1397,
+                lastLoggedSeq = 1396,
+                nowMs = 10_042L,
+                lastLoggedMs = 10_000L
+            )
+        )
+        assertTrue(
+            "Same seq after cooldown interval (>= 1000ms) may log on genuine subsequent resume",
+            com.ruralerides.snapvm.engine.SnapQgeDisplayClient.shouldLogResumeReapply(
+                seq = 1396,
+                lastLoggedSeq = 1396,
+                nowMs = 11_000L,
+                lastLoggedMs = 10_000L
+            )
+        )
+
+        // 3. Structural guards against regressions in Compose collector & SurfaceView attachQgeClient
+        val surfaceViewKt = File("src/main/java/com/ruralerides/snapvm/ui/components/NativeDisplaySurfaceView.kt").readText()
+        val displayScreenKt = File("src/main/java/com/ruralerides/snapvm/ui/screens/DisplayAndConsoleScreen.kt").readText()
+        val qgeClientKt = File("src/main/java/com/ruralerides/snapvm/engine/SnapQgeDisplayClient.kt").readText()
+
+        val attachStart = surfaceViewKt.indexOf("fun attachQgeClient(client: SnapQgeDisplayClient?)")
+        val detachStart = surfaceViewKt.indexOf("fun detachQgeClient()", attachStart)
+        assertTrue(attachStart > 0 && detachStart > attachStart)
+        val attachBody = surfaceViewKt.substring(attachStart, detachStart)
+        val sameClientReturn = attachBody.substringBefore("attachedQgeClient?.let { unbindQgeAhbSurfaceIfBound(it) }")
+        assertFalse(
+            "attachQgeClient same-client fast path must NOT call reapplyQgeAhbFrameNow on AndroidView recompositions",
+            sameClientReturn.contains("reapplyQgeAhbFrameNow")
+        )
+        assertTrue(
+            "IsolatedVmDisplayCanvas must collect distinctUntilChanged routing flags instead of raw frameSeq state",
+            displayScreenKt.contains("import kotlinx.coroutines.flow.distinctUntilChanged") &&
+                displayScreenKt.contains(".distinctUntilChanged()") &&
+                displayScreenKt.contains("Triple(it.connected, it.fallbackTriggered, it.isZeroCopyAhb)") &&
+                displayScreenKt.contains("androidx.lifecycle.Lifecycle.Event.ON_PAUSE") &&
+                displayScreenKt.contains("androidx.lifecycle.Lifecycle.Event.ON_STOP -> targetView.onViewerPaused()")
+        )
+        assertTrue(
+            "SnapQgeDisplayClient must rate-limit/dedupe resume_reapply host diagnostic logs",
+            qgeClientKt.contains("const val RESUME_REAPPLY_LOG_MIN_INTERVAL_MS = 1000L") &&
+                qgeClientKt.contains("shouldLogResumeReapply(")
+        )
+    }
+
+    @Test
+    fun coldLaunchPreservesVcpusTbCacheAndDisableS3S4AgainstIdleOrColdThermalSpikes() {
+        val gov = com.ruralerides.snapvm.engine.ThermalThrottleGovernor
+        val vm15 = com.ruralerides.snapvm.data.VirtualMachineEntity(
+            id = 15,
+            name = "Windows 7 Aero",
+            osFamily = "Windows",
+            engineType = com.ruralerides.snapvm.engine.VirtualizationEngineType.QEMU,
+            architecture = com.ruralerides.snapvm.engine.QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 6,
+            ramLimitMb = 3072,
+            primaryImageUri = "/tmp/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32_000_000_000L,
+            vgaCard = "vmvga-aero-dxvk",
+            performancePreset = "TURBO_MAX",
+            tcgTbSizeMb = 1024,
+            pinPerformanceCores = true,
+            nativeSpeedMode = true,
+            noHpetOnX86 = true
+        )
+
+        // 1. Idle (no active VM / dex2oat post-install CPU burst) must NEVER trip or latch SoC throttling
+        assertFalse(
+            "Idle SoC spike before VM launch must not trip throttle",
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = false,
+                currentTempC = 86.0f,
+                thresholdC = gov.DEFAULT_THRESHOLD_C,
+                thermalStatusCode = android.os.PowerManager.THERMAL_STATUS_NONE,
+                batteryLevelPercent = 78,
+                isCharging = false,
+                batteryTempC = 28.0f,
+                consecutiveSocHotTicks = 5,
+                hasActiveVm = false,
+                coldStartGraceElapsed = true
+            )
+        )
+        assertFalse(
+            "Returning to idle must immediately clear prior SoC throttle dwell instead of poisoning next launch",
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = true,
+                currentTempC = 84.0f,
+                thresholdC = gov.DEFAULT_THRESHOLD_C,
+                thermalStatusCode = android.os.PowerManager.THERMAL_STATUS_NONE,
+                batteryLevelPercent = 78,
+                isCharging = false,
+                batteryTempC = 28.0f,
+                consecutiveSocHotTicks = 3,
+                nowMs = 102_000L,
+                lastTransitionMs = 100_000L,
+                minDwellMs = gov.MIN_THROTTLE_DWELL_MS,
+                hasActiveVm = false,
+                coldStartGraceElapsed = true
+            )
+        )
+
+        // 2. Cold-start warmup grace window (< 10s) must ignore transient SoC tsens spikes even when active
+        assertFalse(
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = false,
+                currentTempC = 85.0f,
+                thresholdC = gov.DEFAULT_THRESHOLD_C,
+                thermalStatusCode = android.os.PowerManager.THERMAL_STATUS_NONE,
+                batteryLevelPercent = 78,
+                isCharging = false,
+                batteryTempC = 28.0f,
+                consecutiveSocHotTicks = 3,
+                hasActiveVm = true,
+                coldStartGraceElapsed = false
+            )
+        )
+
+        // 3. Sustained 82°C SoC ceiling STILL engages when a VM IS running and cold-start grace has elapsed
+        assertTrue(
+            "82°C SoC ceiling must still trigger after cold-start grace while a VM is active",
+            gov.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = false,
+                currentTempC = 82.5f,
+                thresholdC = gov.DEFAULT_THRESHOLD_C,
+                thermalStatusCode = android.os.PowerManager.THERMAL_STATUS_NONE,
+                batteryLevelPercent = 78,
+                isCharging = false,
+                batteryTempC = 32.0f,
+                consecutiveSocHotTicks = 3,
+                hasActiveVm = true,
+                coldStartGraceElapsed = true
+            )
+        )
+
+        // 4. Cold-launch override guard keeps full vCPUs (6->4), 1024MB TB->512MB, and ICH9-LPC disable_s3/s4
+        val coldStatus = com.ruralerides.snapvm.engine.ThermalThrottleStatus(
+            enabled = true,
+            isThrottled = true,
+            socTempC = 84.0f,
+            batteryTempC = 28.0f,
+            batteryWarning = false,
+            batteryTempTriggered = false,
+            batteryTriggered = false,
+            thermalStatusCode = android.os.PowerManager.THERMAL_STATUS_NONE,
+            actionMode = com.ruralerides.snapvm.engine.ThermalThrottleAction.REDUCE_BOTH,
+            throttledVcpuCap = 2
+        )
+        val coldSafeVm = gov.applyLaunchThermalOverride(
+            vm = vm15,
+            status = coldStatus,
+            nowMs = 5_000L,
+            viewModelCreatedAtMs = 1_000L
+        )
+        assertEquals(6, coldSafeVm.cpuCores)
+        assertEquals(1024, coldSafeVm.tcgTbSizeMb)
+        assertTrue(coldSafeVm.nativeSpeedMode)
+
+        val (repairedColdVm, _) = com.ruralerides.snapvm.engine.QemuCommandBuilder.autoRepairLaunchConfig(
+            vm = coldSafeVm,
+            isSoftwareTcg = true,
+            availableHostRamMb = 7000
+        )
+        assertEquals(4, repairedColdVm.cpuCores)
+        val cmdArgs = com.ruralerides.snapvm.engine.QemuCommandBuilder.buildCommand(
+            vm = repairedColdVm,
+            nativeLibraryDir = "/tmp/fake_libs",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/win7.qcow2",
+            driverIsoPath = null,
+            uefiBiosPath = null,
+            qmpSocketPath = null,
+            sharedFolderHostPath = null
+        )
+        val (clampedArgs, resolvedTb) = com.ruralerides.snapvm.engine.QemuCommandBuilder.clampCommandTcgTbSizeToHeadroom(
+            commandArgs = cmdArgs,
+            configuredTbSizeMb = repairedColdVm.tcgTbSizeMb,
+            launchedRamMb = repairedColdVm.ramLimitMb,
+            availableHostRamMb = 7000,
+            is64BitWindows = true,
+            is39BitHost = true
+        )
+        assertEquals(512, resolvedTb)
+        val cmdLine = clampedArgs.joinToString(" ")
+        assertTrue("Cold launch must emit -smp cores=4 (never -smp 2): $cmdLine", cmdLine.contains("cores=4"))
+        assertFalse(cmdLine.contains("cores=2"))
+        assertTrue("Cold launch must emit -global ICH9-LPC.disable_s3=1: $cmdLine", cmdLine.contains("ICH9-LPC.disable_s3=1"))
+        assertTrue("Cold launch must emit -global ICH9-LPC.disable_s4=1: $cmdLine", cmdLine.contains("ICH9-LPC.disable_s4=1"))
+
+        // 5. Real hardware thermal emergency still overrides even on cold start
+        val battEmergency = coldStatus.copy(batteryTempTriggered = true, batteryTempC = 49.0f)
+        val emergencyVm = gov.applyLaunchThermalOverride(
+            vm = vm15,
+            status = battEmergency,
+            nowMs = 5_000L,
+            viewModelCreatedAtMs = 1_000L
+        )
+        assertEquals(2, emergencyVm.cpuCores)
+        assertEquals(256, emergencyVm.tcgTbSizeMb)
+        assertFalse(emergencyVm.nativeSpeedMode)
     }
 }

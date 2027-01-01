@@ -218,6 +218,9 @@ import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -6356,10 +6359,22 @@ internal fun IsolatedVmDisplayCanvas(
         com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(appCtx).activeQgeDisplayClient
     }.collectAsStateWithLifecycle()
     val qgeStateFlow = remember(activeQgeClient) { activeQgeClient?.state }
-    val activeQgeState = qgeStateFlow?.collectAsStateWithLifecycle()?.value
-    val qgeOwnsDisplay = activeQgeClient != null &&
-        activeQgeState?.connected == true &&
-        activeQgeState.fallbackTriggered != true
+    val qgeRoutingTuple by remember(qgeStateFlow) {
+        if (qgeStateFlow != null) {
+            qgeStateFlow
+                .map { Triple(it.connected, it.fallbackTriggered, it.isZeroCopyAhb) }
+                .distinctUntilChanged()
+        } else {
+            flowOf<Triple<Boolean, Boolean, Boolean>?>(null)
+        }
+    }.collectAsStateWithLifecycle(
+        initialValue = qgeStateFlow?.value?.let {
+            Triple(it.connected, it.fallbackTriggered, it.isZeroCopyAhb)
+        }
+    )
+    val qgeConnected = qgeRoutingTuple?.first == true
+    val qgeFallbackTriggered = qgeRoutingTuple?.second == true
+    val qgeOwnsDisplay = activeQgeClient != null && qgeConnected && !qgeFallbackTriggered
     val activeWineXServer by remember(appCtx) {
         com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(appCtx).activeXServerFlow
     }.collectAsStateWithLifecycle()
@@ -6376,8 +6391,11 @@ internal fun IsolatedVmDisplayCanvas(
             onDispose {}
         } else {
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                    targetView.onViewerResumed()
+                when (event) {
+                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
+                    androidx.lifecycle.Lifecycle.Event.ON_STOP -> targetView.onViewerPaused()
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> targetView.onViewerResumed()
+                    else -> Unit
                 }
             }
             viewerLifecycleOwner.lifecycle.addObserver(observer)
@@ -6410,7 +6428,7 @@ internal fun IsolatedVmDisplayCanvas(
                             detachClient()
                             attachH264Bridge(null)
                             attachQgeClient(activeQgeClient)
-                        } else if (activeQgeClient != null && activeQgeState?.fallbackTriggered != true) {
+                        } else if (activeQgeClient != null && !qgeFallbackTriggered) {
                             detachClient()
                             attachH264Bridge(null)
                             attachQgeClient(activeQgeClient)
@@ -6439,7 +6457,7 @@ internal fun IsolatedVmDisplayCanvas(
                         view.detachClient()
                         view.attachH264Bridge(null)
                         view.attachQgeClient(activeQgeClient)
-                    } else if (activeQgeClient != null && activeQgeState?.fallbackTriggered != true) {
+                    } else if (activeQgeClient != null && !qgeFallbackTriggered) {
                         view.detachClient()
                         view.attachH264Bridge(null)
                         view.attachQgeClient(activeQgeClient)

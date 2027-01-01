@@ -51,7 +51,21 @@ class SnapQgeDisplayClient(
 ) {
     companion object {
         const val DEFAULT_CONNECT_TIMEOUT_MS = 4500L
+        const val RESUME_REAPPLY_LOG_MIN_INTERVAL_MS = 1000L
         val SUPPORTED_REFRESH_RATES_HZ = listOf(30, 60, 90, 120)
+
+        fun shouldLogResumeReapply(
+            seq: Int,
+            lastLoggedSeq: Int,
+            nowMs: Long,
+            lastLoggedMs: Long,
+            minIntervalMs: Long = RESUME_REAPPLY_LOG_MIN_INTERVAL_MS
+        ): Boolean {
+            if (seq <= 0) return false
+            if (lastLoggedMs <= 0L) return true
+            if (seq != lastLoggedSeq) return true
+            return (nowMs - lastLoggedMs) >= minIntervalMs
+        }
 
         fun normalizeRefreshRateHz(hz: Int): Int {
             return when {
@@ -152,6 +166,10 @@ class SnapQgeDisplayClient(
     private val loggedHostNonZeroFrame = AtomicBoolean(false)
     @Volatile
     private var lastLoggedHostPresentMode: Int = -1
+    @Volatile
+    private var lastLoggedResumeReapplySeq: Int = -1
+    @Volatile
+    private var lastLoggedResumeReapplyMs: Long = 0L
     @Volatile
     private var vncFallbackAttached: Boolean = false
     @Volatile
@@ -293,6 +311,8 @@ class SnapQgeDisplayClient(
         loggedHostFirstFrame.set(false)
         loggedHostNonZeroFrame.set(false)
         lastLoggedHostPresentMode = -1
+        lastLoggedResumeReapplySeq = -1
+        lastLoggedResumeReapplyMs = 0L
         lastReportedFbW = 0
         lastReportedFbH = 0
         lastLoggedPathAhb = null
@@ -456,7 +476,23 @@ class SnapQgeDisplayClient(
             synchronized(pollLock) {
                 pollAndPublishNativeState(handle, pollScratch)
             }
-            logHostDiagIfMilestone(handle, forceLog = true, phase = "resume_reapply")
+            val nowMs = System.currentTimeMillis()
+            val shouldLogResume = synchronized(pollLock) {
+                val allow = shouldLogResumeReapply(
+                    seq = presented,
+                    lastLoggedSeq = lastLoggedResumeReapplySeq,
+                    nowMs = nowMs,
+                    lastLoggedMs = lastLoggedResumeReapplyMs
+                )
+                if (allow) {
+                    lastLoggedResumeReapplySeq = presented
+                    lastLoggedResumeReapplyMs = nowMs
+                }
+                allow
+            }
+            if (shouldLogResume) {
+                logHostDiagIfMilestone(handle, forceLog = true, phase = "resume_reapply")
+            }
         }
         return presented
     }

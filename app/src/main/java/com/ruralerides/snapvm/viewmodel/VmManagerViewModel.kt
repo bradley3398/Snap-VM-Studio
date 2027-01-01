@@ -2336,6 +2336,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var _preThrottleTargetFps: Int? = null
     private var _lastThermalTransitionMs: Long = 0L
+    private val viewModelCreatedAtMs: Long = System.currentTimeMillis()
     private var _smoothedSocTempC: Float = 0f
     private var _consecutiveSocHotTicks: Int = 0
 
@@ -2715,13 +2716,26 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         val wasBatteryWarning = _thermalThrottleStatus.value.batteryWarning
 
         val nowMs = System.currentTimeMillis()
+        val qemuState = processManager.processState.value
+        val wineState = wineProcessManager.wineRuntimeState.value
+        val hasActiveVm = (qemuState == QemuProcessState.STARTING ||
+            qemuState == QemuProcessState.RUNNING ||
+            qemuState == QemuProcessState.PAUSED) ||
+            (wineState == QemuProcessState.STARTING ||
+                wineState == QemuProcessState.RUNNING ||
+                wineState == QemuProcessState.PAUSED)
+        val coldStartGraceElapsed = (nowMs - viewModelCreatedAtMs) >= ThermalThrottleGovernor.COLD_START_WARMUP_GRACE_MS
         val smoothedSocTempC = ThermalThrottleGovernor.smoothSocTempC(_smoothedSocTempC, specs.socTempC)
         _smoothedSocTempC = smoothedSocTempC
-        _consecutiveSocHotTicks = ThermalThrottleGovernor.updateConsecutiveHotTicks(
-            previousTicks = _consecutiveSocHotTicks,
-            socTempC = smoothedSocTempC,
-            thresholdC = thresholdC
-        )
+        _consecutiveSocHotTicks = if (hasActiveVm && coldStartGraceElapsed) {
+            ThermalThrottleGovernor.updateConsecutiveHotTicks(
+                previousTicks = _consecutiveSocHotTicks,
+                socTempC = smoothedSocTempC,
+                thresholdC = thresholdC
+            )
+        } else {
+            0
+        }
 
         val shouldThrottle = ThermalThrottleGovernor.evaluateShouldThrottle(
             enabled = enabled,
@@ -2738,8 +2752,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             nowMs = nowMs,
             lastTransitionMs = _lastThermalTransitionMs,
             minDwellMs = ThermalThrottleGovernor.MIN_THROTTLE_DWELL_MS,
-            osThermalReleaseMaxCode = android.os.PowerManager.THERMAL_STATUS_LIGHT
+            osThermalReleaseMaxCode = android.os.PowerManager.THERMAL_STATUS_LIGHT,
+            hasActiveVm = hasActiveVm,
+            coldStartGraceElapsed = coldStartGraceElapsed
         )
+        if (!hasActiveVm && !shouldThrottle) {
+            _lastThermalTransitionMs = 0L
+        }
         val batteryWarning = ThermalThrottleGovernor.isBatteryTempWarning(specs.batteryTempC)
         val batteryTempTriggered = ThermalThrottleGovernor.isBatteryTempProtected(specs.batteryTempC)
 
@@ -4887,17 +4906,25 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             normalizedVm
         }
         val thermalStatus = _thermalThrottleStatus.value
-        val launchTarget = ThermalThrottleGovernor.applyThermalOverrideToVmForLaunch(
+        val launchNowMs = System.currentTimeMillis()
+        val launchTarget = ThermalThrottleGovernor.applyLaunchThermalOverride(
             vm = speedTarget,
-            isThrottled = thermalStatus.isThrottled,
-            actionMode = thermalStatus.actionMode,
-            throttledVcpuCap = thermalStatus.throttledVcpuCap
+            status = thermalStatus,
+            nowMs = launchNowMs,
+            viewModelCreatedAtMs = viewModelCreatedAtMs
         )
-        val launchFps = if (thermalStatus.isThrottled && thermalStatus.actionMode != ThermalThrottleAction.REDUCE_VCPU_ONLY) {
+        val launchThrottledForBoot = launchTarget != speedTarget
+        val launchFps = if (launchThrottledForBoot && thermalStatus.actionMode != ThermalThrottleAction.REDUCE_VCPU_ONLY) {
             _preThrottleTargetFps = effectiveFps
             ThermalThrottleGovernor.computeThrottledTargetFps(effectiveFps, _thermalThrottledFps.value)
         } else {
             effectiveFps
+        }
+        if (launchThrottledForBoot) {
+            processManager.appendLog(
+                "SYSTEM",
+                "[THERMAL-LAUNCH] Eco Guard adjusted '${launchTarget.name}' at boot: vCPUs ${speedTarget.cpuCores}->${launchTarget.cpuCores}, tb=${launchTarget.tcgTbSizeMb}MB, nativeSpeed=${launchTarget.nativeSpeedMode} (${thermalStatus.triggerReason ?: "thermal"})"
+            )
         }
         _activeSlotIndex.value = 0
         _activeMonitorIndex.value = 0

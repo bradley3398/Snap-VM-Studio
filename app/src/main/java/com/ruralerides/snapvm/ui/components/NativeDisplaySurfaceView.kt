@@ -146,6 +146,11 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     @Volatile
     private var qgeBoundSurface: Surface? = null
     @Volatile
+    private var qgeBoundSurfaceW: Int = 0
+    @Volatile
+    private var qgeBoundSurfaceH: Int = 0
+    private val qgeResumeGate = QgeSurfaceResumeGate()
+    @Volatile
     private var qgeLastCopiedSeq: Int = 0
     private var qgeShmBitmap: Bitmap? = null
     private val qgeShmRenderScheduled = AtomicBoolean(false)
@@ -175,6 +180,8 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         }
         qgeSurfaceBoundForAhb = false
         qgeBoundSurface = null
+        qgeBoundSurfaceW = 0
+        qgeBoundSurfaceH = 0
     }
 
     private val qgeFrameCallback = object : Choreographer.FrameCallback {
@@ -262,7 +269,10 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         }
         val (fbW, fbH) = qge.currentFramebufferSize()
         if (fbW <= 0 || fbH <= 0) return false
+        val activeSurface = holder.surface?.takeIf { it.isValid } ?: return false
         if (!bindSurfaceForQgeAhbIfNeeded(qge, fbW, fbH)) return false
+        val targetW = lastSurfaceW.takeIf { it > 0 } ?: layoutWidth.takeIf { it > 0 } ?: width
+        val targetH = lastSurfaceH.takeIf { it > 0 } ?: layoutHeight.takeIf { it > 0 } ?: height
         val vp = computeNormalizedAhbViewportRect(
             layoutWidth = layoutWidth.takeIf { it > 0 } ?: width,
             layoutHeight = layoutHeight.takeIf { it > 0 } ?: height,
@@ -275,11 +285,14 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             panOffsetX = panOffsetX,
             panOffsetY = panOffsetY
         )
-        val presented = if (forceReapply) {
+        val presented = if (forceReapply && qge.state.value.frameSeq > 0) {
             qge.reapplyLastFrame(vp.left, vp.top, vp.right, vp.bottom)
         } else {
             qge.presentPendingFrame(vp.left, vp.top, vp.right, vp.bottom)
         }
+        qgeBoundSurfaceW = targetW
+        qgeBoundSurfaceH = targetH
+        qgeResumeGate.markReapplied(activeSurface, targetW, targetH)
         if (presented > 0) {
             lastQgePresentNs = System.nanoTime()
             qgeForceRedraw = false
@@ -288,17 +301,23 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         return false
     }
 
+    fun onViewerPaused() {
+        qgeResumeGate.onPauseOrHide()
+    }
+
     fun onViewerResumed() {
         if (renderReleased || !surfaceReady) return
         val qge = attachedQgeClient
         if (qge != null) {
-            qgeForceRedraw = true
-            lastQgePresentNs = 0L
-            if (qge.isConnected) {
+            val activeSurface = holder.surface?.takeIf { it.isValid }
+            if (qge.isConnected && qgeResumeGate.onResumeOrShow(activeSurface)) {
+                qgeForceRedraw = true
+                lastQgePresentNs = 0L
                 if (qge.state.value.isZeroCopyAhb) {
                     reapplyQgeAhbFrameNow(qge, forceReapply = true)
                 } else {
                     unbindQgeAhbSurfaceIfBound(qge)
+                    qgeResumeGate.markReapplied(activeSurface, lastSurfaceW, lastSurfaceH)
                     requestQgeShmRender(qge)
                 }
             }
@@ -572,18 +591,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
     fun attachQgeClient(client: SnapQgeDisplayClient?) {
         if (attachedQgeClient === client) {
-            if (client != null) {
-                lastQgePresentNs = 0L
-                qgeForceRedraw = true
-                if (surfaceReady && client.isConnected) {
-                    if (client.state.value.isZeroCopyAhb) {
-                        reapplyQgeAhbFrameNow(client, forceReapply = true)
-                    } else {
-                        unbindQgeAhbSurfaceIfBound(client)
-                        requestQgeShmRender(client)
-                    }
-                }
-            }
+            client?.setVncAttachedState(attachedClient != null)
             return
         }
         attachedQgeClient?.let { unbindQgeAhbSurfaceIfBound(it) }
@@ -598,12 +606,14 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             qgeShmBitmap = null
         }
         attachedQgeClient = client
+        val shouldRestore = qgeResumeGate.onAttachClient(client)
         if (client != null) {
             client.setVncAttachedState(attachedClient != null)
-            if (surfaceReady && client.isConnected) {
+            if (shouldRestore && surfaceReady && client.isConnected) {
                 if (client.state.value.isZeroCopyAhb) {
                     reapplyQgeAhbFrameNow(client, forceReapply = true)
                 } else {
+                    qgeResumeGate.markReapplied(holder.surface?.takeIf { it.isValid }, lastSurfaceW, lastSurfaceH)
                     requestQgeShmRender(client)
                 }
             }
@@ -621,6 +631,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     fun detachQgeClient() {
         stopQgeChoreographer()
         attachedQgeClient?.let { unbindQgeAhbSurfaceIfBound(it) }
+        qgeResumeGate.onDetachClient()
         qgeLastCopiedSeq = 0
         lastQgePresentNs = 0L
         qgeForceRedraw = true
@@ -771,10 +782,16 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             qgeForceRedraw = true
             qgeSurfaceBoundForAhb = false
             qgeBoundSurface = null
-            if (qge.isConnected) {
+            qgeBoundSurfaceW = 0
+            qgeBoundSurfaceH = 0
+            val activeSurface = holder.surface?.takeIf { it.isValid }
+            if (qgeResumeGate.onSurfaceCreated(activeSurface) && qge.isConnected) {
                 if (qge.state.value.isZeroCopyAhb) {
                     reapplyQgeAhbFrameNow(qge, forceReapply = true)
                 } else {
+                    val targetW = lastSurfaceW.takeIf { it > 0 } ?: layoutWidth
+                    val targetH = lastSurfaceH.takeIf { it > 0 } ?: layoutHeight
+                    qgeResumeGate.markReapplied(activeSurface, targetW, targetH)
                     requestQgeShmRender(qge)
                 }
             }
@@ -803,19 +820,21 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         }
         if (surfaceReady) {
             applySurfaceFrameRate()
+            val activeSurface = holder.surface?.takeIf { it.isValid }
             attachedH264Bridge?.bindSurface(
-                surface = holder.surface?.takeIf { it.isValid },
+                surface = activeSurface,
                 width = width,
                 height = height,
                 onDecodeStateChanged = h264StateCallback
             )
             attachedQgeClient?.let { qge ->
-                qgeForceRedraw = true
-                if (qge.isConnected) {
+                if (qge.isConnected && qgeResumeGate.onSurfaceChanged(activeSurface, width, height)) {
+                    qgeForceRedraw = true
                     if (qge.state.value.isZeroCopyAhb) {
                         reapplyQgeAhbFrameNow(qge, forceReapply = true)
                     } else {
                         unbindQgeAhbSurfaceIfBound(qge)
+                        qgeResumeGate.markReapplied(activeSurface, width, height)
                         requestQgeShmRender(qge)
                     }
                 }
@@ -834,6 +853,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         synchronized(drawLock) {
             surfaceReady = false
         }
+        qgeResumeGate.onSurfaceDestroyed()
         attachedQgeClient?.let { unbindQgeAhbSurfaceIfBound(it) }
         attachedH264Bridge?.bindSurface(null)
     }
@@ -842,6 +862,8 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         super.onWindowVisibilityChanged(visibility)
         if (visibility == android.view.View.VISIBLE) {
             post { onViewerResumed() }
+        } else {
+            qgeResumeGate.onPauseOrHide()
         }
     }
 
@@ -1056,6 +1078,98 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         val right: Int,
         val bottom: Int
     )
+
+    internal class QgeSurfaceResumeGate {
+        private var attachedClient: Any? = null
+        private var boundSurfaceToken: Any? = null
+        private var boundWidth: Int = 0
+        private var boundHeight: Int = 0
+        private var pausedOrDestroyed: Boolean = false
+        private var reappliedForCurrentSurface: Boolean = false
+
+        fun onAttachClient(client: Any?): Boolean {
+            if (client == null) {
+                attachedClient = null
+                boundSurfaceToken = null
+                boundWidth = 0
+                boundHeight = 0
+                reappliedForCurrentSurface = false
+                return false
+            }
+            if (attachedClient === client) {
+                return false
+            }
+            attachedClient = client
+            reappliedForCurrentSurface = false
+            return boundSurfaceToken != null
+        }
+
+        fun onDetachClient() {
+            attachedClient = null
+            boundSurfaceToken = null
+            boundWidth = 0
+            boundHeight = 0
+            reappliedForCurrentSurface = false
+        }
+
+        fun onSurfaceCreated(surfaceToken: Any?): Boolean {
+            boundSurfaceToken = surfaceToken
+            boundWidth = 0
+            boundHeight = 0
+            pausedOrDestroyed = false
+            reappliedForCurrentSurface = false
+            return attachedClient != null && surfaceToken != null
+        }
+
+        fun onSurfaceChanged(surfaceToken: Any?, width: Int, height: Int): Boolean {
+            if (surfaceToken == null || width <= 0 || height <= 0 || attachedClient == null) {
+                return false
+            }
+            val surfaceChanged = surfaceToken !== boundSurfaceToken
+            val dimsChanged = width != boundWidth || height != boundHeight
+            boundSurfaceToken = surfaceToken
+            boundWidth = width
+            boundHeight = height
+            if (surfaceChanged || dimsChanged || pausedOrDestroyed || !reappliedForCurrentSurface) {
+                pausedOrDestroyed = false
+                return true
+            }
+            return false
+        }
+
+        fun onSurfaceDestroyed() {
+            boundSurfaceToken = null
+            boundWidth = 0
+            boundHeight = 0
+            pausedOrDestroyed = true
+            reappliedForCurrentSurface = false
+        }
+
+        fun onPauseOrHide() {
+            pausedOrDestroyed = true
+        }
+
+        fun onResumeOrShow(surfaceToken: Any?): Boolean {
+            if (surfaceToken == null || attachedClient == null) {
+                return false
+            }
+            val surfaceChanged = surfaceToken !== boundSurfaceToken
+            if (!pausedOrDestroyed && !surfaceChanged && reappliedForCurrentSurface) {
+                return false
+            }
+            boundSurfaceToken = surfaceToken
+            pausedOrDestroyed = false
+            return true
+        }
+
+        fun markReapplied(surfaceToken: Any?, width: Int, height: Int) {
+            boundSurfaceToken = surfaceToken
+            if (width > 0) boundWidth = width
+            if (height > 0) boundHeight = height
+            reappliedForCurrentSurface = true
+            pausedOrDestroyed = false
+        }
+    }
 
     companion object {
         /**

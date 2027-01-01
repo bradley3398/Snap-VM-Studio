@@ -70,6 +70,7 @@ object ThermalThrottleGovernor {
     const val DEFAULT_HYSTERESIS_C = 2.0f
     const val SOC_HYSTERESIS_C = 5.0f
     const val MIN_THROTTLE_DWELL_MS = 15_000L
+    const val COLD_START_WARMUP_GRACE_MS = 10_000L
     const val SOC_CONSECUTIVE_HOT_TICKS = 3
     const val SOC_EMA_ALPHA = 0.35f
     const val BATTERY_WARNING_C = 45f
@@ -136,13 +137,16 @@ object ThermalThrottleGovernor {
         nowMs: Long = 0L,
         lastTransitionMs: Long = 0L,
         minDwellMs: Long = 0L,
-        osThermalReleaseMaxCode: Int = PowerManager.THERMAL_STATUS_MODERATE
+        osThermalReleaseMaxCode: Int = PowerManager.THERMAL_STATUS_MODERATE,
+        hasActiveVm: Boolean = true,
+        coldStartGraceElapsed: Boolean = true
     ): Boolean {
         if (!enabled) return false
 
         val clampedThreshold = thresholdC.coerceIn(35f, MAX_USER_SOC_THRESHOLD_C)
         val hasValidSocTemp = currentTempC > 0f && currentTempC.isFinite()
-        val socTempExceeded = hasValidSocTemp && currentTempC >= clampedThreshold
+        val socCanTrigger = hasActiveVm && coldStartGraceElapsed
+        val socTempExceeded = socCanTrigger && hasValidSocTemp && currentTempC >= clampedThreshold
         val socTempTriggered = socTempExceeded &&
             (currentlyThrottled || consecutiveSocHotTicks >= requiredSocHotTicks.coerceAtLeast(1))
         val hasValidBatteryTemp = batteryTempC > 0f && batteryTempC.isFinite()
@@ -155,7 +159,7 @@ object ThermalThrottleGovernor {
             return true
         }
 
-        if (!currentlyThrottled) {
+        if (!currentlyThrottled || !hasActiveVm) {
             return false
         }
 
@@ -214,6 +218,38 @@ object ThermalThrottleGovernor {
         val safeBase = baseCores.coerceAtLeast(1)
         val safeCap = throttledVcpuCap.coerceIn(1, 4)
         return minOf(safeBase, safeCap).coerceAtLeast(1)
+    }
+
+    fun isSafeForUnthrottledColdLaunch(
+        status: ThermalThrottleStatus,
+        nowMs: Long,
+        viewModelCreatedAtMs: Long,
+        graceMs: Long = COLD_START_WARMUP_GRACE_MS
+    ): Boolean {
+        if (!status.enabled || !status.isThrottled) return true
+        val hardwareEmergency = status.batteryTempTriggered ||
+            status.batteryTriggered ||
+            status.thermalStatusCode >= PowerManager.THERMAL_STATUS_SEVERE
+        if (hardwareEmergency) return false
+        return nowMs >= viewModelCreatedAtMs && (nowMs - viewModelCreatedAtMs) < graceMs
+    }
+
+    fun applyLaunchThermalOverride(
+        vm: VirtualMachineEntity,
+        status: ThermalThrottleStatus,
+        nowMs: Long,
+        viewModelCreatedAtMs: Long,
+        graceMs: Long = COLD_START_WARMUP_GRACE_MS
+    ): VirtualMachineEntity {
+        if (isSafeForUnthrottledColdLaunch(status, nowMs, viewModelCreatedAtMs, graceMs)) {
+            return vm
+        }
+        return applyThermalOverrideToVmForLaunch(
+            vm = vm,
+            isThrottled = status.isThrottled,
+            actionMode = status.actionMode,
+            throttledVcpuCap = status.throttledVcpuCap
+        )
     }
 
     fun applyThermalOverrideToVmForLaunch(
