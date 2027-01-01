@@ -445,12 +445,41 @@ class Phase2D3d9ScreenTargetAhbTest {
         val displayCpp = File("src/main/cpp/snap_display_host.cpp").readText()
         val vmvgaScript = File("../scripts/phase2/build_qemu_vmvga_android.sh").readText()
 
-        // 1. Explicit dlopen("libandroid.so") + /system/lib64/libandroid.so fallback + dlerror() logging
+        // 1. Explicit RTLD_DEFAULT -> libnativewindow.so -> /system/lib64/libnativewindow.so -> libandroid.so
+        //    probe order (avoids Android 17 libandroid.so -> libdng_sdk.so -> bundled libjxl.so collision)
+        //    plus dlerror() logging and immediate AHB-disable latch on permanent lookup failure
+        val probeStart = qgeC.indexOf("static void snapqge_probe_libandroid_ahb_locked(void)")
+        val probeEnd = qgeC.indexOf("bool snapqge_is_ahb_enabled(void)", probeStart)
+        assertTrue("Missing snapqge_probe_libandroid_ahb_locked", probeStart > 0 && probeEnd > probeStart)
+        val probeBody = qgeC.substring(probeStart, probeEnd)
+        val rtldDefaultIdx = probeBody.indexOf("dlsym(RTLD_DEFAULT, \"AHardwareBuffer_sendHandleToUnixSocket\")")
+        val nativeWinIdx = probeBody.indexOf("\"libnativewindow.so\"")
+        val sysNativeWinIdx = probeBody.indexOf("\"/system/lib64/libnativewindow.so\"")
+        val libAndroidIdx = probeBody.indexOf("\"libandroid.so\"")
+        val sysLibAndroidIdx = probeBody.indexOf("\"/system/lib64/libandroid.so\"")
+        assertTrue("Must probe RTLD_DEFAULT first", rtldDefaultIdx > 0)
+        assertTrue("Must probe libnativewindow.so after RTLD_DEFAULT", nativeWinIdx > rtldDefaultIdx)
+        assertTrue("Must probe /system/lib64/libnativewindow.so after libnativewindow.so", sysNativeWinIdx > nativeWinIdx)
+        assertTrue("Must fall back to libandroid.so only after libnativewindow.so", libAndroidIdx > sysNativeWinIdx)
+        assertTrue("Must fall back to /system/lib64/libandroid.so after libandroid.so", sysLibAndroidIdx > libAndroidIdx)
+        assertTrue(probeBody.contains("[SNAPVM-QGE] resolved AHardwareBuffer_sendHandleToUnixSocket via %s"))
+        assertTrue(probeBody.contains("[SNAPVM-QGE] resolved AHardwareBuffer_sendHandleToUnixSocket via RTLD_DEFAULT"))
+        assertTrue(
+            "Permanent symbol lookup failure must latch g_qge_ahb_enabled = false immediately inside probe",
+            probeBody.contains("g_qge_ahb_enabled = false;")
+        )
         assertTrue(qgeC.contains("\"libandroid.so\", \"/system/lib64/libandroid.so\""))
         assertTrue(qgeC.contains("dlopen(lib_paths[i], RTLD_NOW | RTLD_LOCAL)"))
         assertTrue(qgeC.contains("dlsym(g_libandroid_handle, \"AHardwareBuffer_sendHandleToUnixSocket\")"))
         assertTrue(qgeC.contains("dlopen(%s) for AHardwareBuffer_sendHandleToUnixSocket failed: %s"))
         assertTrue(qgeC.contains("dlsym(AHardwareBuffer_sendHandleToUnixSocket) from %s failed: %s"))
+        val submitStart = qgeC.indexOf("if (g_ahb_send_fn == NULL) {", probeEnd)
+        val submitUnavailEnd = qgeC.indexOf("return false;", submitStart)
+        assertTrue(submitStart > 0 && submitUnavailEnd > submitStart)
+        assertTrue(
+            "snapqge_submit_ahb_fence_ex must latch g_qge_ahb_enabled = false when symbol unavailable",
+            qgeC.substring(submitStart, submitUnavailEnd).contains("g_qge_ahb_enabled = false;")
+        )
         assertFalse(
             "snapvm_qge.c must never disable AHardwareBuffer_sendHandleToUnixSocket behind __ANDROID_API__",
             qgeC.contains("__ANDROID_API__")

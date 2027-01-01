@@ -1563,37 +1563,58 @@ static void snapqge_probe_libandroid_ahb_locked(void)
         return;
     }
     g_ahb_probed = true;
-    const char *lib_paths[2] = { "libandroid.so", "/system/lib64/libandroid.so" };
-    const char *loaded_path = NULL;
-    for (int i = 0; i < 2 && g_libandroid_handle == NULL; i++) {
+
+    /* Probe RTLD_DEFAULT and libnativewindow.so FIRST so we avoid pulling in
+     * libandroid.so -> libhwui.so -> libdng_sdk.so against bundled Termux libjxl.so. */
+    (void)dlerror();
+    void *sym = dlsym(RTLD_DEFAULT, "AHardwareBuffer_sendHandleToUnixSocket");
+    if (sym != NULL) {
+        g_ahb_send_fn = (SnapAhbSendHandleFn)sym;
+        fprintf(stderr,
+                "[SNAPVM-QGE] resolved AHardwareBuffer_sendHandleToUnixSocket via RTLD_DEFAULT\n");
+        return;
+    }
+    const char *def_err = dlerror();
+    fprintf(stderr,
+            "[SNAPVM-QGE] dlsym(AHardwareBuffer_sendHandleToUnixSocket) from %s failed: %s\n",
+            "RTLD_DEFAULT",
+            def_err != NULL ? def_err : "symbol not found");
+
+    const char *lib_paths[4] = {
+        "libnativewindow.so",
+        "/system/lib64/libnativewindow.so",
+        "libandroid.so", "/system/lib64/libandroid.so"
+    };
+    for (int i = 0; i < 4; i++) {
         (void)dlerror();
         void *handle = dlopen(lib_paths[i], RTLD_NOW | RTLD_LOCAL);
-        if (handle != NULL) {
-            g_libandroid_handle = handle;
-            loaded_path = lib_paths[i];
-        } else {
+        if (handle == NULL) {
             const char *err = dlerror();
             fprintf(stderr,
                     "[SNAPVM-QGE] dlopen(%s) for AHardwareBuffer_sendHandleToUnixSocket failed: %s\n",
                     lib_paths[i], err != NULL ? err : "unknown dlerror");
+            continue;
         }
-    }
-    if (g_libandroid_handle != NULL) {
+        g_libandroid_handle = handle;
         (void)dlerror();
-        void *sym = dlsym(g_libandroid_handle, "AHardwareBuffer_sendHandleToUnixSocket");
-        const char *sym_err = dlerror();
+        sym = dlsym(g_libandroid_handle, "AHardwareBuffer_sendHandleToUnixSocket");
         if (sym != NULL) {
             g_ahb_send_fn = (SnapAhbSendHandleFn)sym;
             fprintf(stderr,
-                    "[SNAPVM-QGE] Resolved AHardwareBuffer_sendHandleToUnixSocket from %s\n",
-                    loaded_path != NULL ? loaded_path : "libandroid.so");
-        } else {
-            fprintf(stderr,
-                    "[SNAPVM-QGE] dlsym(AHardwareBuffer_sendHandleToUnixSocket) from %s failed: %s\n",
-                    loaded_path != NULL ? loaded_path : "libandroid.so",
-                    sym_err != NULL ? sym_err : "symbol not found");
+                    "[SNAPVM-QGE] resolved AHardwareBuffer_sendHandleToUnixSocket via %s\n",
+                    lib_paths[i]);
+            return;
         }
+        const char *sym_err = dlerror();
+        fprintf(stderr,
+                "[SNAPVM-QGE] dlsym(AHardwareBuffer_sendHandleToUnixSocket) from %s failed: %s\n",
+                lib_paths[i], sym_err != NULL ? sym_err : "symbol not found");
+        dlclose(g_libandroid_handle);
+        g_libandroid_handle = NULL;
     }
+
+    /* All probes failed permanently — immediately latch AHB disabled so callers fall back. */
+    g_qge_ahb_enabled = false;
 }
 
 __attribute__((visibility("default"), used))
@@ -1628,6 +1649,7 @@ bool snapqge_submit_ahb_fence_ex(void *ahb_ptr, uint32_t width, uint32_t height,
     snapqge_lock();
     snapqge_probe_libandroid_ahb_locked();
     if (g_ahb_send_fn == NULL) {
+        g_qge_ahb_enabled = false;
         if (!g_qge_ahb_unavail_logged) {
             g_qge_ahb_unavail_logged = true;
             fprintf(stderr, "[SNAPVM-QGE] AHardwareBuffer_sendHandleToUnixSocket unavailable — staying on 2D-memfd-ZeroCopy\n");
