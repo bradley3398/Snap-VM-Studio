@@ -225,6 +225,9 @@ object NativeDisplayJniBridge {
     external fun nativeQgeSetRefreshRate(handle: Long, hz: Int): Boolean
 
     @JvmStatic
+    external fun nativeQgeSetDisplayFrameRateHint(handle: Long, hz: Int, seamlessOnly: Boolean)
+
+    @JvmStatic
     external fun nativeQgeSetAhbEnabled(handle: Long, enabled: Boolean)
 
     @JvmStatic

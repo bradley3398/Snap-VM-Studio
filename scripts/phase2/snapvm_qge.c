@@ -174,6 +174,8 @@ static int g_qge_dirty_y0 = 0;
 static int g_qge_dirty_x1 = 0;
 static int g_qge_dirty_y1 = 0;
 static uint32_t g_qge_seq = 0;
+static int g_qge_requested_refresh_ms = 16;
+static int g_qge_active_refresh_ms = 16;
 
 /* Double-buffered memfd for zero-copy 2D / SeaBIOS / VGA / cpu-shadow frames */
 static int g_qge_memfd = -1;
@@ -770,10 +772,13 @@ static void snapqge_on_host_readable(void *opaque)
             int hz = pkt.a;
             if (hz < 15) hz = 15;
             if (hz > 144) hz = 144;
-            int ms = (1000 + hz / 2) / hz;
+            int ms = 1000 / hz;
             if (ms < 6) ms = 6;
-            qemu_console_listener_set_refresh(&g_qge_dcl, (uint64_t)ms);
-            fprintf(stderr, "[SNAPVM-QGE] refresh rate -> %dHz (%dms)\n", hz, ms);
+            g_qge_requested_refresh_ms = ms;
+            int effective_ms = (g_qge_3d_ahb_active && ms > 8) ? 8 : ms;
+            g_qge_active_refresh_ms = effective_ms;
+            qemu_console_listener_set_refresh(&g_qge_dcl, (uint64_t)effective_ms);
+            fprintf(stderr, "[SNAPVM-QGE] refresh rate -> %dHz (%dms, dcl=%dms)\n", hz, ms, effective_ms);
             break;
         }
         default:
@@ -1327,6 +1332,11 @@ static void snapqge_dpy_refresh(DisplayChangeListener *dcl)
     DisplaySurface *ds = snapqge_live_surface_locked(dcl);
     uint64_t now = snapqge_now_ns();
     if (g_qge_3d_ahb_active) {
+        int want_dcl_ms = (g_qge_requested_refresh_ms > 8) ? 8 : g_qge_requested_refresh_ms;
+        bool need_dcl_update = (g_qge_active_refresh_ms != want_dcl_ms);
+        if (need_dcl_update) {
+            g_qge_active_refresh_ms = want_dcl_ms;
+        }
         if (!g_qge_wddm_diag_logged &&
             g_qge_wddm_diag_start_ns > 0 &&
             now > g_qge_wddm_diag_start_ns &&
@@ -1344,7 +1354,18 @@ static void snapqge_dpy_refresh(DisplayChangeListener *dcl)
          * release this latch; cursor IPC continues above and via mouse_set/cursor_define. */
         g_qge_dirty = false;
         snapqge_unlock();
+        if (need_dcl_update) {
+            qemu_console_listener_set_refresh(&g_qge_dcl, (uint64_t)want_dcl_ms);
+        }
         return;
+    }
+    if (g_qge_active_refresh_ms != g_qge_requested_refresh_ms) {
+        int restore_ms = g_qge_requested_refresh_ms;
+        g_qge_active_refresh_ms = restore_ms;
+        snapqge_unlock();
+        qemu_console_listener_set_refresh(&g_qge_dcl, (uint64_t)restore_ms);
+        snapqge_lock();
+        ds = snapqge_live_surface_locked(dcl);
     }
     if (ds != NULL && ds->image != NULL) {
         const void *live_data = surface_data(ds);
@@ -1831,8 +1852,10 @@ void snapqge_auto_init(void)
             hz = parsed;
         }
     }
-    int ms = (1000 + hz / 2) / hz;
+    int ms = 1000 / hz;
     if (ms < 6) ms = 6;
+    g_qge_requested_refresh_ms = ms;
+    g_qge_active_refresh_ms = ms;
 
     g_qge_con = qemu_console_lookup_default();
     if (g_qge_con == NULL) {

@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <poll.h>
 #include <errno.h>
+#include <time.h>
 #ifndef M_PURGE
 #define M_PURGE (-101)
 #endif
@@ -32,6 +33,12 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 namespace {
+
+static inline uint64_t snapHostNowNs() {
+    struct timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0u;
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
 
 // Dynamic AHardwareBuffer symbols (API 26+ safe while preserving minSdk=24)
 struct SnapAHardwareBuffer;
@@ -144,6 +151,12 @@ using FnAstSetPosition = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*
 using FnAstSetScale = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, float, float);
 using FnAstSetBufferTransparency = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int8_t);
 using FnAstReparent = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, SnapASurfaceControl*);
+using FnAstSetFrameRate = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, float, int8_t);
+using FnAstSetFrameRateWithChangeStrategy = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, float, int8_t, int8_t);
+
+constexpr int8_t SNAP_FRAME_RATE_COMPATIBILITY_DEFAULT = 0;
+constexpr int8_t SNAP_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS = 0;
+constexpr int8_t SNAP_CHANGE_FRAME_RATE_ALWAYS = 1;
 
 struct SurfaceControlApi {
     FnAscCreateFromWindow createFromWindow = nullptr;
@@ -162,6 +175,8 @@ struct SurfaceControlApi {
     FnAstSetScale setScale = nullptr;
     FnAstSetBufferTransparency setBufferTransparency = nullptr;
     FnAstReparent reparent = nullptr;
+    FnAstSetFrameRate setFrameRate = nullptr;
+    FnAstSetFrameRateWithChangeStrategy setFrameRateWithChangeStrategy = nullptr;
     bool ready = false;
 
     void initOnce() {
@@ -197,6 +212,10 @@ struct SurfaceControlApi {
             setScale = reinterpret_cast<FnAstSetScale>(dlsym(handle, "ASurfaceTransaction_setScale"));
             setBufferTransparency = reinterpret_cast<FnAstSetBufferTransparency>(dlsym(handle, "ASurfaceTransaction_setBufferTransparency"));
             reparent = reinterpret_cast<FnAstReparent>(dlsym(handle, "ASurfaceTransaction_reparent"));
+            setFrameRateWithChangeStrategy = reinterpret_cast<FnAstSetFrameRateWithChangeStrategy>(
+                dlsym(handle, "ASurfaceTransaction_setFrameRateWithChangeStrategy"));
+            setFrameRate = reinterpret_cast<FnAstSetFrameRate>(
+                dlsym(handle, "ASurfaceTransaction_setFrameRate"));
             ready = (createFromWindow && releaseControl && createTx && deleteTx &&
                      setBuffer && setVisibility && (setGeometry || (setCrop && setPosition && setScale)) && applyTx);
             if (!ready) {
@@ -366,6 +385,75 @@ struct NativeDisplayContext {
     bool cursorShapeDirty = false;
     bool cursorPosDirty = false;
     bool cursorLayerVisible = false;
+
+    // LTPO / SurfaceFlinger child ASurfaceControl frame-rate vote (API 30/31+)
+    float qgeDisplayFrameRateHz = 60.0f;
+    bool qgeDisplayFrameRateSeamlessOnly = true;
+    bool qgeSurfaceFrameRateDirty = true;
+    bool qgeCursorFrameRateDirty = true;
+
+    // Rate-limited (~5s) host-side frame-delivery timing diagnostics
+    uint64_t qgeLastAhbRecvNs = 0u;
+    uint64_t perfWindowStartNs = 0u;
+    uint32_t perfRecvFrames = 0u;
+    uint32_t perfCommitFrames = 0u;
+    uint32_t perfCursorOnlyCommits = 0u;
+    uint64_t perfRecvToCommitSumNs = 0u;
+    uint64_t perfRecvToCommitMaxNs = 0u;
+    uint64_t perfCommitTxSumNs = 0u;
+    uint64_t perfCommitTxMaxNs = 0u;
+
+    void applySurfaceControlFrameRateLocked(
+        SnapASurfaceTransaction* tx,
+        SnapASurfaceControl* sc,
+        bool& dirtyFlag
+    ) {
+        if (!tx || !sc || !dirtyFlag) return;
+        const float hz = std::clamp(qgeDisplayFrameRateHz, 30.0f, 144.0f);
+        const int8_t strategy = qgeDisplayFrameRateSeamlessOnly
+            ? SNAP_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
+            : SNAP_CHANGE_FRAME_RATE_ALWAYS;
+        if (gScApi.setFrameRateWithChangeStrategy) {
+            gScApi.setFrameRateWithChangeStrategy(tx, sc, hz, SNAP_FRAME_RATE_COMPATIBILITY_DEFAULT, strategy);
+        } else if (gScApi.setFrameRate) {
+            gScApi.setFrameRate(tx, sc, hz, SNAP_FRAME_RATE_COMPATIBILITY_DEFAULT);
+        }
+        dirtyFlag = false;
+    }
+
+    void maybeEmitHostPerfWindowLocked(uint64_t nowNs) {
+        if (nowNs == 0u) return;
+        if (perfWindowStartNs == 0u) {
+            perfWindowStartNs = nowNs;
+            return;
+        }
+        const uint64_t elapsedNs = (nowNs > perfWindowStartNs) ? (nowNs - perfWindowStartNs) : 0u;
+        if (elapsedNs < 5000000000ULL) return;
+        if (perfRecvFrames > 0u || perfCommitFrames > 0u || perfCursorOnlyCommits > 0u) {
+            const double secs = static_cast<double>(elapsedNs) / 1e9;
+            const double recvFps = static_cast<double>(perfRecvFrames) / secs;
+            const double commitFps = static_cast<double>(perfCommitFrames) / secs;
+            const double avgQueueMs = perfCommitFrames > 0u
+                ? (static_cast<double>(perfRecvToCommitSumNs) / static_cast<double>(perfCommitFrames)) / 1e6
+                : 0.0;
+            const double maxQueueMs = static_cast<double>(perfRecvToCommitMaxNs) / 1e6;
+            const double avgTxMs = perfCommitFrames > 0u
+                ? (static_cast<double>(perfCommitTxSumNs) / static_cast<double>(perfCommitFrames)) / 1e6
+                : 0.0;
+            const double maxTxMs = static_cast<double>(perfCommitTxMaxNs) / 1e6;
+            LOGI("[SNAPVM-PERF-HOST] win=%.1fs recvFps=%.1f commitFps=%.1f recv_to_commit_ms=%.2f/%.2f commit_tx_ms=%.2f/%.2f cursor_only=%u hintHz=%.0f",
+                 secs, recvFps, commitFps, avgQueueMs, maxQueueMs, avgTxMs, maxTxMs,
+                 perfCursorOnlyCommits, qgeDisplayFrameRateHz);
+        }
+        perfWindowStartNs = nowNs;
+        perfRecvFrames = 0u;
+        perfCommitFrames = 0u;
+        perfCursorOnlyCommits = 0u;
+        perfRecvToCommitSumNs = 0u;
+        perfRecvToCommitMaxNs = 0u;
+        perfCommitTxSumNs = 0u;
+        perfCommitTxMaxNs = 0u;
+    }
 
     void releaseRingsLocked() {
         if (damageRing && damageRingBytes > 0) {
@@ -670,6 +758,7 @@ struct NativeDisplayContext {
                 return;
             }
             cursorShapeDirty = true;
+            qgeCursorFrameRateDirty = true;
         }
         const bool needRealloc = (!cursorAhb || cursorAhbW != cursorWidth || cursorAhbH != cursorHeight);
         if (needRealloc) {
@@ -759,6 +848,7 @@ struct NativeDisplayContext {
             curSrcR, curDstR
         );
         gScApi.setVisibility(tx, cursorSurfaceControl, 1);
+        applySurfaceControlFrameRateLocked(tx, cursorSurfaceControl, qgeCursorFrameRateDirty);
         applySurfaceControlGeometryLocked(tx, cursorSurfaceControl, curSrcR, curDstR, 2 /* above 3D_SC_AHB */);
         cursorLayerVisible = true;
         cursorPosDirty = false;
@@ -1086,6 +1176,11 @@ struct NativeDisplayContext {
                             qgeLatestIsAhb = true;
                             qgeFrameSeq = pkt.seq;
                             qgeAhbFramesRecv++;
+                            qgeLastAhbRecvNs = snapHostNowNs();
+                            perfRecvFrames++;
+                            if (perfWindowStartNs == 0u) {
+                                perfWindowStartNs = qgeLastAhbRecvNs;
+                            }
                         } else if (incomingFenceFd >= 0) {
                             close(incomingFenceFd);
                         }
@@ -1285,9 +1380,12 @@ struct NativeDisplayContext {
             if (gScApi.ready && surfaceControl) {
                 SnapASurfaceTransaction* tx = gScApi.createTx();
                 if (tx) {
+                    applySurfaceControlFrameRateLocked(tx, surfaceControl, qgeSurfaceFrameRateDirty);
                     updateAhbCursorOverlayLocked(tx, dstLeft, dstTop, dstRight, dstBottom, true);
                     gScApi.applyTx(tx);
                     gScApi.deleteTx(tx);
+                    perfCursorOnlyCommits++;
+                    maybeEmitHostPerfWindowLocked(snapHostNowNs());
                 }
             } else {
                 cursorShapeDirty = false;
@@ -1374,6 +1472,7 @@ struct NativeDisplayContext {
                                 ahbHealthy = false;
                             } else {
                                 windowConsumerMode = WindowConsumerMode::SC_3D;
+                                qgeSurfaceFrameRateDirty = true;
                                 // Brand-new parent SurfaceControl: recreate cursor child & commit full shape/pos in same tx
                                 releaseCursorSurfaceControlLocked();
                                 cursorShapeDirty = !cursorPixels.empty();
@@ -1389,7 +1488,10 @@ struct NativeDisplayContext {
                             if (forceReapply) {
                                 cursorShapeDirty = !cursorPixels.empty();
                                 cursorPosDirty = cursorVisible && !cursorPixels.empty();
+                                qgeSurfaceFrameRateDirty = true;
+                                qgeCursorFrameRateDirty = true;
                             }
+                            const uint64_t txStartNs = snapHostNowNs();
                             SnapASurfaceTransaction* tx = gScApi.createTx();
                             if (tx) {
                                 ARect srcR{};
@@ -1402,6 +1504,7 @@ struct NativeDisplayContext {
                                 if (gScApi.setBufferTransparency) {
                                     gScApi.setBufferTransparency(tx, surfaceControl, 2 /* OPAQUE */);
                                 }
+                                applySurfaceControlFrameRateLocked(tx, surfaceControl, qgeSurfaceFrameRateDirty);
                                 /* ASurfaceTransaction_setBuffer takes ownership of acquireFenceFd (-1 on cached resume replay) */
                                 if (forceReapply) {
                                     acquireFenceFd = -1;
@@ -1418,6 +1521,18 @@ struct NativeDisplayContext {
                                 updateAhbCursorOverlayLocked(tx, dstLeft, dstTop, dstRight, dstBottom, true);
                                 gScApi.applyTx(tx);
                                 gScApi.deleteTx(tx);
+                                const uint64_t txEndNs = snapHostNowNs();
+                                if (!forceReapply && txEndNs > 0u) {
+                                    const uint64_t txDurNs = (txEndNs > txStartNs && txStartNs > 0u) ? (txEndNs - txStartNs) : 0u;
+                                    const uint64_t qDurNs = (qgeLastAhbRecvNs > 0u && txEndNs > qgeLastAhbRecvNs)
+                                        ? (txEndNs - qgeLastAhbRecvNs) : 0u;
+                                    perfCommitFrames++;
+                                    perfCommitTxSumNs += txDurNs;
+                                    if (txDurNs > perfCommitTxMaxNs) perfCommitTxMaxNs = txDurNs;
+                                    perfRecvToCommitSumNs += qDurNs;
+                                    if (qDurNs > perfRecvToCommitMaxNs) perfRecvToCommitMaxNs = qDurNs;
+                                    maybeEmitHostPerfWindowLocked(txEndNs);
+                                }
                                 if (acquiredTempRef) {
                                     gAhbApi.release(ahb);
                                 }
@@ -2514,11 +2629,53 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetRefr
 ) {
     auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
     if (!ctx) return JNI_FALSE;
+    const int clamped = std::clamp<int>(hz, 15, 144);
+    {
+        std::lock_guard<std::mutex> guard(ctx->lock);
+        const float nextHz = static_cast<float>(std::clamp<int>(clamped, 30, 144));
+        if (ctx->qgeDisplayFrameRateHz != nextHz) {
+            ctx->qgeDisplayFrameRateHz = nextHz;
+            ctx->qgeSurfaceFrameRateDirty = true;
+            ctx->qgeCursorFrameRateDirty = true;
+        }
+    }
     SnapQgePacket pkt{};
     pkt.magic = SNAPQGE_MAGIC;
     pkt.type = SNAPQGE_MSG_SET_REFRESH;
-    pkt.a = std::clamp<int>(hz, 15, 144);
+    pkt.a = clamped;
     return ctx->sendQgePacket(pkt) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetDisplayFrameRateHint(
+    JNIEnv*, jclass, jlong handle, jint hz, jboolean seamlessOnly
+) {
+    auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
+    if (!ctx) return;
+    std::lock_guard<std::mutex> guard(ctx->lock);
+    const float nextHz = static_cast<float>(std::clamp<int>(hz, 30, 144));
+    const bool nextSeamless = (seamlessOnly == JNI_TRUE);
+    if (ctx->qgeDisplayFrameRateHz == nextHz &&
+        ctx->qgeDisplayFrameRateSeamlessOnly == nextSeamless) {
+        return;
+    }
+    ctx->qgeDisplayFrameRateHz = nextHz;
+    ctx->qgeDisplayFrameRateSeamlessOnly = nextSeamless;
+    ctx->qgeSurfaceFrameRateDirty = true;
+    ctx->qgeCursorFrameRateDirty = true;
+    if (gScApi.ready && (ctx->surfaceControl || ctx->cursorSurfaceControl)) {
+        SnapASurfaceTransaction* tx = gScApi.createTx();
+        if (tx) {
+            if (ctx->surfaceControl) {
+                ctx->applySurfaceControlFrameRateLocked(tx, ctx->surfaceControl, ctx->qgeSurfaceFrameRateDirty);
+            }
+            if (ctx->cursorSurfaceControl) {
+                ctx->applySurfaceControlFrameRateLocked(tx, ctx->cursorSurfaceControl, ctx->qgeCursorFrameRateDirty);
+            }
+            gScApi.applyTx(tx);
+            gScApi.deleteTx(tx);
+        }
+    }
 }
 
 JNIEXPORT void JNICALL

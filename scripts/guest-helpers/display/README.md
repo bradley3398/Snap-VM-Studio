@@ -25,4 +25,10 @@ Opt-in guest helpers (GPL-2.0-only) staged inside `SnapDrivers.iso` under `DISPL
   - Idempotently registers 16-px aligned ultrawide/phone-ratio modes as null-terminated ASCII `REG_BINARY` `Resolution.N` values: `1280x592`, `1560x720`, `1280x544`, `1680x720`, `2560x1080`.
   - Requires a reboot and is never run automatically by SnapVM Studio. Take a **VM Snapshot** first.
 - **`RESTORE_WIN7_DISPLAY.CMD`**: One-click Administrator rollback that imports all backed-up `.reg` files from `C:\SnapVM_Display_Backup\` via `reg.exe import`. For instant host-side recovery if a display mode ever fails to render, use **Relaunch Safe 2D Boot (`-vga std`)** in SnapVM Studio.
+- **`snapvm_res.exe`** (compiled from open-source `scripts/guest-helpers/snapvm_res.c` via MinGW-w64; auto-staged in `aerotools_vm_*.iso`, `SnapDrivers.iso\DISPLAY\`, and `hostshare\SnapVM_Display\`):
+  - `snapvm_res.exe list` — enumerates active adapters & `EDS_RAWMODE` modes (`WxH@Hz`), highlighting ultrawide modes.
+  - `snapvm_res.exe set <width> <height> [--no-revert]` — validates even dimensions within driver bounds, runs `ChangeDisplaySettingsExW(..., CDS_TEST)` with exact `DISP_CHANGE_*` reporting, applies via `CDS_UPDATEREGISTRY`, and auto-reverts after **15 seconds** unless confirmed with `Y`.
+  - `snapvm_res.exe probe` — read-only probe of `QueryDisplayConfig` (CCD), active `vm3dmp` registry paths, and raw mode ceiling.
+  - `snapvm_res.exe register-ultrawide` / `snapvm_res.exe restore` — Administrator-gated backup to `C:\SnapVM_Display_Backup\`, idempotent `REG_BINARY` `Resolution.N` registration (`1280x592`, `1560x720`, `1680x720`, `1920x888`, `1280x544`, `2560x1080`), and one-command restore.
+
 

@@ -720,6 +720,11 @@ class QemuProcessManager(
             val primaryPathForEngine = primaryTarget?.pathForQemu.orEmpty()
 
             val driverTarget = vm.driverIsoUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                if (vm.osFamily.equals("Windows", ignoreCase = true) &&
+                    QemuNextGenGpuAndAeroEngine.refreshAeroHelperIsoIfStale(context, uriStr, vm.id)
+                ) {
+                    appendLog("SYSTEM", "[DISPLAY-HELPERS] Refreshed mounted AEROTOOLS ISO with snapvm_res.exe + Win7 ultrawide helpers")
+                }
                 safHelper.resolveForQemuProcess(uriStr, readOnly = true, onProgress = safProgress)?.also {
                     openStorageTargets.add(it)
                 }
@@ -733,6 +738,11 @@ class QemuProcessManager(
                 } else {
                     null
                 }
+            if (vm.osFamily.equals("Windows", ignoreCase = true) &&
+                QemuNextGenGpuAndAeroEngine.refreshAeroHelperIsoIfStale(context, rawCustomDriverUri, vm.id)
+            ) {
+                appendLog("SYSTEM", "[DISPLAY-HELPERS] Refreshed custom AEROTOOLS ISO with snapvm_res.exe + Win7 ultrawide helpers")
+            }
             val customDriverTarget = rawCustomDriverUri?.let { uriStr ->
                 safHelper.resolveForQemuProcess(uriStr, readOnly = true, onProgress = safProgress)?.also {
                     openStorageTargets.add(it)
@@ -765,6 +775,15 @@ class QemuProcessManager(
 
             val sharedFolderHostPath = safHelper.resolveDirectoryPathForQemu(vm.sharedFolderUri)
                 ?: SnapCrossEngineFabric.ensureSharedFabricDir(context.filesDir).absolutePath
+            if (vm.osFamily.equals("Windows", ignoreCase = true)) {
+                val stagedHelpers = QemuNextGenGpuAndAeroEngine.stageDisplayHelpersToSharedFolder(
+                    context = context,
+                    sharedFolderHostPath = sharedFolderHostPath
+                )
+                if (stagedHelpers > 0) {
+                    appendLog("SYSTEM", "[DISPLAY-HELPERS] Staged $stagedHelpers Win7 display helper(s) into hostshare/SnapVM_Display/")
+                }
+            }
 
             val qmpSocketFile = File(vmRuntimeDir, "qmp_vm_${vm.id}.sock")
             if (qmpSocketFile.exists()) qmpSocketFile.delete()
@@ -5669,6 +5688,7 @@ class QemuProcessManager(
                 if (enableD3d9AhbPresent && !forceSyncReadback && !qgeAhbDisabled && !qgeSockMissing) {
                     envMap["SNAPVM_VMVGA_D3D9_AHB_PRESENT"] = "1"
                     envMap["DXVK_WSI_DRIVER"] = "SDL2"
+                    envMap.putIfAbsent("DXVK_CONFIG", "d3d9.maxFrameLatency = 2; d3d9.presentInterval = 0")
                 } else {
                     envMap.remove("SNAPVM_VMVGA_D3D9_AHB_PRESENT")
                     envMap["DXVK_WSI_DRIVER"] = "HEADLESS"

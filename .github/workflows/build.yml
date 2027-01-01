@@ -61,7 +61,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build-phase2/bundle
-          key: snapvm-phase2-bundle-v11.2.0-full2-${{ env.QEMU_TAG }}-${{ env.DXVK_TAG }}-${{ env.DXVK_WSI_MODE }}-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-${{ hashFiles('scripts/phase2/**', '!scripts/phase2/build_snapbios_seabios.sh', 'app/src/main/cpp/**') }}
+          key: snapvm-phase2-bundle-v11.2.0-full3-${{ env.QEMU_TAG }}-${{ env.DXVK_TAG }}-${{ env.DXVK_WSI_MODE }}-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-${{ hashFiles('scripts/phase2/**', '!scripts/phase2/build_snapbios_seabios.sh', 'app/src/main/cpp/**') }}
 
       - name: Install host cross-build & ELF audit dependencies
         run: |
@@ -71,7 +71,8 @@ jobs:
           else
             sudo apt-get install -y build-essential meson ninja-build glslang-tools pkg-config \
               python3 python3-venv python3-mako autoconf automake libtool-bin gettext texinfo \
-              acpica-tools git bison flex curl xz-utils xorriso jq unzip binutils-aarch64-linux-gnu
+              acpica-tools git bison flex curl xz-utils xorriso jq unzip binutils-aarch64-linux-gnu \
+              gcc-mingw-w64-x86-64
           fi
 
       - name: Set up Android NDK r27c+
@@ -377,11 +378,20 @@ jobs:
 
           if [[ -d "scripts/guest-helpers" ]]; then
             mkdir -p "${STAGE}/HWBRIDGE"
-            find scripts/guest-helpers -maxdepth 1 -type f -exec cp -vf {} "${STAGE}/HWBRIDGE/" \;
+            find scripts/guest-helpers -maxdepth 1 -type f ! -name 'snapvm_res.c' -exec cp -vf {} "${STAGE}/HWBRIDGE/" \;
           fi
           if [[ -d "scripts/guest-helpers/display" ]]; then
             mkdir -p "${STAGE}/DISPLAY"
             find scripts/guest-helpers/display -maxdepth 1 -type f -exec cp -vf {} "${STAGE}/DISPLAY/" \;
+          fi
+          if [[ -f "scripts/guest-helpers/snapvm_res.c" ]]; then
+            mkdir -p "${STAGE}/DISPLAY"
+            x86_64-w64-mingw32-gcc -O2 -s -Wall -Wextra \
+              -o "${STAGE}/DISPLAY/snapvm_res.exe" \
+              scripts/guest-helpers/snapvm_res.c \
+              -lgdi32 -luser32 -ladvapi32
+            cp -vf scripts/guest-helpers/snapvm_res.c "${STAGE}/DISPLAY/snapvm_res.c"
+            ls -lh "${STAGE}/DISPLAY/snapvm_res.exe"
           fi
 
           cat > "${STAGE}/README_HELPERS.TXT" <<'EOF'
@@ -399,6 +409,9 @@ jobs:
             and HWBRIDGE\README.md.
 
           - DISPLAY\
+            * snapvm_res.exe                              : Open-source Win64 ultrawide tool (list/set/probe/register-ultrawide/restore)
+            * ADD_ULTRAWIDE_WIN7.CMD / ADD_ULTRAWIDE_WIN7.PS1 : Register Win7 vm3dmp ultrawide modes with backup
+            * RESTORE_WIN7_DISPLAY.CMD                    : One-click restore of C:\SnapVM_Display_Backup\
             * PROBE_MODES_WIN7.CMD / PROBE_MODES_WIN7.PS1 : Probe supported Win7 display modes
             * ULTRA_MODE_WIN10_11.PS1                     : Add/apply ultrawide Win10/11 modes
             * ROLLBACK_DISPLAY_WIN.CMD                    : Safe fallback to 1280x720 / 60Hz
@@ -635,6 +648,51 @@ jobs:
             "${JNI_DIR}/libdxvk_dxgi.so" \
             "${ASSETS_QEMU}/SnapDrivers.iso"
 
+      - name: Compile open-source Win64 snapvm_res.exe & stage APK/SnapDrivers display helpers
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 xorriso
+          DISPLAY_ASSETS="app/src/main/assets/qemu/display"
+          mkdir -p "${DISPLAY_ASSETS}"
+          x86_64-w64-mingw32-gcc -O2 -s -Wall -Wextra \
+            -o "${DISPLAY_ASSETS}/snapvm_res.exe" \
+            scripts/guest-helpers/snapvm_res.c \
+            -lgdi32 -luser32 -ladvapi32
+          if [[ -d "scripts/guest-helpers/display" ]]; then
+            find scripts/guest-helpers/display -maxdepth 1 -type f -exec cp -vf {} "${DISPLAY_ASSETS}/" \;
+          fi
+          python3 - "${DISPLAY_ASSETS}/snapvm_res.exe" <<'PY'
+          import struct, sys
+          data = open(sys.argv[1], "rb").read()
+          assert len(data) > 512 and data[:2] == b"MZ", "snapvm_res.exe missing MZ DOS header"
+          pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+          assert data[pe_off:pe_off + 4] == b"PE\x00\x00", "snapvm_res.exe missing PE signature"
+          machine = struct.unpack_from("<H", data, pe_off + 4)[0]
+          assert machine == 0x8664, f"snapvm_res.exe unexpected COFF machine 0x{machine:04x} (expected 0x8664 x64)"
+          print(f"OK PE32+ x64 snapvm_res.exe verified ({len(data)} bytes)")
+          PY
+          # Ensure SnapDrivers.iso ALWAYS contains DISPLAY/snapvm_res.exe + latest display helpers
+          # even when Job 1 restored an older cached Phase 2 bundle.
+          ISO_PATH="app/src/main/assets/qemu/SnapDrivers.iso"
+          if ! python3 - "${ISO_PATH}" <<'PY'
+          import sys
+          iso = open(sys.argv[1], "rb").read()
+          sys.exit(0 if (b"snapvm_res.exe" in iso and b"ADD_ULTRAWIDE_WIN7.CMD" in iso) else 1)
+          PY
+          then
+            echo "Injecting DISPLAY/snapvm_res.exe and updated display helpers into cached SnapDrivers.iso..."
+            ISO_TMP="${ISO_PATH}.updated.iso"
+            rm -f "${ISO_TMP}"
+            xorriso -indev "${ISO_PATH}" -outdev "${ISO_TMP}" \
+              -joliet on -rockridge on -iso_rr_pattern off \
+              -update_r "${DISPLAY_ASSETS}" /DISPLAY \
+              -map scripts/guest-helpers/snapvm_res.c /DISPLAY/snapvm_res.c \
+              -commit
+            mv -f "${ISO_TMP}" "${ISO_PATH}"
+          fi
+          ls -lh "${DISPLAY_ASSETS}/snapvm_res.exe" "${ISO_PATH}"
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -753,8 +811,8 @@ jobs:
           sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu
           chmod +x scripts/phase2/verify_phase2_binaries.sh
           bash scripts/phase2/verify_phase2_binaries.sh app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/arm64-v8a
-          python3 - app/src/main/assets/qemu/SnapDrivers.iso <<'PY'
-          import sys
+          python3 - app/src/main/assets/qemu/SnapDrivers.iso app/src/main/assets/qemu/display/snapvm_res.exe <<'PY'
+          import struct, sys
           iso = open(sys.argv[1], "rb").read()
           assert len(iso) > 0x8006 and iso[0x8001:0x8006] == b"CD001", "SnapDrivers.iso missing ISO-9660 CD001 signature"
           assert b"SETUP_AERO.CMD" in iso, "SnapDrivers.iso missing SETUP_AERO.CMD"
@@ -764,7 +822,14 @@ jobs:
           assert b"README_HELPERS.TXT" in iso, "SnapDrivers.iso missing README_HELPERS.TXT"
           assert b"HWBRIDGE" in iso, "SnapDrivers.iso missing HWBRIDGE directory"
           assert b"DISPLAY" in iso, "SnapDrivers.iso missing DISPLAY directory"
-          print(f"OK staged SnapDrivers.iso verified ({len(iso)} bytes, HWBRIDGE + DISPLAY + START_HERE.CMD + AERO\\SETUP_AERO.CMD present)")
+          assert b"snapvm_res.exe" in iso, "SnapDrivers.iso missing DISPLAY/snapvm_res.exe"
+          assert b"ADD_ULTRAWIDE_WIN7.CMD" in iso, "SnapDrivers.iso missing DISPLAY/ADD_ULTRAWIDE_WIN7.CMD"
+          assert b"RESTORE_WIN7_DISPLAY.CMD" in iso, "SnapDrivers.iso missing DISPLAY/RESTORE_WIN7_DISPLAY.CMD"
+          exe = open(sys.argv[2], "rb").read()
+          assert exe[:2] == b"MZ", "APK asset snapvm_res.exe missing MZ header"
+          pe_off = struct.unpack_from("<I", exe, 0x3C)[0]
+          assert exe[pe_off:pe_off + 4] == b"PE\x00\x00" and struct.unpack_from("<H", exe, pe_off + 4)[0] == 0x8664
+          print(f"OK staged SnapDrivers.iso ({len(iso)} bytes) + APK asset snapvm_res.exe ({len(exe)} bytes) verified")
           PY
           bash scripts/check_16kb_alignment.sh
 

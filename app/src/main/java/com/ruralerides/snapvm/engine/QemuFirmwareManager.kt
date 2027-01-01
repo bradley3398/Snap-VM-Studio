@@ -23,7 +23,7 @@ data class QemuBundledFileEntry(
  */
 object QemuFirmwareManager {
 
-    private const val FIRMWARE_VERSION_STAMP = "qemu_share_v11_1_4_rompack_r4"
+    private const val FIRMWARE_VERSION_STAMP = "qemu_share_v11_2_0_rompack_r5"
     private const val ASSETS_ROOT = "qemu"
 
     @Volatile
@@ -61,7 +61,10 @@ object QemuFirmwareManager {
             return shareDir
         }
 
-        extractAssetDirRecursive(context, ASSETS_ROOT, shareDir, overwriteExisting = false)
+        val stampMatches = stampFile.exists() && runCatching {
+            stampFile.readText().trim() == FIRMWARE_VERSION_STAMP
+        }.getOrDefault(false)
+        extractAssetDirRecursive(context, ASSETS_ROOT, shareDir, overwriteExisting = !stampMatches)
         seedNvramVarTemplates(shareDir)
         seedOfflineAssetsIfMissing(context, shareDir)
 

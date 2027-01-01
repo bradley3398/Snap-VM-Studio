@@ -3148,6 +3148,7 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                 vncClient = vncClient,
                 wineX11Frame = wineX11Frame,
                 vncTargetFps = if (thermalThrottleStatus.isThrottled) thermalThrottleStatus.effectiveFps else vncTargetFps,
+                thermalThrottleFpsCap = if (thermalThrottleStatus.isThrottled) thermalThrottleStatus.effectiveFps else null,
                 renderScale = renderScale,
                 scalingMode = scalingMode,
                 cursorMode = cursorMode,
@@ -6337,6 +6338,7 @@ internal fun IsolatedVmDisplayCanvas(
     vncClient: VncClient,
     wineX11Frame: androidx.compose.ui.graphics.ImageBitmap? = null,
     vncTargetFps: Int,
+    thermalThrottleFpsCap: Int? = null,
     renderScale: Float = 1.0f,
     scalingMode: ResolutionScalingMode,
     cursorMode: CursorInputMode,
@@ -6372,9 +6374,26 @@ internal fun IsolatedVmDisplayCanvas(
             Triple(it.connected, it.fallbackTriggered, it.isZeroCopyAhb)
         }
     )
+    val qgeTargetRefreshHz by remember(qgeStateFlow) {
+        if (qgeStateFlow != null) {
+            qgeStateFlow
+                .map { it.targetRefreshHz }
+                .distinctUntilChanged()
+        } else {
+            flowOf<Int?>(null)
+        }
+    }.collectAsStateWithLifecycle(initialValue = qgeStateFlow?.value?.targetRefreshHz)
     val qgeConnected = qgeRoutingTuple?.first == true
     val qgeFallbackTriggered = qgeRoutingTuple?.second == true
     val qgeOwnsDisplay = activeQgeClient != null && qgeConnected && !qgeFallbackTriggered
+    val effectiveDisplayRefreshHz = run {
+        val baseHz = if (activeQgeClient != null && !qgeFallbackTriggered) {
+            qgeTargetRefreshHz ?: vncTargetFps
+        } else {
+            vncTargetFps
+        }
+        thermalThrottleFpsCap?.let { minOf(baseHz, it) } ?: baseHz
+    }
     val activeWineXServer by remember(appCtx) {
         com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(appCtx).activeXServerFlow
     }.collectAsStateWithLifecycle()
@@ -6437,7 +6456,7 @@ internal fun IsolatedVmDisplayCanvas(
                             attachClient(vncClient)
                             attachH264Bridge(h264Bridge)
                         }
-                        updateTargetRefreshRate(vncTargetFps, arrSyncEnabled, pushToQge = false)
+                        updateTargetRefreshRate(effectiveDisplayRefreshHz, arrSyncEnabled, pushToQge = false)
                         updateRenderScale(renderScale)
                     }
                 },
@@ -6466,7 +6485,7 @@ internal fun IsolatedVmDisplayCanvas(
                         view.attachClient(vncClient)
                         view.attachH264Bridge(h264Bridge)
                     }
-                    view.updateTargetRefreshRate(vncTargetFps, arrSyncEnabled, pushToQge = false)
+                    view.updateTargetRefreshRate(effectiveDisplayRefreshHz, arrSyncEnabled, pushToQge = false)
                     view.updateRenderScale(renderScale)
                     view.updateOverlayState(
                         scaling = scalingMode,

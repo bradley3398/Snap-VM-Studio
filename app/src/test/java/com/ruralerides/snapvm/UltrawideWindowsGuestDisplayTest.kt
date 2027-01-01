@@ -226,4 +226,94 @@ class UltrawideWindowsGuestDisplayTest {
         assertTrue(File(root, "scripts/guest-helpers/display/ULTRA_MODE_WIN10_11.PS1").isFile)
         assertTrue(File(root, "scripts/guest-helpers/display/ROLLBACK_DISPLAY_WIN.CMD").isFile)
     }
+
+    @Test
+    fun snapvmResExeSourceWorkflowsAndKotlinStagingAreWiredSafely() {
+        val root = resolveRepoRoot()
+        val resC = File(root, "scripts/guest-helpers/snapvm_res.c").readText()
+        val buildYml = File(root, ".github/workflows/build.yml").readText()
+        val phase2Yml = File(root, ".github/workflows/snapvm-native-phase2.yml").readText()
+
+        // Open-source Win32 APIs only (never undocumented D3DKMT_ESCAPE_DRIVERPRIVATE)
+        assertTrue(resC.contains("EnumDisplaySettingsExW"))
+        assertTrue(resC.contains("EDS_RAWMODE"))
+        assertTrue(resC.contains("ChangeDisplaySettingsExW"))
+        assertTrue(resC.contains("CDS_TEST"))
+        assertTrue(resC.contains("QueryDisplayConfig"))
+        assertTrue(resC.contains("C:\\\\SnapVM_Display_Backup"))
+        val resCodeOnly = resC
+            .replace(Regex("/\\*[\\s\\S]*?\\*/"), "")
+            .replace(Regex("//.*"), "")
+        assertTrue(!resCodeOnly.contains("D3DKMT"))
+
+        // GitHub Actions compiles PE32+ x64 snapvm_res.exe and verifies 0x8664 COFF machine
+        assertTrue(buildYml.contains("x86_64-w64-mingw32-gcc"))
+        assertTrue(buildYml.contains("snapvm_res.exe"))
+        assertTrue(buildYml.contains("0x8664"))
+        assertTrue(phase2Yml.contains("snapvm_res.exe"))
+
+        // Kotlin auto-staging exposes snapvm_res.exe and Win7 helpers in AEROTOOLS README + bundle list
+        val readme = com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine.generateAeroDriverReadme()
+        assertTrue(readme.contains("snapvm_res.exe"))
+        assertTrue(
+            com.ruralerides.snapvm.engine.QemuNextGenGpuAndAeroEngine.BUNDLED_WIN7_DISPLAY_HELPERS
+                .containsAll(listOf("snapvm_res.exe", "ADD_ULTRAWIDE_WIN7.CMD", "RESTORE_WIN7_DISPLAY.CMD"))
+        )
+    }
+
+    @Test
+    fun phaseAAndPhaseB60FpsAnd120HzPacingInvariantsHold() {
+        val root = resolveRepoRoot()
+        val hostCpp = File(root, "app/src/main/cpp/snap_display_host.cpp").readText()
+        val qgeC = File(root, "scripts/phase2/snapvm_qge.c").readText()
+        val buildQemuSh = File(root, "scripts/phase2/build_qemu_vmvga_android.sh").readText()
+        val surfaceViewKt = File(
+            root,
+            "app/src/main/java/com/ruralerides/snapvm/ui/components/NativeDisplaySurfaceView.kt"
+        ).readText()
+        val displayScreenKt = File(
+            root,
+            "app/src/main/java/com/ruralerides/snapvm/ui/screens/DisplayAndConsoleScreen.kt"
+        ).readText()
+
+        // Phase A: Child ASurfaceControl frame-rate voting + 5s host perf breakdown + Live Tuner wiring
+        assertTrue(hostCpp.contains("ASurfaceTransaction_setFrameRateWithChangeStrategy"))
+        assertTrue(hostCpp.contains("ASurfaceTransaction_setFrameRate"))
+        assertTrue(hostCpp.contains("nativeQgeSetDisplayFrameRateHint"))
+        assertTrue(hostCpp.contains("applySurfaceControlFrameRateLocked(tx, surfaceControl"))
+        assertTrue(hostCpp.contains("applySurfaceControlFrameRateLocked(tx, cursorSurfaceControl"))
+        assertTrue(hostCpp.contains("[SNAPVM-PERF-HOST]"))
+        assertTrue(surfaceViewKt.contains("setDisplayFrameRateHint"))
+        assertTrue(surfaceViewKt.contains("FRAME_RATE_COMPATIBILITY_DEFAULT"))
+        assertTrue(displayScreenKt.contains("qgeTargetRefreshHz"))
+        assertTrue(displayScreenKt.contains("effectiveDisplayRefreshHz"))
+
+        // Phase B: Triple-buffered D3D9 swapchain, 6-image AImageReader pool, 16ms/8ms QGE timer, 5s QGE perf
+        assertTrue(buildQemuSh.contains("pp.BackBufferCount = 2u;"))
+        assertTrue(buildQemuSh.contains("int32_t active_max_images = 6;"))
+        assertTrue(buildQemuSh.contains("[SNAPVM-PERF-QGE]"))
+        assertTrue(buildQemuSh.contains("vmvga_rev_2026_12_30_b"))
+        assertTrue(qgeC.contains("int ms = 1000 / hz;"))
+        assertTrue(qgeC.contains("qge_rev_2026_12_30_b"))
+        assertTrue(qgeC.contains("SNAPQGE_ACTIVE_AHB_GRACE_NS"))
+
+        // DXVK_CONFIG injected for 3D-AHB without clobbering user override
+        val tmpDir = java.nio.file.Files.createTempDirectory("snapvm_dxvk_cfg_").toFile()
+        try {
+            val envCfg = com.ruralerides.snapvm.engine.QemuProcessManager.buildVmvgaAttemptEnvironment(
+                nativeLibraryDir = tmpDir.absolutePath,
+                cacheDir = tmpDir,
+                vmSessionDir = tmpDir,
+                filesDir = tmpDir,
+                extraEnv = mapOf("SNAPVM_QGE_SOCK" to "/tmp/qge.sock", "SNAPVM_QGE_AHB" to "1"),
+                enableD3d9AhbPresent = true
+            )
+            assertEquals(
+                "d3d9.maxFrameLatency = 2; d3d9.presentInterval = 0",
+                envCfg.cleanEnv["DXVK_CONFIG"]
+            )
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

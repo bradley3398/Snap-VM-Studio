@@ -250,7 +250,7 @@ jobs:
       - name: Install ISO & archive tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xorriso curl jq unzip
+          sudo apt-get install -y xorriso curl jq unzip gcc-mingw-w64-x86-64
 
       - name: Assemble open-source SnapDrivers.iso with GPL-2.0 / zlib / LGPL-2.1 notices
         env:
@@ -469,11 +469,20 @@ jobs:
 
           if [[ -d "scripts/guest-helpers" ]]; then
             mkdir -p "${STAGE}/HWBRIDGE"
-            find scripts/guest-helpers -maxdepth 1 -type f -exec cp -vf {} "${STAGE}/HWBRIDGE/" \;
+            find scripts/guest-helpers -maxdepth 1 -type f ! -name 'snapvm_res.c' -exec cp -vf {} "${STAGE}/HWBRIDGE/" \;
           fi
           if [[ -d "scripts/guest-helpers/display" ]]; then
             mkdir -p "${STAGE}/DISPLAY"
             find scripts/guest-helpers/display -maxdepth 1 -type f -exec cp -vf {} "${STAGE}/DISPLAY/" \;
+          fi
+          if [[ -f "scripts/guest-helpers/snapvm_res.c" ]]; then
+            mkdir -p "${STAGE}/DISPLAY"
+            x86_64-w64-mingw32-gcc -O2 -s -Wall -Wextra \
+              -o "${STAGE}/DISPLAY/snapvm_res.exe" \
+              scripts/guest-helpers/snapvm_res.c \
+              -lgdi32 -luser32 -ladvapi32
+            cp -vf scripts/guest-helpers/snapvm_res.c "${STAGE}/DISPLAY/snapvm_res.c"
+            ls -lh "${STAGE}/DISPLAY/snapvm_res.exe"
           fi
 
           cat > "${STAGE}/README_HELPERS.TXT" <<'EOF'
@@ -634,7 +643,8 @@ jobs:
           assert b"README_HELPERS.TXT" in iso, "SnapDrivers.iso missing README_HELPERS.TXT"
           assert b"HWBRIDGE" in iso, "SnapDrivers.iso missing HWBRIDGE directory"
           assert b"DISPLAY" in iso, "SnapDrivers.iso missing DISPLAY directory"
-          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes, HWBRIDGE + DISPLAY + START_HERE.CMD + AERO\\SETUP_AERO.CMD present)")
+          assert b"snapvm_res.exe" in iso, "SnapDrivers.iso missing DISPLAY/snapvm_res.exe"
+          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes, HWBRIDGE + DISPLAY + snapvm_res.exe + START_HERE.CMD + AERO\\SETUP_AERO.CMD present)")
           PY
           if [[ -f "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" && ! -f "${UPLOAD_DIR}/libqemu-system-x86_64.so" ]]; then
             cp -vf "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" "${UPLOAD_DIR}/libqemu-system-x86_64.so"

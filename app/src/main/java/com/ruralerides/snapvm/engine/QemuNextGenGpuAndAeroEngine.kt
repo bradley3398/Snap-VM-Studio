@@ -942,30 +942,136 @@ object QemuNextGenGpuAndAeroEngine {
         appendLine("   logs any Code 52 / KB4474419 hint, and runs winsat dwm + UxSms restart.")
         appendLine("3. Reboot to enjoy full DWM Aero Glass translucency.")
         appendLine()
+        appendLine("Optional Windows 7 Ultrawide Resolution Tool (snapvm_res.exe):")
+        appendLine("- snapvm_res.exe list                   : List active adapters & EDS_RAWMODE modes")
+        appendLine("- snapvm_res.exe register-ultrawide     : [Admin] Backup + register ultrawide modes, then reboot")
+        appendLine("- snapvm_res.exe set 1560 720           : Test (CDS_TEST), apply & auto-revert in 15s unless confirmed")
+        appendLine("- snapvm_res.exe restore                : [Admin] Restore C:\\SnapVM_Display_Backup\\*.reg")
+        appendLine()
         appendLine("Steps inside Linux (vmwgfx DRM/OpenGL):")
         appendLine("1. Boot with the 'Linux Desktop x64 (VMVGA 3D • vmwgfx DRM)' preset.")
         appendLine("2. Run: sh VMWGFX_CHECK.SH to verify the inbox vmwgfx driver and /dev/dri/renderD128.")
     }
 
+    internal val BUNDLED_WIN7_DISPLAY_HELPERS: List<String> = listOf(
+        "snapvm_res.exe",
+        "ADD_ULTRAWIDE_WIN7.CMD",
+        "ADD_ULTRAWIDE_WIN7.PS1",
+        "RESTORE_WIN7_DISPLAY.CMD",
+        "PROBE_MODES_WIN7.CMD",
+        "PROBE_MODES_WIN7.PS1"
+    )
+
     /**
-     * Packages `SETUP_AERO.CMD`, `INSTALL_STANDALONE_INF.CMD`, `VMWGFX_CHECK.SH`, and
-     * `README_AERO_DRIVERS.TXT` into a mountable `AEROTOOLS` ISO-9660 CD.
+     * Loads bundled open-source Windows 7 display helpers (including CI-compiled `snapvm_res.exe`
+     * when present) from `assets/qemu/display/` (falling back to extracted `qemu-share/display/`).
      */
-    fun generateAeroHelperIso(context: Context, vmTag: String = "win7"): GeneratedAeroHelperIso {
+    fun loadBundledDisplayHelperFiles(context: Context): Map<String, ByteArray> {
+        val loaded = linkedMapOf<String, ByteArray>()
+        val assetNames = runCatching { context.assets.list("qemu/display")?.toList().orEmpty() }
+            .getOrDefault(emptyList())
+        val orderedNames = (BUNDLED_WIN7_DISPLAY_HELPERS + assetNames).distinct()
+        for (name in orderedNames) {
+            if (name.isBlank() || name.contains('/') || name.contains('\\')) continue
+            val bytes = runCatching {
+                context.assets.open("qemu/display/$name").use { it.readBytes() }
+            }.getOrNull() ?: runCatching {
+                val extracted = File(QemuFirmwareManager.getQemuShareDir(context), "display/$name")
+                if (extracted.isFile && extracted.length() > 0L) extracted.readBytes() else null
+            }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) {
+                loaded[name] = bytes
+            }
+        }
+        return loaded
+    }
+
+    /**
+     * Copies `snapvm_res.exe` and Windows 7 ultrawide display helper scripts into
+     * `<sharedFolderHostPath>/SnapVM_Display/` so Windows guests can run them over `hostshare`.
+     */
+    fun stageDisplayHelpersToSharedFolder(context: Context, sharedFolderHostPath: String?): Int {
+        if (sharedFolderHostPath.isNullOrBlank()) return 0
+        val rootDir = File(sharedFolderHostPath)
+        if (!rootDir.isDirectory || !rootDir.canWrite()) return 0
+        val helpers = loadBundledDisplayHelperFiles(context)
+        if (helpers.isEmpty()) return 0
+        val targetDir = File(rootDir, "SnapVM_Display").apply { runCatching { mkdirs() } }
+        if (!targetDir.isDirectory) return 0
+        var staged = 0
+        helpers.forEach { (name, bytes) ->
+            val dst = File(targetDir, name)
+            if (!dst.isFile || dst.length() != bytes.size.toLong()) {
+                val ok = runCatching {
+                    dst.writeBytes(bytes)
+                    true
+                }.getOrDefault(false)
+                if (ok) staged++
+            }
+        }
+        return staged
+    }
+
+    /**
+     * Automatically refreshes an existing `aerotools_*.iso` on disk if the APK now bundles
+     * `snapvm_res.exe` (or updated Win7 display helpers) that are not yet inside that ISO.
+     */
+    fun refreshAeroHelperIsoIfStale(context: Context, isoPath: String?, vmId: Int): Boolean {
+        if (isoPath.isNullOrBlank()) return false
+        val isoFile = File(isoPath)
+        if (!isoFile.isFile || !isoFile.name.startsWith("aerotools_", ignoreCase = true) ||
+            !isoFile.name.endsWith(".iso", ignoreCase = true)
+        ) {
+            return false
+        }
+        val helpers = loadBundledDisplayHelperFiles(context)
+        if (helpers.isEmpty()) return false
+        val hasExeInBundle = helpers.containsKey("snapvm_res.exe")
+        val isoBytes = runCatching { isoFile.readBytes() }.getOrNull() ?: return false
+        val isoText = String(isoBytes, StandardCharsets.ISO_8859_1)
+        val missingExe = hasExeInBundle && !isoText.contains("snapvm_res.exe", ignoreCase = true)
+        val missingUltrawide = helpers.containsKey("ADD_ULTRAWIDE_WIN7.CMD") &&
+            !isoText.contains("ADD_ULTRAWIDE_WIN7.CMD", ignoreCase = true)
+        if (!missingExe && !missingUltrawide) return false
+        val tag = isoFile.name
+            .removePrefix("aerotools_")
+            .removeSuffix(".iso")
+            .ifBlank { "vm_$vmId" }
+        return runCatching {
+            val regenerated = generateAeroHelperIso(context, tag, targetFileOverride = isoFile)
+            regenerated.isoFile.isFile && regenerated.isoFile.length() > 0x8006L
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Packages `SETUP_AERO.CMD`, `INSTALL_STANDALONE_INF.CMD`, `VMWGFX_CHECK.SH`,
+     * `README_AERO_DRIVERS.TXT`, and bundled Windows 7 display helpers (including `snapvm_res.exe`,
+     * `ADD_ULTRAWIDE_WIN7.CMD/.PS1`, `RESTORE_WIN7_DISPLAY.CMD`, and `PROBE_MODES_WIN7.CMD/.PS1`)
+     * into a mountable `AEROTOOLS` ISO-9660 CD.
+     */
+    fun generateAeroHelperIso(
+        context: Context,
+        vmTag: String = "win7",
+        targetFileOverride: File? = null
+    ): GeneratedAeroHelperIso {
         val dir = File(context.filesDir, "unattend").apply { mkdirs() }
         val safeTag = vmTag.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "win7" }
-        val outIso = File(dir, "aerotools_${safeTag}.iso")
+        val outIso = targetFileOverride ?: File(dir, "aerotools_${safeTag}.iso")
         val cmdText = generateSetupAeroCmd()
         val installInfText = generateInstallStandaloneInfCmd()
         val linuxCheckText = generateLinuxVmwgfxCheckScript()
         val readmeText = generateAeroDriverReadme()
+        val rawFiles = linkedMapOf<String, ByteArray>(
+            "SETUP_AERO.CMD" to cmdText.toByteArray(StandardCharsets.UTF_8),
+            "INSTALL_STANDALONE_INF.CMD" to installInfText.toByteArray(StandardCharsets.UTF_8),
+            "VMWGFX_CHECK.SH" to linuxCheckText.toByteArray(StandardCharsets.UTF_8),
+            "README_AERO_DRIVERS.TXT" to readmeText.toByteArray(StandardCharsets.UTF_8)
+        )
+        loadBundledDisplayHelperFiles(context).forEach { (name, bytes) ->
+            rawFiles[name] = bytes
+        }
         val packaged = IsoImagePackager.packageRawFilesToIso(
-            rawFiles = mapOf(
-                "SETUP_AERO.CMD" to cmdText.toByteArray(StandardCharsets.UTF_8),
-                "INSTALL_STANDALONE_INF.CMD" to installInfText.toByteArray(StandardCharsets.UTF_8),
-                "VMWGFX_CHECK.SH" to linuxCheckText.toByteArray(StandardCharsets.UTF_8),
-                "README_AERO_DRIVERS.TXT" to readmeText.toByteArray(StandardCharsets.UTF_8)
-            ),
+            rawFiles = rawFiles,
             outputIsoFile = outIso,
             volumeLabel = "AEROTOOLS"
         )

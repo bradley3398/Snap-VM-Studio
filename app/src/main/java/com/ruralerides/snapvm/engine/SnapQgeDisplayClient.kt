@@ -509,18 +509,11 @@ class SnapQgeDisplayClient(
                 }.getOrDefault(0)
             }
         }
-        if (activeHandle != 0L) {
-            if (presented > 0) {
-                synchronized(pollLock) {
-                    pollAndPublishNativeState(activeHandle, pollScratch)
-                }
-                logHostDiagIfMilestone(activeHandle, forceLog = false)
-            } else {
-                // Keep Kotlin routing state synced if native tripped 3D->2D fallback during present.
-                synchronized(pollLock) {
-                    pollAndPublishNativeState(activeHandle, pollScratch)
-                }
+        if (activeHandle != 0L && presented > 0) {
+            synchronized(pollLock) {
+                pollAndPublishNativeState(activeHandle, pollScratch)
             }
+            logHostDiagIfMilestone(activeHandle, forceLog = false)
         }
         return presented
     }
@@ -676,6 +669,20 @@ class SnapQgeDisplayClient(
         if (isConnected) {
             withNativeHandle(false) { handle ->
                 runCatching { NativeDisplayJniBridge.nativeQgeSetRefreshRate(handle, normalized) }.getOrDefault(false)
+            }
+        }
+    }
+
+    /**
+     * Propagates the active Android display frame-rate hint (`30..144 Hz`) directly onto
+     * the child `"SnapQGE"` and `"SnapQGE-Cursor"` `ASurfaceControl` layers so Samsung LTPO
+     * panels stay locked to smooth 60/120 Hz pacing.
+     */
+    fun setDisplayFrameRateHint(hz: Int, seamlessOnly: Boolean = true) {
+        val clamped = hz.coerceIn(30, 144)
+        withNativeHandle(Unit) { handle ->
+            runCatching {
+                NativeDisplayJniBridge.nativeQgeSetDisplayFrameRateHint(handle, clamped, seamlessOnly)
             }
         }
     }

@@ -205,7 +205,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 return
             }
             val minIntervalNs = (1_000_000_000L / targetRefreshHz.coerceIn(30, 144).toLong())
-            if (surfaceReady && qge.isConnected && (frameTimeNanos - lastQgePresentNs) >= (minIntervalNs * 75L / 100L)) {
+            if (surfaceReady && qge.isConnected) {
                 val qgeState = qge.state.value
                 val fbW = qgeState.fbWidth
                 val fbH = qgeState.fbHeight
@@ -216,22 +216,23 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                     onFramebufferSizeChanged?.invoke(fbW, fbH)
                 }
                 if (!qgeState.isZeroCopyAhb) {
-                    // 2D-memfd path: draw directly through SurfaceView lockHardwareCanvas() + drawBitmap()
-                    // (identical to proven VNC pipeline) to avoid Android 17 child-ASurfaceControl occlusion
-                    // and ANativeWindow_lock producer conflicts.
-                    if (qgeSurfaceBoundForAhb || qgeBoundSurface != null) {
-                        unbindQgeAhbSurfaceIfBound(qge)
-                        qgeForceRedraw = true
-                    }
-                    if (fbW > 0 && fbH > 0 && qgeState.frameSeq > 0 &&
-                        (qgeForceRedraw || qgeState.frameSeq != qgeLastCopiedSeq)
-                    ) {
-                        if (requestQgeShmRender(qge)) {
-                            lastQgePresentNs = frameTimeNanos
+                    // 2D-memfd path: keep CPU copy pacing gated to targetRefreshHz
+                    if ((frameTimeNanos - lastQgePresentNs) >= (minIntervalNs * 75L / 100L)) {
+                        if (qgeSurfaceBoundForAhb || qgeBoundSurface != null) {
+                            unbindQgeAhbSurfaceIfBound(qge)
+                            qgeForceRedraw = true
+                        }
+                        if (fbW > 0 && fbH > 0 && qgeState.frameSeq > 0 &&
+                            (qgeForceRedraw || qgeState.frameSeq != qgeLastCopiedSeq)
+                        ) {
+                            if (requestQgeShmRender(qge)) {
+                                lastQgePresentNs = frameTimeNanos
+                            }
                         }
                     }
                 } else {
-                    // True 3D-AHB path: lazily bind Surface for hardened ASurfaceControl (setZOrder + setCrop/Position/Scale)
+                    // True 3D-AHB path: commit every newly arrived AHB frame and cursor update
+                    // immediately on every Choreographer VSync (zero 75% cadence skipping, full 120 Hz cursor).
                     if (!bindSurfaceForQgeAhbIfNeeded(qge, fbW, fbH)) {
                         if (qgeChoreographerRunning && !renderReleased) {
                             runCatching { Choreographer.getInstance().postFrameCallback(this) }
@@ -784,9 +785,16 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     private fun applySurfaceFrameRate() {
+        val hzInt = targetRefreshHz.coerceIn(30, 144)
+        attachedQgeClient?.setDisplayFrameRateHint(hzInt, arrSyncEnabled)
         val surface = holder.surface ?: return
         if (!surface.isValid) return
-        val hz = targetRefreshHz.toFloat()
+        val hz = hzInt.toFloat()
+        val compatibility = if (attachedQgeClient != null) {
+            Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+        } else {
+            Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val strategy = if (arrSyncEnabled) {
@@ -796,11 +804,11 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 }
                 surface.setFrameRate(
                     hz,
-                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    compatibility,
                     strategy
                 )
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                surface.setFrameRate(hz, compatibility)
             }
         } catch (_: Exception) {
         }
