@@ -7037,8 +7037,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun ensureVncConnectedIfVmRunning() {
         val qgeClient = processManager.activeQgeDisplayClient.value
-        if (qgeClient != null && qgeClient.isConnected) {
-            return
+        if (qgeClient != null) {
+            val qgeState = qgeClient.state.value
+            if (qgeClient.isConnected || (qgeState.active && !qgeState.fallbackTriggered)) {
+                return
+            }
         }
         val state = processManager.processState.value
         val vm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }

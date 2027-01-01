@@ -6,6 +6,7 @@ import com.ruralerides.snapvm.engine.QemuProcessManager
 import com.ruralerides.snapvm.engine.VmRuntimeTunerConfig
 import com.ruralerides.snapvm.engine.VmRuntimeTunerStore
 import com.ruralerides.snapvm.engine.VmvgaVulkanIcdMode
+import com.ruralerides.snapvm.engine.Win7VmvgaDiagParser
 import com.ruralerides.snapvm.ui.components.NativeDisplaySurfaceView
 import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
 import org.junit.Assert.assertEquals
@@ -695,5 +696,189 @@ class Phase2D3d9ScreenTargetAhbTest {
             "snapqge_submit_ahb_fence_ex must release g_qge_3d_ahb_active on send failure",
             qgeC.contains("} else {\n        g_qge_3d_ahb_active = false;\n        g_qge_last_ahb_ns = 0;\n    }")
         )
+    }
+
+    @Test
+    fun viewerReentryRestoresLastAhbAndCursorAndGuardsOwnership() {
+        val displayCpp = File("src/main/cpp/snap_display_host.cpp").readText()
+        val surfaceViewKt = File("src/main/java/com/ruralerides/snapvm/ui/components/NativeDisplaySurfaceView.kt").readText()
+        val displayScreenKt = File("src/main/java/com/ruralerides/snapvm/ui/screens/DisplayAndConsoleScreen.kt").readText()
+        val viewModelKt = File("src/main/java/com/ruralerides/snapvm/viewmodel/VmManagerViewModel.kt").readText()
+
+        // 1. Native host preserves last viewport + cursor dirty state and immediately restores 3D-AHB on bind
+        assertTrue(displayCpp.contains("int qgeSavedRestoreDstL = 0;"))
+        assertTrue(displayCpp.contains("cursorPosDirty = cursorVisible && !cursorPixels.empty();"))
+        assertTrue(displayCpp.contains("bool restoreLastFrameOnSurfaceAttachLocked()"))
+        assertTrue(displayCpp.contains("const bool restored = ctx->restoreLastFrameOnSurfaceAttachLocked();"))
+        assertTrue(displayCpp.contains("Restored 3D_SC_AHB frame seq=%d cursor=%d on surface re-entry"))
+        assertTrue(displayCpp.contains("nativeQgeReapplyLastFrame"))
+        assertTrue(displayCpp.contains("AHardwareBuffer_acquire"))
+        assertTrue(displayCpp.contains("} while (pr < 0 && errno == EINTR);"))
+
+        // 2. NativeDisplaySurfaceView re-applies last 3D-AHB / 2D-memfd frame on attach/surfaceCreated/surfaceChanged/ON_RESUME without tearing down unchanged SurfaceControl
+        assertTrue(surfaceViewKt.contains("private fun reapplyQgeAhbFrameNow(qge: SnapQgeDisplayClient, forceReapply: Boolean = true): Boolean"))
+        assertTrue(surfaceViewKt.contains("private fun bindSurfaceForQgeAhbIfNeeded(qge: SnapQgeDisplayClient, fbW: Int, fbH: Int): Boolean"))
+        val surfaceCreatedIdx = surfaceViewKt.indexOf("override fun surfaceCreated(holder: SurfaceHolder)")
+        val surfaceChangedIdx = surfaceViewKt.indexOf("override fun surfaceChanged(holder: SurfaceHolder")
+        val surfaceDestroyedIdx = surfaceViewKt.indexOf("override fun surfaceDestroyed(holder: SurfaceHolder)")
+        assertTrue(surfaceCreatedIdx > 0 && surfaceChangedIdx > surfaceCreatedIdx && surfaceDestroyedIdx > surfaceChangedIdx)
+        val createdBody = surfaceViewKt.substring(surfaceCreatedIdx, surfaceChangedIdx)
+        val changedBody = surfaceViewKt.substring(surfaceChangedIdx, surfaceDestroyedIdx)
+        assertTrue(createdBody.contains("reapplyQgeAhbFrameNow(qge, forceReapply = true)"))
+        assertTrue(createdBody.contains("requestQgeShmRender(qge)"))
+        assertTrue(changedBody.contains("reapplyQgeAhbFrameNow(qge, forceReapply = true)"))
+        assertTrue(changedBody.contains("requestQgeShmRender(qge)"))
+
+        // 3. Socket ownership guards prevent VNC from hijacking active/connecting QGE sessions
+        assertTrue(displayScreenKt.contains("} else if (activeQgeClient != null && activeQgeState?.fallbackTriggered != true) {"))
+        assertTrue(displayScreenKt.contains("if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {"))
+        assertTrue(displayScreenKt.contains("targetView.onViewerResumed()"))
+        assertTrue(viewModelKt.contains("if (qgeClient.isConnected || (qgeState.active && !qgeState.fallbackTriggered))"))
+
+        // 4. Ballooning defers MODERATE/HIGH background shrinks while live 3D-AHB owns the display, but still shrinks on CRITICAL
+        val moderateAhb = QemuProcessManager.evaluateBackgroundBalloonShrink(
+            isBackground = true,
+            ceilingMb = 4096,
+            memAvailableMb = 2200,
+            memTotalMb = 12000,
+            qgeAhbActive = true
+        )
+        assertFalse("Must defer non-critical background balloon shrink during live 3D-AHB", moderateAhb.shouldApply)
+        assertTrue(moderateAhb.reason.contains("qge_3d_ahb_active_defer"))
+
+        val criticalAhb = QemuProcessManager.evaluateBackgroundBalloonShrink(
+            isBackground = true,
+            ceilingMb = 4096,
+            memAvailableMb = 600,
+            memTotalMb = 12000,
+            qgeAhbActive = true
+        )
+        assertTrue("Must still reclaim RAM on CRITICAL pressure to avoid LMKD kill", criticalAhb.shouldApply)
+    }
+
+    @Test
+    fun viewerResumeHardeningAndOomShieldGuards() {
+        val jniKt = File("src/main/java/com/ruralerides/snapvm/core/display/NativeDisplayJniBridge.kt").readText()
+        val qgeClientKt = File("src/main/java/com/ruralerides/snapvm/engine/SnapQgeDisplayClient.kt").readText()
+        val surfaceViewKt = File("src/main/java/com/ruralerides/snapvm/ui/components/NativeDisplaySurfaceView.kt").readText()
+        val processMgrKt = File("src/main/java/com/ruralerides/snapvm/engine/QemuProcessManager.kt").readText()
+        val vmViewerKt = File("src/main/java/com/ruralerides/snapvm/ui/screens/SnapQemuVmViewer.kt").readText()
+
+        assertTrue(jniKt.contains("external fun nativeQgeReapplyLastFrame("))
+        assertTrue(qgeClientKt.contains("fun reapplyLastFrame(dstLeft: Int, dstTop: Int, dstRight: Int, dstBottom: Int): Int"))
+        assertTrue(qgeClientKt.contains("private var stoppedByCaller: Boolean = false"))
+        assertTrue(qgeClientKt.contains("if (stoppedByCaller) return"))
+
+        assertTrue(surfaceViewKt.contains("fun onViewerResumed()"))
+        assertTrue(surfaceViewKt.contains("override fun onWindowVisibilityChanged(visibility: Int)"))
+
+        // Background->foreground QGE restoration must happen even when virtioBalloonEnabled=false or VM was paused
+        val bgStart = processMgrKt.indexOf("fun onAppBackgroundStateChanged(isBackground: Boolean, vm: VirtualMachineEntity?)")
+        val balloonGuard = processMgrKt.indexOf("if (!targetVm.virtioBalloonEnabled || _processState.value != QemuProcessState.RUNNING) return", bgStart)
+        val fgRestore = processMgrKt.indexOf("if (_activeQgeDisplayClient.value == null)", bgStart)
+        assertTrue("Foreground QGE restore must run before balloon/RUNNING early return", fgRestore in (bgStart + 1) until balloonGuard)
+
+        // Periodic OOM-shield reclaim must also defer HIGH pressure during active 3D-AHB while still reclaiming CRITICAL
+        assertFalse(
+            QemuProcessManager.shouldApplyOomShieldBalloonReclaim(
+                memAvailableMb = 1000,
+                memTotalMb = 12000,
+                qgeAhbActive = true
+            )
+        )
+        assertTrue(
+            QemuProcessManager.shouldApplyOomShieldBalloonReclaim(
+                memAvailableMb = 300,
+                memTotalMb = 12000,
+                qgeAhbActive = true
+            )
+        )
+        assertTrue(
+            QemuProcessManager.shouldApplyOomShieldBalloonReclaim(
+                memAvailableMb = 1000,
+                memTotalMb = 12000,
+                qgeAhbActive = false
+            )
+        )
+
+        // Clean exit must never persist AHB/VNC quirks
+        assertTrue(processMgrKt.contains("if (_isShuttingDownCleanly.value) {\n                                return@SnapQgeDisplayClient"))
+        assertTrue(processMgrKt.contains("!isWatchdogRecovery && !_isShuttingDownCleanly.value && (text.contains(\"[SNAPVM-VMVGA-WATCHDOG]\")"))
+
+        // Dedicated QMP pause/resume viewer resolves cacheDir/vm_runtime socket path
+        assertTrue(vmViewerKt.contains("File(context.cacheDir, \"vm_runtime/qmp_vm_\${vmId}.sock\")"))
+    }
+
+    @Test
+    fun watchdogBannerSuppressesTransientBootHandoffOnHealthy3dAhb() {
+        val logLines = listOf(
+            "[SNAPVM-VMVGA-DIAG] phase=early_boot screenNonZero=0/256 d3d9Res=0",
+            "[SNAPVM-QGE-WATCHDOG] zero_presents_and_zero_ahb elapsedMs=8000",
+            "[SNAPVM-QGE-HOST] frame_active backend=QGE owner=QGE_3D_AHB vncAttached=0 seq=904 presented=904 1280x720 shmRecv=12 ahbRecv=904 shmNz=0/256 firstRgb=0x000000 mode=3D_SC_AHB err=0"
+        )
+        val report = Win7VmvgaDiagParser.parse(logLines)
+        assertTrue(
+            "Healthy 3D_SC_AHB host frame with ahbRecv=904 and err=0 must mark post-watchdog recovery even when shmNz=0/256",
+            report.hasPostWatchdogRecovery
+        )
+        assertTrue(
+            Win7VmvgaDiagParser.shouldSuppressTransientWatchdogBanner(
+                qgeFallbackEvent = null,
+                hasPostWatchdogRecovery = report.hasPostWatchdogRecovery,
+                qgeLiveHealthyAhb = false,
+                qgeLiveFrameSeq = 0
+            )
+        )
+        assertTrue(
+            Win7VmvgaDiagParser.shouldSuppressTransientWatchdogBanner(
+                qgeFallbackEvent = null,
+                hasPostWatchdogRecovery = false,
+                qgeLiveHealthyAhb = true,
+                qgeLiveFrameSeq = 12
+            )
+        )
+        assertFalse(
+            "Unrecovered watchdog with no live 3D-AHB frames must remain visible",
+            Win7VmvgaDiagParser.shouldSuppressTransientWatchdogBanner(
+                qgeFallbackEvent = null,
+                hasPostWatchdogRecovery = false,
+                qgeLiveHealthyAhb = false,
+                qgeLiveFrameSeq = 0
+            )
+        )
+        assertFalse(
+            "Genuine QGE->VNC fallback event must never be suppressed",
+            Win7VmvgaDiagParser.shouldSuppressTransientWatchdogBanner(
+                qgeFallbackEvent = "SnapQGE socket timed out",
+                hasPostWatchdogRecovery = true,
+                qgeLiveHealthyAhb = true,
+                qgeLiveFrameSeq = 904
+            )
+        )
+
+        val displayScreenKt = File("src/main/java/com/ruralerides/snapvm/ui/screens/DisplayAndConsoleScreen.kt").readText()
+        assertTrue(displayScreenKt.contains("Win7VmvgaDiagParser.shouldSuppressTransientWatchdogBanner("))
+    }
+
+    @Test
+    fun rtldDefaultProbeLogsOnlyWhenAllProbesFail() {
+        val qgeC = File("../scripts/phase2/snapvm_qge.c").readText()
+        val probeStart = qgeC.indexOf("static void snapqge_probe_libandroid_ahb_locked(void)")
+        val probeEnd = qgeC.indexOf("bool snapqge_is_ahb_enabled(void)", probeStart)
+        assertTrue(probeStart > 0 && probeEnd > probeStart)
+        val probeBody = qgeC.substring(probeStart, probeEnd)
+
+        assertTrue("Must buffer intermediate probe errors instead of eagerly logging RTLD_DEFAULT miss", probeBody.contains("char probe_errs[1024];"))
+        val rtldMissSection = probeBody.substringBefore("const char *lib_paths[4]")
+        assertFalse(
+            "Must NOT eagerly fprintf(stderr, ...) on expected RTLD_DEFAULT miss before probing libnativewindow.so",
+            rtldMissSection.contains("dlsym(AHardwareBuffer_sendHandleToUnixSocket) from %s failed") &&
+                rtldMissSection.indexOf("fprintf(stderr,\n            \"[SNAPVM-QGE] dlsym") >= 0
+        )
+        val forLoopIdx = probeBody.indexOf("for (int i = 0; i < 4; i++)")
+        val loopEndIdx = probeBody.indexOf("if (probe_err_len > 0)", forLoopIdx)
+        val disableIdx = probeBody.indexOf("g_qge_ahb_enabled = false;", loopEndIdx)
+        assertTrue("Must flush buffered dlerror() lines only after all probes fail", loopEndIdx > forLoopIdx && disableIdx > loopEndIdx)
+        assertTrue(probeBody.substring(loopEndIdx, disableIdx).contains("fprintf(stderr, \"%s\", probe_errs);"))
     }
 }

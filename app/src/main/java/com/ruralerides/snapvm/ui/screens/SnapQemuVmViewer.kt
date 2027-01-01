@@ -152,6 +152,7 @@ fun SnapQemuVmViewer(
     DisposableEffect(lifecycleOwner, vmId, autoPauseOnBackground) {
         fun resolveActiveQmpSocketPath(): String? {
             val candidates = listOf(
+                File(context.cacheDir, "vm_runtime/qmp_vm_${vmId}.sock"),
                 File(context.filesDir, "vm_runtime/qmp_vm_${vmId}.sock"),
                 File(context.filesDir, "sockets/qemu_vm_${vmId}/qmp.sock"),
                 File(context.filesDir, "vm_sockets/${vmId}.qmp")

@@ -1360,7 +1360,17 @@ private fun DisplayConsoleBody(
 
         if (showDisplayView) {
             val latestWatchdogLine = liveWin7DiagReport.watchdogEvents.lastOrNull()
-            val watchdogSuppressedByRecovery = qgeFallbackEvent == null && liveWin7DiagReport.hasPostWatchdogRecovery
+            val qgeLiveHealthyAhb = activeQgeState.connected &&
+                !activeQgeState.fallbackTriggered &&
+                activeQgeState.isZeroCopyAhb &&
+                activeQgeState.frameSeq > 0
+            val watchdogSuppressedByRecovery =
+                com.ruralerides.snapvm.engine.Win7VmvgaDiagParser.shouldSuppressTransientWatchdogBanner(
+                    qgeFallbackEvent = qgeFallbackEvent,
+                    hasPostWatchdogRecovery = liveWin7DiagReport.hasPostWatchdogRecovery,
+                    qgeLiveHealthyAhb = qgeLiveHealthyAhb,
+                    qgeLiveFrameSeq = activeQgeState.frameSeq
+                )
             val watchdogTriggerKey = qgeFallbackEvent?.let { "qge_fb:$it" }
                 ?: latestWatchdogLine?.takeUnless { watchdogSuppressedByRecovery }?.let { "wd:$it" }
             val showWatchdogBanner = activeVm != null &&
@@ -6358,6 +6368,24 @@ internal fun IsolatedVmDisplayCanvas(
     }.collectAsStateWithLifecycle()
     val useAgslComposeBranch = displayShaderFilter != com.ruralerides.snapvm.engine.DisplayShaderFilter.OFF &&
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+    val viewerLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var nativeSurfaceViewRef by remember { mutableStateOf<NativeDisplaySurfaceView?>(null) }
+    androidx.compose.runtime.DisposableEffect(viewerLifecycleOwner, nativeSurfaceViewRef) {
+        val targetView = nativeSurfaceViewRef
+        if (targetView == null) {
+            onDispose {}
+        } else {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    targetView.onViewerResumed()
+                }
+            }
+            viewerLifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                viewerLifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -6368,6 +6396,7 @@ internal fun IsolatedVmDisplayCanvas(
             AndroidView(
                 factory = { ctx ->
                     NativeDisplaySurfaceView(ctx).apply {
+                        nativeSurfaceViewRef = this
                         val wineSrv = activeWineXServer
                         val wineVnc = activeWineVncClient
                         if (wineSrv != null) {
@@ -6381,6 +6410,10 @@ internal fun IsolatedVmDisplayCanvas(
                             detachClient()
                             attachH264Bridge(null)
                             attachQgeClient(activeQgeClient)
+                        } else if (activeQgeClient != null && activeQgeState?.fallbackTriggered != true) {
+                            detachClient()
+                            attachH264Bridge(null)
+                            attachQgeClient(activeQgeClient)
                         } else {
                             attachQgeClient(activeQgeClient)
                             attachClient(vncClient)
@@ -6391,6 +6424,7 @@ internal fun IsolatedVmDisplayCanvas(
                     }
                 },
                 update = { view ->
+                    nativeSurfaceViewRef = view
                     val wineSrv = activeWineXServer
                     val wineVnc = activeWineVncClient
                     if (wineSrv != null) {
@@ -6402,6 +6436,10 @@ internal fun IsolatedVmDisplayCanvas(
                         view.attachClient(wineVnc)
                         view.attachH264Bridge(null)
                     } else if (qgeOwnsDisplay) {
+                        view.detachClient()
+                        view.attachH264Bridge(null)
+                        view.attachQgeClient(activeQgeClient)
+                    } else if (activeQgeClient != null && activeQgeState?.fallbackTriggered != true) {
                         view.detachClient()
                         view.attachH264Bridge(null)
                         view.attachQgeClient(activeQgeClient)
@@ -6426,6 +6464,9 @@ internal fun IsolatedVmDisplayCanvas(
                     )
                 },
                 onRelease = { view ->
+                    if (nativeSurfaceViewRef === view) {
+                        nativeSurfaceViewRef = null
+                    }
                     view.releaseRenderer()
                 },
                 modifier = Modifier

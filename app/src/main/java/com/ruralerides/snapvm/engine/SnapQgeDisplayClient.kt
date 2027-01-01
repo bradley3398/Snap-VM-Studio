@@ -154,10 +154,12 @@ class SnapQgeDisplayClient(
     private var lastLoggedHostPresentMode: Int = -1
     @Volatile
     private var vncFallbackAttached: Boolean = false
+    @Volatile
+    private var stoppedByCaller: Boolean = false
     private var monitorJob: Job? = null
 
     val isConnected: Boolean
-        get() = _state.value.connected && !_state.value.fallbackTriggered
+        get() = !stoppedByCaller && _state.value.connected && !_state.value.fallbackTriggered
 
     fun setVncAttachedState(attached: Boolean) {
         vncFallbackAttached = attached
@@ -284,6 +286,7 @@ class SnapQgeDisplayClient(
             }
             nativeHandle = handle
         }
+        stoppedByCaller = false
         fallbackFired.set(false)
         announcedConnect.set(false)
         loggedFirstInput.set(false)
@@ -306,10 +309,11 @@ class SnapQgeDisplayClient(
     }
 
     private fun pollAndPublishNativeState(handle: Long, pollBuf: IntArray): Boolean {
+        if (stoppedByCaller) return false
         val ok = runCatching {
             NativeDisplayJniBridge.nativeQgePollState(handle, pollBuf)
         }.getOrDefault(false)
-        if (!ok) return false
+        if (!ok || stoppedByCaller) return false
 
         val conn = pollBuf[0] != 0
         val w = pollBuf[1]
@@ -324,7 +328,7 @@ class SnapQgeDisplayClient(
         val watchdogReason = runCatching {
             NativeDisplayJniBridge.nativeQgeConsumeFallbackReason(handle)
         }.getOrNull()
-        if (!watchdogReason.isNullOrBlank()) {
+        if (!watchdogReason.isNullOrBlank() && !stoppedByCaller) {
             onStatusLog("[SNAPVM-QGE] AHB fallback -> 2D-memfd (reason=$watchdogReason)")
             onAhbWatchdogFallback(watchdogReason)
         }
@@ -371,12 +375,12 @@ class SnapQgeDisplayClient(
             }
             val pollBuf = IntArray(5)
 
-            while (isActive && nativeHandle != 0L) {
+            while (isActive && !stoppedByCaller && nativeHandle != 0L) {
                 val handle = nativeHandle
-                if (handle == 0L) break
+                if (handle == 0L || stoppedByCaller) break
                 if (pollAndPublishNativeState(handle, pollBuf)) {
                     val conn = pollBuf[0] != 0
-                    if (!conn && !announcedConnect.get() &&
+                    if (!conn && !stoppedByCaller && !announcedConnect.get() &&
                         System.currentTimeMillis() - startedAtMs >= connectTimeoutMs
                     ) {
                         triggerFallback(
@@ -397,6 +401,7 @@ class SnapQgeDisplayClient(
     }
 
     private fun triggerFallback(reason: String) {
+        if (stoppedByCaller) return
         if (fallbackFired.compareAndSet(false, true)) {
             _state.value = _state.value.copy(
                 active = false,
@@ -437,6 +442,21 @@ class SnapQgeDisplayClient(
                 pollAndPublishNativeState(handle, pollScratch)
             }
             logHostDiagIfMilestone(handle, forceLog = false)
+        }
+        return presented
+    }
+
+    fun reapplyLastFrame(dstLeft: Int, dstTop: Int, dstRight: Int, dstBottom: Int): Int {
+        val handle = nativeHandle
+        if (handle == 0L || !surfaceBound || !isConnected) return 0
+        val presented = runCatching {
+            NativeDisplayJniBridge.nativeQgeReapplyLastFrame(handle, dstLeft, dstTop, dstRight, dstBottom)
+        }.getOrDefault(0)
+        if (presented > 0) {
+            synchronized(pollLock) {
+                pollAndPublishNativeState(handle, pollScratch)
+            }
+            logHostDiagIfMilestone(handle, forceLog = true, phase = "resume_reapply")
         }
         return presented
     }
@@ -587,6 +607,7 @@ class SnapQgeDisplayClient(
     }
 
     fun stop() {
+        stoppedByCaller = true
         monitorJob?.cancel()
         monitorJob = null
         synchronized(hostLock) {

@@ -196,6 +196,15 @@ object NativeDisplayJniBridge {
     ): Int
 
     @JvmStatic
+    external fun nativeQgeReapplyLastFrame(
+        handle: Long,
+        dstLeft: Int,
+        dstTop: Int,
+        dstRight: Int,
+        dstBottom: Int
+    ): Int
+
+    @JvmStatic
     external fun nativeQgePollState(handle: Long, outFiveInts: IntArray): Boolean
 
     @JvmStatic

@@ -427,6 +427,7 @@ object Win7VmvgaDiagParser {
         var firstBalloonShrinkIndex: Int? = null
         var lastBlackoutOrWatchdogIndex: Int? = null
         var lastRecoveryIndex: Int? = null
+        var lastHealthyAhbHostIndex: Int? = null
         var latestCmdSummary: VmvgaCmdSummary? = null
         val cmdEvents = mutableListOf<String>()
         val d3d9ReadbackSamples = mutableListOf<String>()
@@ -559,8 +560,16 @@ object Win7VmvgaDiagParser {
                 val kv = parseKv(line)
                 val shmNzVal = kv["shmNz"]?.substringBefore("/")?.toIntOrNull() ?: 0
                 val presentedVal = kv["presented"]?.toIntOrNull() ?: 0
-                if (shmNzVal > 0 && presentedVal > 0) {
+                val ahbRecvVal = kv["ahbRecv"]?.toIntOrNull() ?: 0
+                val modeVal = kv["mode"].orEmpty()
+                val errVal = kv["err"]?.toIntOrNull() ?: -1
+                val healthy2dFrame = shmNzVal > 0 && presentedVal > 0
+                val healthy3dAhbFrame = (modeVal == "3D_SC_AHB" || ahbRecvVal > 0) && presentedVal > 0 && errVal == 0
+                if (healthy2dFrame || healthy3dAhbFrame) {
                     lastRecoveryIndex = lineIndex
+                }
+                if (healthy3dAhbFrame) {
+                    lastHealthyAhbHostIndex = lineIndex
                 }
             }
             if (line.contains("[SNAPVM-VMVGA-GMR]") && line.contains("screen_base_clear")) {
@@ -691,11 +700,15 @@ object Win7VmvgaDiagParser {
             firstBalloonShrinkIndex != null &&
                 lastBlackoutOrWatchdogIndex != null &&
                 firstBalloonShrinkIndex <= lastBlackoutOrWatchdogIndex
+        val recoveredByAhbHost =
+            lastBlackoutOrWatchdogIndex != null &&
+                lastHealthyAhbHostIndex != null &&
+                lastHealthyAhbHostIndex > lastBlackoutOrWatchdogIndex
         val hasPostWatchdogRecovery =
             lastBlackoutOrWatchdogIndex != null &&
                 lastRecoveryIndex != null &&
                 lastRecoveryIndex > lastBlackoutOrWatchdogIndex &&
-                latestDiag?.screenNonZero != 0
+                (latestDiag?.screenNonZero != 0 || recoveredByAhbHost)
 
         return Win7VmvgaDiagReport(
             latestDiag = latestDiag,
@@ -729,5 +742,20 @@ object Win7VmvgaDiagParser {
             cappedTags = cappedTags,
             matchedRawLines = matchedRaw
         )
+    }
+
+    /**
+     * Suppresses non-blocking transient Welcome -> DWM watchdog banners once healthy frames
+     * (either 2D post-watchdog recovery or live 3D-AHB frames with seq > 0) are flowing.
+     * Genuine QGE->VNC fallback events (`qgeFallbackEvent != null`) always remain visible.
+     */
+    fun shouldSuppressTransientWatchdogBanner(
+        qgeFallbackEvent: String?,
+        hasPostWatchdogRecovery: Boolean,
+        qgeLiveHealthyAhb: Boolean,
+        qgeLiveFrameSeq: Int = 0
+    ): Boolean {
+        if (qgeFallbackEvent != null) return false
+        return hasPostWatchdogRecovery || (qgeLiveHealthyAhb && qgeLiveFrameSeq > 0)
     }
 }

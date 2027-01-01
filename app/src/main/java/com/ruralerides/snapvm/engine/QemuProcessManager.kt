@@ -1768,6 +1768,9 @@ class QemuProcessManager(
                         ahbDirectEnabled = launchAhbEnabled,
                         onStatusLog = { msg -> appendLog("SYSTEM", msg) },
                         onAhbWatchdogFallback = { reason ->
+                            if (_isShuttingDownCleanly.value) {
+                                return@SnapQgeDisplayClient
+                            }
                             val shouldPersistAhbQuirk = shouldPersistAhbQuirk(
                                 launchAhbEnabled = launchAhbEnabled,
                                 alreadyRecorded = resolvedTunerConfig.autoHealAhbFallback,
@@ -1789,6 +1792,9 @@ class QemuProcessManager(
                             _liveDisplayPathMode.value = LiveDisplayPathMode.MEMFD_2D_SAFE
                         },
                         onFallbackToVnc = { reason ->
+                            if (_isShuttingDownCleanly.value) {
+                                return@SnapQgeDisplayClient
+                            }
                             val shouldPersistVncQuirk =
                                 effectiveLaunchDisplayPath != LiveDisplayPathMode.VNC_FALLBACK &&
                                     !resolvedTunerConfig.autoHealVncFallback &&
@@ -2077,6 +2083,22 @@ class QemuProcessManager(
                     SnapResourceFocusEngine.registerQmpBalloonReclaimCallback { memAvailMb ->
                         val activeQmp = _activeQmpSocketPath.value ?: return@registerQmpBalloonReclaimCallback false
                         if (_processState.value != QemuProcessState.RUNNING) return@registerQmpBalloonReclaimCallback false
+                        val headroom = SnapResourceFocusEngine.readHostMemoryHeadroom()
+                        val qgeAhbActive = _activeQgeDisplayClient.value?.let {
+                            it.isConnected && it.state.value.isZeroCopyAhb
+                        } == true
+                        if (!shouldApplyOomShieldBalloonReclaim(
+                                memAvailableMb = memAvailMb,
+                                memTotalMb = headroom.memTotalMb,
+                                qgeAhbActive = qgeAhbActive
+                            )
+                        ) {
+                            appendLog(
+                                "QMP",
+                                "[SNAPGOVERNOR-BALLOON] Deferred non-critical reclaim while live 3D-AHB owns display (memAvail=${memAvailMb}MB memTotal=${headroom.memTotalMb}MB)"
+                            )
+                            return@registerQmpBalloonReclaimCallback false
+                        }
                         val ceilingMb = activeLaunchedRamMb.takeIf { it > 0 } ?: guestBaseRamMb
                         val rawTargetMb = (ceilingMb * 65 / 100)
                             .coerceAtMost((memAvailMb - 256).coerceAtLeast(512))
@@ -2396,7 +2418,7 @@ class QemuProcessManager(
                                     }
                                     val isWatchdogRecovery = text.contains("[SNAPVM-VMVGA-WATCHDOG] recovered") ||
                                         text.contains("[SNAPVM-QGE] blackscreen_recovered")
-                                    if (!isWatchdogRecovery && (text.contains("[SNAPVM-VMVGA-WATCHDOG]") || text.contains("[SNAPVM-QGE-WATCHDOG]"))) {
+                                    if (!isWatchdogRecovery && !_isShuttingDownCleanly.value && (text.contains("[SNAPVM-VMVGA-WATCHDOG]") || text.contains("[SNAPVM-QGE-WATCHDOG]"))) {
                                         val isRealAhbFailure = isAhbOrWsiWatchdogFailure(text)
                                         val shouldPersistAhbQuirk = shouldPersistAhbQuirk(
                                             launchAhbEnabled = launchAhbEnabled,
@@ -3419,6 +3441,18 @@ class QemuProcessManager(
     fun onAppBackgroundStateChanged(isBackground: Boolean, vm: VirtualMachineEntity?) {
         backgroundBalloonJob?.cancel()
         backgroundBalloonJob = null
+        if (!isBackground) {
+            val sessionQge = sessionQgeDisplayClient
+            if (_liveDisplayPathMode.value != LiveDisplayPathMode.VNC_FALLBACK &&
+                sessionQge != null &&
+                sessionQge.isConnected
+            ) {
+                if (_activeQgeDisplayClient.value == null) {
+                    _activeQgeDisplayClient.value = sessionQge
+                }
+                sessionQge.logPostResumeSummary("post_foreground_resume")
+            }
+        }
         val targetVm = vm ?: _lastLaunchedVm.value ?: return
         if (!targetVm.virtioBalloonEnabled || _processState.value != QemuProcessState.RUNNING) return
         val sockPath = _activeQmpSocketPath.value ?: return
@@ -3428,16 +3462,20 @@ class QemuProcessManager(
                 if (_processState.value != QemuProcessState.RUNNING) return@launch
                 val ceilingMb = activeLaunchedRamMb.takeIf { it > 0 } ?: targetVm.ramLimitMb
                 val headroom = SnapResourceFocusEngine.readHostMemoryHeadroom()
+                val qgeAhbActive = _activeQgeDisplayClient.value?.let {
+                    it.isConnected && it.state.value.isZeroCopyAhb
+                } == true
                 val decision = evaluateBackgroundBalloonShrink(
                     isBackground = true,
                     ceilingMb = ceilingMb,
                     memAvailableMb = headroom.memAvailableMb,
-                    memTotalMb = headroom.memTotalMb
+                    memTotalMb = headroom.memTotalMb,
+                    qgeAhbActive = qgeAhbActive
                 )
                 if (!decision.shouldApply) {
                     appendLog(
                         "QMP",
-                        "[BALLOON] App backgrounded skipped (cap=${ceilingMb}MB memAvail=${headroom.memAvailableMb}MB memTotal=${headroom.memTotalMb}MB pressure=${decision.pressure} reason=${decision.reason})"
+                        "[BALLOON] App backgrounded skipped (cap=${ceilingMb}MB memAvail=${headroom.memAvailableMb}MB memTotal=${headroom.memTotalMb}MB pressure=${decision.pressure} ahb=$qgeAhbActive reason=${decision.reason})"
                     )
                     return@launch
                 }
@@ -3447,7 +3485,7 @@ class QemuProcessManager(
                 }
                 appendLog(
                     "QMP",
-                    "[BALLOON] App backgrounded applied target=${decision.targetMb}MB (cap=${ceilingMb}MB memAvail=${headroom.memAvailableMb}MB memTotal=${headroom.memTotalMb}MB pressure=${decision.pressure} reason=${decision.reason}) -> ${res.message}"
+                    "[BALLOON] App backgrounded applied target=${decision.targetMb}MB (cap=${ceilingMb}MB memAvail=${headroom.memAvailableMb}MB memTotal=${headroom.memTotalMb}MB pressure=${decision.pressure} ahb=$qgeAhbActive reason=${decision.reason}) -> ${res.message}"
                 )
             }
         } else {
@@ -5899,7 +5937,8 @@ class QemuProcessManager(
             isBackground: Boolean,
             ceilingMb: Int,
             memAvailableMb: Int,
-            memTotalMb: Int
+            memTotalMb: Int,
+            qgeAhbActive: Boolean = false
         ): BackgroundBalloonDecision {
             val clampedCeiling = QemuCommandBuilder.clampBalloonTargetMb(ceilingMb, ceilingMb)
             if (!isBackground) {
@@ -5919,22 +5958,43 @@ class QemuProcessManager(
                 )
             }
             val eval = SnapResourceFocusEngine.evaluateOomShield(memAvailableMb, memTotalMb)
-            return if (eval.pressure == SnapResourceFocusEngine.MemoryPressureLevel.HEALTHY) {
-                BackgroundBalloonDecision(
-                    shouldApply = false,
-                    targetMb = clampedCeiling,
-                    pressure = eval.pressure,
-                    reason = "host_ram_healthy"
-                )
-            } else {
-                val targetMb = QemuCommandBuilder.clampBalloonTargetMb(ceilingMb / 2, ceilingMb)
-                BackgroundBalloonDecision(
-                    shouldApply = true,
-                    targetMb = targetMb,
-                    pressure = eval.pressure,
-                    reason = "host_ram_pressure_${eval.pressure.name.lowercase()}"
-                )
+            return when {
+                eval.pressure == SnapResourceFocusEngine.MemoryPressureLevel.HEALTHY -> {
+                    BackgroundBalloonDecision(
+                        shouldApply = false,
+                        targetMb = clampedCeiling,
+                        pressure = eval.pressure,
+                        reason = "host_ram_healthy"
+                    )
+                }
+                qgeAhbActive && eval.pressure != SnapResourceFocusEngine.MemoryPressureLevel.CRITICAL -> {
+                    BackgroundBalloonDecision(
+                        shouldApply = false,
+                        targetMb = clampedCeiling,
+                        pressure = eval.pressure,
+                        reason = "qge_3d_ahb_active_defer_${eval.pressure.name.lowercase()}"
+                    )
+                }
+                else -> {
+                    val targetMb = QemuCommandBuilder.clampBalloonTargetMb(ceilingMb / 2, ceilingMb)
+                    BackgroundBalloonDecision(
+                        shouldApply = true,
+                        targetMb = targetMb,
+                        pressure = eval.pressure,
+                        reason = "host_ram_pressure_${eval.pressure.name.lowercase()}"
+                    )
+                }
             }
+        }
+
+        fun shouldApplyOomShieldBalloonReclaim(
+            memAvailableMb: Int,
+            memTotalMb: Int,
+            qgeAhbActive: Boolean
+        ): Boolean {
+            if (!qgeAhbActive || memTotalMb <= 0) return true
+            val eval = SnapResourceFocusEngine.evaluateOomShield(memAvailableMb, memTotalMb)
+            return eval.pressure == SnapResourceFocusEngine.MemoryPressureLevel.CRITICAL
         }
 
         fun extractVgpuGenFromArgs(commandArgs: List<String>): String {
