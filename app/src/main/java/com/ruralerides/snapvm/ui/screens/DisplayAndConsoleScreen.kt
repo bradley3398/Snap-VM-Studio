@@ -6583,11 +6583,13 @@ private fun ComposeVncFramebufferLayer(
             panY = panY
         )
 
-        drawImage(
-            image = img,
-            dstOffset = dstOffset,
-            dstSize = dstSize
-        )
+        runCatching {
+            drawImage(
+                image = img,
+                dstOffset = dstOffset,
+                dstSize = dstSize
+            )
+        }
 
         if (showPrecisionCrosshair || cursorMode == CursorInputMode.TRACKPAD_RELATIVE || vncActiveButtonMask != 0) {
             val cx = dstOffset.x + (trackpadX.coerceIn(0f, fw) / fw) * dstSize.width

@@ -143,6 +143,7 @@ using FnAstSetCrop = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, co
 using FnAstSetPosition = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int32_t, int32_t);
 using FnAstSetScale = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, float, float);
 using FnAstSetBufferTransparency = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, int8_t);
+using FnAstReparent = void (*)(SnapASurfaceTransaction*, SnapASurfaceControl*, SnapASurfaceControl*);
 
 struct SurfaceControlApi {
     FnAscCreateFromWindow createFromWindow = nullptr;
@@ -160,6 +161,7 @@ struct SurfaceControlApi {
     FnAstSetPosition setPosition = nullptr;
     FnAstSetScale setScale = nullptr;
     FnAstSetBufferTransparency setBufferTransparency = nullptr;
+    FnAstReparent reparent = nullptr;
     bool ready = false;
 
     void initOnce() {
@@ -194,6 +196,7 @@ struct SurfaceControlApi {
             setPosition = reinterpret_cast<FnAstSetPosition>(dlsym(handle, "ASurfaceTransaction_setPosition"));
             setScale = reinterpret_cast<FnAstSetScale>(dlsym(handle, "ASurfaceTransaction_setScale"));
             setBufferTransparency = reinterpret_cast<FnAstSetBufferTransparency>(dlsym(handle, "ASurfaceTransaction_setBufferTransparency"));
+            reparent = reinterpret_cast<FnAstReparent>(dlsym(handle, "ASurfaceTransaction_reparent"));
             ready = (createFromWindow && releaseControl && createTx && deleteTx &&
                      setBuffer && setVisibility && (setGeometry || (setCrop && setPosition && setScale)) && applyTx);
             if (!ready) {
@@ -287,6 +290,20 @@ struct NativeDisplayContext {
     int qgeShmH = 0;
     int qgeShmStride = 0;
     int qgeLatestSlot = 0;
+    enum class WindowConsumerMode : int {
+        NONE = 0,
+        SC_3D = 1,
+        ANW_2D = 2
+    };
+    WindowConsumerMode windowConsumerMode = WindowConsumerMode::NONE;
+
+    // Dedicated cached 3D AHardwareBuffer holding its own balanced AHardwareBuffer_acquire() ref
+    // so resume_reapply on a newly created Surface never aliases a freed/replaced slot or stale fence FD.
+    SnapAHardwareBuffer* cachedAhb = nullptr;
+    int cachedAhbW = 0;
+    int cachedAhbH = 0;
+    uint32_t cachedAhbSeq = 0;
+
     SnapAHardwareBuffer* qgeAhbSlots[SNAPQGE_AHB_SLOTS] = {};
     int qgeLatestAhbSlot = -1;
     int qgeAhbAcquireFenceFd = -1;
@@ -370,6 +387,31 @@ struct NativeDisplayContext {
         }
     }
 
+    void setCachedAhbLocked(SnapAHardwareBuffer* nextAhb, int w, int h, uint32_t seq) {
+        if (nextAhb && gAhbApi.acquire && gAhbApi.release) {
+            gAhbApi.acquire(nextAhb);
+            if (cachedAhb) {
+                gAhbApi.release(cachedAhb);
+            }
+            cachedAhb = nextAhb;
+            cachedAhbW = w;
+            cachedAhbH = h;
+            cachedAhbSeq = seq;
+        } else {
+            releaseCachedAhbLocked();
+        }
+    }
+
+    void releaseCachedAhbLocked() {
+        if (cachedAhb && gAhbApi.release) {
+            gAhbApi.release(cachedAhb);
+        }
+        cachedAhb = nullptr;
+        cachedAhbW = 0;
+        cachedAhbH = 0;
+        cachedAhbSeq = 0;
+    }
+
     void releaseCursorSurfaceControlLocked() {
         if (cursorSurfaceControl) {
             if (gScApi.ready) {
@@ -377,6 +419,9 @@ struct NativeDisplayContext {
                 if (tx) {
                     gScApi.setVisibility(tx, cursorSurfaceControl, 0);
                     gScApi.setBuffer(tx, cursorSurfaceControl, nullptr, -1);
+                    if (gScApi.reparent) {
+                        gScApi.reparent(tx, cursorSurfaceControl, nullptr);
+                    }
                     gScApi.applyTx(tx);
                     gScApi.deleteTx(tx);
                 }
@@ -405,6 +450,9 @@ struct NativeDisplayContext {
                 if (tx) {
                     gScApi.setVisibility(tx, surfaceControl, 0);
                     gScApi.setBuffer(tx, surfaceControl, nullptr, -1);
+                    if (gScApi.reparent) {
+                        gScApi.reparent(tx, surfaceControl, nullptr);
+                    }
                     gScApi.applyTx(tx);
                     gScApi.deleteTx(tx);
                 }
@@ -414,6 +462,28 @@ struct NativeDisplayContext {
             }
             surfaceControl = nullptr;
         }
+        if (windowConsumerMode == WindowConsumerMode::SC_3D) {
+            windowConsumerMode = WindowConsumerMode::NONE;
+        }
+    }
+
+    void detachSurfaceLocked() {
+        releaseCursorSurfaceControlLocked();
+        releaseSurfaceControlLocked();
+        if (qgeAhbAcquireFenceFd >= 0) {
+            close(qgeAhbAcquireFenceFd);
+            qgeAhbAcquireFenceFd = -1;
+        }
+        if (window) {
+            ANativeWindow_release(window);
+            window = nullptr;
+        }
+        windowConsumerMode = WindowConsumerMode::NONE;
+        qgeParentClearedBlack = false;
+        qgeLastDstL = 0;
+        qgeLastDstT = 0;
+        qgeLastDstR = 0;
+        qgeLastDstB = 0;
     }
 
     void releaseQgeBuffersLocked() {
@@ -431,6 +501,7 @@ struct NativeDisplayContext {
         qgeShmH = 0;
         qgeShmStride = 0;
         qgeLatestSlot = 0;
+        releaseCachedAhbLocked();
         for (int i = 0; i < SNAPQGE_AHB_SLOTS; ++i) {
             if (qgeAhbSlots[i] && gAhbApi.release) {
                 gAhbApi.release(qgeAhbSlots[i]);
@@ -503,33 +574,6 @@ struct NativeDisplayContext {
         qge2dAhbH = h;
         qge2dAhbNext = 0;
         return true;
-    }
-
-    void clearParentWindowBlackOnceLocked() {
-        if (!window || qgeParentClearedBlack) return;
-        const int geomRc = ANativeWindow_setBuffersGeometry(window, 16, 16, WINDOW_FORMAT_RGBX_8888);
-        if (geomRc != 0 && hostErrLogCount < 16u) {
-            hostErrLogCount++;
-            LOGE("[SNAPVM-QGE] clearParentWindow setBuffersGeometry failed rc=%d cap_reached=%u",
-                 geomRc, hostErrLogCount >= 16u ? 1u : 0u);
-        }
-        ANativeWindow_Buffer outBuf{};
-        const int lockRc = ANativeWindow_lock(window, &outBuf, nullptr);
-        if (lockRc == 0 && outBuf.bits != nullptr) {
-            const size_t bytes = static_cast<size_t>(std::max(0, outBuf.stride)) *
-                static_cast<size_t>(std::max(0, outBuf.height)) * 4u;
-            if (bytes > 0) {
-                std::memset(outBuf.bits, 0, bytes);
-            }
-            ANativeWindow_unlockAndPost(window);
-            width = 16;
-            height = 16;
-            qgeParentClearedBlack = true;
-        } else if (hostErrLogCount < 16u) {
-            hostErrLogCount++;
-            LOGE("[SNAPVM-QGE] clearParentWindow lock failed rc=%d cap_reached=%u",
-                 lockRc, hostErrLogCount >= 16u ? 1u : 0u);
-        }
     }
 
     static bool computeClippedSrcDstRects(
@@ -618,8 +662,8 @@ struct NativeDisplayContext {
             if (!cursorSurfaceControl) {
                 if (hostErrLogCount < 16u) {
                     hostErrLogCount++;
-                    LOGE("[SNAPVM-QGE] cursor ASurfaceControl_createFromWindow(SnapQGE-Cursor) failed cap_reached=%u",
-                         hostErrLogCount >= 16u ? 1u : 0u);
+                    LOGE("[SNAPVM-QGE] cursor ASurfaceControl_createFromWindow(SnapQGE-Cursor) failed stage=createFromWindow(SnapQGE-Cursor) (window=%p) cap_reached=%u",
+                         window, hostErrLogCount >= 16u ? 1u : 0u);
                 }
                 cursorShapeDirty = false;
                 cursorPosDirty = false;
@@ -759,6 +803,7 @@ struct NativeDisplayContext {
             close(qgeAhbAcquireFenceFd);
             qgeAhbAcquireFenceFd = -1;
         }
+        releaseCachedAhbLocked();
         qgeLatestIsAhb = false;
         qgeAhbWatchdogTripped = true;
         releaseSurfaceControlLocked();
@@ -1017,11 +1062,24 @@ struct NativeDisplayContext {
                             qgeAhbSlots[slot] = incoming;
                         }
                         if (qgeAhbSlots[slot] != nullptr && pkt.a > 0 && pkt.b > 0) {
-                            if (qgeAhbAcquireFenceFd >= 0) {
-                                close(qgeAhbAcquireFenceFd);
+                            setCachedAhbLocked(qgeAhbSlots[slot], pkt.a, pkt.b, pkt.seq);
+                            if (window == nullptr) {
+                                // App backgrounded: drain incoming AHB & close fence FDs immediately without touching any surface.
+                                if (incomingFenceFd >= 0) {
+                                    close(incomingFenceFd);
+                                    incomingFenceFd = -1;
+                                }
+                                if (qgeAhbAcquireFenceFd >= 0) {
+                                    close(qgeAhbAcquireFenceFd);
+                                    qgeAhbAcquireFenceFd = -1;
+                                }
+                            } else {
+                                if (qgeAhbAcquireFenceFd >= 0) {
+                                    close(qgeAhbAcquireFenceFd);
+                                }
+                                qgeAhbAcquireFenceFd = incomingFenceFd;
+                                incomingFenceFd = -1;
                             }
-                            qgeAhbAcquireFenceFd = incomingFenceFd;
-                            incomingFenceFd = -1;
                             qgeLatestAhbSlot = slot;
                             qgeFbW = pkt.a;
                             qgeFbH = pkt.b;
@@ -1237,150 +1295,195 @@ struct NativeDisplayContext {
             }
             return 0;
         }
-        if (qgeLatestIsAhb && qgeAhbEnabled && !qgeAhbWatchdogTripped &&
-            qgeLatestAhbSlot >= 0 && qgeLatestAhbSlot < SNAPQGE_AHB_SLOTS &&
-            qgeAhbSlots[qgeLatestAhbSlot] != nullptr) {
-            SnapAHardwareBuffer* ahb = qgeAhbSlots[qgeLatestAhbSlot];
-            int acquireFenceFd = qgeAhbAcquireFenceFd;
-            qgeAhbAcquireFenceFd = -1;
-
-            bool ahbHealthy = true;
-            if (gAhbApi.describe) {
-                SnapAHardwareBufferDesc desc{};
-                gAhbApi.describe(ahb, &desc);
-                if (desc.width == 0 || desc.height == 0 || !isSupportedAhbDisplayFormat(desc.format)) {
-                    ahbHealthy = false;
-                    if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
-                    tripAhbWatchdogLocked("unsupported_ahb_format");
-                }
-            }
-            if (ahbHealthy && acquireFenceFd >= 0) {
-                struct pollfd fp{acquireFenceFd, POLLIN, 0};
-                int pr = -1;
-                do {
-                    pr = poll(&fp, 1, 0);
-                } while (pr < 0 && errno == EINTR);
-                if (pr < 0 || (fp.revents & (POLLERR | POLLNVAL)) != 0) {
-                    ahbHealthy = false;
-                    close(acquireFenceFd);
-                    acquireFenceFd = -1;
-                    tripAhbWatchdogLocked("invalid_acquire_fence");
-                }
-            }
-            if (ahbHealthy && (qgeFbW <= 0 || qgeFbH <= 0)) {
-                ahbHealthy = false;
-                if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
-                tripAhbWatchdogLocked("invalid_ahb_fb_dims");
-            }
-            if (ahbHealthy) {
-                gScApi.initOnce();
-                if (gScApi.ready) {
-                    clearParentWindowBlackOnceLocked();
-                    if (!surfaceControl) {
-                        surfaceControl = gScApi.createFromWindow(window, "SnapQGE");
+        if (qgeLatestIsAhb && qgeAhbEnabled && !qgeAhbWatchdogTripped) {
+            SnapAHardwareBuffer* slotAhb =
+                (qgeLatestAhbSlot >= 0 && qgeLatestAhbSlot < SNAPQGE_AHB_SLOTS)
+                    ? qgeAhbSlots[qgeLatestAhbSlot]
+                    : nullptr;
+            SnapAHardwareBuffer* ahb = forceReapply
+                ? (cachedAhb ? cachedAhb : slotAhb)
+                : (slotAhb ? slotAhb : cachedAhb);
+            if (ahb != nullptr) {
+                int acquireFenceFd = -1;
+                if (forceReapply) {
+                    // Cached AHB replay MUST ALWAYS pass fenceFd = -1 (never re-pass a consumed/closed or stale background FD).
+                    if (qgeAhbAcquireFenceFd >= 0) {
+                        close(qgeAhbAcquireFenceFd);
+                        qgeAhbAcquireFenceFd = -1;
                     }
-                    if (surfaceControl) {
-                        bool acquiredTempRef = false;
-                        if (gAhbApi.acquire && gAhbApi.release) {
-                            gAhbApi.acquire(ahb);
-                            acquiredTempRef = true;
-                        }
-                        if (forceReapply) {
-                            cursorShapeDirty = !cursorPixels.empty();
-                            cursorPosDirty = cursorVisible && !cursorPixels.empty();
-                        }
-                        SnapASurfaceTransaction* tx = gScApi.createTx();
-                        if (tx) {
-                            ARect srcR{};
-                            ARect dstR{};
-                            computeClippedSrcDstRects(
-                                qgeFbW, qgeFbH, dstLeft, dstTop, dstRight, dstBottom,
-                                srcR, dstR
-                            );
-                            gScApi.setVisibility(tx, surfaceControl, 1);
-                            /* ASurfaceTransaction_setBuffer takes ownership of acquireFenceFd (-1 on idle reapply) */
-                            gScApi.setBuffer(tx, surfaceControl, ahb, acquireFenceFd);
-                            acquireFenceFd = -1;
-                            if (gScApi.setDataSpace) {
-                                gScApi.setDataSpace(tx, surfaceControl, SNAP_ADATASPACE_SRGB);
-                            }
-                            if (gScApi.setBufferTransform) {
-                                gScApi.setBufferTransform(tx, surfaceControl, 0);
-                            }
-                            applySurfaceControlGeometryLocked(tx, surfaceControl, srcR, dstR, 1);
-                            updateAhbCursorOverlayLocked(tx, dstLeft, dstTop, dstRight, dstBottom, true);
-                            gScApi.applyTx(tx);
-                            gScApi.deleteTx(tx);
-                            if (acquiredTempRef) {
-                                gAhbApi.release(ahb);
-                            }
-                            qgePresentedSeq = qgeFrameSeq;
-                            qgePresentMode = 4; /* 3D_SC_AHB */
-                            qgeLastHostErr = 0;
-                            qgeLastDstL = dstLeft;
-                            qgeLastDstT = dstTop;
-                            qgeLastDstR = dstRight;
-                            qgeLastDstB = dstBottom;
-                            qgeSavedRestoreDstL = dstLeft;
-                            qgeSavedRestoreDstT = dstTop;
-                            qgeSavedRestoreDstR = dstRight;
-                            qgeSavedRestoreDstB = dstBottom;
-                            return static_cast<int>(qgePresentedSeq);
-                        } else {
-                            if (acquiredTempRef) {
-                                gAhbApi.release(ahb);
-                            }
-                            LOGE("[SNAPVM-QGE] 3D_SC_AHB ASurfaceTransaction_create failed");
-                            if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
-                            tripAhbWatchdogLocked("surface_tx_create_failed");
-                            ahbHealthy = false;
-                        }
-                    } else {
-                        LOGE("[SNAPVM-QGE] 3D_SC_AHB ASurfaceControl_createFromWindow(SnapQGE) failed");
-                        if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
-                        tripAhbWatchdogLocked("surface_control_create_failed");
-                        ahbHealthy = false;
-                    }
-                }
-            }
-            // Fallback for API < 29: wait on GPU acquire fence, lock AHardwareBuffer, and blit
-            if (ahbHealthy && gAhbApi.ready) {
-                if (acquireFenceFd >= 0) {
-                    struct pollfd fp{acquireFenceFd, POLLIN, 0};
-                    (void)poll(&fp, 1, 50);
-                    close(acquireFenceFd);
                     acquireFenceFd = -1;
-                }
-                SnapAHardwareBufferDesc desc{};
-                gAhbApi.describe(ahb, &desc);
-                void* bits = nullptr;
-                const int lockRc = gAhbApi.lock(ahb, (3ULL << 0), -1, nullptr, &bits);
-                if (lockRc == 0 && bits != nullptr) {
-                    presentRgbaLocked(
-                        reinterpret_cast<const uint8_t*>(bits),
-                        static_cast<int>(desc.width),
-                        static_cast<int>(desc.height),
-                        static_cast<int>(desc.stride) * 4
-                    );
-                    gAhbApi.unlock(ahb, nullptr);
-                    qgePresentedSeq = qgeFrameSeq;
-                    qgeLastDstL = dstLeft;
-                    qgeLastDstT = dstTop;
-                    qgeLastDstR = dstRight;
-                    qgeLastDstB = dstBottom;
-                    return static_cast<int>(qgePresentedSeq);
                 } else {
-                    LOGE("[SNAPVM-QGE] AHardwareBuffer_lock fallback failed rc=%d", lockRc);
+                    acquireFenceFd = qgeAhbAcquireFenceFd;
+                    qgeAhbAcquireFenceFd = -1;
                 }
+
+                bool ahbHealthy = true;
+                if (gAhbApi.describe) {
+                    SnapAHardwareBufferDesc desc{};
+                    gAhbApi.describe(ahb, &desc);
+                    if (desc.width == 0 || desc.height == 0 || !isSupportedAhbDisplayFormat(desc.format)) {
+                        ahbHealthy = false;
+                        LOGE("[SNAPVM-QGE] 3D_SC_AHB stage=describe_ahb failed (%ux%u fmt=%u)",
+                             desc.width, desc.height, desc.format);
+                        if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
+                        tripAhbWatchdogLocked("unsupported_ahb_format");
+                    }
+                }
+                if (ahbHealthy && acquireFenceFd >= 0) {
+                    struct pollfd fp{acquireFenceFd, POLLIN, 0};
+                    int pr = -1;
+                    do {
+                        pr = poll(&fp, 1, 0);
+                    } while (pr < 0 && errno == EINTR);
+                    if (pr < 0 || (fp.revents & (POLLERR | POLLNVAL)) != 0) {
+                        ahbHealthy = false;
+                        LOGE("[SNAPVM-QGE] 3D_SC_AHB stage=poll_acquire_fence failed pr=%d revents=0x%x",
+                             pr, fp.revents);
+                        close(acquireFenceFd);
+                        acquireFenceFd = -1;
+                        tripAhbWatchdogLocked("invalid_acquire_fence");
+                    }
+                }
+                if (ahbHealthy && (qgeFbW <= 0 || qgeFbH <= 0)) {
+                    ahbHealthy = false;
+                    LOGE("[SNAPVM-QGE] 3D_SC_AHB stage=validate_fb_dims failed (%dx%d)", qgeFbW, qgeFbH);
+                    if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
+                    tripAhbWatchdogLocked("invalid_ahb_fb_dims");
+                }
+                if (ahbHealthy && windowConsumerMode == WindowConsumerMode::ANW_2D) {
+                    ahbHealthy = false;
+                    LOGE("[SNAPVM-QGE] 3D_SC_AHB stage=consumer_conflict (ANW_2D active on same ANativeWindow) — falling back to 2D-memfd");
+                    if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
+                    tripAhbWatchdogLocked("surface_consumer_conflict");
+                }
+                if (ahbHealthy) {
+                    gScApi.initOnce();
+                    if (gScApi.ready) {
+                        if (forceReapply && surfaceControl) {
+                            // Cleanly tear down any stale/hidden ASurfaceControl on resume_reapply so
+                            // SurfaceFlinger always latches the cached AHB onto a fresh child layer.
+                            releaseCursorSurfaceControlLocked();
+                            releaseSurfaceControlLocked();
+                        }
+                        if (!surfaceControl) {
+                            surfaceControl = gScApi.createFromWindow(window, "SnapQGE");
+                            if (!surfaceControl) {
+                                LOGE("[SNAPVM-QGE] 3D_SC_AHB stage=createFromWindow(SnapQGE) failed (window=%p)", window);
+                                if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
+                                tripAhbWatchdogLocked("surface_control_create_failed");
+                                ahbHealthy = false;
+                            } else {
+                                windowConsumerMode = WindowConsumerMode::SC_3D;
+                                // Brand-new parent SurfaceControl: recreate cursor child & commit full shape/pos in same tx
+                                releaseCursorSurfaceControlLocked();
+                                cursorShapeDirty = !cursorPixels.empty();
+                                cursorPosDirty = cursorVisible && !cursorPixels.empty();
+                            }
+                        }
+                        if (ahbHealthy && surfaceControl) {
+                            bool acquiredTempRef = false;
+                            if (gAhbApi.acquire && gAhbApi.release) {
+                                gAhbApi.acquire(ahb);
+                                acquiredTempRef = true;
+                            }
+                            if (forceReapply) {
+                                cursorShapeDirty = !cursorPixels.empty();
+                                cursorPosDirty = cursorVisible && !cursorPixels.empty();
+                            }
+                            SnapASurfaceTransaction* tx = gScApi.createTx();
+                            if (tx) {
+                                ARect srcR{};
+                                ARect dstR{};
+                                computeClippedSrcDstRects(
+                                    qgeFbW, qgeFbH, dstLeft, dstTop, dstRight, dstBottom,
+                                    srcR, dstR
+                                );
+                                gScApi.setVisibility(tx, surfaceControl, 1);
+                                if (gScApi.setBufferTransparency) {
+                                    gScApi.setBufferTransparency(tx, surfaceControl, 2 /* OPAQUE */);
+                                }
+                                /* ASurfaceTransaction_setBuffer takes ownership of acquireFenceFd (-1 on cached resume replay) */
+                                if (forceReapply) {
+                                    acquireFenceFd = -1;
+                                }
+                                gScApi.setBuffer(tx, surfaceControl, ahb, acquireFenceFd);
+                                acquireFenceFd = -1;
+                                if (gScApi.setDataSpace) {
+                                    gScApi.setDataSpace(tx, surfaceControl, SNAP_ADATASPACE_SRGB);
+                                }
+                                if (gScApi.setBufferTransform) {
+                                    gScApi.setBufferTransform(tx, surfaceControl, 0);
+                                }
+                                applySurfaceControlGeometryLocked(tx, surfaceControl, srcR, dstR, 1);
+                                updateAhbCursorOverlayLocked(tx, dstLeft, dstTop, dstRight, dstBottom, true);
+                                gScApi.applyTx(tx);
+                                gScApi.deleteTx(tx);
+                                if (acquiredTempRef) {
+                                    gAhbApi.release(ahb);
+                                }
+                                qgePresentedSeq = qgeFrameSeq;
+                                qgePresentMode = 4; /* 3D_SC_AHB */
+                                qgeLastHostErr = 0;
+                                qgeLastDstL = dstLeft;
+                                qgeLastDstT = dstTop;
+                                qgeLastDstR = dstRight;
+                                qgeLastDstB = dstBottom;
+                                qgeSavedRestoreDstL = dstLeft;
+                                qgeSavedRestoreDstT = dstTop;
+                                qgeSavedRestoreDstR = dstRight;
+                                qgeSavedRestoreDstB = dstBottom;
+                                return static_cast<int>(qgePresentedSeq);
+                            } else {
+                                if (acquiredTempRef) {
+                                    gAhbApi.release(ahb);
+                                }
+                                LOGE("[SNAPVM-QGE] 3D_SC_AHB ASurfaceTransaction_create failed stage=createTx (surfaceControl=%p)", surfaceControl);
+                                if (acquireFenceFd >= 0) { close(acquireFenceFd); acquireFenceFd = -1; }
+                                tripAhbWatchdogLocked("surface_tx_create_failed");
+                                ahbHealthy = false;
+                            }
+                        }
+                    }
+                }
+                // Fallback for API < 29: wait on GPU acquire fence, lock AHardwareBuffer, and blit
+                if (ahbHealthy && gAhbApi.ready) {
+                    if (acquireFenceFd >= 0) {
+                        struct pollfd fp{acquireFenceFd, POLLIN, 0};
+                        (void)poll(&fp, 1, 50);
+                        close(acquireFenceFd);
+                        acquireFenceFd = -1;
+                    }
+                    SnapAHardwareBufferDesc desc{};
+                    gAhbApi.describe(ahb, &desc);
+                    void* bits = nullptr;
+                    const int lockRc = gAhbApi.lock(ahb, (3ULL << 0), -1, nullptr, &bits);
+                    if (lockRc == 0 && bits != nullptr) {
+                        presentRgbaLocked(
+                            reinterpret_cast<const uint8_t*>(bits),
+                            static_cast<int>(desc.width),
+                            static_cast<int>(desc.height),
+                            static_cast<int>(desc.stride) * 4
+                        );
+                        gAhbApi.unlock(ahb, nullptr);
+                        qgePresentedSeq = qgeFrameSeq;
+                        qgeLastDstL = dstLeft;
+                        qgeLastDstT = dstTop;
+                        qgeLastDstR = dstRight;
+                        qgeLastDstB = dstBottom;
+                        return static_cast<int>(qgePresentedSeq);
+                    } else {
+                        LOGE("[SNAPVM-QGE] AHardwareBuffer_lock fallback failed rc=%d", lockRc);
+                    }
+                }
+                if (acquireFenceFd >= 0) {
+                    close(acquireFenceFd);
+                    acquireFenceFd = -1;
+                }
+                if (!qgeAhbWatchdogTripped) {
+                    tripAhbWatchdogLocked("surface_transaction_unavailable");
+                }
+                /* Fall through directly to 2D memfd so the user never sees a black frame */
             }
-            if (acquireFenceFd >= 0) {
-                close(acquireFenceFd);
-                acquireFenceFd = -1;
-            }
-            if (!qgeAhbWatchdogTripped) {
-                tripAhbWatchdogLocked("surface_transaction_unavailable");
-            }
-            /* Fall through directly to 2D memfd so the user never sees a black frame */
         }
         // 2D / SeaBIOS / VGA / WDDM cpu-shadow memfd zero-copy path
         if (qgeShmPtr != nullptr && qgeShmW > 0 && qgeShmH > 0) {
@@ -1389,7 +1492,8 @@ struct NativeDisplayContext {
             // so visual bounds match TouchInputCalibration 1:1 (no 4:3-stretched-to-20:9 Direct Touch drift).
             gScApi.initOnce();
             gAhbApi.initOnce();
-            if (!qge2dScDisabled && gScApi.ready && gAhbApi.ready && ensureQge2dAhbRingLocked(qgeShmW, qgeShmH)) {
+            if (!qge2dScDisabled && windowConsumerMode != WindowConsumerMode::ANW_2D &&
+                gScApi.ready && gAhbApi.ready && ensureQge2dAhbRingLocked(qgeShmW, qgeShmH)) {
                 SnapAHardwareBuffer* dstAhb = qge2dAhb[qge2dAhbNext];
                 qge2dAhbNext = (qge2dAhbNext + 1) % SNAPQGE_2D_AHB_RING;
                 SnapAHardwareBufferDesc desc{};
@@ -1416,9 +1520,11 @@ struct NativeDisplayContext {
                     );
                     int unlockFence = -1;
                     gAhbApi.unlock(dstAhb, &unlockFence);
-                    clearParentWindowBlackOnceLocked();
                     if (!surfaceControl) {
                         surfaceControl = gScApi.createFromWindow(window, "SnapQGE");
+                        if (surfaceControl) {
+                            windowConsumerMode = WindowConsumerMode::SC_3D;
+                        }
                     }
                     if (surfaceControl) {
                         SnapASurfaceTransaction* tx = gScApi.createTx();
@@ -1430,6 +1536,9 @@ struct NativeDisplayContext {
                                 srcR, dstR
                             );
                             gScApi.setVisibility(tx, surfaceControl, 1);
+                            if (gScApi.setBufferTransparency) {
+                                gScApi.setBufferTransparency(tx, surfaceControl, 2 /* OPAQUE */);
+                            }
                             gScApi.setBuffer(tx, surfaceControl, dstAhb, unlockFence);
                             unlockFence = -1;
                             if (gScApi.setDataSpace) {
@@ -1449,18 +1558,22 @@ struct NativeDisplayContext {
                             qgeLastDstT = dstTop;
                             qgeLastDstR = dstRight;
                             qgeLastDstB = dstBottom;
+                            qgeSavedRestoreDstL = dstLeft;
+                            qgeSavedRestoreDstT = dstTop;
+                            qgeSavedRestoreDstR = dstRight;
+                            qgeSavedRestoreDstB = dstBottom;
                             return static_cast<int>(qgePresentedSeq);
                         } else {
                             if (unlockFence >= 0) close(unlockFence);
                             qge2dScDisabled = true;
                             qgeLastHostErr = -ENOMEM;
-                            LOGE("[SNAPVM-QGE] 2D-memfd ASurfaceTransaction_create failed — falling back to ANativeWindow");
+                            LOGE("[SNAPVM-QGE] 2D-memfd stage=createTx failed — falling back to ANativeWindow");
                         }
                     } else {
                         if (unlockFence >= 0) close(unlockFence);
                         qge2dScDisabled = true;
                         qgeLastHostErr = -ENODEV;
-                        LOGE("[SNAPVM-QGE] 2D-memfd ASurfaceControl_createFromWindow failed — falling back to ANativeWindow");
+                        LOGE("[SNAPVM-QGE] 2D-memfd stage=createFromWindow failed — falling back to ANativeWindow");
                     }
                 } else {
                     qgeLastHostErr = lockRc;
@@ -1497,9 +1610,11 @@ struct NativeDisplayContext {
         if (!window || qgeFrameSeq == 0) return false;
         const bool hasAhb =
             qgeLatestIsAhb && qgeAhbEnabled && !qgeAhbWatchdogTripped &&
-            qgeLatestAhbSlot >= 0 && qgeLatestAhbSlot < SNAPQGE_AHB_SLOTS &&
-            qgeAhbSlots[qgeLatestAhbSlot] != nullptr;
-        if (!hasAhb) return false;
+            (cachedAhb != nullptr ||
+             (qgeLatestAhbSlot >= 0 && qgeLatestAhbSlot < SNAPQGE_AHB_SLOTS &&
+              qgeAhbSlots[qgeLatestAhbSlot] != nullptr));
+        const bool hasShm = (qgeShmPtr != nullptr && qgeShmW > 0 && qgeShmH > 0);
+        if (!hasAhb && !hasShm) return false;
         const bool hasSavedViewport =
             qgeSavedRestoreDstR > qgeSavedRestoreDstL &&
             qgeSavedRestoreDstB > qgeSavedRestoreDstT;
@@ -1509,10 +1624,17 @@ struct NativeDisplayContext {
         const int restoreB = hasSavedViewport ? qgeSavedRestoreDstB : std::max(1, height);
         const int restoredSeq = presentPendingQgeLocked(restoreL, restoreT, restoreR, restoreB, true);
         if (restoredSeq > 0) {
-            LOGI("[SNAPVM-QGE] Restored 3D_SC_AHB frame seq=%d cursor=%d on surface re-entry dst=(%d,%d,%d,%d)",
-                 restoredSeq,
-                 (cursorVisible && !cursorPixels.empty()) ? 1 : 0,
-                 restoreL, restoreT, restoreR, restoreB);
+            if (hasAhb && qgePresentMode == 4) {
+                LOGI("[SNAPVM-QGE] Restored 3D_SC_AHB frame seq=%d cursor=%d on surface re-entry dst=(%d,%d,%d,%d)",
+                     restoredSeq,
+                     (cursorVisible && !cursorPixels.empty()) ? 1 : 0,
+                     restoreL, restoreT, restoreR, restoreB);
+            } else {
+                LOGI("[SNAPVM-QGE] Restored 2D-memfd frame seq=%d mode=%d on surface re-entry dst=(%d,%d,%d,%d)",
+                     restoredSeq,
+                     qgePresentMode,
+                     restoreL, restoreT, restoreR, restoreB);
+            }
             return true;
         }
         return false;
@@ -1572,11 +1694,15 @@ struct NativeDisplayContext {
 
     bool ensureGeometryLocked(int srcW, int srcH) {
         if (!window || srcW <= 0 || srcH <= 0) return false;
-        if (width != srcW || height != srcH) {
+        if (surfaceControl || windowConsumerMode == WindowConsumerMode::SC_3D) {
+            releaseSurfaceControlLocked();
+        }
+        if (windowConsumerMode != WindowConsumerMode::ANW_2D || width != srcW || height != srcH) {
             const int oldW = width;
             const int oldH = height;
             width = srcW;
             height = srcH;
+            windowConsumerMode = WindowConsumerMode::ANW_2D;
             ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBX_8888);
             ensureAhbLocked(width, height);
             shadowRgba.assign(static_cast<size_t>(width) * static_cast<size_t>(height), 0xFF000000u);
@@ -1857,11 +1983,8 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeDestroyHos
         std::lock_guard<std::mutex> guard(ctx->lock);
         ctx->releaseRingsLocked();
         ctx->releaseAhbLocked();
-        ctx->releaseSurfaceControlLocked();
-        if (ctx->window) {
-            ANativeWindow_release(ctx->window);
-            ctx->window = nullptr;
-        }
+        ctx->releaseCachedAhbLocked();
+        ctx->detachSurfaceLocked();
     }
     delete ctx;
 }
@@ -1873,15 +1996,11 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeBindSurfac
     auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
     if (!ctx) return JNI_FALSE;
     std::lock_guard<std::mutex> guard(ctx->lock);
-    ctx->releaseSurfaceControlLocked();
-    if (ctx->window) {
-        ANativeWindow_release(ctx->window);
-        ctx->window = nullptr;
-    }
+    ctx->detachSurfaceLocked();
     if (!surface) return JNI_TRUE;
     ctx->window = ANativeWindow_fromSurface(env, surface);
     if (!ctx->window) {
-        LOGE("ANativeWindow_fromSurface returned null");
+        LOGE("[SNAPVM-QGE] nativeBindSurface stage=ANativeWindow_fromSurface returned null");
         return JNI_FALSE;
     }
     ctx->width = std::max(1, static_cast<int>(width));
@@ -1890,17 +2009,16 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeBindSurfac
     ctx->qgePresentedSeq = 0; // force immediate re-present on newly bound Surface
     ctx->qgeParentClearedBlack = false;
     ctx->qge2dScDisabled = false;
+    ctx->windowConsumerMode = NativeDisplayContext::WindowConsumerMode::NONE;
     ctx->qgeLastDstL = 0;
     ctx->qgeLastDstT = 0;
     ctx->qgeLastDstR = 0;
     ctx->qgeLastDstB = 0;
-    const int geomRc = ANativeWindow_setBuffersGeometry(ctx->window, ctx->width, ctx->height, WINDOW_FORMAT_RGBX_8888);
-    if (geomRc != 0) {
-        LOGE("[SNAPVM-QGE] nativeBindSurface setBuffersGeometry(%dx%d) failed rc=%d", ctx->width, ctx->height, geomRc);
-    }
-    ctx->ensureAhbLocked(ctx->width, ctx->height);
+    // Do NOT call ANativeWindow_setBuffersGeometry / ANativeWindow_lock eagerly here so a fresh
+    // Surface bound for 3D ASurfaceControl never mixes 2D CPU BufferQueue producer state with 3D-AHB.
     const bool restored = ctx->restoreLastFrameOnSurfaceAttachLocked();
-    LOGI("Bound surface %dx%d format=RGBX_8888 restored=%d", ctx->width, ctx->height, restored ? 1 : 0);
+    LOGI("Bound surface %dx%d restored=%d mode=%d",
+         ctx->width, ctx->height, restored ? 1 : 0, static_cast<int>(ctx->windowConsumerMode));
     return JNI_TRUE;
 }
 
@@ -2415,6 +2533,7 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetAhbE
     ctx->qgePresentMode = 0; // clear stale mode until first post-toggle frame presents
     if (!ctx->qgeAhbEnabled) {
         ctx->qgeLatestIsAhb = false;
+        ctx->releaseCachedAhbLocked();
         if (ctx->qgeAhbAcquireFenceFd >= 0) {
             close(ctx->qgeAhbAcquireFenceFd);
             ctx->qgeAhbAcquireFenceFd = -1;
@@ -2499,6 +2618,7 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeFlushFo
     std::lock_guard<std::mutex> guard(ctx->lock);
     ctx->qgeLatestIsAhb = false;
     ctx->qgeLatestAhbSlot = -1;
+    ctx->releaseCachedAhbLocked();
     if (ctx->qgeAhbAcquireFenceFd >= 0) {
         close(ctx->qgeAhbAcquireFenceFd);
         ctx->qgeAhbAcquireFenceFd = -1;

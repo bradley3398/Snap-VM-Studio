@@ -15,6 +15,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantReadWriteLock
 
 data class SnapQgeDisplayState(
     val active: Boolean = false,
@@ -132,7 +133,8 @@ class SnapQgeDisplayClient(
     )
     val state: StateFlow<SnapQgeDisplayState> = _state.asStateFlow()
 
-    private val hostLock = Any()
+    private val hostRwLock = ReentrantReadWriteLock()
+    private val surfaceBindLock = Any()
     private val pollLock = Any()
     private val pollScratch = IntArray(5)
     private val diagScratch = IntArray(7)
@@ -141,6 +143,17 @@ class SnapQgeDisplayClient(
     private var diagPollCounter: Int = 0
     @Volatile
     private var nativeHandle: Long = 0L
+
+    private inline fun <T> withNativeHandle(defaultValue: T, block: (Long) -> T): T {
+        val readLock = hostRwLock.readLock()
+        readLock.lock()
+        return try {
+            val handle = nativeHandle
+            if (handle == 0L) defaultValue else block(handle)
+        } finally {
+            readLock.unlock()
+        }
+    }
     @Volatile
     private var lastPointerX: Int = 0
     @Volatile
@@ -216,9 +229,15 @@ class SnapQgeDisplayClient(
         val presentMode: Int
         val lastErr: Int
         synchronized(pollLock) {
-            val ok = runCatching {
-                NativeDisplayJniBridge.nativeQgeGetDiag(handle, diagScratch)
-            }.getOrDefault(false)
+            val ok = withNativeHandle(false) { currentHandle ->
+                if (currentHandle != handle) {
+                    false
+                } else {
+                    runCatching {
+                        NativeDisplayJniBridge.nativeQgeGetDiag(currentHandle, diagScratch)
+                    }.getOrDefault(false)
+                }
+            }
             if (!ok) return
             presentedSeq = diagScratch[0]
             shmRecv = diagScratch[1]
@@ -276,10 +295,15 @@ class SnapQgeDisplayClient(
         }
         val sockFile = File(socketPath)
         runCatching { sockFile.parentFile?.mkdirs() }
-        synchronized(hostLock) {
+        var startFailureReason: String? = null
+        val writeLock = hostRwLock.writeLock()
+        writeLock.lock()
+        try {
             if (nativeHandle != 0L) {
-                NativeDisplayJniBridge.nativeDestroyHost(nativeHandle)
+                runCatching { NativeDisplayJniBridge.nativeQgeStopServer(nativeHandle) }
+                runCatching { NativeDisplayJniBridge.nativeDestroyHost(nativeHandle) }
                 nativeHandle = 0L
+                surfaceBound = false
             }
             val handle = runCatching {
                 NativeDisplayJniBridge.nativeCreateHost(
@@ -288,21 +312,27 @@ class SnapQgeDisplayClient(
                 )
             }.getOrDefault(0L)
             if (handle == 0L) {
-                triggerFallback("nativeCreateHost failed — falling back to VNC")
-                return false
+                startFailureReason = "nativeCreateHost failed — falling back to VNC"
+            } else {
+                runCatching {
+                    NativeDisplayJniBridge.nativeQgeSetAhbEnabled(handle, ahbDirectEnabled)
+                }
+                val started = runCatching {
+                    NativeDisplayJniBridge.nativeQgeStartServer(handle, socketPath)
+                }.getOrDefault(false)
+                if (!started) {
+                    runCatching { NativeDisplayJniBridge.nativeDestroyHost(handle) }
+                    startFailureReason = "SnapQGE AF_UNIX socket bind failed ($socketPath) — falling back to VNC"
+                } else {
+                    nativeHandle = handle
+                }
             }
-            runCatching {
-                NativeDisplayJniBridge.nativeQgeSetAhbEnabled(handle, ahbDirectEnabled)
-            }
-            val started = runCatching {
-                NativeDisplayJniBridge.nativeQgeStartServer(handle, socketPath)
-            }.getOrDefault(false)
-            if (!started) {
-                NativeDisplayJniBridge.nativeDestroyHost(handle)
-                triggerFallback("SnapQGE AF_UNIX socket bind failed ($socketPath) — falling back to VNC")
-                return false
-            }
-            nativeHandle = handle
+        } finally {
+            writeLock.unlock()
+        }
+        if (startFailureReason != null) {
+            triggerFallback(startFailureReason)
+            return false
         }
         stoppedByCaller = false
         fallbackFired.set(false)
@@ -330,9 +360,15 @@ class SnapQgeDisplayClient(
 
     private fun pollAndPublishNativeState(handle: Long, pollBuf: IntArray): Boolean {
         if (stoppedByCaller) return false
-        val ok = runCatching {
-            NativeDisplayJniBridge.nativeQgePollState(handle, pollBuf)
-        }.getOrDefault(false)
+        val ok = withNativeHandle(false) { currentHandle ->
+            if (currentHandle != handle) {
+                false
+            } else {
+                runCatching {
+                    NativeDisplayJniBridge.nativeQgePollState(currentHandle, pollBuf)
+                }.getOrDefault(false)
+            }
+        }
         if (!ok || stoppedByCaller) return false
 
         val conn = pollBuf[0] != 0
@@ -345,9 +381,15 @@ class SnapQgeDisplayClient(
             onStatusLog("[SNAPVM-QGE] Zero-copy native display connected (QEMU child process isolated)")
             setRefreshRate(_state.value.targetRefreshHz)
         }
-        val watchdogReason = runCatching {
-            NativeDisplayJniBridge.nativeQgeConsumeFallbackReason(handle)
-        }.getOrNull()
+        val watchdogReason = withNativeHandle<String?>(null) { currentHandle ->
+            if (currentHandle != handle) {
+                null
+            } else {
+                runCatching {
+                    NativeDisplayJniBridge.nativeQgeConsumeFallbackReason(currentHandle)
+                }.getOrNull()
+            }
+        }
         if (!watchdogReason.isNullOrBlank() && !stoppedByCaller) {
             onStatusLog("[SNAPVM-QGE] AHB fallback -> 2D-memfd (reason=$watchdogReason)")
             onAhbWatchdogFallback(watchdogReason)
@@ -435,63 +477,89 @@ class SnapQgeDisplayClient(
     }
 
     fun bindSurface(surface: Surface?, width: Int, height: Int): Boolean {
-        synchronized(hostLock) {
-            val handle = nativeHandle
-            if (handle == 0L) return false
-            val ok = runCatching {
-                NativeDisplayJniBridge.nativeBindSurface(
-                    handle,
-                    surface,
-                    width.coerceAtLeast(1),
-                    height.coerceAtLeast(1)
-                )
-            }.getOrDefault(false)
-            surfaceBound = (surface != null && ok)
-            return ok
+        if (surface != null && !surface.isValid) {
+            return false
+        }
+        synchronized(surfaceBindLock) {
+            return withNativeHandle(false) { handle ->
+                val ok = runCatching {
+                    NativeDisplayJniBridge.nativeBindSurface(
+                        handle,
+                        surface,
+                        width.coerceAtLeast(1),
+                        height.coerceAtLeast(1)
+                    )
+                }.getOrDefault(false)
+                surfaceBound = (surface != null && ok)
+                ok
+            }
         }
     }
 
     fun presentPendingFrame(dstLeft: Int, dstTop: Int, dstRight: Int, dstBottom: Int): Int {
-        val handle = nativeHandle
-        if (handle == 0L || !surfaceBound || !isConnected) return 0
-        val presented = runCatching {
-            NativeDisplayJniBridge.nativeQgePresentPending(handle, dstLeft, dstTop, dstRight, dstBottom)
-        }.getOrDefault(0)
-        if (presented > 0) {
-            synchronized(pollLock) {
-                pollAndPublishNativeState(handle, pollScratch)
+        if (!surfaceBound || !isConnected) return 0
+        var activeHandle = 0L
+        val presented = withNativeHandle(0) { handle ->
+            if (!surfaceBound || !isConnected) {
+                0
+            } else {
+                activeHandle = handle
+                runCatching {
+                    NativeDisplayJniBridge.nativeQgePresentPending(handle, dstLeft, dstTop, dstRight, dstBottom)
+                }.getOrDefault(0)
             }
-            logHostDiagIfMilestone(handle, forceLog = false)
+        }
+        if (activeHandle != 0L) {
+            if (presented > 0) {
+                synchronized(pollLock) {
+                    pollAndPublishNativeState(activeHandle, pollScratch)
+                }
+                logHostDiagIfMilestone(activeHandle, forceLog = false)
+            } else {
+                // Keep Kotlin routing state synced if native tripped 3D->2D fallback during present.
+                synchronized(pollLock) {
+                    pollAndPublishNativeState(activeHandle, pollScratch)
+                }
+            }
         }
         return presented
     }
 
     fun reapplyLastFrame(dstLeft: Int, dstTop: Int, dstRight: Int, dstBottom: Int): Int {
-        val handle = nativeHandle
-        if (handle == 0L || !surfaceBound || !isConnected) return 0
-        val presented = runCatching {
-            NativeDisplayJniBridge.nativeQgeReapplyLastFrame(handle, dstLeft, dstTop, dstRight, dstBottom)
-        }.getOrDefault(0)
-        if (presented > 0) {
+        if (!surfaceBound || !isConnected) return 0
+        var activeHandle = 0L
+        val presented = withNativeHandle(0) { handle ->
+            if (!surfaceBound || !isConnected) {
+                0
+            } else {
+                activeHandle = handle
+                runCatching {
+                    NativeDisplayJniBridge.nativeQgeReapplyLastFrame(handle, dstLeft, dstTop, dstRight, dstBottom)
+                }.getOrDefault(0)
+            }
+        }
+        if (activeHandle != 0L) {
             synchronized(pollLock) {
-                pollAndPublishNativeState(handle, pollScratch)
+                pollAndPublishNativeState(activeHandle, pollScratch)
             }
-            val nowMs = System.currentTimeMillis()
-            val shouldLogResume = synchronized(pollLock) {
-                val allow = shouldLogResumeReapply(
-                    seq = presented,
-                    lastLoggedSeq = lastLoggedResumeReapplySeq,
-                    nowMs = nowMs,
-                    lastLoggedMs = lastLoggedResumeReapplyMs
-                )
-                if (allow) {
-                    lastLoggedResumeReapplySeq = presented
-                    lastLoggedResumeReapplyMs = nowMs
+            if (presented > 0) {
+                val nowMs = System.currentTimeMillis()
+                val shouldLogResume = synchronized(pollLock) {
+                    val allow = shouldLogResumeReapply(
+                        seq = presented,
+                        lastLoggedSeq = lastLoggedResumeReapplySeq,
+                        nowMs = nowMs,
+                        lastLoggedMs = lastLoggedResumeReapplyMs
+                    )
+                    if (allow) {
+                        lastLoggedResumeReapplySeq = presented
+                        lastLoggedResumeReapplyMs = nowMs
+                    }
+                    allow
                 }
-                allow
-            }
-            if (shouldLogResume) {
-                logHostDiagIfMilestone(handle, forceLog = true, phase = "resume_reapply")
+                if (shouldLogResume) {
+                    logHostDiagIfMilestone(activeHandle, forceLog = true, phase = "resume_reapply")
+                }
             }
         }
         return presented
@@ -503,18 +571,25 @@ class SnapQgeDisplayClient(
      * child `ASurfaceControl` occlusion or `ANativeWindow_lock` producer conflicts on Android 17.
      */
     fun copyLatestShmInto(targetBitmap: Bitmap, forceCopy: Boolean = false): Int {
-        val handle = nativeHandle
-        if (handle == 0L || !isConnected || targetBitmap.isRecycled) return 0
+        if (!isConnected || targetBitmap.isRecycled) return 0
+        var activeHandle = 0L
         val seq = synchronized(pollLock) {
-            runCatching {
-                NativeDisplayJniBridge.nativeQgeCopyLatestShmToBitmap(handle, targetBitmap, forceCopy, shmInfoScratch)
-            }.getOrDefault(0)
-        }
-        if (seq > 0) {
-            synchronized(pollLock) {
-                pollAndPublishNativeState(handle, pollScratch)
+            withNativeHandle(0) { handle ->
+                if (targetBitmap.isRecycled) {
+                    0
+                } else {
+                    activeHandle = handle
+                    runCatching {
+                        NativeDisplayJniBridge.nativeQgeCopyLatestShmToBitmap(handle, targetBitmap, forceCopy, shmInfoScratch)
+                    }.getOrDefault(0)
+                }
             }
-            logHostDiagIfMilestone(handle, forceLog = false)
+        }
+        if (seq > 0 && activeHandle != 0L) {
+            synchronized(pollLock) {
+                pollAndPublishNativeState(activeHandle, pollScratch)
+            }
+            logHostDiagIfMilestone(activeHandle, forceLog = false)
         }
         return seq
     }
@@ -537,27 +612,30 @@ class SnapQgeDisplayClient(
      * BEFORE dispatching QMP `system_reset`, preventing any race against freed guest buffers.
      */
     fun notifyVmResetDrain() {
-        val handle = nativeHandle
-        if (handle == 0L) return
-        runCatching {
-            NativeDisplayJniBridge.nativeQgeFlushForVmReset(handle)
+        val drained = withNativeHandle(false) { handle ->
+            runCatching {
+                NativeDisplayJniBridge.nativeQgeFlushForVmReset(handle)
+                true
+            }.getOrDefault(false)
         }
+        if (!drained) return
         lastLoggedPathAhb = null
         onStatusLog("[SNAPVM-QGE] Drained host AHB/SurfaceControl state prior to VM reset")
     }
 
     fun sendPointerEvent(buttonMask: Int, x: Int, y: Int): Boolean {
-        val handle = nativeHandle
-        if (handle == 0L || !isConnected) return false
+        if (!isConnected) return false
         val (fbW, fbH) = currentFramebufferSize()
         val cx = x.coerceIn(0, (fbW - 1).coerceAtLeast(0))
         val cy = y.coerceIn(0, (fbH - 1).coerceAtLeast(0))
         lastPointerX = cx
         lastPointerY = cy
         lastButtonMask = buttonMask
-        val sent = runCatching {
-            NativeDisplayJniBridge.nativeQgeSendPointer(handle, cx, cy, fbW, fbH, buttonMask, false)
-        }.getOrDefault(false)
+        val sent = withNativeHandle(false) { handle ->
+            runCatching {
+                NativeDisplayJniBridge.nativeQgeSendPointer(handle, cx, cy, fbW, fbH, buttonMask, false)
+            }.getOrDefault(false)
+        }
         if (sent && loggedFirstInput.compareAndSet(false, true)) {
             onStatusLog("[SNAPVM-QGE-INPUT] host pointer routed (abs ${cx},${cy} in ${fbW}x${fbH}, btn=0x${buttonMask.toString(16)})")
         }
@@ -565,12 +643,13 @@ class SnapQgeDisplayClient(
     }
 
     fun sendRelativePointer(dx: Int, dy: Int, buttonMask: Int = lastButtonMask): Boolean {
-        val handle = nativeHandle
-        if (handle == 0L || !isConnected) return false
+        if (!isConnected) return false
         lastButtonMask = buttonMask
-        val sent = runCatching {
-            NativeDisplayJniBridge.nativeQgeSendPointer(handle, dx, dy, 0, 0, buttonMask, true)
-        }.getOrDefault(false)
+        val sent = withNativeHandle(false) { handle ->
+            runCatching {
+                NativeDisplayJniBridge.nativeQgeSendPointer(handle, dx, dy, 0, 0, buttonMask, true)
+            }.getOrDefault(false)
+        }
         if (sent && loggedFirstInput.compareAndSet(false, true)) {
             onStatusLog("[SNAPVM-QGE-INPUT] host pointer routed (rel ${dx},${dy}, btn=0x${buttonMask.toString(16)})")
         }
@@ -583,19 +662,21 @@ class SnapQgeDisplayClient(
     }
 
     fun sendKeyEvent(keysym: Int, down: Boolean): Boolean {
-        val handle = nativeHandle
-        if (handle == 0L || !isConnected) return false
-        return runCatching {
-            NativeDisplayJniBridge.nativeQgeSendKey(handle, keysym, down)
-        }.getOrDefault(false)
+        if (!isConnected) return false
+        return withNativeHandle(false) { handle ->
+            runCatching {
+                NativeDisplayJniBridge.nativeQgeSendKey(handle, keysym, down)
+            }.getOrDefault(false)
+        }
     }
 
     fun setRefreshRate(hz: Int) {
         val normalized = normalizeRefreshRateHz(hz)
         _state.value = _state.value.copy(targetRefreshHz = normalized)
-        val handle = nativeHandle
-        if (handle != 0L && isConnected) {
-            runCatching { NativeDisplayJniBridge.nativeQgeSetRefreshRate(handle, normalized) }
+        if (isConnected) {
+            withNativeHandle(false) { handle ->
+                runCatching { NativeDisplayJniBridge.nativeQgeSetRefreshRate(handle, normalized) }.getOrDefault(false)
+            }
         }
     }
 
@@ -604,13 +685,15 @@ class SnapQgeDisplayClient(
      * without restarting the isolated QEMU child process.
      */
     fun setAhbDirectEnabledLive(enabled: Boolean): Boolean {
-        val handle = nativeHandle
-        if (handle == 0L) return false
-        val ok = runCatching {
-            NativeDisplayJniBridge.nativeQgeSetAhbEnabled(handle, enabled)
-            true
-        }.getOrDefault(false)
-        if (ok) {
+        var activeHandle = 0L
+        val ok = withNativeHandle(false) { handle ->
+            activeHandle = handle
+            runCatching {
+                NativeDisplayJniBridge.nativeQgeSetAhbEnabled(handle, enabled)
+                true
+            }.getOrDefault(false)
+        }
+        if (ok && activeHandle != 0L) {
             lastLoggedPathAhb = null
             loggedHostFirstFrame.set(false)
             loggedHostNonZeroFrame.set(false)
@@ -619,7 +702,7 @@ class SnapQgeDisplayClient(
                 "[SNAPVM-QGE] Live display path switched -> " +
                     if (enabled) "Auto (3D-AHB -> 2D-memfd)" else "2D-memfd Safe"
             )
-            pollAndPublishNativeState(handle, IntArray(5))
+            pollAndPublishNativeState(activeHandle, IntArray(5))
         }
         return ok
     }
@@ -646,7 +729,9 @@ class SnapQgeDisplayClient(
         stoppedByCaller = true
         monitorJob?.cancel()
         monitorJob = null
-        synchronized(hostLock) {
+        val writeLock = hostRwLock.writeLock()
+        writeLock.lock()
+        try {
             surfaceBound = false
             val handle = nativeHandle
             nativeHandle = 0L
@@ -654,6 +739,8 @@ class SnapQgeDisplayClient(
                 runCatching { NativeDisplayJniBridge.nativeQgeStopServer(handle) }
                 runCatching { NativeDisplayJniBridge.nativeDestroyHost(handle) }
             }
+        } finally {
+            writeLock.unlock()
         }
         _state.value = _state.value.copy(active = false, connected = false)
     }

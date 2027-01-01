@@ -149,6 +149,8 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     private var qgeBoundSurfaceW: Int = 0
     @Volatile
     private var qgeBoundSurfaceH: Int = 0
+    @Volatile
+    private var surfaceUsedFor2dCanvas: Surface? = null
     private val qgeResumeGate = QgeSurfaceResumeGate()
     @Volatile
     private var qgeLastCopiedSeq: Int = 0
@@ -168,14 +170,24 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         if (qgeSurfaceBoundForAhb && qgeBoundSurface === activeSurface) {
             return true
         }
+        // Only clear parent Surface if a prior 2D canvas blit drew onto this exact Surface instance;
+        // a brand-new Surface arriving on surfaceCreated() stays untouched by lockHardwareCanvas().
+        if (surfaceUsedFor2dCanvas === activeSurface) {
+            synchronized(drawLock) {
+                if (surfaceReady && !qgeSurfaceBoundForAhb && surfaceUsedFor2dCanvas === activeSurface) {
+                    clearSurfaceToBlackLocked()
+                }
+                surfaceUsedFor2dCanvas = null
+            }
+        }
         val ok = qge.bindSurface(activeSurface, fbW.coerceAtLeast(1), fbH.coerceAtLeast(1))
         qgeSurfaceBoundForAhb = ok
         qgeBoundSurface = if (ok) activeSurface else null
         return ok
     }
 
-    private fun unbindQgeAhbSurfaceIfBound(qge: SnapQgeDisplayClient) {
-        if (qgeSurfaceBoundForAhb || qgeBoundSurface != null) {
+    private fun unbindQgeAhbSurfaceIfBound(qge: SnapQgeDisplayClient, forceUnbind: Boolean = false) {
+        if (forceUnbind || qgeSurfaceBoundForAhb || qgeBoundSurface != null) {
             qge.bindSurface(null, 1, 1)
         }
         qgeSurfaceBoundForAhb = false
@@ -271,13 +283,20 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         if (fbW <= 0 || fbH <= 0) return false
         val activeSurface = holder.surface?.takeIf { it.isValid } ?: return false
         if (!bindSurfaceForQgeAhbIfNeeded(qge, fbW, fbH)) return false
-        val targetW = lastSurfaceW.takeIf { it > 0 } ?: layoutWidth.takeIf { it > 0 } ?: width
-        val targetH = lastSurfaceH.takeIf { it > 0 } ?: layoutHeight.takeIf { it > 0 } ?: height
+        val frameRect = runCatching { holder.surfaceFrame }.getOrNull()
+        val effectiveSurfaceW = lastSurfaceW.takeIf { it > 0 }
+            ?: frameRect?.width()?.takeIf { it > 0 }
+            ?: 0
+        val effectiveSurfaceH = lastSurfaceH.takeIf { it > 0 }
+            ?: frameRect?.height()?.takeIf { it > 0 }
+            ?: 0
+        val targetW = effectiveSurfaceW.takeIf { it > 0 } ?: layoutWidth.takeIf { it > 0 } ?: width
+        val targetH = effectiveSurfaceH.takeIf { it > 0 } ?: layoutHeight.takeIf { it > 0 } ?: height
         val vp = computeNormalizedAhbViewportRect(
             layoutWidth = layoutWidth.takeIf { it > 0 } ?: width,
             layoutHeight = layoutHeight.takeIf { it > 0 } ?: height,
-            surfaceWidth = lastSurfaceW,
-            surfaceHeight = lastSurfaceH,
+            surfaceWidth = effectiveSurfaceW,
+            surfaceHeight = effectiveSurfaceH,
             fbWidth = fbW,
             fbHeight = fbH,
             scalingMode = scalingMode,
@@ -290,13 +309,19 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         } else {
             qge.presentPendingFrame(vp.left, vp.top, vp.right, vp.bottom)
         }
-        qgeBoundSurfaceW = targetW
-        qgeBoundSurfaceH = targetH
-        qgeResumeGate.markReapplied(activeSurface, targetW, targetH)
         if (presented > 0) {
+            qgeBoundSurfaceW = targetW
+            qgeBoundSurfaceH = targetH
+            qgeResumeGate.markReapplied(activeSurface, targetW, targetH)
             lastQgePresentNs = System.nanoTime()
             qgeForceRedraw = false
             return true
+        }
+        // If native safely tripped 3D->2D fallback during resume recreation, immediately render 2D-memfd.
+        if (!qge.state.value.isZeroCopyAhb && qge.isConnected) {
+            unbindQgeAhbSurfaceIfBound(qge, forceUnbind = true)
+            qgeForceRedraw = true
+            requestQgeShmRender(qge)
         }
         return false
     }
@@ -306,7 +331,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     fun onViewerResumed() {
-        if (renderReleased || !surfaceReady) return
+        if (!isAttachedToWindow || renderReleased || !surfaceReady) return
         val qge = attachedQgeClient
         if (qge != null) {
             val activeSurface = holder.surface?.takeIf { it.isValid }
@@ -388,6 +413,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     private fun clearSurfaceToBlackLocked() {
+        if (qgeSurfaceBoundForAhb) return
         val surface = holder.surface
         if (surface == null || !surface.isValid) return
         var canvas: Canvas? = null
@@ -405,6 +431,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             }
         }
         if (canvas == null) return
+        surfaceUsedFor2dCanvas = surface
         try {
             canvas.drawColor(Color.BLACK)
         } finally {
@@ -418,17 +445,25 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     private fun startQgeChoreographer() {
         if (qgeChoreographerRunning || renderReleased) return
         qgeChoreographerRunning = true
-        post {
-            if (qgeChoreographerRunning && !renderReleased) {
-                runCatching { Choreographer.getInstance().postFrameCallback(qgeFrameCallback) }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            runCatching { Choreographer.getInstance().postFrameCallback(qgeFrameCallback) }
+        } else {
+            post {
+                if (qgeChoreographerRunning && !renderReleased) {
+                    runCatching { Choreographer.getInstance().postFrameCallback(qgeFrameCallback) }
+                }
             }
         }
     }
 
     private fun stopQgeChoreographer() {
         qgeChoreographerRunning = false
-        post {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             runCatching { Choreographer.getInstance().removeFrameCallback(qgeFrameCallback) }
+        } else {
+            post {
+                runCatching { Choreographer.getInstance().removeFrameCallback(qgeFrameCallback) }
+            }
         }
     }
 
@@ -599,7 +634,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         lastQgePresentNs = 0L
         qgeForceRedraw = true
         synchronized(drawLock) {
-            if (client != null) {
+            if (client != null || latestBitmap === qgeShmBitmap) {
                 latestBitmap = null
             }
             runCatching { qgeShmBitmap?.recycle() }
@@ -630,12 +665,15 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
     fun detachQgeClient() {
         stopQgeChoreographer()
-        attachedQgeClient?.let { unbindQgeAhbSurfaceIfBound(it) }
+        attachedQgeClient?.let { unbindQgeAhbSurfaceIfBound(it, forceUnbind = true) }
         qgeResumeGate.onDetachClient()
         qgeLastCopiedSeq = 0
         lastQgePresentNs = 0L
         qgeForceRedraw = true
         synchronized(drawLock) {
+            if (latestBitmap === qgeShmBitmap) {
+                latestBitmap = null
+            }
             runCatching { qgeShmBitmap?.recycle() }
             qgeShmBitmap = null
         }
@@ -847,23 +885,28 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        // Android SurfaceHolder contract requires all drawing threads to exit lockCanvas/unlockCanvasAndPost
-        // before surfaceDestroyed() returns; acquiring drawLock prevents native libgui/hwui crashes.
+        // Android SurfaceHolder contract requires all drawing threads and native ASurfaceControl/ANativeWindow
+        // holders to release synchronously BEFORE surfaceDestroyed() returns; otherwise Android 17 SurfaceFlinger
+        // sees a dangling ANativeWindow/child SurfaceControl on background->foreground return.
         stopQgeChoreographer()
         synchronized(drawLock) {
             surfaceReady = false
+            surfaceUsedFor2dCanvas = null
         }
         qgeResumeGate.onSurfaceDestroyed()
-        attachedQgeClient?.let { unbindQgeAhbSurfaceIfBound(it) }
+        // Unconditionally call nativeBindSurface(null) synchronously under native mutex before returning.
+        attachedQgeClient?.let { unbindQgeAhbSurfaceIfBound(it, forceUnbind = true) }
         attachedH264Bridge?.bindSurface(null)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == android.view.View.VISIBLE) {
-            post { onViewerResumed() }
+            if (!renderReleased && surfaceReady) {
+                post { onViewerResumed() }
+            }
         } else {
-            qgeResumeGate.onPauseOrHide()
+            onViewerPaused()
         }
     }
 
@@ -890,6 +933,10 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         stopQgeChoreographer()
         synchronized(drawLock) {
             surfaceReady = false
+            surfaceUsedFor2dCanvas = null
+            if (latestBitmap === qgeShmBitmap) {
+                latestBitmap = null
+            }
             runCatching { qgeShmBitmap?.recycle() }
             qgeShmBitmap = null
         }
@@ -940,6 +987,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     private fun drawBitmapToSurfaceLocked(bmp: Bitmap) {
+        if (qgeSurfaceBoundForAhb) return
         if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return
         val surface = holder.surface
         if (surface == null || !surface.isValid) return
@@ -959,6 +1007,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             }
         }
         if (canvas == null) return
+        surfaceUsedFor2dCanvas = surface
 
             try {
                 val cw = canvas.width.toFloat()

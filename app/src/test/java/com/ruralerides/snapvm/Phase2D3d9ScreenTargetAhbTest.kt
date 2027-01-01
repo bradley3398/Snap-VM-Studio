@@ -1157,4 +1157,186 @@ class Phase2D3d9ScreenTargetAhbTest {
         assertEquals(256, emergencyVm.tcgTbSizeMb)
         assertFalse(emergencyVm.nativeSpeedMode)
     }
+
+    @Test
+    fun backgroundResumeSurfaceTeardownCachedAhbFenceAndZeroSpamContract() {
+        val displayCpp = File("src/main/cpp/snap_display_host.cpp").readText()
+        val surfaceViewKt = File("src/main/java/com/ruralerides/snapvm/ui/components/NativeDisplaySurfaceView.kt").readText()
+        val qgeClientKt = File("src/main/java/com/ruralerides/snapvm/engine/SnapQgeDisplayClient.kt").readText()
+
+        // 1. Synchronous teardown on surfaceDestroyed -> nativeBindSurface(null) via detachSurfaceLocked()
+        assertTrue(
+            "SurfaceControlApi must load ASurfaceTransaction_reparent for clean child detachment",
+            displayCpp.contains("dlsym(handle, \"ASurfaceTransaction_reparent\")")
+        )
+        val detachStart = displayCpp.indexOf("void detachSurfaceLocked()")
+        val releaseQgeStart = displayCpp.indexOf("void releaseQgeBuffersLocked()", detachStart)
+        assertTrue(detachStart > 0 && releaseQgeStart > detachStart)
+        val detachBody = displayCpp.substring(detachStart, releaseQgeStart)
+        assertTrue(
+            "detachSurfaceLocked must synchronously release cursor SC, main SC, pending fence FD, and ANativeWindow",
+            detachBody.contains("releaseCursorSurfaceControlLocked();") &&
+                detachBody.contains("releaseSurfaceControlLocked();") &&
+                detachBody.contains("ANativeWindow_release(window);") &&
+                detachBody.contains("window = nullptr;") &&
+                detachBody.contains("windowConsumerMode = WindowConsumerMode::NONE;")
+        )
+        val bindStart = displayCpp.indexOf("Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeBindSurface(")
+        val presentRgbaStart = displayCpp.indexOf("Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativePresentRgbaDirect(", bindStart)
+        assertTrue(bindStart > 0 && presentRgbaStart > bindStart)
+        val bindBody = displayCpp.substring(bindStart, presentRgbaStart)
+        assertTrue(
+            "nativeBindSurface must lock ctx->lock and call detachSurfaceLocked() before returning on null surface",
+            bindBody.contains("std::lock_guard<std::mutex> guard(ctx->lock);") &&
+                bindBody.contains("ctx->detachSurfaceLocked();") &&
+                bindBody.contains("if (!surface) return JNI_TRUE;")
+        )
+        assertFalse(
+            "nativeBindSurface must NOT eagerly call ANativeWindow_setBuffersGeometry or ANativeWindow_lock before 3D ASurfaceControl",
+            bindBody.contains("ANativeWindow_setBuffersGeometry(") || bindBody.contains("ANativeWindow_lock(")
+        )
+
+        // 2. Background packet drain while window == nullptr + balanced cachedAhb retain/release
+        assertTrue(
+            "NativeDisplayContext must hold dedicated cachedAhb with balanced acquire/release helpers",
+            displayCpp.contains("SnapAHardwareBuffer* cachedAhb = nullptr;") &&
+                displayCpp.contains("void setCachedAhbLocked(SnapAHardwareBuffer* nextAhb, int w, int h, uint32_t seq)") &&
+                displayCpp.contains("gAhbApi.acquire(nextAhb);") &&
+                displayCpp.contains("void releaseCachedAhbLocked()")
+        )
+        val ahbFrameStart = displayCpp.indexOf("} else if (pkt.type == SNAPQGE_MSG_AHB_FRAME) {")
+        val cursorShapeStart = displayCpp.indexOf("} else if (pkt.type == SNAPQGE_MSG_CURSOR_SHAPE) {", ahbFrameStart)
+        assertTrue(ahbFrameStart > 0 && cursorShapeStart > ahbFrameStart)
+        val ahbFrameBody = displayCpp.substring(ahbFrameStart, cursorShapeStart)
+        assertTrue(
+            "Background packet drain must retain cachedAhb and immediately close incoming fence FDs when window == nullptr",
+            ahbFrameBody.contains("setCachedAhbLocked(qgeAhbSlots[slot], pkt.a, pkt.b, pkt.seq);") &&
+                ahbFrameBody.contains("if (window == nullptr)") &&
+                ahbFrameBody.contains("close(incomingFenceFd);")
+        )
+
+        // 3. Cached resume_reapply MUST ALWAYS pass fenceFd = -1 and never mix ANativeWindow_lock with ASurfaceControl
+        val presentStart = displayCpp.indexOf("int presentPendingQgeLocked(")
+        val restoreStart = displayCpp.indexOf("bool restoreLastFrameOnSurfaceAttachLocked()", presentStart)
+        assertTrue(presentStart > 0 && restoreStart > presentStart)
+        val presentBody = displayCpp.substring(presentStart, restoreStart)
+        assertTrue(
+            "forceReapply must select cachedAhb, close any stale pending fence, and unconditionally pass -1 to setBuffer",
+            presentBody.contains("SnapAHardwareBuffer* ahb = forceReapply") &&
+                presentBody.contains("if (forceReapply)") &&
+                presentBody.contains("acquireFenceFd = -1;") &&
+                presentBody.contains("gScApi.setBuffer(tx, surfaceControl, ahb, acquireFenceFd);")
+        )
+        assertTrue(
+            "3D-AHB path must guard against ANW_2D consumer conflict, recreate stale SurfaceControl on forceReapply, and log failure stages before safe 2D fallback",
+            presentBody.contains("windowConsumerMode == WindowConsumerMode::ANW_2D") &&
+                presentBody.contains("if (forceReapply && surfaceControl)") &&
+                presentBody.contains("stage=createFromWindow(SnapQGE) failed") &&
+                presentBody.contains("3D_SC_AHB ASurfaceTransaction_create failed stage=createTx")
+        )
+        assertFalse(
+            "3D-AHB path must never mix ANativeWindow_lock/clearParentWindowBlackOnceLocked with ASurfaceControl_createFromWindow",
+            displayCpp.contains("clearParentWindowBlackOnceLocked")
+        )
+
+        // 4. Kotlin SurfaceHolder.surfaceDestroyed synchronous unbind + SnapQgeDisplayClient rwlock JNI guard
+        val destroyedStart = surfaceViewKt.indexOf("override fun surfaceDestroyed(holder: SurfaceHolder)")
+        val visStart = surfaceViewKt.indexOf("override fun onWindowVisibilityChanged(visibility: Int)", destroyedStart)
+        assertTrue(destroyedStart > 0 && visStart > destroyedStart)
+        val destroyedBody = surfaceViewKt.substring(destroyedStart, visStart)
+        assertTrue(
+            "surfaceDestroyed must synchronously force-unbind QGE surface before returning to Android",
+            destroyedBody.contains("stopQgeChoreographer()") &&
+                destroyedBody.contains("unbindQgeAhbSurfaceIfBound(it, forceUnbind = true)")
+        )
+        assertTrue(
+            "SnapQgeDisplayClient must protect nativeHandle JNI calls against stop() teardown via ReentrantReadWriteLock",
+            qgeClientKt.contains("private val hostRwLock = ReentrantReadWriteLock()") &&
+                qgeClientKt.contains("private inline fun <T> withNativeHandle(") &&
+                qgeClientKt.contains("if (surface != null && !surface.isValid)")
+        )
+
+        // 5. Preserve zero resume_reapply spam across active rendering + background->foreground cycle
+        val gate = com.ruralerides.snapvm.ui.components.NativeDisplaySurfaceView.QgeSurfaceResumeGate()
+        val client = Any()
+        val surfaceBeforeBg = Any()
+        val surfaceAfterFg = Any()
+        assertFalse(gate.onAttachClient(client))
+        assertTrue(gate.onSurfaceCreated(surfaceBeforeBg))
+        gate.markReapplied(surfaceBeforeBg, 1280, 720)
+        // Normal active rendering recompositions: 0 spam
+        repeat(60) {
+            assertFalse(gate.onAttachClient(client))
+            assertFalse(gate.onSurfaceChanged(surfaceBeforeBg, 1280, 720))
+        }
+        // Background -> surfaceDestroyed -> Foreground -> new surfaceCreated + surfaceChanged
+        gate.onPauseOrHide()
+        gate.onSurfaceDestroyed()
+        assertTrue("New Surface after backgrounding must reapply once", gate.onSurfaceCreated(surfaceAfterFg))
+        gate.markReapplied(surfaceAfterFg, 1280, 720)
+        assertFalse("Identical surfaceChanged immediately after restore must not re-fire", gate.onSurfaceChanged(surfaceAfterFg, 1280, 720))
+        assertFalse("Identical ON_RESUME immediately after restore must not re-fire", gate.onResumeOrShow(surfaceAfterFg))
+    }
+
+    @Test
+    fun dpyUpdateActiveAhb500MsGraceWindowAndImmediateExitPathsContract() {
+        val qgeC = File("../scripts/phase2/snapvm_qge.c").readText()
+
+        // 1. 500 ms active-AHB grace window macro & rev invariant
+        assertTrue(
+            "snapvm_qge.c must define SNAPQGE_ACTIVE_AHB_GRACE_NS as 500_000_000ULL (500 ms)",
+            qgeC.contains("#define SNAPQGE_ACTIVE_AHB_GRACE_NS     (500000000ULL)")
+        )
+        assertTrue(
+            "SNAPQGE_BUILD_REV must remain locked at qge_rev_2026_12_30_b",
+            qgeC.contains("#define SNAPQGE_BUILD_REV               \"qge_rev_2026_12_30_b\"")
+        )
+
+        // 2. snapqge_dpy_update suppresses latch release while (now_ns - last_ahb_submit_ns) < 500 ms,
+        //    and releases once >= 500 ms have elapsed.
+        val updateStart = qgeC.indexOf("static void snapqge_dpy_update(DisplayChangeListener *dcl")
+        val switchStart = qgeC.indexOf("static void snapqge_dpy_switch(DisplayChangeListener *dcl", updateStart)
+        val glDisableStart = qgeC.indexOf("static void snapqge_dpy_gl_scanout_disable(", switchStart)
+        assertTrue(updateStart > 0 && switchStart > updateStart && glDisableStart > switchStart)
+        val updateBody = qgeC.substring(updateStart, switchStart)
+        assertTrue(
+            "snapqge_dpy_update must compare (now_ns - last_ahb_submit_ns) < SNAPQGE_ACTIVE_AHB_GRACE_NS and return early",
+            updateBody.contains("const uint64_t now_ns = snapqge_now_ns();") &&
+                updateBody.contains("const uint64_t last_ahb_submit_ns = g_qge_last_ahb_ns;") &&
+                updateBody.contains("(now_ns - last_ahb_submit_ns) < SNAPQGE_ACTIVE_AHB_GRACE_NS") &&
+                updateBody.contains("snapqge_unlock();\n            return;")
+        )
+        val graceIdx = updateBody.indexOf("SNAPQGE_ACTIVE_AHB_GRACE_NS")
+        val releaseIdx = updateBody.indexOf("g_qge_3d_ahb_active = false;")
+        assertTrue(
+            "500 ms grace check must precede the 3D-AHB latch release in snapqge_dpy_update",
+            graceIdx in 1 until releaseIdx
+        )
+
+        // 3. Explicit 2D exit paths MUST remain immediate (no grace window suppression):
+        //    snapqge_dpy_switch (UAC/shutdown/mode switch), snapqge_force_2d_memfd, snapqge_on_vm_reset
+        val switchBody = qgeC.substring(switchStart, glDisableStart)
+        assertTrue(
+            "snapqge_dpy_switch must release 3D-AHB latch immediately without grace suppression",
+            switchBody.contains("g_qge_3d_ahb_active = false;") &&
+                !switchBody.contains("SNAPQGE_ACTIVE_AHB_GRACE_NS")
+        )
+        val forceStart = qgeC.indexOf("void snapqge_force_2d_memfd(const char *reason)\n{")
+        val modeSwitchStart = qgeC.indexOf("void snapqge_on_mode_switch(void)\n{", forceStart)
+        val vmResetStart = qgeC.indexOf("void snapqge_on_vm_reset(void)\n{", modeSwitchStart)
+        val getConStart = qgeC.indexOf("void *snapqge_get_console(void)\n{", vmResetStart)
+        assertTrue(forceStart > 0 && modeSwitchStart > forceStart && vmResetStart > modeSwitchStart && getConStart > vmResetStart)
+        val forceBody = qgeC.substring(forceStart, modeSwitchStart)
+        val vmResetBody = qgeC.substring(vmResetStart, getConStart)
+        assertTrue(
+            "snapqge_force_2d_memfd must immediately reset AHB cache without grace suppression",
+            forceBody.contains("snapqge_reset_ahb_cache_locked();") &&
+                !forceBody.contains("SNAPQGE_ACTIVE_AHB_GRACE_NS")
+        )
+        assertTrue(
+            "snapqge_on_vm_reset must immediately reset AHB cache without grace suppression",
+            vmResetBody.contains("snapqge_reset_ahb_cache_locked();") &&
+                !vmResetBody.contains("SNAPQGE_ACTIVE_AHB_GRACE_NS")
+        )
+    }
 }

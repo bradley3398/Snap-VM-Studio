@@ -217,6 +217,7 @@ static bool g_qge_wddm_diag_logged = false;
 #define SNAPQGE_LIVE_SYNC_HEARTBEAT_NS  (250000000ULL)  /* 250 ms live surface heartbeat for WDDM */
 #define SNAPQGE_WDDM_DIAG_DELAY_NS      (2000000000ULL) /* 2 s delayed WDDM sample */
 #define SNAPQGE_SWITCH_COOLDOWN_NS      (1000000000ULL) /* 1 s per-(w,h,src) dedup cooldown */
+#define SNAPQGE_ACTIVE_AHB_GRACE_NS     (500000000ULL)  /* 500 ms active-AHB grace window in dpy_update */
 #define SNAPQGE_BUILD_REV               "qge_rev_2026_12_30_b"
 
 static uint32_t g_qge_switch_log_count = 0;
@@ -1189,19 +1190,34 @@ static void snapqge_dpy_update(DisplayChangeListener *dcl, int x, int y, int w, 
     }
     snapqge_lock();
     g_qge_dpy_updates++;
+    const uint64_t now_ns = snapqge_now_ns();
     if (g_qge_wddm_diag_start_ns == 0) {
-        g_qge_wddm_diag_start_ns = snapqge_now_ns();
+        g_qge_wddm_diag_start_ns = now_ns;
     }
-    DisplaySurface *ds = snapqge_live_surface_locked(dcl);
     if (g_qge_3d_ahb_active) {
+        const uint64_t last_ahb_submit_ns = g_qge_last_ahb_ns;
+        if (last_ahb_submit_ns > 0 &&
+            now_ns >= last_ahb_submit_ns &&
+            (now_ns - last_ahb_submit_ns) < SNAPQGE_ACTIVE_AHB_GRACE_NS) {
+            /* Active 3D-AHB stream within 500 ms grace window: suppress spurious
+             * mid-stream dpy_update latch release so 2D-memfd never flashes over Aero. */
+            snapqge_unlock();
+            return;
+        }
+        DisplaySurface *ds = snapqge_live_surface_locked(dcl);
         g_qge_3d_ahb_active = false;
         g_qge_last_ahb_ns = 0;
         if (ds != NULL && ds->image != NULL) {
             snapqge_set_full_dirty_locked(surface_width(ds), surface_height(ds));
         }
         fprintf(stderr,
-                "[SNAPVM-QGE] Releasing 3D-AHB latch -> 2D-memfd (reason=dpy_update %dx%d+%d+%d)\n",
-                w, h, x, y);
+                "[SNAPVM-QGE] Releasing 3D-AHB latch -> 2D-memfd (reason=dpy_update %dx%d+%d+%d elapsedMs=%llu)\n",
+                w, h, x, y,
+                (unsigned long long)((last_ahb_submit_ns > 0 && now_ns >= last_ahb_submit_ns)
+                    ? ((now_ns - last_ahb_submit_ns) / 1000000ULL)
+                    : 0ULL));
+    } else {
+        (void)snapqge_live_surface_locked(dcl);
     }
     if (!g_qge_dirty) {
         g_qge_dirty = true;
