@@ -20,6 +20,14 @@ data class QmpResponse(
     val message: String
 )
 
+data class QmpVmSnapshotInfo(
+    val id: String,
+    val tag: String,
+    val vmSize: String,
+    val date: String,
+    val vmClock: String
+)
+
 data class QmpCpuThreadInfo(
     val cpuIndex: Int,
     val threadId: Long?,
@@ -88,6 +96,19 @@ class QmpClient {
             successLabel = "Saved VM snapshot '$safeTag'",
             timeoutMs = HEAVY_COMMAND_TIMEOUT_MS
         )
+    }
+
+    suspend fun listSnapshots(socketPath: String): Pair<Boolean, List<QmpVmSnapshotInfo>> {
+        val payload = """{"execute":"human-monitor-command","arguments":{"command-line":"info snapshots"}}"""
+        val res = executeCommand(
+            socketPath = socketPath,
+            jsonCommand = payload,
+            successLabel = "Queried QCOW2 snapshots",
+            timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS
+        )
+        if (!res.success) return false to emptyList()
+        val rawReturn = runCatching { JSONObject(res.rawJson).optString("return", "") }.getOrDefault("")
+        return true to parseInfoSnapshotsOutput(rawReturn)
     }
 
     /**
@@ -663,6 +684,32 @@ class QmpClient {
         const val MAX_ASYNC_EVENT_SKIP = 64
 
         fun isQmpGreetingLine(line: String): Boolean = line.contains("\"QMP\"") || line.contains("QMP")
+
+        fun parseInfoSnapshotsOutput(hmpOutput: String): List<QmpVmSnapshotInfo> {
+            val out = mutableListOf<QmpVmSnapshotInfo>()
+            val rowRegex = Regex(
+                """^(\S+)\s+(\S+)\s+([0-9.]+\s+\S+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(\S+).*$"""
+            )
+            for (rawLine in hmpOutput.lineSequence()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty()) continue
+                if (trimmed.startsWith("List of snapshots", ignoreCase = true)) continue
+                if (trimmed.startsWith("ID ", ignoreCase = true) && trimmed.contains("TAG")) continue
+                if (trimmed.startsWith("There is no snapshot", ignoreCase = true)) continue
+                if (trimmed.startsWith("---")) continue
+                val m = rowRegex.matchEntire(trimmed) ?: continue
+                out.add(
+                    QmpVmSnapshotInfo(
+                        id = m.groupValues[1],
+                        tag = m.groupValues[2],
+                        vmSize = m.groupValues[3],
+                        date = m.groupValues[4],
+                        vmClock = m.groupValues[5]
+                    )
+                )
+            }
+            return out
+        }
 
         fun isQmpEventLine(line: String): Boolean {
             val trimmed = line.trim()

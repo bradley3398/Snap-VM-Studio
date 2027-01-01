@@ -199,7 +199,9 @@ object SnapHwBridgeProtocol {
  * Bridges host hardware summary, live battery telemetry, clipboard text, and 20-byte LE XInput
  * gamepad packets into guests with bounded framing and explicit error reporting.
  */
-class SnapHwBridgeClient {
+class SnapHwBridgeClient(
+    private val isPeerAlive: () -> Boolean = { true }
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = AtomicBoolean(false)
     private val shuttingDown = AtomicBoolean(false)
@@ -279,9 +281,11 @@ class SnapHwBridgeClient {
                     }
                 } catch (eof: EOFException) {
                     if (running.get()) {
-                        when (classifyIoFailure(eof, everConnected.get(), shuttingDown.get())) {
+                        val peerExited = !isPeerAlive()
+                        when (classifyIoFailure(eof, everConnected.get(), shuttingDown.get(), peerExited = peerExited)) {
                             HwBridgeIoDisposition.BENIGN_SHUTDOWN -> {
-                                logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] peer closed cleanly during shutdown (${eof.message})")
+                                val reason = if (shuttingDown.get()) "shutdown" else "QEMU exit"
+                                logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] peer closed cleanly during $reason (${eof.message})")
                                 break
                             }
                             else -> recordError("Peer closed hwbridge socket: ${eof.message}")
@@ -289,9 +293,11 @@ class SnapHwBridgeClient {
                     }
                 } catch (io: IOException) {
                     if (running.get()) {
-                        when (classifyIoFailure(io, everConnected.get(), shuttingDown.get())) {
+                        val peerExited = !isPeerAlive()
+                        when (classifyIoFailure(io, everConnected.get(), shuttingDown.get(), peerExited = peerExited)) {
                             HwBridgeIoDisposition.BENIGN_SHUTDOWN -> {
-                                logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] disconnected cleanly during shutdown (${io.message})")
+                                val reason = if (shuttingDown.get()) "shutdown" else "QEMU exit"
+                                logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] disconnected cleanly during $reason (${io.message})")
                                 break
                             }
                             HwBridgeIoDisposition.BENIGN_STARTUP_WAIT -> {
@@ -342,12 +348,22 @@ class SnapHwBridgeClient {
         internal fun classifyIoFailure(
             throwable: Throwable,
             everConnected: Boolean,
-            isShuttingDown: Boolean
+            isShuttingDown: Boolean,
+            peerExited: Boolean = false
         ): HwBridgeIoDisposition {
             if (isShuttingDown) {
                 return HwBridgeIoDisposition.BENIGN_SHUTDOWN
             }
             val msg = throwable.message?.lowercase(Locale.ROOT).orEmpty()
+            val isPeerDisconnect = throwable is EOFException ||
+                msg.contains("econnreset") ||
+                msg.contains("connection reset") ||
+                msg.contains("broken pipe") ||
+                msg.contains("epipe") ||
+                msg.contains("eof")
+            if (everConnected && peerExited && isPeerDisconnect) {
+                return HwBridgeIoDisposition.BENIGN_SHUTDOWN
+            }
             if (!everConnected && (msg.contains("enoent") || msg.contains("no such file or directory"))) {
                 return HwBridgeIoDisposition.BENIGN_STARTUP_WAIT
             }

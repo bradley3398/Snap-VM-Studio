@@ -1449,8 +1449,12 @@ class AvfAndEnginesUnitTest {
     @Test
     fun `Wine on-demand packs use official upstream HTTPS installers with zero exe or msi bundled in APK assets`() {
         // Verify APK assets directory contains zero proprietary .exe or .msi installers
-        // (allow only the first-party open-source CI-compiled qemu/display/snapvm_res.exe helper).
-        val allowedFirstPartyHelpers = setOf("qemu/display/snapvm_res.exe")
+        // (allow only the first-party open-source CI-compiled qemu/display helpers).
+        val allowedFirstPartyHelpers = setOf(
+            "qemu/display/snapvm_res.exe",
+            "qemu/display/SnapVMStudio.exe",
+            "qemu/display/SnapVMStudio_x86.exe"
+        )
         val assetsDir = File("src/main/assets")
         if (assetsDir.exists()) {
             val bundledBinaries = assetsDir.walkTopDown()

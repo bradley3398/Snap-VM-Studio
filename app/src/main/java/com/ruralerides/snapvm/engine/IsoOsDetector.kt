@@ -471,9 +471,9 @@ object IsoOsDetector {
                 recommendedDiskSizeGb = 24,
                 bootloaderMode = "SEABIOS_LEGACY",
                 cpuModel = "core2duo",
-                vgaCard = "std",
-                enable3dAcceleration = false,
-                gpuAccelMode = "VIRTIO_2D",
+                vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+                enable3dAcceleration = true,
+                gpuAccelMode = QemuNextGenGpuAndAeroEngine.VMVGA_VGPU_MODE_9,
                 storageController = "ide",
                 nicModel = "rtl8139",
                 audioDevice = "AC97",
@@ -487,7 +487,7 @@ object IsoOsDetector {
                 displayResolution = "1024x768",
                 inlineDiskNameHint = "winxp_x64_root",
                 recommendedVmName = if (isServer2003) "Windows Server 2003 x64" else "Windows XP Professional x64",
-                hardwareSummary = "x86_64 • core2duo • SeaBIOS • IDE (i440FX PC) • Std VGA • RTL8139 • AC97 • 2 GB RAM",
+                hardwareSummary = "x86_64 • core2duo • SeaBIOS • IDE (i440FX PC) • VMVGA vgpu=9 • RTL8139 • AC97 • 2 GB RAM",
                 legacyXpAcpiMode = true
             )
         }
@@ -773,9 +773,17 @@ object IsoOsDetector {
                 recommendedDiskSizeGb = 64,
                 bootloaderMode = "UEFI_EDK2",
                 cpuModel = "AUTO_FAST",
-                vgaCard = "virtio-vga",
-                enable3dAcceleration = false,
-                gpuAccelMode = "VIRTIO_2D",
+                vgaCard = if (winArch == QemuCommandBuilder.ARCH_X86_64) {
+                    QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK
+                } else {
+                    "virtio-vga"
+                },
+                enable3dAcceleration = winArch == QemuCommandBuilder.ARCH_X86_64,
+                gpuAccelMode = if (winArch == QemuCommandBuilder.ARCH_X86_64) {
+                    QemuNextGenGpuAndAeroEngine.VMVGA_VGPU_MODE_10
+                } else {
+                    "VIRTIO_2D"
+                },
                 storageController = if (winArch == QemuCommandBuilder.ARCH_I386) "ahci" else "nvme",
                 nicModel = "e1000e",
                 audioDevice = "intel-hda",
@@ -786,7 +794,7 @@ object IsoOsDetector {
                 displayResolution = "1280x720",
                 inlineDiskNameHint = if (isWin11) "win11_x64_root" else "win10_x64_root",
                 recommendedVmName = modernTitle,
-                hardwareSummary = "$winArch • UEFI EDK2 • ${if (winArch == QemuCommandBuilder.ARCH_I386) "AHCI" else "NVMe"} • VirtIO-VGA • e1000e • xHCI • HDA"
+                hardwareSummary = "$winArch • UEFI EDK2 • ${if (winArch == QemuCommandBuilder.ARCH_I386) "AHCI • VirtIO-VGA" else "NVMe • VMVGA vgpu=10"} • e1000e • xHCI • HDA"
             )
         }
 

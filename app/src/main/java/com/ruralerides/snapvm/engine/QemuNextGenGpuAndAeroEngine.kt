@@ -107,22 +107,26 @@ object QemuNextGenGpuAndAeroEngine {
      * Capping BAR1 at 256 MB (Auto = 128 MB) still provides 640–768 MB total SVGA memory safely.
      */
     const val VMVGA_MAX_SAFE_BAR1_VRAM_MB = 256
+    const val VMVGA_MAX_Q35_MODERN_VRAM_MB = 512
 
     fun resolveEffectiveVramMb(
         vgaCard: String,
         requestedVramMb: Int,
-        isAero3dActive: Boolean
+        isAero3dActive: Boolean,
+        vgpuGeneration: Int = 9
     ): Int {
         val normalized = normalizeVramMb(requestedVramMb)
         if (normalized > 0) {
             return if (vgaCard == CARD_VMVGA_AERO_DXVK) {
-                normalized.coerceAtMost(VMVGA_MAX_SAFE_BAR1_VRAM_MB)
+                val cap = if (vgpuGeneration >= 10) VMVGA_MAX_Q35_MODERN_VRAM_MB else VMVGA_MAX_SAFE_BAR1_VRAM_MB
+                normalized.coerceAtMost(cap)
             } else {
                 normalized
             }
         }
         return when (vgaCard) {
-            CARD_VMVGA_AERO_DXVK, "vmware-svga-3d", "win7-aero-svga3d" -> 128
+            CARD_VMVGA_AERO_DXVK -> if (vgpuGeneration >= 10) 256 else 128
+            "vmware-svga-3d", "win7-aero-svga3d" -> 128
             "vmware-svga", "intel-hd-graphics" -> if (isAero3dActive) 128 else 64
             "qxl-vga", "qxl", "intel-gvt-vgpu" -> 64
             else -> 16
@@ -953,7 +957,17 @@ object QemuNextGenGpuAndAeroEngine {
         appendLine("2. Run: sh VMWGFX_CHECK.SH to verify the inbox vmwgfx driver and /dev/dri/renderD128.")
     }
 
+    const val GUEST_STUDIO_AUTORUN_INF: String =
+        "[AutoRun]\r\n" +
+            "icon=SnapVMStudio.exe,0\r\n" +
+            "label=SnapVM Guest Studio (Rural ERides)\r\n" +
+            "open=SnapVMStudio.exe\r\n" +
+            "action=Launch SnapVM Guest Studio - Bradley Callison\r\n"
+
     internal val BUNDLED_WIN7_DISPLAY_HELPERS: List<String> = listOf(
+        "SnapVMStudio.exe",
+        "SnapVMStudio_x86.exe",
+        "autorun.inf",
         "snapvm_res.exe",
         "ADD_ULTRAWIDE_WIN7.CMD",
         "ADD_ULTRAWIDE_WIN7.PS1",
@@ -963,8 +977,9 @@ object QemuNextGenGpuAndAeroEngine {
     )
 
     /**
-     * Loads bundled open-source Windows 7 display helpers (including CI-compiled `snapvm_res.exe`
-     * when present) from `assets/qemu/display/` (falling back to extracted `qemu-share/display/`).
+     * Loads bundled open-source SnapVM Guest Studio & Windows display helpers (including CI-compiled
+     * `SnapVMStudio.exe`, `SnapVMStudio_x86.exe`, and `snapvm_res.exe` when present) from
+     * `assets/qemu/display/` (falling back to extracted `qemu-share/display/`).
      */
     fun loadBundledDisplayHelperFiles(context: Context): Map<String, ByteArray> {
         val loaded = linkedMapOf<String, ByteArray>()
@@ -983,12 +998,16 @@ object QemuNextGenGpuAndAeroEngine {
                 loaded[name] = bytes
             }
         }
+        if (!loaded.containsKey("autorun.inf")) {
+            loaded["autorun.inf"] = GUEST_STUDIO_AUTORUN_INF.toByteArray(StandardCharsets.US_ASCII)
+        }
         return loaded
     }
 
     /**
-     * Copies `snapvm_res.exe` and Windows 7 ultrawide display helper scripts into
-     * `<sharedFolderHostPath>/SnapVM_Display/` so Windows guests can run them over `hostshare`.
+     * Copies `SnapVMStudio.exe`, `SnapVMStudio_x86.exe`, `snapvm_res.exe`, `autorun.inf`, and
+     * Windows ultrawide display helper scripts into BOTH `<sharedFolderHostPath>/SnapVM_Studio/`
+     * and `<sharedFolderHostPath>/SnapVM_Display/` so any Windows guest can launch them over `hostshare`.
      */
     fun stageDisplayHelpersToSharedFolder(context: Context, sharedFolderHostPath: String?): Int {
         if (sharedFolderHostPath.isNullOrBlank()) return 0
@@ -996,17 +1015,22 @@ object QemuNextGenGpuAndAeroEngine {
         if (!rootDir.isDirectory || !rootDir.canWrite()) return 0
         val helpers = loadBundledDisplayHelperFiles(context)
         if (helpers.isEmpty()) return 0
-        val targetDir = File(rootDir, "SnapVM_Display").apply { runCatching { mkdirs() } }
-        if (!targetDir.isDirectory) return 0
+        val targetDirs = listOf(
+            File(rootDir, "SnapVM_Studio").apply { runCatching { mkdirs() } },
+            File(rootDir, "SnapVM_Display").apply { runCatching { mkdirs() } }
+        ).filter { it.isDirectory }
+        if (targetDirs.isEmpty()) return 0
         var staged = 0
-        helpers.forEach { (name, bytes) ->
-            val dst = File(targetDir, name)
-            if (!dst.isFile || dst.length() != bytes.size.toLong()) {
-                val ok = runCatching {
-                    dst.writeBytes(bytes)
-                    true
-                }.getOrDefault(false)
-                if (ok) staged++
+        for (dir in targetDirs) {
+            helpers.forEach { (name, bytes) ->
+                val dst = File(dir, name)
+                if (!dst.isFile || dst.length() != bytes.size.toLong()) {
+                    val ok = runCatching {
+                        dst.writeBytes(bytes)
+                        true
+                    }.getOrDefault(false)
+                    if (ok) staged++
+                }
             }
         }
         return staged
@@ -1014,7 +1038,8 @@ object QemuNextGenGpuAndAeroEngine {
 
     /**
      * Automatically refreshes an existing `aerotools_*.iso` on disk if the APK now bundles
-     * `snapvm_res.exe` (or updated Win7 display helpers) that are not yet inside that ISO.
+     * `SnapVMStudio.exe`, `snapvm_res.exe`, `autorun.inf`, or updated Win7 display helpers
+     * that are not yet inside that ISO.
      */
     fun refreshAeroHelperIsoIfStale(context: Context, isoPath: String?, vmId: Int): Boolean {
         if (isoPath.isNullOrBlank()) return false
@@ -1026,13 +1051,16 @@ object QemuNextGenGpuAndAeroEngine {
         }
         val helpers = loadBundledDisplayHelperFiles(context)
         if (helpers.isEmpty()) return false
-        val hasExeInBundle = helpers.containsKey("snapvm_res.exe")
         val isoBytes = runCatching { isoFile.readBytes() }.getOrNull() ?: return false
         val isoText = String(isoBytes, StandardCharsets.ISO_8859_1)
-        val missingExe = hasExeInBundle && !isoText.contains("snapvm_res.exe", ignoreCase = true)
+        val missingStudio = helpers.containsKey("SnapVMStudio.exe") &&
+            !isoText.contains("SnapVMStudio", ignoreCase = true)
+        val missingExe = helpers.containsKey("snapvm_res.exe") &&
+            !isoText.contains("snapvm_res.exe", ignoreCase = true)
+        val missingAutorun = !isoText.contains("autorun.inf", ignoreCase = true)
         val missingUltrawide = helpers.containsKey("ADD_ULTRAWIDE_WIN7.CMD") &&
             !isoText.contains("ADD_ULTRAWIDE_WIN7.CMD", ignoreCase = true)
-        if (!missingExe && !missingUltrawide) return false
+        if (!missingStudio && !missingExe && !missingAutorun && !missingUltrawide) return false
         val tag = isoFile.name
             .removePrefix("aerotools_")
             .removeSuffix(".iso")
@@ -1044,10 +1072,10 @@ object QemuNextGenGpuAndAeroEngine {
     }
 
     /**
-     * Packages `SETUP_AERO.CMD`, `INSTALL_STANDALONE_INF.CMD`, `VMWGFX_CHECK.SH`,
-     * `README_AERO_DRIVERS.TXT`, and bundled Windows 7 display helpers (including `snapvm_res.exe`,
-     * `ADD_ULTRAWIDE_WIN7.CMD/.PS1`, `RESTORE_WIN7_DISPLAY.CMD`, and `PROBE_MODES_WIN7.CMD/.PS1`)
-     * into a mountable `AEROTOOLS` ISO-9660 CD.
+     * Packages `SnapVMStudio.exe`, `SnapVMStudio_x86.exe`, `autorun.inf`, `SETUP_AERO.CMD`,
+     * `INSTALL_STANDALONE_INF.CMD`, `VMWGFX_CHECK.SH`, `README_AERO_DRIVERS.TXT`, and bundled
+     * Windows display helpers (`snapvm_res.exe`, `ADD_ULTRAWIDE_WIN7.CMD/.PS1`, etc.) into
+     * a mountable `AEROTOOLS` ISO-9660 CD.
      */
     fun generateAeroHelperIso(
         context: Context,
@@ -1062,6 +1090,7 @@ object QemuNextGenGpuAndAeroEngine {
         val linuxCheckText = generateLinuxVmwgfxCheckScript()
         val readmeText = generateAeroDriverReadme()
         val rawFiles = linkedMapOf<String, ByteArray>(
+            "autorun.inf" to GUEST_STUDIO_AUTORUN_INF.toByteArray(StandardCharsets.US_ASCII),
             "SETUP_AERO.CMD" to cmdText.toByteArray(StandardCharsets.UTF_8),
             "INSTALL_STANDALONE_INF.CMD" to installInfText.toByteArray(StandardCharsets.UTF_8),
             "VMWGFX_CHECK.SH" to linuxCheckText.toByteArray(StandardCharsets.UTF_8),

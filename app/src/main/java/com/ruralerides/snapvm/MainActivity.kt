@@ -2565,6 +2565,7 @@ private fun SnapVmDisplayTabHost(
     val pointerSpeedScale by vmViewModel.pointerSpeedScale.collectAsStateWithLifecycle()
     val touchCalibration by vmViewModel.touchCalibration.collectAsStateWithLifecycle()
     val showPerfHudByDefault by vmViewModel.showPerfHudByDefault.collectAsStateWithLifecycle()
+    val snapDriversIsoResult by vmViewModel.snapDriversIsoResult.collectAsStateWithLifecycle()
     var showVmProTools by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -2639,6 +2640,10 @@ private fun SnapVmDisplayTabHost(
         onMountVirtioDriversClick = { vmViewModel.mountVirtioDriversIsoForVm(activeVm) },
         onMountCustomDriverIsoClick = onMountCustomDriverIsoClick,
         onEjectCustomDriverIsoClick = onEjectCustomDriverIsoClick,
+        snapDriversIsoReady = remember(activeVm?.id, activeVm?.customDriverIsoUri, snapDriversIsoResult) {
+            vmViewModel.isSnapDriversIsoReady()
+        },
+        onMountSnapDriversIsoClick = { vmViewModel.mountSnapDriversIsoForVm(activeVm) },
         onMountQuickQxlDriverClick = { vmViewModel.mountQuickQxlDriverIsoForVm(activeVm) },
         onMountDiskClick = onMountDiskClick,
         onRelaunchVmClick = { vmViewModel.relaunchActiveVm() },

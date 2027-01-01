@@ -61,7 +61,17 @@ class QemuProcessManager(
     private val qmpClient = QmpClient()
     private val audioBridge = AndroidAudioStreamBridge(scope)
     private val batteryBridge = HostBatteryAndPowerBridge(context)
-    private val hwBridgeClient = SnapHwBridgeClient()
+    private val hwBridgeClient = SnapHwBridgeClient(
+        isPeerAlive = {
+            val proc = currentProcess ?: return@SnapHwBridgeClient false
+            try {
+                proc.exitValue()
+                false
+            } catch (_: IllegalThreadStateException) {
+                true
+            }
+        }
+    )
     private val gamepadXInputBridge = com.ruralerides.snapvm.core.input.SnapGamepadXInputBridge()
     private val webcamBridge = PhoneCameraWebcamBridge(context, scope)
     private val adBlockDnsServer = LocalAdBlockDnsServer()
@@ -142,6 +152,9 @@ class QemuProcessManager(
     private var vncTcpBridgeJob: Job? = null
     private var vncTcpBridgePort: Int = -1
     private val vncTcpBridgeClients = java.util.concurrent.ConcurrentHashMap.newKeySet<java.net.Socket>()
+
+    @Volatile
+    private var guestRelayServer: SnapGuestRelayServer? = null
 
     private val _activeQgaSocketPath = MutableStateFlow<String?>(null)
     val activeQgaSocketPath: StateFlow<String?> = _activeQgaSocketPath.asStateFlow()
@@ -781,9 +794,10 @@ class QemuProcessManager(
                     sharedFolderHostPath = sharedFolderHostPath
                 )
                 if (stagedHelpers > 0) {
-                    appendLog("SYSTEM", "[DISPLAY-HELPERS] Staged $stagedHelpers Win7 display helper(s) into hostshare/SnapVM_Display/")
+                    appendLog("SYSTEM", "[DISPLAY-HELPERS] Staged $stagedHelpers SnapVM Guest Studio & display helper(s) into hostshare/SnapVM_Studio/ & hostshare/SnapVM_Display/")
                 }
             }
+            startGuestRelayServer(vm, File(sharedFolderHostPath))
 
             val qmpSocketFile = File(vmRuntimeDir, "qmp_vm_${vm.id}.sock")
             if (qmpSocketFile.exists()) qmpSocketFile.delete()
@@ -1079,7 +1093,7 @@ class QemuProcessManager(
             val targetBinaryName = QemuCommandBuilder.binaryFileNameForVm(
                 vm = targetSelectionVm,
                 nativeLibraryDir = preFlight.nativeLibraryDir,
-                isLegacyXpOr9x = QemuCommandBuilder.isLegacyXpOrPreVistaWindows(targetSelectionVm, primaryPathForEngine, driverTarget?.pathForQemu)
+                isLegacyXpOr9x = QemuCommandBuilder.isWin95Or98MeOnly(targetSelectionVm, primaryPathForEngine, driverTarget?.pathForQemu)
             )
             val usesVmvgaSideBySideBinary = targetBinaryName == QemuNextGenGpuAndAeroEngine.VMVGA_QEMU_X86_64_BINARY
             val targetBinFile = File(preFlight.nativeLibraryDir, targetBinaryName)
@@ -1510,7 +1524,7 @@ class QemuProcessManager(
             val tbCfgLabel = if (effectiveVmForPlan.tcgTbSizeMb <= 0) "Auto" else "${effectiveVmForPlan.tcgTbSizeMb}MB"
             appendLog(
                 "SYSTEM",
-                "[RAM-ALIGN] Launched guest -m=${activeLaunchedRamMb}MB, tb-size=$tbLabel (configured=$tbCfgLabel, host MemAvailable=${hostHeadroomNow.memAvailableMb}MB, configuredRam=${effectiveVm.ramLimitMb}MB)"
+                "[RAM-ALIGN] Launched guest -m=${activeLaunchedRamMb}MB, tb-size=$tbLabel (configuredTb=$tbCfgLabel, host MemAvailable=${hostHeadroomNow.memAvailableMb}MB, configuredRam=${effectiveVm.ramLimitMb}MB)"
             )
 
             val cmdString = plan.commandArgs.joinToString(" ")
@@ -2468,26 +2482,27 @@ class QemuProcessManager(
                                     ) {
                                         _liveDisplayPathMode.value = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
                                     }
+                                    val annotatedText = annotateWddmAhbSampleLine(text)
                                     when {
                                         isBenignWarning -> {
                                             val tag = when {
                                                 low.contains("spice") || low.contains("vd_interface") -> "[SPICE]"
-                                                text.trimStart().startsWith("info:", ignoreCase = true) ||
-                                                    text.trimStart().startsWith("warn:", ignoreCase = true) -> "[DXVK]"
-                                                text.startsWith("[SNAPVM-") -> ""
+                                                annotatedText.trimStart().startsWith("info:", ignoreCase = true) ||
+                                                    annotatedText.trimStart().startsWith("warn:", ignoreCase = true) -> "[DXVK]"
+                                                annotatedText.startsWith("[SNAPVM-") -> ""
                                                 else -> "[TCG]"
                                             }
-                                            appendLog("SYSTEM", if (tag.isEmpty()) text else "$tag $text")
+                                            appendLog("SYSTEM", if (tag.isEmpty()) annotatedText else "$tag $annotatedText")
                                         }
                                         isGlError -> {
-                                            appendLog("EGL_ERR", text)
-                                            _lastError.value = "EGL/VirGL 3D Error: $text"
+                                            appendLog("EGL_ERR", annotatedText)
+                                            _lastError.value = "EGL/VirGL 3D Error: $annotatedText"
                                         }
                                         isGlOrEglLine -> {
-                                            appendLog("VIRGL", text)
+                                            appendLog("VIRGL", annotatedText)
                                         }
                                         else -> {
-                                            appendLog("STDERR", text)
+                                            appendLog("STDERR", annotatedText)
                                         }
                                     }
                                 }
@@ -3607,11 +3622,14 @@ class QemuProcessManager(
 
     private val thermalSchedulingLock = Any()
     private var thermalSchedulingJob: Job? = null
+    @Volatile
+    private var lastThermalThrottleAppliedMs: Long = 0L
 
     /**
      * Dynamically dials down live QEMU worker thread priority and migrates threads onto Little/Efficiency cores
      * during automated thermal throttling, or restores Prime/Big-core affinity once the device cools down.
-     * Transitions are serialized so overlapping coroutines cannot race on thread priority or `taskset`.
+     * Transitions are serialized so overlapping coroutines cannot race on thread priority or `taskset`,
+     * and audio/HDA/AAudio threads stay strictly exempt on both throttle and restore.
      */
     fun applyThermalScheduling(
         throttled: Boolean,
@@ -3627,6 +3645,7 @@ class QemuProcessManager(
                 previousJob?.cancelAndJoin()
                 if (_activePid.value != pid || currentProcess == null) return@launch
                 if (throttled) {
+                    lastThermalThrottleAppliedMs = System.currentTimeMillis()
                     val prioResult = setProcessThreadsPriority(pid, 4, protectAudioThreads = true)
                     val (effCores, effMask) = ProcTelemetryReader.readEfficiencyCpuMask()
                     val pinnedEff = pinProcessTreeToMask(pid, effMask, skipAudioThreads = true)
@@ -3637,16 +3656,30 @@ class QemuProcessManager(
                             detailSuffix
                     )
                 } else {
-                    val prioResult = setProcessThreadsPriority(pid, QEMU_WORKER_TARGET_NICE, protectAudioThreads = false)
+                    val sinceThrottleMs = System.currentTimeMillis() - lastThermalThrottleAppliedMs
+                    if (lastThermalThrottleAppliedMs > 0L && sinceThrottleMs < ThermalThrottleGovernor.MIN_THROTTLE_DWELL_MS) {
+                        appendLog(
+                            "THERMAL",
+                            "Thermal Restore deferred (cooldown ${sinceThrottleMs / 1000}s < ${ThermalThrottleGovernor.MIN_THROTTLE_DWELL_MS / 1000}s)$detailSuffix"
+                        )
+                        return@launch
+                    }
+                    val prioResult = setProcessThreadsPriority(pid, QEMU_WORKER_TARGET_NICE, protectAudioThreads = true)
                     if (pinBigCoresOnRestore) {
                         val (fastCores, fastMask) = ProcTelemetryReader.readPerformanceCpuMask()
-                        pinProcessTreeToMask(pid, fastMask, skipAudioThreads = false)
-                        appendLog("THERMAL", "Thermal Cooled: restored ${prioResult.updatedCount} threads & Big-Core affinity $fastCores ($fastMask)$detailSuffix")
+                        pinProcessTreeToMask(pid, fastMask, skipAudioThreads = true)
+                        appendLog(
+                            "THERMAL",
+                            "Thermal Cooled: restored ${prioResult.updatedCount} threads (protectedAudio=${prioResult.protectedAudioCount}) & Big-Core affinity $fastCores ($fastMask)$detailSuffix"
+                        )
                     } else {
                         val allCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 32)
                         val allMask = "0x${((1L shl allCores) - 1L).toString(16)}"
-                        pinProcessTreeToMask(pid, allMask, skipAudioThreads = false)
-                        appendLog("THERMAL", "Thermal Cooled: restored normal scheduler priority on ${prioResult.updatedCount} threads$detailSuffix")
+                        pinProcessTreeToMask(pid, allMask, skipAudioThreads = true)
+                        appendLog(
+                            "THERMAL",
+                            "Thermal Cooled: restored normal scheduler priority on ${prioResult.updatedCount} threads (protectedAudio=${prioResult.protectedAudioCount})$detailSuffix"
+                        )
                     }
                 }
             }
@@ -3983,6 +4016,7 @@ class QemuProcessManager(
         batteryBridge.stopMonitoring()
         gamepadXInputBridge.setOnStatePacketListener(null)
         gamepadXInputBridge.detachInputManager()
+        hwBridgeClient.markShuttingDown()
         hwBridgeClient.stop()
         stopAllUsbRedirSessions()
         webcamBridge.stop()
@@ -4223,6 +4257,75 @@ class QemuProcessManager(
         vncTcpBridgeClients.clear()
         vncTcpBridgeJob?.cancel()
         vncTcpBridgeJob = null
+        stopGuestRelayServer()
+    }
+
+    private fun startGuestRelayServer(vm: VirtualMachineEntity, sharedDir: File) {
+        stopGuestRelayServer()
+        val cacheDir = File(context.cacheDir, "snapvm_relay_downloads").apply { runCatching { mkdirs() } }
+        val relay = SnapGuestRelayServer(
+            sharedFabricDir = sharedDir,
+            downloadCacheDir = cacheDir,
+            bindPort = SnapGuestRelayServer.DEFAULT_PORT,
+            hostInfoProvider = {
+                val am = runCatching { context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager }.getOrNull()
+                val memInfo = android.app.ActivityManager.MemoryInfo()
+                runCatching { am?.getMemoryInfo(memInfo) }
+                val bm = runCatching { context.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager }.getOrNull()
+                val batPct = runCatching { bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) }.getOrNull()
+                    ?.takeIf { it in 0..100 } ?: 100
+                val isCharging = runCatching { bm?.isCharging }.getOrNull() ?: true
+                val pathLabel = when (_liveDisplayPathMode.value) {
+                    LiveDisplayPathMode.MEMFD_2D_SAFE -> "QGE 2D-memfd Safe"
+                    LiveDisplayPathMode.VNC_FALLBACK -> "VNC Fallback"
+                    else -> "QGE 3D-AHB"
+                }
+                RelayHostInfoSnapshot(
+                    gpuName = runCatching {
+                        VulkanDriverManager.probeHostGpu(allowEglProbe = false).rendererString
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Adreno / Vulkan GPU",
+                    viewportWidth = SnapGuestRelayServer.liveViewportWidth,
+                    viewportHeight = SnapGuestRelayServer.liveViewportHeight,
+                    batteryPercent = batPct,
+                    isCharging = isCharging,
+                    hostTotalRamMb = (memInfo.totalMem / (1024L * 1024L)).coerceAtLeast(1024L),
+                    hostAvailableRamMb = (memInfo.availMem / (1024L * 1024L)).coerceAtLeast(256L),
+                    socTempC = SnapGuestRelayServer.liveSocTempC,
+                    displayPath = pathLabel,
+                    targetHz = SnapGuestRelayServer.liveTargetHz,
+                    vmId = vm.id,
+                    vmName = vm.name
+                )
+            },
+            snapshotBridgeProvider = {
+                val qmpSock = _activeQmpSocketPath.value ?: return@SnapGuestRelayServer null
+                object : RelaySnapshotBridge {
+                    override fun listSnapshots(): Pair<Boolean, List<QmpVmSnapshotInfo>> =
+                        kotlinx.coroutines.runBlocking { qmpClient.listSnapshots(qmpSock) }
+
+                    override fun saveSnapshot(label: String): QmpResponse =
+                        kotlinx.coroutines.runBlocking { qmpClient.saveSnapshot(qmpSock, label) }
+
+                    override fun deleteSnapshot(label: String): QmpResponse =
+                        kotlinx.coroutines.runBlocking { qmpClient.deleteSnapshot(qmpSock, label) }
+                }
+            },
+            openUrlHandler = { url -> SnapGuestRelayServer.openUrlOnAndroidHost(context, url) },
+            logCallback = { level, msg -> appendLog(level, msg) }
+        )
+        if (relay.start()) {
+            guestRelayServer = relay
+            SnapGuestRelayServer.setActiveRelay(relay)
+        }
+    }
+
+    private fun stopGuestRelayServer() {
+        val current = guestRelayServer
+        guestRelayServer = null
+        if (current != null) {
+            SnapGuestRelayServer.setActiveRelay(null)
+            runCatching { current.stop() }
+        }
     }
 
     private fun acquireCpuWakeLock() {
@@ -4247,13 +4350,21 @@ class QemuProcessManager(
         cpuWakeLock = null
     }
 
-    private fun boostProcessThreadsPriority(pid: Int): Int {
+    private fun boostProcessThreadsPriority(pid: Int, protectAudioThreads: Boolean = true): ThreadPriorityResult {
         var boostedCount = 0
+        var protectedAudioCount = 0
         val priorityLadder = resolveQemuWorkerPriorityLadder()
         try {
             val taskDir = File("/proc/$pid/task")
             val tids = taskDir.listFiles()?.mapNotNull { it.name.toIntOrNull() } ?: listOf(pid)
             for (tid in tids) {
+                if (protectAudioThreads) {
+                    val comm = runCatching { File(taskDir, "$tid/comm").readText() }.getOrNull()
+                    if (isAudioThreadComm(comm)) {
+                        protectedAudioCount++
+                        continue
+                    }
+                }
                 for (prio in priorityLadder) {
                     val applied = try {
                         AndroidProcess.setThreadPriority(tid, prio)
@@ -4269,7 +4380,7 @@ class QemuProcessManager(
             }
         } catch (_: Exception) {
         }
-        return boostedCount
+        return ThreadPriorityResult(updatedCount = boostedCount, protectedAudioCount = protectedAudioCount)
     }
 
     private fun setProcessThreadsPriority(
@@ -4278,7 +4389,7 @@ class QemuProcessManager(
         protectAudioThreads: Boolean = true
     ): ThreadPriorityResult {
         if (nicePriority < 0) {
-            return ThreadPriorityResult(updatedCount = boostProcessThreadsPriority(pid), protectedAudioCount = 0)
+            return boostProcessThreadsPriority(pid, protectAudioThreads = protectAudioThreads)
         }
         return try {
             applyPriorityToTaskThreads(
@@ -4779,6 +4890,18 @@ class QemuProcessManager(
             val normalized = comm?.trim()?.lowercase(Locale.ROOT).orEmpty()
             if (normalized.isEmpty()) return false
             return AUDIO_THREAD_COMM_KEYWORDS.any { normalized.contains(it) }
+        }
+
+        internal fun annotateWddmAhbSampleLine(line: String): String {
+            return if (line.contains("[SNAPVM-QGE-DIAG]") &&
+                line.contains("wddm_sample") &&
+                line.contains("nonZero=-1/0") &&
+                !line.contains("sampleMode=")
+            ) {
+                "$line sampleMode=3D_AHB_ZERO_COPY (CPU readback skipped)"
+            } else {
+                line
+            }
         }
 
         internal fun applyPriorityToTaskThreads(

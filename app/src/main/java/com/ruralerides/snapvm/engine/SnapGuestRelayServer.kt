@@ -1,0 +1,1270 @@
+package com.ruralerides.snapvm.engine
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import com.ruralerides.snapvm.BuildConfig
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.URL
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.HttpsURLConnection
+
+private fun safeBuildString(defaultVal: String, getter: () -> String?): String =
+    runCatching { getter()?.takeIf { it.isNotBlank() } }.getOrNull() ?: defaultVal
+
+data class RelayHostInfoSnapshot(
+    val deviceModel: String = safeBuildString("Android Device") { Build.MODEL },
+    val manufacturer: String = safeBuildString("Android") { Build.MANUFACTURER },
+    val socName: String = safeBuildString("ARM64 SoC") {
+        if (Build.VERSION.SDK_INT >= 31 && !Build.SOC_MODEL.isNullOrBlank()) Build.SOC_MODEL else Build.HARDWARE
+    },
+    val gpuName: String = "Adreno / Vulkan GPU",
+    val viewportWidth: Int = 1280,
+    val viewportHeight: Int = 720,
+    val batteryPercent: Int = 100,
+    val isCharging: Boolean = true,
+    val hostTotalRamMb: Long = 8192L,
+    val hostAvailableRamMb: Long = 4096L,
+    val socTempC: Float = 0f,
+    val displayPath: String = "QGE 3D-AHB",
+    val targetHz: Int = 60,
+    val vmId: Int = 0,
+    val vmName: String = "SnapVM Guest",
+    val appVersion: String = safeBuildString("1.0") { BuildConfig.VERSION_NAME }
+)
+
+data class RelayContinuityEvent(
+    val seq: Long,
+    val type: String,
+    val title: String,
+    val message: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val url: String = "",
+    val filename: String = "",
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class RelayCatalogPackage(
+    val id: String,
+    val title: String,
+    val category: String,
+    val osMatch: String,
+    val versionLabel: String,
+    val description: String,
+    val fileName: String,
+    val primaryUrl: String,
+    val fallbackUrl: String? = null,
+    val githubRepo: String? = null,
+    val githubAssetPattern: String? = null,
+    val directoryIndexUrl: String? = null,
+    val directoryFilePattern: String? = null
+)
+
+interface RelaySnapshotBridge {
+    fun listSnapshots(): Pair<Boolean, List<QmpVmSnapshotInfo>>
+    fun saveSnapshot(label: String): QmpResponse
+    fun deleteSnapshot(label: String): QmpResponse
+}
+
+/**
+ * Localhost-only (127.0.0.1) Android Host, Continuity, Official TLS 1.3 Software Relay,
+ * Host Share, Screenshot & QMP Snapshot Time-Machine server.
+ *
+ * QEMU SLIRP maps host `127.0.0.1:18745` directly to guest `http://10.0.2.2:18745`,
+ * allowing Windows XP/Vista/7/8/10/11 guests to download verified official packages via Android's
+ * modern TLS 1.3 stack, exchange files with `files/snap_shared_fabric`, receive live viewport
+ * rotation/DeX/battery/thermal events, and drive live QMP snapshots without exposing any LAN port.
+ */
+class SnapGuestRelayServer(
+    private val sharedFabricDir: File,
+    private val downloadCacheDir: File,
+    private val bindPort: Int = DEFAULT_PORT,
+    private val hostInfoProvider: () -> RelayHostInfoSnapshot = { RelayHostInfoSnapshot() },
+    private val snapshotBridgeProvider: () -> RelaySnapshotBridge? = { null },
+    private val openUrlHandler: (String) -> Boolean = { false },
+    private val logCallback: (String, String) -> Unit = { _, _ -> }
+) {
+    private val running = AtomicBoolean(false)
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+    private var acceptExecutor: ExecutorService? = null
+    private var workerExecutor: ExecutorService? = null
+
+    private val eventSeq = AtomicLong(0L)
+    private val events = CopyOnWriteArrayList<RelayContinuityEvent>()
+    private val lastSaveVmAtMs = AtomicLong(0L)
+
+    val actualPort: Int
+        get() = serverSocket?.localPort ?: bindPort
+
+    fun isRunning(): Boolean = running.get()
+
+    @Synchronized
+    fun start(): Boolean {
+        if (running.get()) return true
+        return try {
+            sharedFabricDir.mkdirs()
+            downloadCacheDir.mkdirs()
+            val loopback = InetAddress.getByName("127.0.0.1")
+            val sock = ServerSocket(bindPort, 32, loopback).apply {
+                reuseAddress = true
+                soTimeout = 1500
+            }
+            serverSocket = sock
+            running.set(true)
+            acceptExecutor = Executors.newSingleThreadExecutor { r ->
+                Thread(r, "SnapGuestRelay-Accept").apply { isDaemon = true }
+            }
+            workerExecutor = Executors.newFixedThreadPool(6) { r ->
+                Thread(r, "SnapGuestRelay-Worker").apply { isDaemon = true }
+            }
+            acceptExecutor?.execute { acceptLoop(sock) }
+            logCallback("SYSTEM", "[SNAPVM-RELAY] Listening strictly on 127.0.0.1:${sock.localPort} (guest http://10.0.2.2:${sock.localPort})")
+            true
+        } catch (e: Exception) {
+            running.set(false)
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+            logCallback("STDERR", "[SNAPVM-RELAY] Failed to bind 127.0.0.1:$bindPort: ${e.message}")
+            false
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        if (!running.getAndSet(false)) return
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        runCatching { acceptExecutor?.shutdownNow() }
+        runCatching { workerExecutor?.shutdownNow() }
+        acceptExecutor = null
+        workerExecutor = null
+        logCallback("SYSTEM", "[SNAPVM-RELAY] Stopped localhost relay server.")
+    }
+
+    fun pushContinuityEvent(
+        type: String,
+        title: String,
+        message: String,
+        width: Int = 0,
+        height: Int = 0,
+        url: String = "",
+        filename: String = ""
+    ): RelayContinuityEvent {
+        val evt = RelayContinuityEvent(
+            seq = eventSeq.incrementAndGet(),
+            type = type,
+            title = title,
+            message = message,
+            width = width,
+            height = height,
+            url = url,
+            filename = filename,
+            timestampMs = System.currentTimeMillis()
+        )
+        events.add(evt)
+        while (events.size > MAX_EVENT_HISTORY) {
+            runCatching { events.removeAt(0) }
+        }
+        return evt
+    }
+
+    fun clearEvents() {
+        events.clear()
+    }
+
+    private fun acceptLoop(sock: ServerSocket) {
+        while (running.get() && !sock.isClosed) {
+            try {
+                val client = sock.accept()
+                if (!client.inetAddress.isLoopbackAddress) {
+                    runCatching { client.close() }
+                    continue
+                }
+                client.soTimeout = CLIENT_SOCKET_TIMEOUT_MS
+                workerExecutor?.execute { handleClient(client) }
+            } catch (_: SocketTimeoutException) {
+                // Poll running flag
+            } catch (_: Exception) {
+                if (!running.get()) break
+            }
+        }
+    }
+
+    private fun handleClient(client: Socket) {
+        var output: BufferedOutputStream? = null
+        try {
+            val input = BufferedInputStream(client.getInputStream(), 16 * 1024)
+            output = BufferedOutputStream(client.getOutputStream(), 16 * 1024)
+
+            val requestLine = readAsciiLine(input, MAX_HEADER_LINE_BYTES) ?: return
+            val parts = requestLine.trim().split(' ')
+            if (parts.size < 2) {
+                writeJson(output, 400, "Bad Request", JSONObject().put("error", "Malformed HTTP request line"))
+                return
+            }
+            val method = parts[0].uppercase(Locale.US)
+            val rawTarget = parts[1]
+
+            val headers = linkedMapOf<String, String>()
+            var headerCount = 0
+            while (headerCount < 64) {
+                val line = readAsciiLine(input, MAX_HEADER_LINE_BYTES) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val k = line.substring(0, colon).trim().lowercase(Locale.US)
+                    val v = line.substring(colon + 1).trim()
+                    headers[k] = v
+                }
+                headerCount++
+            }
+
+            val contentLength = headers["content-length"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val qIdx = rawTarget.indexOf('?')
+            val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+            val queryParams = if (qIdx >= 0) parseQueryParams(rawTarget.substring(qIdx + 1)) else emptyMap()
+
+            when {
+                method == "GET" && path == "/api/ping" -> handlePing(output)
+                method == "GET" && path == "/api/hostinfo" -> handleHostInfo(output)
+                method == "GET" && path == "/api/events" -> handleEvents(output, queryParams)
+                method == "GET" && path == "/api/catalog" -> handleCatalog(output)
+                method == "GET" && path == "/api/download" -> handleDownload(output, queryParams)
+                method == "GET" && path == "/api/hostshare/list" -> handleHostShareList(output)
+                method == "GET" && path == "/api/hostshare/get" -> handleHostShareGet(output, queryParams)
+                (method == "POST" || method == "PUT") && path == "/api/hostshare/put" -> handleHostSharePut(input, output, queryParams, contentLength)
+                method == "DELETE" && path == "/api/hostshare/delete" -> handleHostShareDelete(output, queryParams)
+                method == "POST" && path == "/api/screenshot" -> handleScreenshot(input, output, contentLength)
+                method == "POST" && path == "/api/open-url" -> handleOpenUrl(input, output, queryParams, contentLength)
+                method == "GET" && path == "/api/vm/snapshots" -> handleVmSnapshotsList(output)
+                method == "POST" && path == "/api/vm/snapshot" -> handleVmSnapshotCreate(input, output, queryParams, contentLength)
+                method == "DELETE" && path == "/api/vm/snapshot" -> handleVmSnapshotDelete(output, queryParams)
+                else -> writeJson(output, 404, "Not Found", JSONObject().put("error", "Unknown endpoint: $path"))
+            }
+            output.flush()
+        } catch (e: Exception) {
+            logCallback("STDERR", "[SNAPVM-RELAY] Client error: ${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            runCatching { output?.flush() }
+            runCatching { client.shutdownOutput() }
+            runCatching { client.close() }
+        }
+    }
+
+    private fun handlePing(output: OutputStream) {
+        val json = JSONObject()
+            .put("ok", true)
+            .put("relayPort", actualPort)
+            .put("brand", "SnapVM Studio — Created by Bradley Callison \u2022 Rural ERides")
+            .put("timestampMs", System.currentTimeMillis())
+        writeJson(output, 200, "OK", json)
+    }
+
+    private fun handleHostInfo(output: OutputStream) {
+        val snap = runCatching { hostInfoProvider() }.getOrElse { RelayHostInfoSnapshot() }
+        val json = JSONObject()
+            .put("deviceModel", snap.deviceModel)
+            .put("manufacturer", snap.manufacturer)
+            .put("socName", snap.socName)
+            .put("gpuName", snap.gpuName)
+            .put("viewportWidth", snap.viewportWidth)
+            .put("viewportHeight", snap.viewportHeight)
+            .put("batteryPercent", snap.batteryPercent)
+            .put("isCharging", snap.isCharging)
+            .put("hostTotalRamMb", snap.hostTotalRamMb)
+            .put("hostAvailableRamMb", snap.hostAvailableRamMb)
+            .put("socTempC", snap.socTempC.toDouble())
+            .put("displayPath", snap.displayPath)
+            .put("targetHz", snap.targetHz)
+            .put("vmId", snap.vmId)
+            .put("vmName", snap.vmName)
+            .put("appVersion", snap.appVersion)
+            .put("relayPort", actualPort)
+            .put("brand", "SnapVM Studio")
+            .put("author", "Created by Bradley Callison \u2022 Rural ERides")
+            .put("timestampMs", System.currentTimeMillis())
+        writeJson(output, 200, "OK", json)
+    }
+
+    private fun handleEvents(output: OutputStream, queryParams: Map<String, String>) {
+        val since = queryParams["since"]?.toLongOrNull() ?: 0L
+        val arr = JSONArray()
+        for (evt in events) {
+            if (evt.seq > since) {
+                arr.put(
+                    JSONObject()
+                        .put("seq", evt.seq)
+                        .put("type", evt.type)
+                        .put("title", evt.title)
+                        .put("message", evt.message)
+                        .put("width", evt.width)
+                        .put("height", evt.height)
+                        .put("url", evt.url)
+                        .put("filename", evt.filename)
+                        .put("timestampMs", evt.timestampMs)
+                )
+            }
+        }
+        val json = JSONObject()
+            .put("latestSeq", eventSeq.get())
+            .put("events", arr)
+        writeJson(output, 200, "OK", json)
+    }
+
+    private fun handleCatalog(output: OutputStream) {
+        val arr = JSONArray()
+        for (pkg in OFFICIAL_CATALOG) {
+            val cachedFile = File(downloadCacheDir, pkg.fileName)
+            arr.put(
+                JSONObject()
+                    .put("id", pkg.id)
+                    .put("title", pkg.title)
+                    .put("category", pkg.category)
+                    .put("osMatch", pkg.osMatch)
+                    .put("versionLabel", pkg.versionLabel)
+                    .put("description", pkg.description)
+                    .put("fileName", pkg.fileName)
+                    .put("cached", cachedFile.isFile && cachedFile.length() > 1024L)
+                    .put("cachedBytes", if (cachedFile.isFile) cachedFile.length() else 0L)
+            )
+        }
+        val json = JSONObject()
+            .put("count", OFFICIAL_CATALOG.size)
+            .put("packages", arr)
+        writeJson(output, 200, "OK", json)
+    }
+
+    private fun handleDownload(output: OutputStream, queryParams: Map<String, String>) {
+        val pkgId = queryParams["id"]?.trim().orEmpty()
+        val pkg = OFFICIAL_CATALOG_BY_ID[pkgId]
+        if (pkg == null) {
+            writeJson(output, 404, "Not Found", JSONObject().put("error", "Package id not in official allowlist: $pkgId"))
+            return
+        }
+
+        val resolvedUrl = resolvePackageDownloadUrl(pkg)
+        if (resolvedUrl == null || !isAllowedDownloadUrl(resolvedUrl)) {
+            writeJson(output, 502, "Bad Gateway", JSONObject().put("error", "Failed to resolve official HTTPS source for ${pkg.id}"))
+            return
+        }
+
+        val fileName = extractFileNameFromUrl(resolvedUrl, pkg.fileName)
+        val cachedFile = File(downloadCacheDir, fileName)
+        val tmpFile = File(downloadCacheDir, "$fileName.part.${System.currentTimeMillis()}")
+
+        try {
+            if (!cachedFile.isFile || cachedFile.length() < 1024L) {
+                logCallback("SYSTEM", "[SNAPVM-RELAY] Downloading official package ${pkg.id} via Android TLS 1.3...")
+                val dlOk = downloadVerifiedHttpsFile(resolvedUrl, tmpFile)
+                if (!dlOk || !tmpFile.isFile || tmpFile.length() < 1024L) {
+                    runCatching { tmpFile.delete() }
+                    writeJson(output, 502, "Bad Gateway", JSONObject().put("error", "Official HTTPS download failed for ${pkg.id}"))
+                    return
+                }
+                if (cachedFile.exists()) runCatching { cachedFile.delete() }
+                if (!tmpFile.renameTo(cachedFile)) {
+                    tmpFile.copyTo(cachedFile, overwrite = true)
+                    runCatching { tmpFile.delete() }
+                }
+            }
+
+            val sha256 = computeSha256(cachedFile)
+            val length = cachedFile.length()
+            val header = StringBuilder()
+                .append("HTTP/1.1 200 OK\r\n")
+                .append("Content-Type: application/octet-stream\r\n")
+                .append("Content-Length: ").append(length).append("\r\n")
+                .append("Content-Disposition: attachment; filename=\"").append(fileName).append("\"\r\n")
+                .append("X-SnapVM-SHA256: ").append(sha256).append("\r\n")
+                .append("X-SnapVM-Package-Id: ").append(pkg.id).append("\r\n")
+                .append("Connection: close\r\n\r\n")
+                .toString()
+            output.write(header.toByteArray(StandardCharsets.US_ASCII))
+            val buf = ByteArray(64 * 1024)
+            FileInputStream(cachedFile).use { fis ->
+                while (true) {
+                    val n = fis.read(buf)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                }
+            }
+            output.flush()
+            logCallback("SYSTEM", "[SNAPVM-RELAY] Streamed ${pkg.id} ($fileName, $length bytes, sha256=${sha256.take(12)}...) to guest.")
+        } catch (e: Exception) {
+            runCatching { tmpFile.delete() }
+            writeJson(output, 502, "Bad Gateway", JSONObject().put("error", "Relay download exception: ${e.message}"))
+        }
+    }
+
+    private fun resolvePackageDownloadUrl(pkg: RelayCatalogPackage): String? {
+        if (!pkg.githubRepo.isNullOrBlank() && !pkg.githubAssetPattern.isNullOrBlank()) {
+            val ghUrl = resolveLatestGitHubReleaseAsset(pkg.githubRepo, Regex(pkg.githubAssetPattern, RegexOption.IGNORE_CASE))
+            if (ghUrl != null && isAllowedDownloadUrl(ghUrl)) return ghUrl
+        }
+        if (!pkg.directoryIndexUrl.isNullOrBlank() && !pkg.directoryFilePattern.isNullOrBlank()) {
+            val idxUrl = resolveDirectoryListingLatest(pkg.directoryIndexUrl, Regex(pkg.directoryFilePattern, RegexOption.IGNORE_CASE))
+            if (idxUrl != null && isAllowedDownloadUrl(idxUrl)) return idxUrl
+        }
+        if (isAllowedDownloadUrl(pkg.primaryUrl)) return pkg.primaryUrl
+        if (!pkg.fallbackUrl.isNullOrBlank() && isAllowedDownloadUrl(pkg.fallbackUrl)) return pkg.fallbackUrl
+        return null
+    }
+
+    private fun resolveLatestGitHubReleaseAsset(repo: String, assetRegex: Regex): String? {
+        return runCatching {
+            val apiUrl = "https://api.github.com/repos/$repo/releases/latest"
+            val conn = (URL(apiUrl).openConnection() as HttpsURLConnection).apply {
+                connectTimeout = UPSTREAM_CONNECT_TIMEOUT_MS
+                readTimeout = UPSTREAM_READ_TIMEOUT_MS
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                val assets = JSONObject(body).optJSONArray("assets") ?: return@runCatching null
+                for (i in 0 until assets.length()) {
+                    val obj = assets.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "")
+                    val dl = obj.optString("browser_download_url", "")
+                    if (assetRegex.containsMatchIn(name) && isAllowedDownloadUrl(dl)) {
+                        return@runCatching dl
+                    }
+                }
+                null
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun resolveDirectoryListingLatest(indexUrl: String, fileRegex: Regex): String? {
+        return runCatching {
+            val conn = (URL(indexUrl).openConnection() as HttpsURLConnection).apply {
+                connectTimeout = UPSTREAM_CONNECT_TIMEOUT_MS
+                readTimeout = UPSTREAM_READ_TIMEOUT_MS
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val html = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                val matches = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .findAll(html)
+                    .map { it.groupValues[1] }
+                    .filter { fileRegex.containsMatchIn(it) }
+                    .toList()
+                val chosen = matches.lastOrNull() ?: return@runCatching null
+                val baseUri = URI(indexUrl)
+                val resolved = baseUri.resolve(chosen).toString()
+                if (isAllowedDownloadUrl(resolved)) resolved else null
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun downloadVerifiedHttpsFile(initialUrl: String, destFile: File): Boolean {
+        var currentUrl = initialUrl
+        var redirects = 0
+        while (redirects <= MAX_REDIRECTS) {
+            if (!isAllowedDownloadUrl(currentUrl)) return false
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = UPSTREAM_CONNECT_TIMEOUT_MS
+                readTimeout = UPSTREAM_READ_TIMEOUT_MS
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 301..308) {
+                    val loc = conn.getHeaderField("Location") ?: return false
+                    currentUrl = URI(currentUrl).resolve(loc).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) return false
+                val declaredLen = conn.contentLengthLong
+                if (declaredLen > MAX_DOWNLOAD_BYTES) return false
+                var total = 0L
+                val buf = ByteArray(64 * 1024)
+                conn.inputStream.use { ins ->
+                    FileOutputStream(destFile).use { fos ->
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            total += n.toLong()
+                            if (total > MAX_DOWNLOAD_BYTES) return false
+                            fos.write(buf, 0, n)
+                        }
+                    }
+                }
+                return total >= 1024L
+            } finally {
+                conn.disconnect()
+            }
+        }
+        return false
+    }
+
+    private fun handleHostShareList(output: OutputStream) {
+        sharedFabricDir.mkdirs()
+        val baseCanon = runCatching { sharedFabricDir.canonicalFile }.getOrNull()
+        val arr = JSONArray()
+        if (baseCanon != null && baseCanon.isDirectory) {
+            val allFiles = mutableListOf<File>()
+            collectConfinedFiles(baseCanon, baseCanon, allFiles, 0)
+            allFiles.sortedBy { it.relativeTo(baseCanon).invariantSeparatorsPath }.forEach { f ->
+                val rel = f.relativeTo(baseCanon).invariantSeparatorsPath
+                arr.put(
+                    JSONObject()
+                        .put("name", rel)
+                        .put("size", f.length())
+                        .put("modifiedMs", f.lastModified())
+                )
+            }
+        }
+        writeJson(
+            output,
+            200,
+            "OK",
+            JSONObject()
+                .put("count", arr.length())
+                .put("files", arr)
+        )
+    }
+
+    private fun collectConfinedFiles(root: File, current: File, out: MutableList<File>, depth: Int) {
+        if (depth > 4 || out.size >= 500) return
+        val children = current.listFiles() ?: return
+        for (child in children) {
+            if (isSymlinkSafe(child)) continue
+            val canon = runCatching { child.canonicalPath }.getOrNull() ?: continue
+            if (!canon.startsWith(root.path + File.separator)) continue
+            if (child.isDirectory) {
+                collectConfinedFiles(root, child, out, depth + 1)
+            } else if (child.isFile) {
+                out.add(child)
+                if (out.size >= 500) return
+            }
+        }
+    }
+
+    private fun handleHostShareGet(output: OutputStream, queryParams: Map<String, String>) {
+        val rawName = (queryParams["name"] ?: queryParams["path"]).orEmpty()
+        val target = resolveConfinedShareFile(sharedFabricDir, rawName, allowCreateParent = false)
+        if (target == null) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "Invalid or out-of-bounds share path"))
+            return
+        }
+        if (!target.isFile) {
+            writeJson(output, 404, "Not Found", JSONObject().put("error", "Shared file not found"))
+            return
+        }
+        val length = target.length()
+        val header = StringBuilder()
+            .append("HTTP/1.1 200 OK\r\n")
+            .append("Content-Type: application/octet-stream\r\n")
+            .append("Content-Length: ").append(length).append("\r\n")
+            .append("Connection: close\r\n\r\n")
+            .toString()
+        output.write(header.toByteArray(StandardCharsets.US_ASCII))
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(target).use { fis ->
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+            }
+        }
+        output.flush()
+    }
+
+    private fun handleHostSharePut(
+        input: InputStream,
+        output: OutputStream,
+        queryParams: Map<String, String>,
+        contentLength: Long
+    ) {
+        val rawName = (queryParams["name"] ?: queryParams["path"]).orEmpty()
+        if (contentLength > MAX_HOSTSHARE_UPLOAD_BYTES) {
+            writeJson(output, 413, "Payload Too Large", JSONObject().put("error", "File exceeds ${MAX_HOSTSHARE_UPLOAD_BYTES / (1024 * 1024)} MiB upload limit"))
+            return
+        }
+        val target = resolveConfinedShareFile(sharedFabricDir, rawName, allowCreateParent = true)
+        if (target == null) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "Invalid or out-of-bounds share path"))
+            return
+        }
+        target.parentFile?.mkdirs()
+        var remaining = contentLength
+        val buf = ByteArray(64 * 1024)
+        FileOutputStream(target).use { fos ->
+            while (remaining > 0L) {
+                val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                val n = input.read(buf, 0, toRead)
+                if (n <= 0) break
+                fos.write(buf, 0, n)
+                remaining -= n.toLong()
+            }
+        }
+        writeJson(
+            output,
+            200,
+            "OK",
+            JSONObject()
+                .put("ok", true)
+                .put("name", rawName.replace('\\', '/'))
+                .put("bytes", target.length())
+        )
+    }
+
+    private fun handleHostShareDelete(output: OutputStream, queryParams: Map<String, String>) {
+        val rawName = (queryParams["name"] ?: queryParams["path"]).orEmpty()
+        val target = resolveConfinedShareFile(sharedFabricDir, rawName, allowCreateParent = false)
+        if (target == null) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "Invalid or out-of-bounds share path"))
+            return
+        }
+        if (!target.exists() || !target.isFile) {
+            writeJson(output, 404, "Not Found", JSONObject().put("error", "File not found"))
+            return
+        }
+        val deleted = target.delete()
+        writeJson(output, if (deleted) 200 else 500, if (deleted) "OK" else "Internal Server Error", JSONObject().put("deleted", deleted))
+    }
+
+    private fun handleScreenshot(input: InputStream, output: OutputStream, contentLength: Long) {
+        if (contentLength < 54L || contentLength > MAX_SCREENSHOT_BYTES) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "Screenshot must be a 54B–24MiB BMP file"))
+            return
+        }
+        val headerProbe = readExactBytes(input, 2)
+        if (headerProbe == null || headerProbe[0] != 'B'.code.toByte() || headerProbe[1] != 'M'.code.toByte()) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "Invalid BMP screenshot header"))
+            return
+        }
+        val fmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply {
+            timeZone = TimeZone.getDefault()
+        }
+        val fileName = "SnapVM_Screenshot_${fmt.format(Date())}_${System.currentTimeMillis() % 1000}.bmp"
+        val dest = resolveConfinedShareFile(sharedFabricDir, fileName, allowCreateParent = false)
+        if (dest == null) {
+            writeJson(output, 500, "Internal Server Error", JSONObject().put("error", "Unable to resolve screenshot destination"))
+            return
+        }
+        var remaining = contentLength - 2L
+        val buf = ByteArray(64 * 1024)
+        FileOutputStream(dest).use { fos ->
+            fos.write(headerProbe)
+            while (remaining > 0L) {
+                val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                val n = input.read(buf, 0, toRead)
+                if (n <= 0) break
+                fos.write(buf, 0, n)
+                remaining -= n.toLong()
+            }
+        }
+        pushContinuityEvent(
+            type = "screenshot_saved",
+            title = "Guest Screenshot Saved",
+            message = "Saved $fileName to Android Host Share",
+            filename = fileName
+        )
+        writeJson(
+            output,
+            200,
+            "OK",
+            JSONObject()
+                .put("ok", true)
+                .put("filename", fileName)
+                .put("bytes", dest.length())
+        )
+    }
+
+    private fun handleOpenUrl(
+        input: InputStream,
+        output: OutputStream,
+        queryParams: Map<String, String>,
+        contentLength: Long
+    ) {
+        var rawUrl = queryParams["url"].orEmpty()
+        if (rawUrl.isBlank() && contentLength in 1..4096) {
+            val bodyBytes = readExactBytes(input, contentLength.toInt())
+            val bodyStr = bodyBytes?.toString(StandardCharsets.UTF_8)?.trim().orEmpty()
+            rawUrl = if (bodyStr.startsWith("{")) {
+                runCatching { JSONObject(bodyStr).optString("url", "") }.getOrDefault("")
+            } else {
+                bodyStr
+            }
+        }
+        val validated = validateExternalHttpUrl(rawUrl)
+        if (validated == null) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "Only valid http:// or https:// URLs are permitted"))
+            return
+        }
+        val launched = runCatching { openUrlHandler(validated) }.getOrDefault(false)
+        pushContinuityEvent(
+            type = "url_opened",
+            title = "Opened Link on Phone",
+            message = validated,
+            url = validated
+        )
+        writeJson(output, 200, "OK", JSONObject().put("ok", true).put("launched", launched).put("url", validated))
+    }
+
+    private fun handleVmSnapshotsList(output: OutputStream) {
+        val bridge = snapshotBridgeProvider()
+        if (bridge == null) {
+            writeJson(output, 503, "Service Unavailable", JSONObject().put("error", "QMP socket inactive"))
+            return
+        }
+        val (ok, list) = runCatching { bridge.listSnapshots() }.getOrElse { false to emptyList() }
+        val arr = JSONArray()
+        for (s in list) {
+            arr.put(
+                JSONObject()
+                    .put("id", s.id)
+                    .put("tag", s.tag)
+                    .put("vmSize", s.vmSize)
+                    .put("date", s.date)
+                    .put("vmClock", s.vmClock)
+            )
+        }
+        writeJson(output, if (ok) 200 else 502, if (ok) "OK" else "Bad Gateway", JSONObject().put("ok", ok).put("snapshots", arr))
+    }
+
+    private fun handleVmSnapshotCreate(
+        input: InputStream,
+        output: OutputStream,
+        queryParams: Map<String, String>,
+        contentLength: Long
+    ) {
+        var label = queryParams["label"]?.trim().orEmpty()
+        if (label.isBlank() && contentLength in 1..1024) {
+            val bodyBytes = readExactBytes(input, contentLength.toInt())
+            val bodyStr = bodyBytes?.toString(StandardCharsets.UTF_8)?.trim().orEmpty()
+            label = if (bodyStr.startsWith("{")) {
+                runCatching { JSONObject(bodyStr).optString("label", "") }.getOrDefault("").trim()
+            } else {
+                bodyStr
+            }
+        }
+        if (!isValidSnapshotLabel(label)) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "Snapshot label must match [A-Za-z0-9_]{1,48}"))
+            return
+        }
+        val bridge = snapshotBridgeProvider()
+        if (bridge == null) {
+            writeJson(output, 503, "Service Unavailable", JSONObject().put("error", "QMP socket inactive"))
+            return
+        }
+        val now = System.currentTimeMillis()
+        val prev = lastSaveVmAtMs.get()
+        if (now - prev < SNAPSHOT_SAVE_COOLDOWN_MS) {
+            writeJson(output, 429, "Too Many Requests", JSONObject().put("error", "Please wait a few seconds between live snapshots"))
+            return
+        }
+        lastSaveVmAtMs.set(now)
+        val res = runCatching { bridge.saveSnapshot(label) }.getOrElse {
+            QmpResponse(false, "", it.message ?: "Snapshot error")
+        }
+        if (res.success) {
+            pushContinuityEvent("snapshot_saved", "Live Snapshot Saved", "Saved QCOW2 snapshot '$label'")
+        }
+        writeJson(
+            output,
+            if (res.success) 200 else 502,
+            if (res.success) "OK" else "Bad Gateway",
+            JSONObject().put("ok", res.success).put("label", label).put("message", res.message)
+        )
+    }
+
+    private fun handleVmSnapshotDelete(output: OutputStream, queryParams: Map<String, String>) {
+        val label = queryParams["label"]?.trim().orEmpty()
+        if (!isValidSnapshotLabel(label)) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "Snapshot label must match [A-Za-z0-9_]{1,48}"))
+            return
+        }
+        val bridge = snapshotBridgeProvider()
+        if (bridge == null) {
+            writeJson(output, 503, "Service Unavailable", JSONObject().put("error", "QMP socket inactive"))
+            return
+        }
+        val res = runCatching { bridge.deleteSnapshot(label) }.getOrElse {
+            QmpResponse(false, "", it.message ?: "Snapshot delete error")
+        }
+        writeJson(
+            output,
+            if (res.success) 200 else 502,
+            if (res.success) "OK" else "Bad Gateway",
+            JSONObject().put("ok", res.success).put("label", label).put("message", res.message)
+        )
+    }
+
+    private fun writeJson(output: OutputStream, status: Int, reason: String, body: JSONObject) {
+        val bytes = body.toString().toByteArray(StandardCharsets.UTF_8)
+        val header = StringBuilder()
+            .append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
+            .append("Content-Type: application/json; charset=utf-8\r\n")
+            .append("Content-Length: ").append(bytes.size).append("\r\n")
+            .append("Cache-Control: no-store\r\n")
+            .append("Connection: close\r\n\r\n")
+            .toString()
+        output.write(header.toByteArray(StandardCharsets.US_ASCII))
+        output.write(bytes)
+        output.flush()
+    }
+
+    companion object {
+        const val DEFAULT_PORT = 18745
+        private const val CLIENT_SOCKET_TIMEOUT_MS = 30_000
+        private const val UPSTREAM_CONNECT_TIMEOUT_MS = 15_000
+        private const val UPSTREAM_READ_TIMEOUT_MS = 20_000
+        private const val MAX_HEADER_LINE_BYTES = 4096
+        private const val MAX_EVENT_HISTORY = 128
+        private const val MAX_REDIRECTS = 6
+        private const val MAX_DOWNLOAD_BYTES = 800L * 1024L * 1024L
+        private const val MAX_HOSTSHARE_UPLOAD_BYTES = 256L * 1024L * 1024L
+        private const val MAX_SCREENSHOT_BYTES = 24L * 1024L * 1024L
+        private const val SNAPSHOT_SAVE_COOLDOWN_MS = 3_000L
+        private const val USER_AGENT = "SnapVM-Studio-Relay/1.0 (Android TLS1.3)"
+
+        private val SNAPSHOT_LABEL_REGEX = Regex("^[A-Za-z0-9_]{1,48}$")
+
+        @Volatile
+        private var activeRelay: SnapGuestRelayServer? = null
+
+        @Volatile
+        var liveViewportWidth: Int = 1280
+            private set
+
+        @Volatile
+        var liveViewportHeight: Int = 720
+            private set
+
+        @Volatile
+        var liveSocTempC: Float = 0f
+            private set
+
+        @Volatile
+        var liveThermalThrottled: Boolean = false
+            private set
+
+        @Volatile
+        var liveTargetHz: Int = 60
+            private set
+
+        fun setActiveRelay(relay: SnapGuestRelayServer?) {
+            activeRelay = relay
+        }
+
+        fun updateLiveViewport(width: Int, height: Int, source: String = "android_viewport") {
+            val w = width.coerceIn(640, 4096)
+            val h = height.coerceIn(480, 2160)
+            if (w == liveViewportWidth && h == liveViewportHeight) return
+            liveViewportWidth = w
+            liveViewportHeight = h
+            activeRelay?.pushContinuityEvent(
+                type = "viewport_resized",
+                title = "Android Viewport Resized",
+                message = "Display $source changed to ${w}x${h}",
+                width = w,
+                height = h
+            )
+        }
+
+        fun updateLiveThermalAndRefresh(socTempC: Float, isThrottled: Boolean, targetHz: Int) {
+            val prevThrottled = liveThermalThrottled
+            liveSocTempC = socTempC
+            liveThermalThrottled = isThrottled
+            liveTargetHz = targetHz.coerceIn(30, 144)
+            if (isThrottled && !prevThrottled) {
+                activeRelay?.pushContinuityEvent(
+                    type = "thermal_warning",
+                    title = "Android SoC Thermal Guard",
+                    message = "Host SoC at ${"%.1f".format(Locale.US, socTempC)}°C — easing background load"
+                )
+            }
+        }
+
+        fun pushGlobalContinuityEvent(type: String, title: String, message: String) {
+            activeRelay?.pushContinuityEvent(type = type, title = title, message = message)
+        }
+
+        fun openUrlOnAndroidHost(context: Context, url: String): Boolean {
+            val validated = validateExternalHttpUrl(url) ?: return false
+            return runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(validated)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        }
+
+        fun isValidSnapshotLabel(label: String): Boolean = SNAPSHOT_LABEL_REGEX.matches(label)
+
+        fun validateExternalHttpUrl(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.length > 2048) return null
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            if (uri.host.isNullOrBlank()) return null
+            return uri.toASCIIString()
+        }
+
+        private val ALLOWED_DOWNLOAD_HOSTS = setOf(
+            "packages.vmware.com",
+            "packages-prod.broadcom.com",
+            "fedorapeople.org",
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "codeload.github.com",
+            "legacyupdate.net",
+            "7-zip.org",
+            "www.7-zip.org",
+            "aka.ms",
+            "download.visualstudio.microsoft.com",
+            "download.microsoft.com",
+            "download.videolan.org",
+            "get.videolan.org",
+            "nodejs.org"
+        )
+
+        fun isAllowedDownloadUrl(rawUrl: String): Boolean {
+            val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            val host = uri.host?.lowercase(Locale.US) ?: return false
+            return ALLOWED_DOWNLOAD_HOSTS.any { allowed ->
+                host == allowed || host.endsWith(".$allowed")
+            }
+        }
+
+        fun resolveConfinedShareFile(
+            sharedRootDir: File,
+            rawRelativePath: String,
+            allowCreateParent: Boolean
+        ): File? {
+            val cleaned = rawRelativePath.trim().replace('\\', '/')
+            if (cleaned.isEmpty() || cleaned.length > 240) return null
+            if (cleaned.startsWith("/") || cleaned.contains("..") || cleaned.contains('\u0000')) return null
+            if (cleaned.contains(':')) return null
+            val segments = cleaned.split('/').filter { it.isNotEmpty() }
+            if (segments.isEmpty() || segments.size > 6) return null
+            for (seg in segments) {
+                if (seg == "." || seg == "..") return null
+                if (!seg.all { ch -> ch.isLetterOrDigit() || ch in "._- ()[]" }) return null
+            }
+            val rootCanon = runCatching { sharedRootDir.canonicalFile }.getOrNull() ?: return null
+            var cursor = rootCanon
+            for (i in 0 until segments.size - 1) {
+                cursor = File(cursor, segments[i])
+                if (cursor.exists() && isSymlinkSafe(cursor)) return null
+                if (allowCreateParent && !cursor.exists()) {
+                    cursor.mkdirs()
+                }
+            }
+            val candidate = File(cursor, segments.last())
+            if (candidate.exists() && isSymlinkSafe(candidate)) return null
+            val candCanon = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+            if (!candCanon.path.startsWith(rootCanon.path + File.separator)) return null
+            return candCanon
+        }
+
+        private fun isSymlinkSafe(file: File): Boolean =
+            runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+
+        private fun extractFileNameFromUrl(url: String, fallback: String): String {
+            val path = runCatching { URI(url).path }.getOrNull().orEmpty()
+            val last = path.substringAfterLast('/')
+            return if (last.isNotBlank() && last.length <= 128 && last.all { it.isLetterOrDigit() || it in "._-" }) {
+                last
+            } else {
+                fallback
+            }
+        }
+
+        private fun computeSha256(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024)
+            FileInputStream(file).use { fis ->
+                while (true) {
+                    val n = fis.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        private fun readAsciiLine(input: InputStream, maxBytes: Int): String? {
+            val out = ByteArrayOutputStream()
+            while (out.size() < maxBytes) {
+                val b = input.read()
+                if (b == -1) {
+                    return if (out.size() == 0) null else out.toString(StandardCharsets.US_ASCII.name())
+                }
+                if (b == '\n'.code) break
+                if (b != '\r'.code) out.write(b)
+            }
+            return out.toString(StandardCharsets.US_ASCII.name())
+        }
+
+        private fun readExactBytes(input: InputStream, count: Int): ByteArray? {
+            val buf = ByteArray(count)
+            var off = 0
+            while (off < count) {
+                val n = input.read(buf, off, count - off)
+                if (n <= 0) return null
+                off += n
+            }
+            return buf
+        }
+
+        private fun parseQueryParams(query: String): Map<String, String> {
+            val map = linkedMapOf<String, String>()
+            for (pair in query.split('&')) {
+                if (pair.isBlank()) continue
+                val eq = pair.indexOf('=')
+                if (eq > 0) {
+                    val k = runCatching { URLDecoder.decode(pair.substring(0, eq), "UTF-8") }.getOrDefault(pair.substring(0, eq))
+                    val v = runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault(pair.substring(eq + 1))
+                    map[k] = v
+                }
+            }
+            return map
+        }
+
+        val OFFICIAL_CATALOG: List<RelayCatalogPackage> = listOf(
+            RelayCatalogPackage(
+                id = "vmware_tools_win7_x64",
+                title = "VMware Tools 11.0.6 (Signed Aero Glass WDDM 8.17.03)",
+                category = "Drivers",
+                osMatch = "Win7 / Vista x64",
+                versionLabel = "11.0.6",
+                description = "Official signed VMware SVGA 3D WDDM driver for Windows 7 SP1 Aero Glass on vmvga.vgpu=9.",
+                fileName = "VMware-tools-11.0.6-15940789-x86_64.exe",
+                primaryUrl = "https://packages.vmware.com/tools/releases/11.0.6/windows/x64/VMware-tools-11.0.6-15940789-x86_64.exe",
+                fallbackUrl = "https://packages-prod.broadcom.com/tools/releases/11.0.6/windows/x64/VMware-tools-11.0.6-15940789-x86_64.exe",
+                directoryIndexUrl = "https://packages.vmware.com/tools/releases/11.0.6/windows/x64/",
+                directoryFilePattern = """VMware-tools-.*x86_64\.exe$"""
+            ),
+            RelayCatalogPackage(
+                id = "vmware_tools_win7_x86",
+                title = "VMware Tools 11.0.6 (32-bit Windows 7 / Vista)",
+                category = "Drivers",
+                osMatch = "Win7 / Vista x86",
+                versionLabel = "11.0.6",
+                description = "Official 32-bit signed VMware SVGA 3D driver for x86 Windows 7 & Vista.",
+                fileName = "VMware-tools-11.0.6-15940789-i386.exe",
+                primaryUrl = "https://packages.vmware.com/tools/releases/11.0.6/windows/x86/VMware-tools-11.0.6-15940789-i386.exe",
+                fallbackUrl = "https://packages-prod.broadcom.com/tools/releases/11.0.6/windows/x86/VMware-tools-11.0.6-15940789-i386.exe"
+            ),
+            RelayCatalogPackage(
+                id = "vmware_tools_win10_x64",
+                title = "VMware Tools 12.x Latest (Windows 10 / 11 x64 WDDM 2.x)",
+                category = "Drivers",
+                osMatch = "Win10 / Win11 x64",
+                versionLabel = "12.5.0",
+                description = "Official latest VMware Tools with signed SVGA 3D WDDM driver for vmvga.vgpu=10.",
+                fileName = "VMware-tools-latest-x86_64.exe",
+                primaryUrl = "https://packages.vmware.com/tools/releases/latest/windows/x64/",
+                directoryIndexUrl = "https://packages.vmware.com/tools/releases/latest/windows/x64/",
+                directoryFilePattern = """VMware-tools-.*x86_64\.exe$"""
+            ),
+            RelayCatalogPackage(
+                id = "vmware_tools_winxp_x64",
+                title = "VMware Tools 10.0.12 (Windows XP x64 Edition)",
+                category = "Drivers",
+                osMatch = "WinXP x64",
+                versionLabel = "10.0.12",
+                description = "Official last Windows XP x64 release with VMware SVGA II 3D acceleration driver.",
+                fileName = "VMware-tools-10.0.12-4448491-x86_64.exe",
+                primaryUrl = "https://packages.vmware.com/tools/releases/10.0.12/windows/x64/VMware-tools-10.0.12-4448491-x86_64.exe",
+                directoryIndexUrl = "https://packages.vmware.com/tools/releases/10.0.12/windows/x64/",
+                directoryFilePattern = """VMware-tools-.*x86_64\.exe$"""
+            ),
+            RelayCatalogPackage(
+                id = "vmware_tools_winxp_x86",
+                title = "VMware Tools 10.0.12 (Windows XP 32-bit)",
+                category = "Drivers",
+                osMatch = "WinXP x86",
+                versionLabel = "10.0.12",
+                description = "Official last Windows XP 32-bit release with VMware SVGA II display & mouse driver.",
+                fileName = "VMware-tools-10.0.12-4448491-i386.exe",
+                primaryUrl = "https://packages.vmware.com/tools/releases/10.0.12/windows/x86/VMware-tools-10.0.12-4448491-i386.exe",
+                directoryIndexUrl = "https://packages.vmware.com/tools/releases/10.0.12/windows/x86/",
+                directoryFilePattern = """VMware-tools-.*i386\.exe$"""
+            ),
+            RelayCatalogPackage(
+                id = "virtio_win_gt_x64",
+                title = "Red Hat VirtIO-Win Guest Tools x64 (Net/Blk/Serial/Balloon)",
+                category = "Drivers",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Official Fedora / Red Hat signed VirtIO drivers installer for high-speed disk, NIC & hwbridge.",
+                fileName = "virtio-win-guest-tools.exe",
+                primaryUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win-guest-tools.exe"
+            ),
+            RelayCatalogPackage(
+                id = "virtio_win_iso_stable",
+                title = "Red Hat VirtIO-Win Stable Drivers ISO",
+                category = "Drivers",
+                osMatch = "All Windows",
+                versionLabel = "Stable",
+                description = "Full official Fedora VirtIO-Win driver CD image (viostor, NetKVM, vioserial, balloon).",
+                fileName = "virtio-win.iso",
+                primaryUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
+            ),
+            RelayCatalogPackage(
+                id = "supermium_x64",
+                title = "Supermium Modern Chromium Browser (x64)",
+                category = "Browsers",
+                osMatch = "WinXP / 7 / 10 / 11",
+                versionLabel = "Latest",
+                description = "Modern Chromium with TLS 1.3, YouTube & modern web support for Windows XP through 11.",
+                fileName = "supermium_setup_x64.exe",
+                primaryUrl = "https://github.com/win32ss/supermium/releases",
+                githubRepo = "win32ss/supermium",
+                githubAssetPattern = """supermium.*64.*setup\.exe$"""
+            ),
+            RelayCatalogPackage(
+                id = "supermium_x86",
+                title = "Supermium Modern Chromium Browser (32-bit x86)",
+                category = "Browsers",
+                osMatch = "WinXP / 7 x86",
+                versionLabel = "Latest",
+                description = "32-bit Supermium Chromium browser with full TLS 1.3 for legacy 32-bit Windows.",
+                fileName = "supermium_setup_x86.exe",
+                primaryUrl = "https://github.com/win32ss/supermium/releases",
+                githubRepo = "win32ss/supermium",
+                githubAssetPattern = """supermium.*32.*setup\.exe$"""
+            ),
+            RelayCatalogPackage(
+                id = "r3dfox_x64",
+                title = "r3dfox Modern Firefox Browser (x64)",
+                category = "Browsers",
+                osMatch = "WinVista / 7 / 10 / 11",
+                versionLabel = "Latest",
+                description = "Modern Firefox backport with Aero Glass look & fast WebGL for Windows Vista/7/10/11.",
+                fileName = "r3dfox_setup_x64.exe",
+                primaryUrl = "https://github.com/Eclipse-Community/r3dfox/releases",
+                githubRepo = "Eclipse-Community/r3dfox",
+                githubAssetPattern = """r3dfox.*win64.*installer\.exe$"""
+            ),
+            RelayCatalogPackage(
+                id = "legacy_update",
+                title = "Legacy Update (Windows Update + Root Certs Fixer)",
+                category = "System",
+                osMatch = "Win2000 / XP / Vista / 7",
+                versionLabel = "Latest",
+                description = "Restores Windows Update & modern SHA-2 / TLS root certificates on XP, Vista, and Windows 7.",
+                fileName = "LegacyUpdate-Setup.exe",
+                primaryUrl = "https://legacyupdate.net/download-installer",
+                githubRepo = "LegacyUpdate/LegacyUpdate",
+                githubAssetPattern = """LegacyUpdate.*\.exe$"""
+            ),
+            RelayCatalogPackage(
+                id = "7zip_x64",
+                title = "7-Zip File Archiver (x64)",
+                category = "Utilities",
+                osMatch = "WinXP - Win11 x64",
+                versionLabel = "24.09",
+                description = "Fast open-source archive manager supporting 7z, ZIP, ISO, CAB, TAR, and WIM.",
+                fileName = "7z2409-x64.exe",
+                primaryUrl = "https://www.7-zip.org/a/7z2409-x64.exe"
+            ),
+            RelayCatalogPackage(
+                id = "7zip_x86",
+                title = "7-Zip File Archiver (32-bit x86)",
+                category = "Utilities",
+                osMatch = "WinXP - Win11 x86",
+                versionLabel = "24.09",
+                description = "32-bit 7-Zip archive manager compatible with all Windows versions.",
+                fileName = "7z2409.exe",
+                primaryUrl = "https://www.7-zip.org/a/7z2409.exe"
+            ),
+            RelayCatalogPackage(
+                id = "vcredist_x64",
+                title = "Microsoft Visual C++ 2015–2022 Redistributable (x64)",
+                category = "Runtimes",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Official Microsoft VC++ x64 runtime required by modern Windows apps & games.",
+                fileName = "VC_redist.x64.exe",
+                primaryUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+            ),
+            RelayCatalogPackage(
+                id = "vcredist_x86",
+                title = "Microsoft Visual C++ 2015–2022 Redistributable (x86)",
+                category = "Runtimes",
+                osMatch = "Win7 / 10 / 11 x86",
+                versionLabel = "Latest",
+                description = "Official Microsoft VC++ 32-bit runtime for classic Win32 games & apps.",
+                fileName = "VC_redist.x86.exe",
+                primaryUrl = "https://aka.ms/vs/17/release/vc_redist.x86.exe"
+            ),
+            RelayCatalogPackage(
+                id = "notepadpp_x64",
+                title = "Notepad++ Source & Config Editor (x64)",
+                category = "Utilities",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Lightweight native Win32 programmer's editor.",
+                fileName = "npp.Installer.x64.exe",
+                primaryUrl = "https://github.com/notepad-plus-plus/notepad-plus-plus/releases",
+                githubRepo = "notepad-plus-plus/notepad-plus-plus",
+                githubAssetPattern = """npp\..*Installer\.x64\.exe$"""
+            ),
+            RelayCatalogPackage(
+                id = "vlc_x64",
+                title = "VLC Media Player (x64)",
+                category = "Media",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "3.0.21",
+                description = "Open-source universal audio & video player.",
+                fileName = "vlc-3.0.21-win64.exe",
+                primaryUrl = "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.exe",
+                fallbackUrl = "https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/vlc-3.0.21-win64.exe"
+            )
+        )
+
+        val OFFICIAL_CATALOG_BY_ID: Map<String, RelayCatalogPackage> =
+            OFFICIAL_CATALOG.associateBy { it.id }
+    }
+}

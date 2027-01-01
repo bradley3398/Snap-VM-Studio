@@ -2339,6 +2339,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val viewModelCreatedAtMs: Long = System.currentTimeMillis()
     private var _smoothedSocTempC: Float = 0f
     private var _consecutiveSocHotTicks: Int = 0
+    private var _consecutiveSocCoolTicks: Int = 0
+    private var _lastHotSpikeMs: Long = 0L
 
     private val _thermalThrottleStatus = MutableStateFlow(
         ThermalThrottleStatus(
@@ -2736,6 +2738,19 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
             0
         }
+        if (hasActiveVm && coldStartGraceElapsed && smoothedSocTempC >= thresholdC) {
+            _lastHotSpikeMs = nowMs
+        }
+        _consecutiveSocCoolTicks = if (hasActiveVm && wasThrottled) {
+            ThermalThrottleGovernor.updateConsecutiveCoolTicks(
+                previousTicks = _consecutiveSocCoolTicks,
+                socTempC = smoothedSocTempC,
+                thresholdC = thresholdC,
+                hysteresisC = ThermalThrottleGovernor.SOC_HYSTERESIS_C
+            )
+        } else {
+            0
+        }
 
         val shouldThrottle = ThermalThrottleGovernor.evaluateShouldThrottle(
             enabled = enabled,
@@ -2754,24 +2769,31 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             minDwellMs = ThermalThrottleGovernor.MIN_THROTTLE_DWELL_MS,
             osThermalReleaseMaxCode = android.os.PowerManager.THERMAL_STATUS_LIGHT,
             hasActiveVm = hasActiveVm,
-            coldStartGraceElapsed = coldStartGraceElapsed
+            coldStartGraceElapsed = coldStartGraceElapsed,
+            consecutiveSocCoolTicks = _consecutiveSocCoolTicks,
+            requiredSocCoolTicks = ThermalThrottleGovernor.SOC_CONSECUTIVE_COOL_TICKS,
+            postSpikeCooldownMs = ThermalThrottleGovernor.MIN_RESTORE_COOLDOWN_MS,
+            lastHotSpikeMs = _lastHotSpikeMs
         )
         if (!hasActiveVm && !shouldThrottle) {
             _lastThermalTransitionMs = 0L
+            _lastHotSpikeMs = 0L
+            _consecutiveSocCoolTicks = 0
         }
         val batteryWarning = ThermalThrottleGovernor.isBatteryTempWarning(specs.batteryTempC)
         val batteryTempTriggered = ThermalThrottleGovernor.isBatteryTempProtected(specs.batteryTempC)
 
         val sensorTriggerSummary = String.format(
             java.util.Locale.US,
-            "soc=%.1f°C(raw %.1f°C)/thr=%d°C batt=%.1f°C os=%s(%d) ticks=%d",
+            "soc=%.1f°C(raw %.1f°C)/thr=%d°C batt=%.1f°C os=%s(%d) hotTicks=%d coolTicks=%d",
             smoothedSocTempC,
             specs.socTempC,
             thresholdC.toInt(),
             specs.batteryTempC,
             specs.thermalStatusLabel,
             specs.thermalStatusCode,
-            _consecutiveSocHotTicks
+            _consecutiveSocHotTicks,
+            _consecutiveSocCoolTicks
         )
 
         val baseVcpus = activeVm?.cpuCores ?: 0
@@ -5385,6 +5407,57 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 applyReadyDriverFile(downloaded)
             } else if (result.errorMessage != null) {
                 _statusBanner.value = "VirtIO Drivers ISO download failed: ${result.errorMessage}"
+            }
+        }
+    }
+
+    /**
+     * Checks deterministically whether `SnapDrivers.iso` is available on disk across
+     * `filesDir`, `snapdrivers`, `saf_cache`, `snap_shared_fabric`, or `qemu-share` assets.
+     */
+    fun isSnapDriversIsoReady(): Boolean =
+        QemuFirmwareManager.resolveSnapDriversIso(getApplication(), extractAssetsIfMissing = false) != null
+
+    /**
+     * One-tap mounts the resolved `SnapDrivers.iso` onto the secondary CD-ROM drive (`cdrom1`).
+     * Always surfaces a clear non-fatal status banner (never a silent no-op).
+     */
+    fun mountSnapDriversIsoForVm(vm: VirtualMachineEntity? = null) {
+        val targetVm = vm
+            ?: virtualMachines.value.firstOrNull { it.id == activeVmId.value }
+            ?: virtualMachines.value.firstOrNull()
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolved = QemuFirmwareManager.resolveSnapDriversIso(
+                getApplication(),
+                extractAssetsIfMissing = true
+            )
+            if (resolved == null) {
+                _statusBanner.value = "SnapDrivers.iso not found (checked filesDir, snapdrivers, saf_cache, snap_shared_fabric, qemu-share). Build or import SnapDrivers.iso first."
+                return@launch
+            }
+            val sizeKb = (resolved.sizeBytes / 1024L).coerceAtLeast(1L)
+            if (targetVm == null) {
+                _statusBanner.value = "SnapDrivers.iso is ready (${sizeKb} KB, ${resolved.sourceLabel}), but no VM is selected."
+                return@launch
+            }
+            val updated = targetVm.copy(
+                customDriverIsoUri = resolved.file.absolutePath,
+                customDriverIsoName = QemuFirmwareManager.SNAP_DRIVERS_ISO_FILENAME
+            )
+            repository.updateVm(updated)
+            val isRunning = processManager.activeVmId.value == targetVm.id &&
+                (processManager.processState.value == QemuProcessState.RUNNING ||
+                    processManager.processState.value == QemuProcessState.PAUSED)
+            if (isRunning) {
+                processManager.hotSwapCustomDriverIsoViaQmp(resolved.file.absolutePath) { res ->
+                    _statusBanner.value = if (res.success) {
+                        "Mounted SnapDrivers.iso (${sizeKb} KB, ${resolved.sourceLabel}) on cdrom1"
+                    } else {
+                        "Saved SnapDrivers.iso (${resolved.sourceLabel}) for cdrom1 — live QMP swap unavailable (${res.message}); relaunch VM to attach."
+                    }
+                }
+            } else {
+                _statusBanner.value = "Attached SnapDrivers.iso (${sizeKb} KB, ${resolved.sourceLabel}) to cdrom1 on '${targetVm.name}'"
             }
         }
     }

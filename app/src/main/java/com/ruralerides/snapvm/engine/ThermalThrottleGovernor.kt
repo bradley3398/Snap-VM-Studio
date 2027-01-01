@@ -70,8 +70,10 @@ object ThermalThrottleGovernor {
     const val DEFAULT_HYSTERESIS_C = 2.0f
     const val SOC_HYSTERESIS_C = 5.0f
     const val MIN_THROTTLE_DWELL_MS = 15_000L
+    const val MIN_RESTORE_COOLDOWN_MS = 20_000L
     const val COLD_START_WARMUP_GRACE_MS = 10_000L
     const val SOC_CONSECUTIVE_HOT_TICKS = 3
+    const val SOC_CONSECUTIVE_COOL_TICKS = 3
     const val SOC_EMA_ALPHA = 0.35f
     const val BATTERY_WARNING_C = 45f
     const val BATTERY_PROTECT_C = 48f
@@ -122,6 +124,26 @@ object ThermalThrottleGovernor {
         }
     }
 
+    /**
+     * Counts consecutive telemetry samples where the smoothed SoC temperature stays at or below
+     * the hysteresis release limit (`thresholdC - hysteresisC`); resets to 0 on any spike above it.
+     */
+    fun updateConsecutiveCoolTicks(
+        previousTicks: Int,
+        socTempC: Float,
+        thresholdC: Float,
+        hysteresisC: Float = SOC_HYSTERESIS_C
+    ): Int {
+        if (socTempC <= 0f || !socTempC.isFinite()) return previousTicks.coerceAtLeast(0)
+        val clampedThreshold = thresholdC.coerceIn(35f, MAX_USER_SOC_THRESHOLD_C)
+        val releaseLimit = clampedThreshold - hysteresisC.coerceAtLeast(0.5f)
+        return if (socTempC <= releaseLimit) {
+            (previousTicks.coerceAtLeast(0) + 1).coerceAtMost(1000)
+        } else {
+            0
+        }
+    }
+
     fun evaluateShouldThrottle(
         enabled: Boolean,
         currentlyThrottled: Boolean,
@@ -139,7 +161,11 @@ object ThermalThrottleGovernor {
         minDwellMs: Long = 0L,
         osThermalReleaseMaxCode: Int = PowerManager.THERMAL_STATUS_MODERATE,
         hasActiveVm: Boolean = true,
-        coldStartGraceElapsed: Boolean = true
+        coldStartGraceElapsed: Boolean = true,
+        consecutiveSocCoolTicks: Int = SOC_CONSECUTIVE_COOL_TICKS,
+        requiredSocCoolTicks: Int = SOC_CONSECUTIVE_COOL_TICKS,
+        postSpikeCooldownMs: Long = 0L,
+        lastHotSpikeMs: Long = 0L
     ): Boolean {
         if (!enabled) return false
 
@@ -168,13 +194,19 @@ object ThermalThrottleGovernor {
             return true
         }
 
+        // Enforce cooldown after the most recent 82°C+ spike before restoring priority/affinity.
+        if (postSpikeCooldownMs > 0L && nowMs > 0L && lastHotSpikeMs > 0L && (nowMs - lastHotSpikeMs) < postSpikeCooldownMs) {
+            return true
+        }
+
         // Hysteresis prevents rapid toggling right on the SoC, Battery, or Android thermal boundaries
         val releaseSocTempLimit = clampedThreshold - hysteresisC.coerceAtLeast(0.5f)
         val socTempCooled = !hasValidSocTemp || currentTempC <= releaseSocTempLimit
+        val socSustainedCool = !hasValidSocTemp || consecutiveSocCoolTicks >= requiredSocCoolTicks.coerceAtLeast(1)
         val batteryTempCooled = !hasValidBatteryTemp || batteryTempC <= BATTERY_RELEASE_C
         val osThermalRecovered = thermalStatusCode <= osThermalReleaseMaxCode
         val batteryRecovered = isCharging || batteryLevelPercent <= 0 || batteryLevelPercent >= (DEFAULT_LOW_BATTERY_PERCENT + 3)
-        return !(socTempCooled && batteryTempCooled && osThermalRecovered && batteryRecovered)
+        return !(socTempCooled && socSustainedCool && batteryTempCooled && osThermalRecovered && batteryRecovered)
     }
 
     fun buildTriggerReason(

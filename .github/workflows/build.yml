@@ -393,6 +393,28 @@ jobs:
             cp -vf scripts/guest-helpers/snapvm_res.c "${STAGE}/DISPLAY/snapvm_res.c"
             ls -lh "${STAGE}/DISPLAY/snapvm_res.exe"
           fi
+          if [[ -d "scripts/guest-helpers/snapvm_guest_studio" ]]; then
+            python3 scripts/guest-helpers/generate_studio_icons.py
+            STUDIO_DIR="scripts/guest-helpers/snapvm_guest_studio"
+            STUDIO_SRCS=$(ls -1 "${STUDIO_DIR}"/*.c)
+            STUDIO_LIBS="-lws2_32 -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lmsimg32 -luser32 -ladvapi32 -lsetupapi -lcfgmgr32 -lwinmm -lole32"
+            x86_64-w64-mingw32-windres "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o "${STAGE}/snapvm_studio_x64.res"
+            x86_64-w64-mingw32-gcc -std=c11 -O2 -s -municode -mwindows -Wall -Wextra \
+              -I"${STUDIO_DIR}" ${STUDIO_SRCS} "${STAGE}/snapvm_studio_x64.res" \
+              -o "${STAGE}/SnapVMStudio.exe" ${STUDIO_LIBS}
+            rm -f "${STAGE}/snapvm_studio_x64.res"
+            cp -vf "${STUDIO_DIR}/autorun.inf" "${STAGE}/autorun.inf"
+            cp -vf "${STAGE}/SnapVMStudio.exe" "${STAGE}/DISPLAY/SnapVMStudio.exe"
+            if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
+              i686-w64-mingw32-windres "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o "${STAGE}/snapvm_studio_x86.res"
+              i686-w64-mingw32-gcc -std=c11 -O2 -s -municode -mwindows -Wall -Wextra \
+                -I"${STUDIO_DIR}" ${STUDIO_SRCS} "${STAGE}/snapvm_studio_x86.res" \
+                -o "${STAGE}/SnapVMStudio_x86.exe" ${STUDIO_LIBS}
+              rm -f "${STAGE}/snapvm_studio_x86.res"
+              cp -vf "${STAGE}/SnapVMStudio_x86.exe" "${STAGE}/DISPLAY/SnapVMStudio_x86.exe"
+            fi
+            ls -lh "${STAGE}/SnapVMStudio.exe" "${STAGE}/autorun.inf"
+          fi
 
           cat > "${STAGE}/README_HELPERS.TXT" <<'EOF'
           SnapVM Studio Guest Helpers & Drivers (SnapDrivers.iso)
@@ -648,11 +670,11 @@ jobs:
             "${JNI_DIR}/libdxvk_dxgi.so" \
             "${ASSETS_QEMU}/SnapDrivers.iso"
 
-      - name: Compile open-source Win64 snapvm_res.exe & stage APK/SnapDrivers display helpers
+      - name: Compile open-source SnapVM Guest Studio (x64+x86) & snapvm_res.exe and stage APK/SnapDrivers helpers
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64 xorriso
+          sudo apt-get install -y gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 xorriso
           DISPLAY_ASSETS="app/src/main/assets/qemu/display"
           mkdir -p "${DISPLAY_ASSETS}"
           x86_64-w64-mingw32-gcc -O2 -s -Wall -Wextra \
@@ -662,36 +684,60 @@ jobs:
           if [[ -d "scripts/guest-helpers/display" ]]; then
             find scripts/guest-helpers/display -maxdepth 1 -type f -exec cp -vf {} "${DISPLAY_ASSETS}/" \;
           fi
-          python3 - "${DISPLAY_ASSETS}/snapvm_res.exe" <<'PY'
+          python3 scripts/guest-helpers/generate_studio_icons.py
+          STUDIO_DIR="scripts/guest-helpers/snapvm_guest_studio"
+          STUDIO_SRCS=$(ls -1 "${STUDIO_DIR}"/*.c)
+          STUDIO_LIBS="-lws2_32 -lcomctl32 -lcomdlg32 -lshell32 -lgdi32 -lmsimg32 -luser32 -ladvapi32 -lsetupapi -lcfgmgr32 -lwinmm -lole32"
+          x86_64-w64-mingw32-windres "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o /tmp/snapvm_studio_x64.res
+          x86_64-w64-mingw32-gcc -std=c11 -O2 -s -municode -mwindows -Wall -Wextra \
+            -I"${STUDIO_DIR}" ${STUDIO_SRCS} /tmp/snapvm_studio_x64.res \
+            -o "${DISPLAY_ASSETS}/SnapVMStudio.exe" ${STUDIO_LIBS}
+          i686-w64-mingw32-windres "${STUDIO_DIR}/snapvm_studio.rc" -O coff -o /tmp/snapvm_studio_x86.res
+          i686-w64-mingw32-gcc -std=c11 -O2 -s -municode -mwindows -Wall -Wextra \
+            -I"${STUDIO_DIR}" ${STUDIO_SRCS} /tmp/snapvm_studio_x86.res \
+            -o "${DISPLAY_ASSETS}/SnapVMStudio_x86.exe" ${STUDIO_LIBS}
+          cp -vf "${STUDIO_DIR}/autorun.inf" "${DISPLAY_ASSETS}/autorun.inf"
+          python3 - "${DISPLAY_ASSETS}/snapvm_res.exe" "${DISPLAY_ASSETS}/SnapVMStudio.exe" "${DISPLAY_ASSETS}/SnapVMStudio_x86.exe" <<'PY'
           import struct, sys
-          data = open(sys.argv[1], "rb").read()
-          assert len(data) > 512 and data[:2] == b"MZ", "snapvm_res.exe missing MZ DOS header"
-          pe_off = struct.unpack_from("<I", data, 0x3C)[0]
-          assert data[pe_off:pe_off + 4] == b"PE\x00\x00", "snapvm_res.exe missing PE signature"
-          machine = struct.unpack_from("<H", data, pe_off + 4)[0]
-          assert machine == 0x8664, f"snapvm_res.exe unexpected COFF machine 0x{machine:04x} (expected 0x8664 x64)"
-          print(f"OK PE32+ x64 snapvm_res.exe verified ({len(data)} bytes)")
+          def check_pe(path, expected_machine, expect_brand=False):
+              data = open(path, "rb").read()
+              assert len(data) > 512 and data[:2] == b"MZ", f"{path} missing MZ DOS header"
+              pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+              assert data[pe_off:pe_off + 4] == b"PE\x00\x00", f"{path} missing PE signature"
+              machine = struct.unpack_from("<H", data, pe_off + 4)[0]
+              assert machine == expected_machine, f"{path} unexpected COFF machine 0x{machine:04x}"
+              if expect_brand:
+                  assert "Bradley Callison".encode("utf-16le") in data, f"{path} missing UTF-16LE Bradley Callison branding"
+                  assert "Rural ERides".encode("utf-16le") in data, f"{path} missing UTF-16LE Rural ERides branding"
+              print(f"OK verified {path} ({len(data)} bytes, machine=0x{machine:04x})")
+          check_pe(sys.argv[1], 0x8664, False)
+          check_pe(sys.argv[2], 0x8664, True)
+          check_pe(sys.argv[3], 0x014C, True)
           PY
-          # Ensure SnapDrivers.iso ALWAYS contains DISPLAY/snapvm_res.exe + latest display helpers
-          # even when Job 1 restored an older cached Phase 2 bundle.
+          # Ensure SnapDrivers.iso ALWAYS contains root /SnapVMStudio.exe, /SnapVMStudio_x86.exe, /autorun.inf,
+          # and /DISPLAY helpers even when Job 1 restored a cached Phase 2 bundle.
           ISO_PATH="app/src/main/assets/qemu/SnapDrivers.iso"
           if ! python3 - "${ISO_PATH}" <<'PY'
           import sys
           iso = open(sys.argv[1], "rb").read()
-          sys.exit(0 if (b"snapvm_res.exe" in iso and b"ADD_ULTRAWIDE_WIN7.CMD" in iso) else 1)
+          ok = (b"snapvm_res.exe" in iso and b"SnapVMStudio.exe" in iso and b"autorun.inf" in iso and b"ADD_ULTRAWIDE_WIN7.CMD" in iso)
+          sys.exit(0 if ok else 1)
           PY
           then
-            echo "Injecting DISPLAY/snapvm_res.exe and updated display helpers into cached SnapDrivers.iso..."
+            echo "Injecting SnapVMStudio.exe, SnapVMStudio_x86.exe, autorun.inf & DISPLAY helpers into cached SnapDrivers.iso..."
             ISO_TMP="${ISO_PATH}.updated.iso"
             rm -f "${ISO_TMP}"
             xorriso -indev "${ISO_PATH}" -outdev "${ISO_TMP}" \
               -joliet on -rockridge on -iso_rr_pattern off \
+              -map "${DISPLAY_ASSETS}/SnapVMStudio.exe" /SnapVMStudio.exe \
+              -map "${DISPLAY_ASSETS}/SnapVMStudio_x86.exe" /SnapVMStudio_x86.exe \
+              -map "${DISPLAY_ASSETS}/autorun.inf" /autorun.inf \
               -update_r "${DISPLAY_ASSETS}" /DISPLAY \
               -map scripts/guest-helpers/snapvm_res.c /DISPLAY/snapvm_res.c \
               -commit
             mv -f "${ISO_TMP}" "${ISO_PATH}"
           fi
-          ls -lh "${DISPLAY_ASSETS}/snapvm_res.exe" "${ISO_PATH}"
+          ls -lh "${DISPLAY_ASSETS}/SnapVMStudio.exe" "${DISPLAY_ASSETS}/SnapVMStudio_x86.exe" "${DISPLAY_ASSETS}/snapvm_res.exe" "${ISO_PATH}"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4

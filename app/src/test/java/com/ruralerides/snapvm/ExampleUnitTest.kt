@@ -1541,7 +1541,7 @@ class ExampleUnitTest {
         assertEquals("SEABIOS_LEGACY", xpX64Detected.bootloaderMode)
         assertEquals("ide", xpX64Detected.storageController)
         assertEquals("core2duo", xpX64Detected.cpuModel)
-        assertEquals("std", xpX64Detected.vgaCard)
+        assertEquals("vmvga-aero-dxvk", xpX64Detected.vgaCard)
         assertEquals("rtl8139", xpX64Detected.nicModel)
         assertEquals("AC97", xpX64Detected.audioDevice)
         assertEquals("piix3-usb-uhci", xpX64Detected.usbController)
@@ -1572,7 +1572,10 @@ class ExampleUnitTest {
             driverIsoPath = "/sdcard/xp_x64.iso",
             uefiBiosPath = "/data/files/qemu-share/bios-256k.bin"
         )
-        assertTrue(xpX64Cmd[0].endsWith("libqemu-system-x86_64.so"))
+        assertTrue(
+            xpX64Cmd[0].endsWith("libqemu-system-x86_64-vmvga.so") ||
+                xpX64Cmd[0].endsWith("libqemu-system-x86_64.so")
+        )
         assertTrue(xpX64Cmd.any { it == "pc" || it.startsWith("pc,") })
         assertTrue(xpX64Cmd.contains("core2duo"))
         assertTrue(xpX64Cmd.contains("ide-hd,drive=drive0,bootindex=2"))

@@ -294,6 +294,8 @@ private class DisplayConsoleProps(
     val onMountVirtioDriversClick: () -> Unit,
     val onMountCustomDriverIsoClick: () -> Unit,
     val onEjectCustomDriverIsoClick: () -> Unit,
+    val snapDriversIsoReady: Boolean = false,
+    val onMountSnapDriversIsoClick: () -> Unit = {},
     val onMountQuickQxlDriverClick: () -> Unit,
     val onMountDiskClick: () -> Unit,
     val onRelaunchVmClick: () -> Unit,
@@ -461,6 +463,8 @@ fun DisplayAndConsoleScreen(
     onMountVirtioDriversClick: () -> Unit = {},
     onMountCustomDriverIsoClick: () -> Unit = {},
     onEjectCustomDriverIsoClick: () -> Unit = {},
+    snapDriversIsoReady: Boolean = false,
+    onMountSnapDriversIsoClick: () -> Unit = {},
     onMountQuickQxlDriverClick: () -> Unit = {},
     onMountDiskClick: () -> Unit = {},
     onRelaunchVmClick: () -> Unit = {},
@@ -626,6 +630,8 @@ fun DisplayAndConsoleScreen(
         onMountVirtioDriversClick = onMountVirtioDriversClick,
         onMountCustomDriverIsoClick = onMountCustomDriverIsoClick,
         onEjectCustomDriverIsoClick = onEjectCustomDriverIsoClick,
+        snapDriversIsoReady = snapDriversIsoReady,
+        onMountSnapDriversIsoClick = onMountSnapDriversIsoClick,
         onMountQuickQxlDriverClick = onMountQuickQxlDriverClick,
         onMountDiskClick = onMountDiskClick,
         onRelaunchVmClick = onRelaunchVmClick,
@@ -1140,6 +1146,16 @@ private fun DisplayConsoleBody(
                 thermalThrottleStatus = thermalThrottleStatus
             )
 
+            val resolvedRelayRefreshHz = activeQgeState.targetRefreshHz.takeIf { it > 0 }
+                ?: liveTunerConfig.refreshRateHz
+            LaunchedEffect(thermalThrottleStatus.socTempC, thermalThrottleStatus.isThrottled, resolvedRelayRefreshHz) {
+                com.ruralerides.snapvm.engine.SnapGuestRelayServer.updateLiveThermalAndRefresh(
+                    socTempC = thermalThrottleStatus.socTempC,
+                    isThrottled = thermalThrottleStatus.isThrottled,
+                    targetHz = resolvedRelayRefreshHz
+                )
+            }
+
             if (showDisplayView) {
                 val hasActiveFrame = (vncConnectionState is VncConnectionState.Connected &&
                     vncConnectionState.width > 0 &&
@@ -1277,6 +1293,8 @@ private fun DisplayConsoleBody(
                         onMountVirtioDriversClick = props.onMountVirtioDriversClick,
                         onMountCustomDriverIsoClick = props.onMountCustomDriverIsoClick,
                         onEjectCustomDriverIsoClick = props.onEjectCustomDriverIsoClick,
+                        snapDriversIsoReady = props.snapDriversIsoReady,
+                        onMountSnapDriversIsoClick = props.onMountSnapDriversIsoClick,
                         onMountDiskClick = props.onMountDiskClick,
                         onEjectIsoClick = props.onEjectIsoClick,
                         onRefreshShareServer = props.onRefreshShareServer,
@@ -1880,6 +1898,8 @@ private fun DisplayConsoleSheetsBridge(
             onMountVirtioDriversClick = props.onMountVirtioDriversClick,
             onMountCustomDriverIsoClick = props.onMountCustomDriverIsoClick,
             onEjectCustomDriverIsoClick = props.onEjectCustomDriverIsoClick,
+            snapDriversIsoReady = props.snapDriversIsoReady,
+            onMountSnapDriversIsoClick = props.onMountSnapDriversIsoClick,
             onMountQuickQxlDriverClick = props.onMountQuickQxlDriverClick,
             onEjectIsoClick = props.onEjectIsoClick,
             onMountDiskClick = props.onMountDiskClick,
@@ -3575,6 +3595,8 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
     onMountVirtioDriversClick: () -> Unit,
     onMountCustomDriverIsoClick: () -> Unit = {},
     onEjectCustomDriverIsoClick: () -> Unit = {},
+    snapDriversIsoReady: Boolean = false,
+    onMountSnapDriversIsoClick: () -> Unit = {},
     onMountDiskClick: () -> Unit,
     onEjectIsoClick: () -> Unit,
     onRefreshShareServer: () -> Unit,
@@ -3790,6 +3812,37 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                                         )
                                     },
                                     onClick = { showHudMediaMenu = false; onMountCustomDriverIsoClick() }
+                                )
+                                DropdownMenuItem(
+                                    modifier = Modifier.testTag("hud_mount_snapdrivers_iso_item"),
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text("SnapDrivers ISO")
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (snapDriversIsoReady) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.errorContainer
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = if (snapDriversIsoReady) "Ready" else "Missing",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (snapDriversIsoReady) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onErrorContainer
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = { showHudMediaMenu = false; onMountSnapDriversIsoClick() }
                                 )
                                 if (!activeVm?.customDriverIsoName.isNullOrBlank()) {
                                     DropdownMenuItem(
@@ -5684,6 +5737,8 @@ private fun DisplayConsoleControlCenterDialog(
     onMountVirtioDriversClick: () -> Unit,
     onMountCustomDriverIsoClick: () -> Unit = {},
     onEjectCustomDriverIsoClick: () -> Unit = {},
+    snapDriversIsoReady: Boolean = false,
+    onMountSnapDriversIsoClick: () -> Unit = {},
     onMountQuickQxlDriverClick: () -> Unit,
     onEjectIsoClick: () -> Unit,
     onMountDiskClick: () -> Unit,
@@ -5788,6 +5843,12 @@ private fun DisplayConsoleControlCenterDialog(
                         label = if (activeVm?.customDriverIsoName.isNullOrBlank()) "Driver ISO (cdrom1)" else "Swap Driver ISO",
                         onClick = { onDismiss(); onMountCustomDriverIsoClick() },
                         testTag = "qmp_mount_custom_driver_iso_button"
+                    )
+                    QmpActionChip(
+                        icon = Icons.Default.Album,
+                        label = if (snapDriversIsoReady) "SnapDrivers ISO • Ready" else "SnapDrivers ISO • Missing",
+                        onClick = { onDismiss(); onMountSnapDriversIsoClick() },
+                        testTag = "qmp_mount_snapdrivers_iso_button"
                     )
                     if (!activeVm?.customDriverIsoName.isNullOrBlank()) {
                         QmpActionChip(

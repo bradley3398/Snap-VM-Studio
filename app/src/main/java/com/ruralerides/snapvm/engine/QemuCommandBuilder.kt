@@ -1619,6 +1619,24 @@ object QemuCommandBuilder {
         ).any { hintLower.contains(it) }
     }
 
+    /**
+     * Strictly matches Win95/98/ME/NT4/2000 guests that must stay on vanilla QEMU (no vmvga-aero-dxvk).
+     * Windows XP x64 (x86_64) is allowed to route to `libqemu-system-x86_64-vmvga.so` with `vmvga.vgpu=9`.
+     */
+    fun isWin95Or98MeOnly(
+        vm: VirtualMachineEntity,
+        primaryImagePath: String = vm.primaryImageUri,
+        driverIsoPath: String? = vm.driverIsoUri
+    ): Boolean {
+        val hintLower = "${vm.name} ${vm.primaryImageName} $primaryImagePath ${vm.driverIsoName.orEmpty()} ${driverIsoPath.orEmpty()}".lowercase()
+        return listOf(
+            "win95", "win 95", "windows 95",
+            "win98", "win 98", "windows 98",
+            "winme", "win me", "windows me", "millennium",
+            "nt4", "windows nt", "win2000", "win 2000", "windows 2000"
+        ).any { hintLower.contains(it) }
+    }
+
     val VM_PRESETS: List<VmConfigurationPreset> = listOf(
         VmConfigurationPreset(
             id = "YOUTUBE_MEDIA_TURBO",
@@ -2122,8 +2140,8 @@ object QemuCommandBuilder {
         ),
         VmConfigurationPreset(
             id = "WIN10_X86_64_MTTCG_EXTREME",
-            title = "Windows 10 / 11 x86_64 MTTCG Turbo",
-            subtitle = "Hyper-V Enlightenments • Q35 UEFI • Std VGA • PCIe NVMe • Intel e1000e",
+            title = "Windows 10 / 11 x86_64 (VMVGA 3D + QGE)",
+            subtitle = "Hyper-V Enlightenments • Q35 UEFI • VMVGA vgpu=10 3D-AHB • PCIe NVMe • Intel e1000e",
             defaultVmName = "Windows 10 x86_64 LTSC",
             osFamily = "Windows",
             recommendedOsTheme = OsVisualTheme.WINDOWS_11_FLUENT,
@@ -2136,7 +2154,7 @@ object QemuCommandBuilder {
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
-            gpuAccelMode = "VIRTIO_2D",
+            gpuAccelMode = QemuNextGenGpuAndAeroEngine.VMVGA_VGPU_MODE_10,
             bootloaderMode = "UEFI_EDK2",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 512,
@@ -2148,8 +2166,8 @@ object QemuCommandBuilder {
             virtioBalloonEnabled = true,
             cpuExtraFlags = "",
             customCliFlags = "",
-            vgaCard = "std",
-            enable3dAcceleration = false,
+            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+            enable3dAcceleration = true,
             nicModel = "e1000e",
             storageController = "nvme",
             usbController = "qemu-xhci",
@@ -2428,8 +2446,8 @@ object QemuCommandBuilder {
         ),
         VmConfigurationPreset(
             id = "WINXP_X64_EDITION",
-            title = "Windows XP Professional x64 Edition (AMD64)",
-            subtitle = "SeaBIOS • i440FX PC + Dual IDE • Core 2 Duo • Std VGA • RTL8139 • AC97 • USB UHCI",
+            title = "Windows XP Professional x64 Edition (VMVGA + QGE)",
+            subtitle = "SeaBIOS • i440FX PC + Dual IDE • Core 2 Duo • VMVGA vgpu=9 • RTL8139 • AC97 • USB UHCI",
             defaultVmName = "Windows XP Professional x64",
             osFamily = "Windows",
             recommendedOsTheme = OsVisualTheme.WINDOWS_11_FLUENT,
@@ -2442,7 +2460,7 @@ object QemuCommandBuilder {
             virglOpenGlEs = false,
             turnipZinkEnabled = false,
             vGpuEnabled = true,
-            gpuAccelMode = "VIRTIO_2D",
+            gpuAccelMode = QemuNextGenGpuAndAeroEngine.VMVGA_VGPU_MODE_9,
             bootloaderMode = "SEABIOS_LEGACY",
             performancePreset = "TURBO_MAX",
             tcgTbSizeMb = 384,
@@ -2454,8 +2472,8 @@ object QemuCommandBuilder {
             virtioBalloonEnabled = false,
             cpuExtraFlags = "",
             customCliFlags = "",
-            vgaCard = "std",
-            enable3dAcceleration = false,
+            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+            enable3dAcceleration = true,
             nicModel = "rtl8139",
             storageController = "ide",
             usbController = "piix3-usb-uhci",
@@ -2946,7 +2964,7 @@ object QemuCommandBuilder {
     fun binaryFileNameForVm(
         vm: VirtualMachineEntity,
         nativeLibraryDir: String = "",
-        isLegacyXpOr9x: Boolean = isLegacyXpOrPreVistaWindows(vm)
+        isLegacyXpOr9x: Boolean = isWin95Or98MeOnly(vm)
     ): String {
         if (vm.architecture == ARCH_X86_64 &&
             vm.vgaCard == QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK &&
@@ -4414,7 +4432,7 @@ object QemuCommandBuilder {
                         vm = vm,
                         capabilities = qemuCapabilities,
                         nativeLibraryDir = nativeLibraryDir,
-                        isLegacyXpOr9x = isPreVistaWindows || isLegacyXpCompat
+                        isLegacyXpOr9x = isWin95Or98MeOnly(vm, primaryImagePath, driverIsoPath)
                     )
                     // Stock libqemu-system-i386.so has no vmvga device compiled in (Phase 2 binary is x86_64-only).
                     val i386MissingVmvga = vm.architecture == ARCH_I386 &&
@@ -4426,7 +4444,8 @@ object QemuCommandBuilder {
                         val vmvgaVram = QemuNextGenGpuAndAeroEngine.resolveEffectiveVramMb(
                             vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
                             requestedVramMb = vm.vramMb,
-                            isAero3dActive = true
+                            isAero3dActive = true,
+                            vgpuGeneration = res.vgpuGeneration
                         )
                         args.add("-global")
                         args.add("vmvga.vgamem_mb=$vmvgaVram")

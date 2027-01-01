@@ -1,0 +1,5 @@
+[AutoRun]
+icon=SnapVMStudio.exe,0
+label=SnapVM Guest Studio (Rural ERides)
+open=SnapVMStudio.exe
+action=Launch SnapVM Guest Studio - Bradley Callison

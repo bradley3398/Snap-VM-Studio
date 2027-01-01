@@ -111,6 +111,8 @@ object Win7VmvgaDiagParser {
         val firstDstRgb: String? = null,
         val ahbFrames: Long? = null,
         val dpyUpdates: Long? = null,
+        val isAhbZeroCopySample: Boolean = false,
+        val sampleModeLabel: String = "CPU_READBACK",
         val rawLine: String = ""
     )
 
@@ -306,7 +308,8 @@ object Win7VmvgaDiagParser {
                 appendLine("  stalls=${c.stalls ?: "—"} cbErr=${c.cbErr ?: "—"} d3d9ResTotal=${c.d3d9ResTotal ?: "—"} d3d11ResTotal=${c.d3d11ResTotal ?: "—"} lastRt0Sid=${c.lastRt0Sid ?: "—"}")
             }
             latestQgeSample?.let { q ->
-                appendLine("Latest QGE Sample (${q.tag}): ${q.width ?: "—"}x${q.height ?: "—"} srcNz=${q.srcNz ?: "—"} dstNz=${q.dstNz ?: "—"} firstSrcRgb=${q.firstSrcRgb ?: "—"} firstDstRgb=${q.firstDstRgb ?: "—"} ahbFrames=${q.ahbFrames ?: "—"} dpyUpdates=${q.dpyUpdates ?: "—"}")
+                val modeSuffix = if (q.isAhbZeroCopySample) " [mode=3D_AHB_ZERO_COPY: CPU readback skipped]" else ""
+                appendLine("Latest QGE Sample (${q.tag}): ${q.width ?: "—"}x${q.height ?: "—"} srcNz=${q.srcNz ?: "—"} dstNz=${q.dstNz ?: "—"} firstSrcRgb=${q.firstSrcRgb ?: "—"} firstDstRgb=${q.firstDstRgb ?: "—"} ahbFrames=${q.ahbFrames ?: "—"} dpyUpdates=${q.dpyUpdates ?: "—"}$modeSuffix")
             }
             if (cmdEvents.isNotEmpty()) {
                 appendLine("Command / FIFO Events (${cmdEvents.size}):")
@@ -673,17 +676,23 @@ object Win7VmvgaDiagParser {
             if (line.contains("[SNAPVM-QGE-DIAG]") || line.contains("[SNAPVM-QGE] surface_sample")) {
                 matched = true
                 val kv = parseKv(line)
-                val tag = if (line.contains("[SNAPVM-QGE-DIAG]")) "wddm_sample" else "surface_sample"
+                val isWddmDiag = line.contains("[SNAPVM-QGE-DIAG]")
+                val nonZeroVal = kv["dstNz"] ?: kv["nonZero"] ?: kv["nonZeroPixels"]
+                val ahbFramesVal = kv["ahbFrames"]?.toLongOrNull()
+                val isAhbZeroCopy = isWddmDiag && (nonZeroVal == "-1/0" || (nonZeroVal?.startsWith("-1/") == true))
+                val tag = if (isWddmDiag) "wddm_sample" else "surface_sample"
                 latestQgeSample = QgeSampleSnapshot(
                     tag = tag,
                     width = kv["w"]?.toIntOrNull(),
                     height = kv["h"]?.toIntOrNull(),
                     srcNz = kv["srcNz"],
-                    dstNz = kv["dstNz"] ?: kv["nonZero"] ?: kv["nonZeroPixels"],
+                    dstNz = nonZeroVal,
                     firstSrcRgb = kv["firstSrcRgb"],
                     firstDstRgb = kv["firstDstRgb"],
-                    ahbFrames = kv["ahbFrames"]?.toLongOrNull(),
+                    ahbFrames = ahbFramesVal,
                     dpyUpdates = kv["dpyUpdates"]?.toLongOrNull(),
+                    isAhbZeroCopySample = isAhbZeroCopy,
+                    sampleModeLabel = if (isAhbZeroCopy) "3D_AHB_ZERO_COPY" else "CPU_READBACK",
                     rawLine = line
                 )
             }

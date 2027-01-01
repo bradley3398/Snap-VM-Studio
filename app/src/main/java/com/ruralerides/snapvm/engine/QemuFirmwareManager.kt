@@ -23,14 +23,86 @@ data class QemuBundledFileEntry(
  */
 object QemuFirmwareManager {
 
-    private const val FIRMWARE_VERSION_STAMP = "qemu_share_v11_2_0_rompack_r5"
+    private const val FIRMWARE_VERSION_STAMP = "qemu_share_v11_2_0_rompack_r6"
     private const val ASSETS_ROOT = "qemu"
 
     @Volatile
     private var extractedReady = false
 
+    const val SNAP_DRIVERS_ISO_FILENAME = "SnapDrivers.iso"
+    const val SNAP_DRIVERS_ISO_MIN_BYTES = 0x8006L
+
+    data class SnapDriversIsoLocation(
+        val file: File,
+        val sourceLabel: String,
+        val sizeBytes: Long
+    )
+
     fun getQemuShareDir(context: Context): File {
         return File(context.filesDir, "qemu-share").apply { mkdirs() }
+    }
+
+    /**
+     * Pure JVM deterministic resolver for `SnapDrivers.iso` checking prioritized candidate files.
+     * Validates each candidate is a regular file larger than [minBytes] (ISO9660 volume descriptor threshold).
+     */
+    fun resolveSnapDriversIsoFromCandidates(
+        candidates: List<Pair<String, File>>,
+        minBytes: Long = SNAP_DRIVERS_ISO_MIN_BYTES
+    ): SnapDriversIsoLocation? {
+        for ((sourceLabel, file) in candidates) {
+            if (file.isFile && file.length() > minBytes) {
+                return SnapDriversIsoLocation(
+                    file = file,
+                    sourceLabel = sourceLabel,
+                    sizeBytes = file.length()
+                )
+            }
+        }
+        return null
+    }
+
+    /**
+     * Deterministically resolves `SnapDrivers.iso` across app `filesDir`, `snapdrivers`, `saf_cache`,
+     * `snap_shared_fabric`, and extracted bundled assets (`filesDir/qemu-share/SnapDrivers.iso`).
+     */
+    fun resolveSnapDriversIso(
+        context: Context,
+        extractAssetsIfMissing: Boolean = false
+    ): SnapDriversIsoLocation? {
+        val filesDir = context.filesDir
+        val candidates = mutableListOf<Pair<String, File>>()
+        candidates += "filesDir" to File(filesDir, SNAP_DRIVERS_ISO_FILENAME)
+        candidates += "snapdrivers" to File(filesDir, "snapdrivers/$SNAP_DRIVERS_ISO_FILENAME")
+        val safCacheDir = File(filesDir, "saf_cache")
+        candidates += "saf_cache" to File(safCacheDir, SNAP_DRIVERS_ISO_FILENAME)
+        if (safCacheDir.isDirectory) {
+            safCacheDir.listFiles()
+                ?.filter { it.isFile && it.name.equals(SNAP_DRIVERS_ISO_FILENAME, ignoreCase = true) }
+                ?.sortedByDescending { it.lastModified() }
+                ?.forEach { candidates += "saf_cache" to it }
+        }
+        val sharedFabricDir = File(filesDir, "snap_shared_fabric")
+        candidates += "snap_shared_fabric" to File(sharedFabricDir, SNAP_DRIVERS_ISO_FILENAME)
+        candidates += "snap_shared_fabric" to File(sharedFabricDir, "drivers/$SNAP_DRIVERS_ISO_FILENAME")
+        if (sharedFabricDir.isDirectory) {
+            sharedFabricDir.listFiles()
+                ?.filter { it.isFile && it.name.equals(SNAP_DRIVERS_ISO_FILENAME, ignoreCase = true) }
+                ?.sortedByDescending { it.lastModified() }
+                ?.forEach { candidates += "snap_shared_fabric" to it }
+        }
+        val shareDir = File(filesDir, "qemu-share")
+        candidates += "assets/qemu-share" to File(shareDir, SNAP_DRIVERS_ISO_FILENAME)
+
+        resolveSnapDriversIsoFromCandidates(candidates)?.let { return it }
+
+        if (extractAssetsIfMissing) {
+            runCatching { ensureFirmwareExtracted(context) }
+            return resolveSnapDriversIsoFromCandidates(
+                listOf("assets/qemu-share" to File(shareDir, SNAP_DRIVERS_ISO_FILENAME))
+            )
+        }
+        return null
     }
 
     /**
