@@ -57,14 +57,14 @@ data class ThermalThrottleStatus(
 
 /**
  * Pure, deterministic Automated Thermal & Battery Throttling governor for QEMU VMs.
- * Separates SoC/CPU thermal head-room (default 75°C user threshold, 55–85°C range aligned with
+ * Separates SoC/CPU thermal head-room (default 82°C user threshold, 55–85°C range aligned with
  * SnapThermalGovernor's 60/72/82°C zones) from lithium-ion battery safety limits (45°C warning,
  * 48°C hard protect, 46°C hysteresis release), alongside low battery (< 15%) and Android
  * PowerManager thermal status.
  */
 object ThermalThrottleGovernor {
 
-    const val DEFAULT_THRESHOLD_C = 75f
+    const val DEFAULT_THRESHOLD_C = 82f
     const val MIN_USER_SOC_THRESHOLD_C = 55f
     const val MAX_USER_SOC_THRESHOLD_C = 85f
     const val DEFAULT_HYSTERESIS_C = 2.0f
@@ -79,7 +79,7 @@ object ThermalThrottleGovernor {
     const val DEFAULT_THROTTLED_FPS = 30
     const val DEFAULT_THROTTLED_VCPU_CAP = 2
 
-    val SELECTABLE_THRESHOLDS_C = listOf(55f, 65f, 70f, 75f, 80f, 85f)
+    val SELECTABLE_THRESHOLDS_C = listOf(55f, 65f, 70f, 75f, 80f, 82f, 85f)
     val SELECTABLE_THROTTLED_FPS = listOf(15, 24, 30, 45)
     val SELECTABLE_VCPU_CAPS = listOf(1, 2, 3, 4)
 

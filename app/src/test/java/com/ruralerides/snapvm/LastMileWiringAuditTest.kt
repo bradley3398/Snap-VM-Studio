@@ -58,11 +58,11 @@ class LastMileWiringAuditTest {
     }
 
     @Test
-    fun `option 2 separates 75C SoC default (55-85C range) from 45C warn 48C protect 46C release battery guard`() {
-        assertEquals(75f, ThermalThrottleGovernor.DEFAULT_THRESHOLD_C, 0.01f)
+    fun `option 2 separates 82C SoC default (55-85C range) from 45C warn 48C protect 46C release battery guard`() {
+        assertEquals(82f, ThermalThrottleGovernor.DEFAULT_THRESHOLD_C, 0.01f)
         assertEquals(55f, ThermalThrottleGovernor.MIN_USER_SOC_THRESHOLD_C, 0.01f)
         assertEquals(85f, ThermalThrottleGovernor.MAX_USER_SOC_THRESHOLD_C, 0.01f)
-        assertEquals(listOf(55f, 65f, 70f, 75f, 80f, 85f), ThermalThrottleGovernor.SELECTABLE_THRESHOLDS_C)
+        assertEquals(listOf(55f, 65f, 70f, 75f, 80f, 82f, 85f), ThermalThrottleGovernor.SELECTABLE_THRESHOLDS_C)
         assertEquals(45f, ThermalThrottleGovernor.BATTERY_WARNING_C, 0.01f)
         assertEquals(48f, ThermalThrottleGovernor.BATTERY_PROTECT_C, 0.01f)
         assertEquals(46f, ThermalThrottleGovernor.BATTERY_RELEASE_C, 0.01f)
@@ -151,13 +151,33 @@ class LastMileWiringAuditTest {
             )
         )
 
-        // 6. SoC hits 75.0°C default (and supports up to 85.0°C max user threshold)
+        // 6. SoC below 82.0°C default is not throttled; hits 82.0°C default triggers; explicit 75.0°C override still works
+        assertFalse(
+            ThermalThrottleGovernor.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = false,
+                currentTempC = 80.0f,
+                thresholdC = ThermalThrottleGovernor.DEFAULT_THRESHOLD_C,
+                thermalStatusCode = 0,
+                batteryTempC = 39.0f
+            )
+        )
+        assertTrue(
+            ThermalThrottleGovernor.evaluateShouldThrottle(
+                enabled = true,
+                currentlyThrottled = false,
+                currentTempC = 82.0f,
+                thresholdC = ThermalThrottleGovernor.DEFAULT_THRESHOLD_C,
+                thermalStatusCode = 0,
+                batteryTempC = 39.0f
+            )
+        )
         assertTrue(
             ThermalThrottleGovernor.evaluateShouldThrottle(
                 enabled = true,
                 currentlyThrottled = false,
                 currentTempC = 75.0f,
-                thresholdC = ThermalThrottleGovernor.DEFAULT_THRESHOLD_C,
+                thresholdC = 75.0f,
                 thermalStatusCode = 0,
                 batteryTempC = 39.0f
             )

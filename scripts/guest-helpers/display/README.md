@@ -20,3 +20,9 @@ Opt-in guest helpers (GPL-2.0-only) staged inside `SnapDrivers.iso` under `DISPL
 - **`PROBE_MODES_WIN7.CMD` / `PROBE_MODES_WIN7.PS1`** (Windows 7 read-only default + opt-in test):
   - Queries `Win32_VideoController` and `EnumDisplaySettings`, writing `%TEMP%\snapvm_win7_display_modes.txt` with zero edits.
   - Optional `-TestWidth W -TestHeight H` runs `CDS_TEST`, fails loudly with the Win32 return code, applies non-persistently (`flags=0`, never modifies the registry), and auto-reverts after **15 seconds** unless confirmed with `K`.
+- **`ADD_ULTRAWIDE_WIN7.CMD` / `ADD_ULTRAWIDE_WIN7.PS1`** (Windows 7 opt-in CustomMode helper, PowerShell 2.0+):
+  - Backs up active VMware SVGA (`vm3dmp`) registry keys (`HKLM\SYSTEM\CurrentControlSet\Control\Video\{GUID}\0000` and `HKLM\SYSTEM\CurrentControlSet\Services\vm3dmp\Device0` if present) to `C:\SnapVM_Display_Backup\` via `reg.exe export` **before** making any edit (aborts loudly on backup failure).
+  - Idempotently registers 16-px aligned ultrawide/phone-ratio modes as null-terminated ASCII `REG_BINARY` `Resolution.N` values: `1280x592`, `1560x720`, `1280x544`, `1680x720`, `2560x1080`.
+  - Requires a reboot and is never run automatically by SnapVM Studio. Take a **VM Snapshot** first.
+- **`RESTORE_WIN7_DISPLAY.CMD`**: One-click Administrator rollback that imports all backed-up `.reg` files from `C:\SnapVM_Display_Backup\` via `reg.exe import`. For instant host-side recovery if a display mode ever fails to render, use **Relaunch Safe 2D Boot (`-vga std`)** in SnapVM Studio.
+

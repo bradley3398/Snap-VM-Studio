@@ -544,7 +544,7 @@ class TurnipIcdAndThermalStabilityTest {
 
     @Test
     fun thermalGovernor_dampsSpikesEnforcesDwellAndKeepsBatteryGuardImmediate() {
-        // 1. EMA damps a 1-second 78°C spike from 68°C baseline -> 71.5°C (< 75°C threshold)
+        // 1. EMA damps a 1-second 78°C spike from 68°C baseline -> 71.5°C (< 82°C default threshold)
         val ema1 = ThermalThrottleGovernor.smoothSocTempC(previousEmaC = 68f, rawSocTempC = 78f)
         assertEquals(71.5f, ema1, 0.05f)
         assertTrue(ema1 < ThermalThrottleGovernor.DEFAULT_THRESHOLD_C)
@@ -687,5 +687,65 @@ class TurnipIcdAndThermalStabilityTest {
                 osThermalReleaseMaxCode = PowerManager.THERMAL_STATUS_LIGHT
             )
         )
+    }
+
+    @Test
+    fun thermalGovernor_audioThreadsAreProtectedDuringThrottle() {
+        val audioComms = listOf("snap_aaudio_push", "AAudio", "audio_out", "snd-pcm", "hda-duplex", "pulse_sink")
+        audioComms.forEach { comm ->
+            assertTrue("Expected audio thread comm '$comm' to be protected", QemuProcessManager.isAudioThreadComm(comm))
+        }
+        val nonAudioComms = listOf("CPU 0/KVM", "qemu-system-x86", "worker", "qge_tx", "vk_present", "", "   ")
+        nonAudioComms.forEach { comm ->
+            assertFalse("Expected non-audio comm '$comm' NOT to be excluded", QemuProcessManager.isAudioThreadComm(comm))
+        }
+        assertFalse(QemuProcessManager.isAudioThreadComm(null))
+
+        val tempTaskDir = Files.createTempDirectory("snapvm_task_dir_").toFile()
+        try {
+            val threadMap = linkedMapOf(
+                1001 to "qemu-system-x86\n",
+                1002 to "CPU 0/TCG\n",
+                1003 to "snap_aaudio_push\n",
+                1004 to "audio_out\n",
+                1005 to "snd-pcm\n",
+                1006 to "hda-duplex\n",
+                1007 to "pulse_sink\n",
+                1008 to "qge_tx\n"
+            )
+            threadMap.forEach { (tid, comm) ->
+                val tidDir = File(tempTaskDir, tid.toString()).apply { mkdirs() }
+                File(tidDir, "comm").writeText(comm)
+            }
+
+            val throttledTids = mutableListOf<Int>()
+            val protectedResult = QemuProcessManager.applyPriorityToTaskThreads(
+                taskDir = tempTaskDir,
+                fallbackPid = 1001,
+                nicePriority = 10,
+                protectAudioThreads = true,
+                applyNice = { tid, nice ->
+                    assertEquals(10, nice)
+                    throttledTids += tid
+                }
+            )
+            assertEquals(3, protectedResult.updatedCount)
+            assertEquals(5, protectedResult.protectedAudioCount)
+            assertEquals(setOf(1001, 1002, 1008), throttledTids.toSet())
+
+            val allTids = mutableListOf<Int>()
+            val unprotectedResult = QemuProcessManager.applyPriorityToTaskThreads(
+                taskDir = tempTaskDir,
+                fallbackPid = 1001,
+                nicePriority = 0,
+                protectAudioThreads = false,
+                applyNice = { tid, _ -> allTids += tid }
+            )
+            assertEquals(threadMap.size, unprotectedResult.updatedCount)
+            assertEquals(0, unprotectedResult.protectedAudioCount)
+            assertEquals(threadMap.keys, allTids.toSet())
+        } finally {
+            tempTaskDir.deleteRecursively()
+        }
     }
 }

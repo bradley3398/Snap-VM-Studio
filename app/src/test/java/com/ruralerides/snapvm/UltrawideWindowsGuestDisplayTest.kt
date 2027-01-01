@@ -144,4 +144,86 @@ class UltrawideWindowsGuestDisplayTest {
         assertTrue(displayReadme.contains("Relaunch Safe 2D Boot"))
         assertTrue(displayReadme.contains("VM Snapshot"))
     }
+
+    @Test
+    fun phase2_win7TcgVcpuClampEmitsTransparentRepairNote() {
+        val win7Vm = VirtualMachineEntity(
+            id = 15,
+            name = "Windows 7 Aero",
+            osFamily = "Windows",
+            architecture = "x86_64",
+            cpuCores = 6,
+            ramLimitMb = 4096,
+            primaryImageUri = "/tmp/win7.qcow2",
+            primaryImageName = "win7.qcow2",
+            primaryImageFormat = "qcow2",
+            primaryImageSizeBytes = 1024L,
+            vgaCard = QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK,
+            displayResolution = "1280x720",
+            enable3dAcceleration = true,
+            gpuAccelMode = QemuNextGenGpuAndAeroEngine.VMVGA_VGPU_MODE_9,
+            vGpuEnabled = true
+        )
+
+        val (repaired, notes) = QemuCommandBuilder.autoRepairLaunchConfig(
+            vm = win7Vm,
+            isSoftwareTcg = true,
+            availableHostRamMb = 8192
+        )
+        assertEquals(4, repaired.cpuCores)
+        assertTrue(
+            "Expected explicit Win7 TCG vCPU clamp repair note, got: $notes",
+            notes.contains("Clamped x86_64 Windows 7 TCG vCPUs from 6 to 4 for stability/thermals")
+        )
+    }
+
+    @Test
+    fun phase2_win7UltrawideCustomModeHelpersHaveBackupAndRollbackGuards() {
+        val root = resolveRepoRoot()
+        val addCmd = File(root, "scripts/guest-helpers/display/ADD_ULTRAWIDE_WIN7.CMD").readText()
+        val addPs1 = File(root, "scripts/guest-helpers/display/ADD_ULTRAWIDE_WIN7.PS1").readText()
+        val restoreCmd = File(root, "scripts/guest-helpers/display/RESTORE_WIN7_DISPLAY.CMD").readText()
+        val readme = File(root, "scripts/guest-helpers/display/README.md").readText()
+
+        val expectedModes = listOf("1280x592", "1560x720", "1280x544", "1680x720", "2560x1080")
+        expectedModes.forEach { mode ->
+            assertTrue("ADD_ULTRAWIDE_WIN7.PS1 missing mode $mode", addPs1.contains(mode))
+            assertTrue("ADD_ULTRAWIDE_WIN7.CMD missing mode $mode", addCmd.contains(mode))
+            assertTrue("README.md missing mode $mode", readme.contains(mode))
+        }
+
+        // Backup must run BEFORE any Resolution.N registry write and abort on failure
+        val backupIdx = addPs1.indexOf("reg.exe export")
+        val writeIdx = addPs1.indexOf("New-ItemProperty")
+        assertTrue("ADD_ULTRAWIDE_WIN7.PS1 must back up with reg.exe export", backupIdx > 0)
+        assertTrue("ADD_ULTRAWIDE_WIN7.PS1 must write Resolution.N entries", writeIdx > backupIdx)
+        assertTrue(addPs1.contains("C:\\SnapVM_Display_Backup"))
+        assertTrue(addPs1.contains("Resolution."))
+        assertTrue(addPs1.contains("REG_BINARY"))
+        assertTrue(addPs1.contains("vm3dmp"))
+        assertTrue(addPs1.contains("Services\\vm3dmp\\Device0"))
+        assertTrue(addPs1.contains("Control\\Video"))
+        assertTrue(addPs1.contains("No registry modifications were performed"))
+
+        assertTrue(addCmd.contains("net session"))
+        assertTrue(addCmd.contains("ADD_ULTRAWIDE_WIN7.PS1"))
+        assertTrue(addCmd.contains("VM Snapshot"))
+        assertTrue(addCmd.contains("Safe 2D Boot"))
+        assertTrue(addCmd.contains("-vga std"))
+
+        assertTrue(restoreCmd.contains("net session"))
+        assertTrue(restoreCmd.contains("C:\\SnapVM_Display_Backup"))
+        assertTrue(restoreCmd.contains("reg.exe import"))
+        assertTrue(restoreCmd.contains("Safe 2D Boot"))
+        assertTrue(restoreCmd.contains("-vga std"))
+
+        assertTrue(readme.contains("ADD_ULTRAWIDE_WIN7.CMD"))
+        assertTrue(readme.contains("ADD_ULTRAWIDE_WIN7.PS1"))
+        assertTrue(readme.contains("RESTORE_WIN7_DISPLAY.CMD"))
+        assertTrue(readme.contains("C:\\SnapVM_Display_Backup\\"))
+
+        // Win10/11 helpers remain untouched
+        assertTrue(File(root, "scripts/guest-helpers/display/ULTRA_MODE_WIN10_11.PS1").isFile)
+        assertTrue(File(root, "scripts/guest-helpers/display/ROLLBACK_DISPLAY_WIN.CMD").isFile)
+    }
 }

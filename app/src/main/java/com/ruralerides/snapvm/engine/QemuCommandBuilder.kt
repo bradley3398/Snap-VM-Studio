@@ -655,8 +655,14 @@ object QemuCommandBuilder {
             repairs += "Upgraded QCOW2 disk cache from 'unsafe' to 'writeback' to prevent refcount/NTFS corruption on crash or reset."
         }
         if (isSoftwareTcg && fixed.cpuCores > MAX_AUTO_TCG_VCPUS) {
+            val configuredCores = fixed.cpuCores
             fixed = fixed.copy(cpuCores = MAX_AUTO_TCG_VCPUS)
-            repairs += "Capped software TCG vCPUs from ${vm.cpuCores} to $MAX_AUTO_TCG_VCPUS to preserve host CPU headroom for DXVK/Vulkan/SnapQGE."
+            repairs += formatVcpuClampRepairNote(
+                vm = fixed,
+                configuredCores = configuredCores,
+                launchedCores = MAX_AUTO_TCG_VCPUS,
+                isSoftwareTcg = isSoftwareTcg
+            )
         }
         if (availableHostRamMb > 0) {
             val safeCapMb = computeSafeRamCapMb(availableHostRamMb)
@@ -667,6 +673,24 @@ object QemuCommandBuilder {
             }
         }
         return fixed to repairs
+    }
+
+    internal fun formatVcpuClampRepairNote(
+        vm: VirtualMachineEntity,
+        configuredCores: Int,
+        launchedCores: Int,
+        isSoftwareTcg: Boolean
+    ): String {
+        val hint = "${vm.name} ${vm.osFamily} ${vm.primaryImageName}".lowercase(java.util.Locale.ROOT)
+        val isWin7 = hint.contains("win7") || hint.contains("win 7") || hint.contains("windows 7")
+        return when {
+            isSoftwareTcg && isWin7 ->
+                "Clamped ${vm.architecture} Windows 7 TCG vCPUs from $configuredCores to $launchedCores for stability/thermals"
+            isSoftwareTcg ->
+                "Clamped ${vm.architecture} software TCG vCPUs from $configuredCores to $launchedCores for stability/thermals"
+            else ->
+                "Clamped ${vm.architecture} vCPUs from $configuredCores to $launchedCores for stability/thermals"
+        }
     }
 
     /**

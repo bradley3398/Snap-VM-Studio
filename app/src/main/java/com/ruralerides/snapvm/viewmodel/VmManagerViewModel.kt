@@ -2300,11 +2300,15 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val minSoc = ThermalThrottleGovernor.MIN_USER_SOC_THRESHOLD_C
             val maxSoc = ThermalThrottleGovernor.MAX_USER_SOC_THRESHOLD_C
             val saved = prefs.getFloat("thermal_threshold_c", ThermalThrottleGovernor.DEFAULT_THRESHOLD_C)
-            val migrated = if (!prefs.getBoolean("thermal_default_v3_75c_soc", false)) {
-                val next = if (saved <= 55f) ThermalThrottleGovernor.DEFAULT_THRESHOLD_C else saved
+            val migrated = if (!prefs.getBoolean("thermal_default_v4_82c_soc", false)) {
+                val isLegacyDefault = !prefs.contains("thermal_threshold_c") ||
+                    saved <= 55f ||
+                    kotlin.math.abs(saved - 75f) < 0.1f
+                val next = if (isLegacyDefault) ThermalThrottleGovernor.DEFAULT_THRESHOLD_C else saved
                 prefs.edit()
                     .putFloat("thermal_threshold_c", next.coerceIn(minSoc, maxSoc))
                     .putBoolean("thermal_default_v3_75c_soc", true)
+                    .putBoolean("thermal_default_v4_82c_soc", true)
                     .apply()
                 next
             } else {

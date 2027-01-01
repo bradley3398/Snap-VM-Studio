@@ -3570,26 +3570,26 @@ class QemuProcessManager(
                 previousJob?.cancelAndJoin()
                 if (_activePid.value != pid || currentProcess == null) return@launch
                 if (throttled) {
-                    val count = setProcessThreadsPriority(pid, 4)
+                    val prioResult = setProcessThreadsPriority(pid, 4, protectAudioThreads = true)
                     val (effCores, effMask) = ProcTelemetryReader.readEfficiencyCpuMask()
-                    val pinnedEff = pinProcessTreeToMask(pid, effMask)
+                    val pinnedEff = pinProcessTreeToMask(pid, effMask, skipAudioThreads = true)
                     appendLog(
                         "THERMAL",
-                        "Auto-Throttle: lowered priority on $count QEMU threads (PID $pid)" +
+                        "Auto-Throttle: lowered priority on ${prioResult.updatedCount} QEMU threads (PID $pid, protectedAudio=${prioResult.protectedAudioCount})" +
                             (if (pinnedEff) " & moved workers to efficiency cores $effCores ($effMask)" else "") +
                             detailSuffix
                     )
                 } else {
-                    val count = setProcessThreadsPriority(pid, QEMU_WORKER_TARGET_NICE)
+                    val prioResult = setProcessThreadsPriority(pid, QEMU_WORKER_TARGET_NICE, protectAudioThreads = false)
                     if (pinBigCoresOnRestore) {
                         val (fastCores, fastMask) = ProcTelemetryReader.readPerformanceCpuMask()
-                        pinProcessTreeToMask(pid, fastMask)
-                        appendLog("THERMAL", "Thermal Cooled: restored $count threads & Big-Core affinity $fastCores ($fastMask)$detailSuffix")
+                        pinProcessTreeToMask(pid, fastMask, skipAudioThreads = false)
+                        appendLog("THERMAL", "Thermal Cooled: restored ${prioResult.updatedCount} threads & Big-Core affinity $fastCores ($fastMask)$detailSuffix")
                     } else {
                         val allCores = Runtime.getRuntime().availableProcessors().coerceIn(1, 32)
                         val allMask = "0x${((1L shl allCores) - 1L).toString(16)}"
-                        pinProcessTreeToMask(pid, allMask)
-                        appendLog("THERMAL", "Thermal Cooled: restored normal scheduler priority on $count threads$detailSuffix")
+                        pinProcessTreeToMask(pid, allMask, skipAudioThreads = false)
+                        appendLog("THERMAL", "Thermal Cooled: restored normal scheduler priority on ${prioResult.updatedCount} threads$detailSuffix")
                     }
                 }
             }
@@ -4215,47 +4215,59 @@ class QemuProcessManager(
         return boostedCount
     }
 
-    private fun setProcessThreadsPriority(pid: Int, nicePriority: Int): Int {
-        if (nicePriority < 0) return boostProcessThreadsPriority(pid)
-        var count = 0
-        try {
-            val taskDir = File("/proc/$pid/task")
-            val tids = taskDir.listFiles()?.mapNotNull { it.name.toIntOrNull() } ?: listOf(pid)
-            for (tid in tids) {
-                try {
-                    AndroidProcess.setThreadPriority(tid, nicePriority)
-                    count++
-                } catch (_: Exception) {
-                }
-            }
-        } catch (_: Exception) {
+    private fun setProcessThreadsPriority(
+        pid: Int,
+        nicePriority: Int,
+        protectAudioThreads: Boolean = true
+    ): ThreadPriorityResult {
+        if (nicePriority < 0) {
+            return ThreadPriorityResult(updatedCount = boostProcessThreadsPriority(pid), protectedAudioCount = 0)
         }
-        return count
+        return try {
+            applyPriorityToTaskThreads(
+                taskDir = File("/proc/$pid/task"),
+                fallbackPid = pid,
+                nicePriority = nicePriority,
+                protectAudioThreads = protectAudioThreads
+            )
+        } catch (_: Exception) {
+            ThreadPriorityResult(updatedCount = 0, protectedAudioCount = 0)
+        }
     }
 
-    private fun pinProcessTreeToMask(pid: Int, maskHex: String): Boolean {
-        try {
-            val proc = ProcessBuilder("taskset", "-ap", maskHex, pid.toString())
-                .redirectErrorStream(true)
-                .start()
-            runCatching { proc.inputStream.close() }
-            val finished = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
-            } else {
-                proc.waitFor() == 0
+    private fun pinProcessTreeToMask(
+        pid: Int,
+        maskHex: String,
+        skipAudioThreads: Boolean = false
+    ): Boolean {
+        if (!skipAudioThreads) {
+            try {
+                val proc = ProcessBuilder("taskset", "-ap", maskHex, pid.toString())
+                    .redirectErrorStream(true)
+                    .start()
+                runCatching { proc.inputStream.close() }
+                val finished = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+                } else {
+                    proc.waitFor() == 0
+                }
+                if (!finished) {
+                    proc.destroyForcibly()
+                } else if (proc.exitValue() == 0) {
+                    return true
+                }
+            } catch (_: Exception) {
             }
-            if (!finished) {
-                proc.destroyForcibly()
-            } else if (proc.exitValue() == 0) {
-                return true
-            }
-        } catch (_: Exception) {
         }
         var anyPinned = false
         try {
             val taskDir = File("/proc/$pid/task")
             val tids = taskDir.listFiles()?.mapNotNull { it.name.toIntOrNull() } ?: listOf(pid)
             for (tid in tids) {
+                if (skipAudioThreads) {
+                    val comm = runCatching { File(taskDir, "$tid/comm").readText() }.getOrNull()
+                    if (isAudioThreadComm(comm)) continue
+                }
                 try {
                     val p = ProcessBuilder("taskset", "-p", maskHex, tid.toString())
                         .redirectErrorStream(true)
@@ -4698,6 +4710,48 @@ class QemuProcessManager(
         internal const val CONSOLE_LOG_MAX_LINES = 1200
         internal const val CONSOLE_LOG_MAX_PINNED = 240
         internal const val DNS_SUMMARY_THROTTLE_MS = 10_000L
+
+        internal val AUDIO_THREAD_COMM_KEYWORDS = listOf("aaudio", "audio", "snd", "hda", "pulse")
+
+        internal data class ThreadPriorityResult(
+            val updatedCount: Int,
+            val protectedAudioCount: Int
+        )
+
+        internal fun isAudioThreadComm(comm: String?): Boolean {
+            val normalized = comm?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (normalized.isEmpty()) return false
+            return AUDIO_THREAD_COMM_KEYWORDS.any { normalized.contains(it) }
+        }
+
+        internal fun applyPriorityToTaskThreads(
+            taskDir: File,
+            fallbackPid: Int,
+            nicePriority: Int,
+            protectAudioThreads: Boolean = true,
+            applyNice: (tid: Int, nice: Int) -> Unit = { tid, nice ->
+                AndroidProcess.setThreadPriority(tid, nice)
+            }
+        ): ThreadPriorityResult {
+            var updated = 0
+            var protectedAudio = 0
+            val tids = taskDir.listFiles()?.mapNotNull { it.name.toIntOrNull() } ?: listOf(fallbackPid)
+            for (tid in tids) {
+                if (protectAudioThreads) {
+                    val comm = runCatching { File(taskDir, "$tid/comm").readText() }.getOrNull()
+                    if (isAudioThreadComm(comm)) {
+                        protectedAudio++
+                        continue
+                    }
+                }
+                try {
+                    applyNice(tid, nicePriority)
+                    updated++
+                } catch (_: Exception) {
+                }
+            }
+            return ThreadPriorityResult(updatedCount = updated, protectedAudioCount = protectedAudio)
+        }
 
         internal fun resolveQgeBlackscreenMs(usesVmvgaSideBySideBinary: Boolean): Int =
             if (usesVmvgaSideBySideBinary) VMVGA_WDDM_WATCHDOG_MS else DEFAULT_QGE_BLACKSCREEN_MS
