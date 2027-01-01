@@ -253,6 +253,8 @@ jobs:
           sudo apt-get install -y xorriso curl jq unzip
 
       - name: Assemble open-source SnapDrivers.iso with GPL-2.0 / zlib / LGPL-2.1 notices
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           STAGE="${GITHUB_WORKSPACE}/build-phase2/snapdrivers_stage"
@@ -418,17 +420,35 @@ jobs:
           Note: Build/download signed WDDM packages directly from upstream releases if needed.
           EOF
 
-          # Best-effort open-source driver fetches (non-fatal so CI never flakes on mirror hiccups)
-          echo "Downloading open-source Fedora virtio-win-guest-tools.exe (best-effort)..."
-          curl -fsSL --retry 2 --max-time 60 \
+          # Open-source driver fetches (authenticated GitHub API + extended timeouts so SnapDrivers.iso includes full VirtIO + SoftGPU payload)
+          echo "Downloading open-source Fedora virtio-win-guest-tools.exe..."
+          if curl -fsSL --connect-timeout 20 --max-time 300 --retry 4 --retry-delay 5 --retry-all-errors \
             -o "${STAGE}/VIRTIO/virtio-win-guest-tools.exe" \
-            "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win-guest-tools.exe" \
-            || { rm -f "${STAGE}/VIRTIO/virtio-win-guest-tools.exe"; echo "Fetch virtio-win: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/" > "${STAGE}/VIRTIO/README.TXT"; }
+            "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win-guest-tools.exe"; then
+            echo "[OK] virtio-win-guest-tools.exe: $(stat -c%s "${STAGE}/VIRTIO/virtio-win-guest-tools.exe") bytes"
+          else
+            rm -f "${STAGE}/VIRTIO/virtio-win-guest-tools.exe"
+            echo "Fetch virtio-win: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/" > "${STAGE}/VIRTIO/README.TXT"
+          fi
 
-          echo "Downloading open-source JHRobotics SoftGPU release (best-effort)..."
-          SOFTGPU_URL="$(curl -fsSL --retry 2 --max-time 20 https://api.github.com/repos/JHRobotics/softgpu/releases/latest | jq -r '.assets[]? | select(.name | endswith(".iso") or endswith(".zip")) | .browser_download_url' | head -n 1 || true)"
+          echo "Downloading open-source JHRobotics SoftGPU release..."
+          GH_API_AUTH=()
+          if [[ -n "${GH_TOKEN:-}" ]]; then
+            GH_API_AUTH=(-H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+          fi
+          SOFTGPU_URL="$(curl -fsSL --connect-timeout 20 --max-time 45 --retry 3 --retry-delay 3 "${GH_API_AUTH[@]}" \
+            https://api.github.com/repos/JHRobotics/softgpu/releases/latest \
+            | jq -r '.assets[]? | select(.name | endswith(".iso") or endswith(".zip")) | .browser_download_url' | head -n 1 || true)"
+          if [[ -z "${SOFTGPU_URL}" || "${SOFTGPU_URL}" == "null" ]] && command -v gh >/dev/null 2>&1; then
+            SOFTGPU_URL="$(gh api repos/JHRobotics/softgpu/releases/latest --jq '[.assets[]? | select(.name | endswith(".iso") or endswith(".zip")) | .browser_download_url][0] // empty' || true)"
+          fi
           if [[ -n "${SOFTGPU_URL}" && "${SOFTGPU_URL}" != "null" ]]; then
-            curl -fsSL --retry 2 --max-time 60 -o "${STAGE}/SOFTGPU/$(basename "${SOFTGPU_URL}")" "${SOFTGPU_URL}" || rm -f "${STAGE}/SOFTGPU/$(basename "${SOFTGPU_URL}")"
+            SOFTGPU_DST="${STAGE}/SOFTGPU/$(basename "${SOFTGPU_URL}")"
+            if curl -fsSL --connect-timeout 20 --max-time 300 --retry 4 --retry-delay 5 --retry-all-errors -o "${SOFTGPU_DST}" "${SOFTGPU_URL}"; then
+              echo "[OK] SoftGPU $(basename "${SOFTGPU_URL}"): $(stat -c%s "${SOFTGPU_DST}") bytes"
+            else
+              rm -f "${SOFTGPU_DST}"
+            fi
           fi
           if [[ -z "$(ls -A "${STAGE}/SOFTGPU")" ]]; then
             echo "Fetch SoftGPU (VMDisp9x): https://github.com/JHRobotics/softgpu/releases" > "${STAGE}/SOFTGPU/README.TXT"
