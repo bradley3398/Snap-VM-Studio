@@ -797,3 +797,40 @@ bool Relay_DeleteSnapshot(const char *label, wchar_t *outMsg, size_t outMsgCap) 
     Http_Free(&r);
     return good;
 }
+
+bool Relay_GetClipboard(char *outUtf8, size_t outCap, int64_t *outSeq) {
+    if (outUtf8 && outCap > 0) outUtf8[0] = 0;
+    if (outSeq) *outSeq = 0;
+    HttpResponse r;
+    if (!Relay_Request("GET", "/api/clipboard", NULL, 0, NULL, &r, 3000)) return false;
+    bool good = (r.statusCode == 200 && r.body);
+    if (good) {
+        int64_t seq = 0;
+        if (Json_ExtractInt64(r.body, "seq", &seq) && outSeq) {
+            *outSeq = seq;
+        }
+        if (outUtf8 && outCap > 0) {
+            Json_ExtractString(r.body, "text", outUtf8, outCap);
+        }
+    }
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_SetClipboard(const char *utf8Text, int64_t *outSeq) {
+    if (outSeq) *outSeq = 0;
+    const char *payload = utf8Text ? utf8Text : "";
+    size_t len = strlen(payload);
+    if (len > 262144u) len = 262144u;
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/clipboard", payload, len, "text/plain; charset=utf-8", &r, 4000);
+    bool good = (ok && r.statusCode >= 200 && r.statusCode < 300);
+    if (good && outSeq && r.body) {
+        int64_t seq = 0;
+        if (Json_ExtractInt64(r.body, "seq", &seq)) {
+            *outSeq = seq;
+        }
+    }
+    Http_Free(&r);
+    return good;
+}

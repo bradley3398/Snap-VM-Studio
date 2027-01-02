@@ -130,9 +130,16 @@ class Phase4D3d11AhbAnd240HzContractTest {
         assertEquals(120, SnapQgeDisplayClient.normalizeRefreshRateHz(144))
         assertEquals(listOf(30, 60, 90, 120), SnapQgeDisplayClient.SUPPORTED_REFRESH_RATES_HZ)
 
-        // Locked snap_display_host.cpp intentionally NOT edited pending explicit user approval
+        // User-approved unlock: snap_display_host.cpp now paces up to 240 Hz end-to-end
         val hostCpp = File(repoRoot, "app/src/main/cpp/snap_display_host.cpp").readText()
-        assertTrue(hostCpp.contains("std::clamp(qgeDisplayFrameRateHz, 30.0f, 144.0f)"))
+        assertTrue(hostCpp.contains("std::clamp(qgeDisplayFrameRateHz, 30.0f, 240.0f)"))
+        assertTrue(hostCpp.contains("std::clamp<int>(hz, 15, 240)"))
+        assertTrue(hostCpp.contains("std::clamp<int>(clamped, 30, 240)"))
+        assertTrue(hostCpp.contains("std::clamp<int>(hz, 30, 240)"))
+        assertFalse(hostCpp.contains("std::clamp(qgeDisplayFrameRateHz, 30.0f, 144.0f)"))
+        assertFalse(hostCpp.contains("std::clamp<int>(hz, 15, 144)"))
+        assertFalse(hostCpp.contains("std::clamp<int>(clamped, 30, 144)"))
+        assertFalse(hostCpp.contains("std::clamp<int>(hz, 30, 144)"))
     }
 
     @Test

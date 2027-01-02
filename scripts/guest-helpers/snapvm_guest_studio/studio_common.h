@@ -305,6 +305,10 @@ typedef struct StudioApp {
     bool           autoFitStart;
     bool           osdVisible;
     bool           trayAdded;
+    bool           clipboardSyncEnabled;
+    int64_t        lastClipSeq;
+    uint64_t       lastGuestClipHash;
+    DWORD          clipSyncCount;
     wchar_t        toastText[256];
     DWORD          toastUntilTick;
     HostInfo       host;
@@ -358,6 +362,8 @@ bool Relay_OpenUrlOnAndroid(const char *url);
 bool Relay_FetchSnapshots(VmSnapshotEntry *items, int maxItems, int *outCount);
 bool Relay_CreateSnapshot(const char *label, wchar_t *outMsg, size_t outMsgCap);
 bool Relay_DeleteSnapshot(const char *label, wchar_t *outMsg, size_t outMsgCap);
+bool Relay_GetClipboard(char *outUtf8, size_t outCap, int64_t *outSeq);
+bool Relay_SetClipboard(const char *utf8Text, int64_t *outSeq);
 bool Json_ExtractString(const char *json, const char *key, char *out, size_t outCap);
 bool Json_ExtractInt64(const char *json, const char *key, int64_t *outVal);
 bool Json_ExtractBool(const char *json, const char *key, bool *outVal);
@@ -421,6 +427,10 @@ void Hud_ShowToast(const wchar_t *msg);
 void Studio_SwitchTab(int tabIdx);
 void Studio_CaptureAndSendScreenshot(void);
 void Studio_UploadFileCliOrDrop(const wchar_t *filePath);
+bool Studio_GetGuestClipboardUtf8(char *outUtf8, size_t outCap);
+bool Studio_SetGuestClipboardUtf8(const char *utf8Text);
+bool Studio_PushClipboardToAndroid(bool showToast);
+bool Studio_PullClipboardFromAndroid(bool showToast);
 
 /* ---------------- 9 Tab modules ---------------- */
 HWND TabDashboard_Create(HWND parent);

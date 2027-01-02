@@ -10,6 +10,10 @@
 #define IDC_HS_URL_EDIT 5608
 #define IDC_HS_URL_SEND 5609
 #define IDC_HS_STATUS   5610
+#define IDC_HS_CLIP_PUSH 5611
+#define IDC_HS_CLIP_PULL 5612
+#define IDC_HS_CLIP_SYNC 5613
+#define IDC_HS_DROP_HINT 5614
 
 static HostShareItem g_hsItems[MAX_HOSTSHARE_ITEMS];
 static int g_hsCount = 0;
@@ -45,11 +49,14 @@ static void RefreshHostShareList(HWND hwnd) {
     FolderSync_GetState(&fs);
     wchar_t wSub[260] = {0}, st[384] = {0};
     Utf8ToWide(g_curSubPath, wSub, 260);
-    _snwprintf(st, 383, L"Path: /%s  (%d items)  |  Auto-Sync: %s (%lu up / %lu down) - %s",
+    _snwprintf(st, 383, L"Path: /%s (%d items) | Auto-Sync: %s (%lu up/%lu down) | Clip Sync: %s (%lu)",
         wSub, cnt, fs.enabled ? L"ON" : L"OFF",
-        (unsigned long)fs.filesUploaded, (unsigned long)fs.filesDownloaded, fs.lastAction);
+        (unsigned long)fs.filesUploaded, (unsigned long)fs.filesDownloaded,
+        g_app.clipboardSyncEnabled ? L"ON" : L"OFF",
+        (unsigned long)g_app.clipSyncCount);
     SetDlgItemTextW(hwnd, IDC_HS_STATUS, st);
     SetDlgItemTextW(hwnd, IDC_HS_SYNC_BTN, fs.enabled ? L"Stop Auto-Sync" : L"Start AndroidDrop Sync");
+    SetDlgItemTextW(hwnd, IDC_HS_CLIP_SYNC, g_app.clipboardSyncEnabled ? L"Clip Sync: ON" : L"Clip Sync: OFF");
 }
 
 static void LayoutHostShare(HWND hwnd) {
@@ -57,17 +64,22 @@ static void LayoutHostShare(HWND hwnd) {
     GetClientRect(hwnd, &rc);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
-    MoveWindow(GetDlgItem(hwnd, IDC_HS_REFRESH),  16, 16, 92, 32, TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_HS_UP),       114, 16, 76, 32, TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_HS_UPLOAD),   196, 16, 118, 32, TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_HS_DOWNLOAD), 320, 16, 126, 32, TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_HS_DELETE),   452, 16, 86, 32, TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_HS_SYNC_BTN), 544, 16, 174, 32, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_REFRESH),   16, 14, 88, 30, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_UP),        110, 14, 68, 30, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_UPLOAD),    184, 14, 114, 30, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_DOWNLOAD),  304, 14, 122, 30, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_DELETE),    432, 14, 82, 30, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_SYNC_BTN),  520, 14, 174, 30, TRUE);
 
-    MoveWindow(GetDlgItem(hwnd, IDC_HS_LIST),     16, 58, w - 32, h - 144, TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_HS_URL_EDIT), 16, h - 76, w - 210, 28, TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_HS_URL_SEND), w - 186, h - 76, 170, 28, TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_HS_STATUS),   16, h - 40, w - 32, 24, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_CLIP_PUSH), 16, 50, 148, 28, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_CLIP_PULL), 170, 50, 148, 28, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_CLIP_SYNC), 324, 50, 122, 28, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_DROP_HINT), 456, 55, (w > 476) ? (w - 472) : 120, 22, TRUE);
+
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_LIST),      16, 86, w - 32, (h > 172) ? (h - 172) : 120, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_URL_EDIT),  16, h - 76, w - 210, 28, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_URL_SEND),  w - 186, h - 76, 170, 28, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_HS_STATUS),    16, h - 40, w - 32, 24, TRUE);
 }
 
 static LRESULT CALLBACK TabHostShareProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -100,12 +112,37 @@ static LRESULT CALLBACK TabHostShareProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 16, 420, 560, 28, hwnd, (HMENU)IDC_HS_URL_EDIT, g_app.hInst, NULL);
             HWND bUrl = CreateWindowW(L"BUTTON", L"Open URL on Android",
                 WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 586, 420, 170, 28, hwnd, (HMENU)IDC_HS_URL_SEND, g_app.hInst, NULL);
-            HWND hSt = CreateWindowW(L"STATIC", L"Drag & drop any file onto SnapVM Studio to upload straight to Android.",
+            HWND hSt = CreateWindowW(L"STATIC", L"Drag & drop any file onto Host Share to upload straight to Android.",
                 WS_CHILD | WS_VISIBLE, 16, 456, 760, 24, hwnd, (HMENU)IDC_HS_STATUS, g_app.hInst, NULL);
+            HWND bClipPush = CreateWindowW(L"BUTTON", L"Push Clip -> Android",
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 148, 28, hwnd, (HMENU)IDC_HS_CLIP_PUSH, g_app.hInst, NULL);
+            HWND bClipPull = CreateWindowW(L"BUTTON", L"Pull Clip <- Android",
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 148, 28, hwnd, (HMENU)IDC_HS_CLIP_PULL, g_app.hInst, NULL);
+            HWND bClipSync = CreateWindowW(L"BUTTON", L"Clip Sync: ON",
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 122, 28, hwnd, (HMENU)IDC_HS_CLIP_SYNC, g_app.hInst, NULL);
+            HWND hHint = CreateWindowW(L"STATIC", L"Drop files here to send to Android",
+                WS_CHILD | WS_VISIBLE, 0, 0, 240, 22, hwnd, (HMENU)IDC_HS_DROP_HINT, g_app.hInst, NULL);
             SendMessageW(hUrl, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
             SendMessageW(bUrl, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
             SendMessageW(hSt,  WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
+            SendMessageW(bClipPush, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
+            SendMessageW(bClipPull, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
+            SendMessageW(bClipSync, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
+            SendMessageW(hHint, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
+            DragAcceptFiles(hwnd, TRUE);
             LayoutHostShare(hwnd);
+            return 0;
+        }
+        case WM_DROPFILES: {
+            HDROP hDrop = (HDROP)wParam;
+            UINT count = DragQueryFileW(hDrop, 0xFFFFFFFFu, NULL, 0);
+            for (UINT i = 0; i < count; i++) {
+                wchar_t path[MAX_PATH] = {0};
+                if (DragQueryFileW(hDrop, i, path, MAX_PATH)) {
+                    Studio_UploadFileCliOrDrop(path);
+                }
+            }
+            DragFinish(hDrop);
             return 0;
         }
         case WM_SIZE:
@@ -207,6 +244,17 @@ static LRESULT CALLBACK TabHostShareProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 WideToUtf8(wUrl, u8Url, sizeof(u8Url));
                 bool ok = Relay_OpenUrlOnAndroid(u8Url);
                 Hud_ShowToast(ok ? L"Opened URL on Android browser!" : L"Only http/https URLs supported (or relay offline).");
+            } else if (id == IDC_HS_CLIP_PUSH) {
+                Studio_PushClipboardToAndroid(true);
+                RefreshHostShareList(hwnd);
+            } else if (id == IDC_HS_CLIP_PULL) {
+                Studio_PullClipboardFromAndroid(true);
+                RefreshHostShareList(hwnd);
+            } else if (id == IDC_HS_CLIP_SYNC) {
+                g_app.clipboardSyncEnabled = !g_app.clipboardSyncEnabled;
+                SetDlgItemTextW(hwnd, IDC_HS_CLIP_SYNC, g_app.clipboardSyncEnabled ? L"Clip Sync: ON" : L"Clip Sync: OFF");
+                Hud_ShowToast(g_app.clipboardSyncEnabled ? L"Bidirectional clipboard sync enabled." : L"Bidirectional clipboard sync paused.");
+                RefreshHostShareList(hwnd);
             }
             return 0;
         }

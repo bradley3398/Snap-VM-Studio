@@ -1,7 +1,11 @@
 package com.ruralerides.snapvm.engine
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.Process as AndroidProcess
 import android.system.Os
@@ -4340,6 +4344,30 @@ class QemuProcessManager(
                 }
             },
             openUrlHandler = { url -> SnapGuestRelayServer.openUrlOnAndroidHost(context, url) },
+            clipboardProvider = {
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val clip = cm?.primaryClip
+                    if (clip != null && clip.itemCount > 0) {
+                        clip.getItemAt(0)?.coerceToText(context)?.toString()
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+            },
+            clipboardSetter = { text ->
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        ?: return@runCatching false
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    mainHandler.post {
+                        runCatching {
+                            cm.setPrimaryClip(ClipData.newPlainText("SnapVM Guest", text))
+                        }
+                    }
+                    true
+                }.getOrDefault(false)
+            },
             logCallback = { level, msg -> appendLog(level, msg) }
         )
         if (relay.start()) {

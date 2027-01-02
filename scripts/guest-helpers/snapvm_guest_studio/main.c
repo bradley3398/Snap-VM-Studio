@@ -77,6 +77,161 @@ void Studio_SwitchTab(int tabIdx) {
     }
 }
 
+static uint64_t ComputeFnv1a64(const char *s) {
+    uint64_t h = 14695981039346656037ULL;
+    if (!s) return h;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (uint64_t)(*p);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+bool Studio_GetGuestClipboardUtf8(char *outUtf8, size_t outCap) {
+    if (!outUtf8 || outCap == 0) return false;
+    outUtf8[0] = 0;
+    if (!OpenClipboard(g_app.hwndMain)) return false;
+    bool ok = false;
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    if (hData) {
+        const wchar_t *wtxt = (const wchar_t *)GlobalLock(hData);
+        if (wtxt) {
+            WideToUtf8(wtxt, outUtf8, outCap);
+            ok = (outUtf8[0] != 0);
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+    return ok;
+}
+
+bool Studio_SetGuestClipboardUtf8(const char *utf8Text) {
+    if (!utf8Text) return false;
+    int wNeed = MultiByteToWideChar(CP_UTF8, 0, utf8Text, -1, NULL, 0);
+    if (wNeed <= 0 || wNeed > 262144) return false;
+    if (!OpenClipboard(g_app.hwndMain)) return false;
+    bool ok = false;
+    EmptyClipboard();
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, (size_t)wNeed * sizeof(wchar_t));
+    if (hMem) {
+        wchar_t *dst = (wchar_t *)GlobalLock(hMem);
+        if (dst) {
+            MultiByteToWideChar(CP_UTF8, 0, utf8Text, -1, dst, wNeed);
+            dst[wNeed - 1] = 0;
+            GlobalUnlock(hMem);
+            if (SetClipboardData(CF_UNICODETEXT, hMem)) {
+                ok = true;
+                hMem = NULL; /* Ownership transferred to OS */
+            }
+        }
+        if (hMem) GlobalFree(hMem);
+    }
+    CloseClipboard();
+    return ok;
+}
+
+bool Studio_PushClipboardToAndroid(bool showToast) {
+    char *buf = (char *)calloc(1, 65536);
+    if (!buf) return false;
+    bool got = Studio_GetGuestClipboardUtf8(buf, 65536);
+    if (!got || !buf[0]) {
+        free(buf);
+        if (showToast) Hud_ShowToast(L"Guest clipboard is empty (text only).");
+        return false;
+    }
+    int64_t newSeq = 0;
+    bool ok = Relay_SetClipboard(buf, &newSeq);
+    if (ok) {
+        uint64_t h = ComputeFnv1a64(buf);
+        EnterCriticalSection(&g_app.lock);
+        g_app.lastGuestClipHash = h;
+        if (newSeq > g_app.lastClipSeq) g_app.lastClipSeq = newSeq;
+        g_app.clipSyncCount++;
+        LeaveCriticalSection(&g_app.lock);
+        if (showToast) Hud_ShowToast(L"Sent guest clipboard text to Android!");
+    } else if (showToast) {
+        Hud_ShowToast(L"Clipboard push failed (relay offline).");
+    }
+    free(buf);
+    return ok;
+}
+
+bool Studio_PullClipboardFromAndroid(bool showToast) {
+    char *buf = (char *)calloc(1, 65536);
+    if (!buf) return false;
+    int64_t seq = 0;
+    bool ok = Relay_GetClipboard(buf, 65536, &seq);
+    if (ok && buf[0]) {
+        if (Studio_SetGuestClipboardUtf8(buf)) {
+            uint64_t h = ComputeFnv1a64(buf);
+            EnterCriticalSection(&g_app.lock);
+            g_app.lastGuestClipHash = h;
+            if (seq > g_app.lastClipSeq) g_app.lastClipSeq = seq;
+            g_app.clipSyncCount++;
+            LeaveCriticalSection(&g_app.lock);
+            if (showToast) Hud_ShowToast(L"Pulled Android clipboard into Windows!");
+            free(buf);
+            return true;
+        }
+    }
+    free(buf);
+    if (showToast) Hud_ShowToast(ok ? L"Android clipboard is empty." : L"Clipboard pull failed (relay offline).");
+    return false;
+}
+
+static void SyncClipboardTick(void) {
+    if (!g_app.clipboardSyncEnabled) return;
+    char *guestBuf = (char *)calloc(1, 65536);
+    char *hostBuf  = (char *)calloc(1, 65536);
+    if (!guestBuf || !hostBuf) {
+        free(guestBuf);
+        free(hostBuf);
+        return;
+    }
+
+    /* 1. Check if Windows guest clipboard changed since last sync */
+    if (Studio_GetGuestClipboardUtf8(guestBuf, 65536) && guestBuf[0]) {
+        uint64_t gHash = ComputeFnv1a64(guestBuf);
+        EnterCriticalSection(&g_app.lock);
+        uint64_t prevHash = g_app.lastGuestClipHash;
+        LeaveCriticalSection(&g_app.lock);
+        if (gHash != prevHash) {
+            int64_t newSeq = 0;
+            if (Relay_SetClipboard(guestBuf, &newSeq)) {
+                EnterCriticalSection(&g_app.lock);
+                g_app.lastGuestClipHash = gHash;
+                if (newSeq > g_app.lastClipSeq) g_app.lastClipSeq = newSeq;
+                g_app.clipSyncCount++;
+                LeaveCriticalSection(&g_app.lock);
+                free(guestBuf);
+                free(hostBuf);
+                return;
+            }
+        }
+    }
+
+    /* 2. Pull newer Android clipboard text if relay seq advanced */
+    int64_t seq = 0;
+    if (Relay_GetClipboard(hostBuf, 65536, &seq) && seq > 0) {
+        EnterCriticalSection(&g_app.lock);
+        int64_t prevSeq = g_app.lastClipSeq;
+        LeaveCriticalSection(&g_app.lock);
+        if (seq > prevSeq && hostBuf[0]) {
+            if (Studio_SetGuestClipboardUtf8(hostBuf)) {
+                uint64_t h = ComputeFnv1a64(hostBuf);
+                EnterCriticalSection(&g_app.lock);
+                g_app.lastClipSeq = seq;
+                g_app.lastGuestClipHash = h;
+                g_app.clipSyncCount++;
+                LeaveCriticalSection(&g_app.lock);
+            }
+        }
+    }
+
+    free(guestBuf);
+    free(hostBuf);
+}
+
 static DWORD WINAPI TelemetryWorkerThread(LPVOID lpParam) {
     (void)lpParam;
     while (!InterlockedCompareExchange(&g_app.shuttingDown, 0, 0)) {
@@ -93,6 +248,10 @@ static DWORD WINAPI TelemetryWorkerThread(LPVOID lpParam) {
         g_app.tempHistory[g_app.histPos] = ok ? info.socTempC : 0;
         g_app.histPos = (g_app.histPos + 1) % 60;
         LeaveCriticalSection(&g_app.lock);
+
+        if (ok) {
+            SyncClipboardTick();
+        }
 
         if (ok && info.socTempC >= 79) {
             DWORD now = GetTickCount();
@@ -163,10 +322,18 @@ static DWORD WINAPI UploadFileWorker(LPVOID lpParam) {
 
     HttpResponse resp;
     memset(&resp, 0, sizeof(resp));
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    unsigned long long sizeKb = 0;
+    if (GetFileAttributesExW(job->filePath, GetFileExInfoStandard, &fad)) {
+        ULARGE_INTEGER uli;
+        uli.LowPart = fad.nFileSizeLow;
+        uli.HighPart = fad.nFileSizeHigh;
+        sizeKb = (uli.QuadPart + 1023ULL) / 1024ULL;
+    }
     bool ok = Relay_UploadFile(path, job->filePath, "application/octet-stream", &resp);
     wchar_t msg[256] = {0};
     if (ok && resp.statusCode >= 200 && resp.statusCode < 300) {
-        _snwprintf(msg, 255, L"Sent to Android Host Share: %s", base);
+        _snwprintf(msg, 255, L"Sent to Android Host Share: %s (%I64u KB)", base, sizeKb);
         if (g_app.hwndTabs[TAB_HOSTSHARE]) {
             PostMessageW(g_app.hwndMain, WM_STUDIO_SYNC_EVENT, 0, 0);
         }
@@ -580,6 +747,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     memset(&g_app, 0, sizeof(g_app));
     g_app.hInst = hInstance;
     g_app.themeId = THEME_OBSIDIAN;
+    g_app.clipboardSyncEnabled = true;
     InitializeCriticalSection(&g_app.lock);
 
     /* Enable PerMonitor DPI awareness dynamically if available */

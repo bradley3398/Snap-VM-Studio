@@ -409,7 +409,7 @@ struct NativeDisplayContext {
         bool& dirtyFlag
     ) {
         if (!tx || !sc || !dirtyFlag) return;
-        const float hz = std::clamp(qgeDisplayFrameRateHz, 30.0f, 144.0f);
+        const float hz = std::clamp(qgeDisplayFrameRateHz, 30.0f, 240.0f);
         const int8_t strategy = qgeDisplayFrameRateSeamlessOnly
             ? SNAP_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
             : SNAP_CHANGE_FRAME_RATE_ALWAYS;
@@ -2629,10 +2629,10 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetRefr
 ) {
     auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
     if (!ctx) return JNI_FALSE;
-    const int clamped = std::clamp<int>(hz, 15, 144);
+    const int clamped = std::clamp<int>(hz, 15, 240);
     {
         std::lock_guard<std::mutex> guard(ctx->lock);
-        const float nextHz = static_cast<float>(std::clamp<int>(clamped, 30, 144));
+        const float nextHz = static_cast<float>(std::clamp<int>(clamped, 30, 240));
         if (ctx->qgeDisplayFrameRateHz != nextHz) {
             ctx->qgeDisplayFrameRateHz = nextHz;
             ctx->qgeSurfaceFrameRateDirty = true;
@@ -2653,7 +2653,7 @@ Java_com_ruralerides_snapvm_core_display_NativeDisplayJniBridge_nativeQgeSetDisp
     auto* ctx = reinterpret_cast<NativeDisplayContext*>(handle);
     if (!ctx) return;
     std::lock_guard<std::mutex> guard(ctx->lock);
-    const float nextHz = static_cast<float>(std::clamp<int>(hz, 30, 144));
+    const float nextHz = static_cast<float>(std::clamp<int>(hz, 30, 240));
     const bool nextSeamless = (seamlessOnly == JNI_TRUE);
     if (ctx->qgeDisplayFrameRateHz == nextHz &&
         ctx->qgeDisplayFrameRateSeamlessOnly == nextSeamless) {

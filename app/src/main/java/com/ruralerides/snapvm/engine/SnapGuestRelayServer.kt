@@ -118,6 +118,8 @@ class SnapGuestRelayServer(
     private val hostInfoProvider: () -> RelayHostInfoSnapshot = { RelayHostInfoSnapshot() },
     private val snapshotBridgeProvider: () -> RelaySnapshotBridge? = { null },
     private val openUrlHandler: (String) -> Boolean = { false },
+    private val clipboardProvider: (() -> String?)? = null,
+    private val clipboardSetter: ((String) -> Boolean)? = null,
     private val logCallback: (String, String) -> Unit = { _, _ -> }
 ) {
     private val running = AtomicBoolean(false)
@@ -129,6 +131,11 @@ class SnapGuestRelayServer(
     private val eventSeq = AtomicLong(0L)
     private val events = CopyOnWriteArrayList<RelayContinuityEvent>()
     private val lastSaveVmAtMs = AtomicLong(0L)
+    private val clipboardLock = Any()
+    @Volatile
+    private var clipboardText: String = ""
+    private val clipboardSeq = AtomicLong(0L)
+    private val clipboardUpdatedMs = AtomicLong(0L)
 
     val actualPort: Int
         get() = serverSocket?.localPort ?: bindPort
@@ -292,6 +299,8 @@ class SnapGuestRelayServer(
                 method == "DELETE" && path == "/api/hostshare/delete" -> handleHostShareDelete(output, queryParams)
                 method == "POST" && path == "/api/screenshot" -> handleScreenshot(input, output, contentLength)
                 method == "POST" && path == "/api/open-url" -> handleOpenUrl(input, output, queryParams, contentLength)
+                method == "GET" && path == "/api/clipboard" -> handleClipboardGet(output)
+                (method == "POST" || method == "PUT") && path == "/api/clipboard" -> handleClipboardPut(input, output, headers, contentLength)
                 method == "GET" && path == "/api/vm/snapshots" -> handleVmSnapshotsList(output)
                 method == "POST" && path == "/api/vm/snapshot" -> handleVmSnapshotCreate(input, output, queryParams, contentLength)
                 method == "DELETE" && path == "/api/vm/snapshot" -> handleVmSnapshotDelete(output, queryParams)
@@ -779,6 +788,113 @@ class SnapGuestRelayServer(
         writeJson(output, if (deleted) 200 else 500, if (deleted) "OK" else "Internal Server Error", JSONObject().put("deleted", deleted))
     }
 
+    private fun handleClipboardGet(output: OutputStream) {
+        val liveHostText = runCatching { clipboardProvider?.invoke() }.getOrNull()
+        val text: String
+        val seq: Long
+        val updatedMs: Long
+        synchronized(clipboardLock) {
+            if (liveHostText != null && liveHostText != clipboardText) {
+                val bounded = truncateUtf8(liveHostText, MAX_CLIPBOARD_BYTES)
+                if (bounded != clipboardText) {
+                    clipboardText = bounded
+                    clipboardSeq.incrementAndGet()
+                    clipboardUpdatedMs.set(System.currentTimeMillis())
+                }
+            }
+            text = clipboardText
+            seq = clipboardSeq.get()
+            updatedMs = clipboardUpdatedMs.get()
+        }
+        val json = JSONObject()
+            .put("ok", true)
+            .put("seq", seq)
+            .put("text", text)
+            .put("length", text.length)
+            .put("updatedMs", updatedMs)
+        writeJson(output, 200, "OK", json)
+    }
+
+    private fun handleClipboardPut(
+        input: InputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        contentLength: Long
+    ) {
+        if (contentLength > MAX_CLIPBOARD_BYTES.toLong()) {
+            writeJson(
+                output,
+                413,
+                "Payload Too Large",
+                JSONObject().put("error", "Clipboard text exceeds ${MAX_CLIPBOARD_BYTES / 1024} KiB limit")
+            )
+            return
+        }
+        val rawBytes = if (contentLength > 0L) readExactBytes(input, contentLength.toInt()) else ByteArray(0)
+        if (rawBytes == null) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "Truncated clipboard payload"))
+            return
+        }
+        val rawBody = rawBytes.toString(StandardCharsets.UTF_8)
+        val ct = headers["content-type"].orEmpty().lowercase(Locale.US)
+        val incomingText = if (ct.contains("application/json") || rawBody.trimStart().startsWith("{")) {
+            val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+            if (parsed == null || !parsed.has("text")) {
+                writeJson(output, 400, "Bad Request", JSONObject().put("error", "Expected JSON object with 'text' field"))
+                return
+            }
+            parsed.optString("text", "")
+        } else {
+            rawBody
+        }
+        val bounded = truncateUtf8(incomingText, MAX_CLIPBOARD_BYTES)
+        val seq: Long
+        val updatedMs: Long
+        val changed: Boolean
+        synchronized(clipboardLock) {
+            changed = (bounded != clipboardText)
+            if (changed) {
+                clipboardText = bounded
+                seq = clipboardSeq.incrementAndGet()
+                updatedMs = System.currentTimeMillis()
+                clipboardUpdatedMs.set(updatedMs)
+            } else {
+                seq = clipboardSeq.get()
+                updatedMs = clipboardUpdatedMs.get()
+            }
+        }
+        val appliedToHost = runCatching { clipboardSetter?.invoke(bounded) ?: false }.getOrDefault(false)
+        if (changed && bounded.isNotEmpty()) {
+            val preview = bounded.replace('\r', ' ').replace('\n', ' ').take(64)
+            pushContinuityEvent(
+                type = "clipboard",
+                title = "Guest Clipboard Updated",
+                message = preview
+            )
+        }
+        writeJson(
+            output,
+            200,
+            "OK",
+            JSONObject()
+                .put("ok", true)
+                .put("seq", seq)
+                .put("length", bounded.length)
+                .put("updatedMs", updatedMs)
+                .put("appliedToHost", appliedToHost)
+        )
+    }
+
+    private fun truncateUtf8(input: String, maxBytes: Int): String {
+        val bytes = input.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.size <= maxBytes) return input
+        var end = maxBytes
+        while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) {
+            end--
+        }
+        return String(bytes, 0, end, StandardCharsets.UTF_8)
+    }
+
     private fun handleScreenshot(input: InputStream, output: OutputStream, contentLength: Long) {
         if (contentLength < 54L || contentLength > MAX_SCREENSHOT_BYTES) {
             writeJson(output, 400, "Bad Request", JSONObject().put("error", "Screenshot must be a 54B–24MiB BMP file"))
@@ -975,6 +1091,7 @@ class SnapGuestRelayServer(
         private const val MAX_DOWNLOAD_BYTES = 800L * 1024L * 1024L
         private const val MAX_HOSTSHARE_UPLOAD_BYTES = 256L * 1024L * 1024L
         private const val MAX_SCREENSHOT_BYTES = 24L * 1024L * 1024L
+        private const val MAX_CLIPBOARD_BYTES = 256 * 1024
         private const val SNAPSHOT_SAVE_COOLDOWN_MS = 3_000L
         private const val USER_AGENT = "SnapVM-Studio-Relay/1.0 (Android TLS1.3)"
 

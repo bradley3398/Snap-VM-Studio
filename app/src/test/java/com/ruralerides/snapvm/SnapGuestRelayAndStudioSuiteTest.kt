@@ -484,5 +484,81 @@ class SnapGuestRelayAndStudioSuiteTest {
         assertTrue(storeC.contains("Drv_CreateDesktopShortcut"))
         assertTrue(storeC.contains("L\"Media\""))
         assertTrue(storeC.contains("L\"Runtimes\""))
+
+        assertTrue(relayC.contains("Relay_GetClipboard"))
+        assertTrue(relayC.contains("Relay_SetClipboard"))
+        assertTrue(relayC.contains("/api/clipboard"))
+        assertTrue(mainC.contains("CF_UNICODETEXT"))
+        assertTrue(mainC.contains("SyncClipboardTick()"))
+        assertTrue(mainC.contains("g_app.clipboardSyncEnabled = true;"))
+        val hsC = File(dir, "tab_hostshare.c").readText()
+        assertTrue(hsC.contains("DragAcceptFiles(hwnd, TRUE)"))
+        assertTrue(hsC.contains("case WM_DROPFILES:"))
+        assertTrue(hsC.contains("Studio_PushClipboardToAndroid"))
+        assertTrue(hsC.contains("Studio_PullClipboardFromAndroid"))
+    }
+
+    @Test
+    fun relayServer_clipboardSyncRoundTripPlainTextJsonAndSizeGuard() {
+        val tempRoot = Files.createTempDirectory("snapvm_relay_clip_test").toFile()
+        val hostShareDir = File(tempRoot, "hostshare").apply { mkdirs() }
+        val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+        var hostClip = "Hello from SM-S936U"
+        val receivedOnHost = mutableListOf<String>()
+
+        val server = SnapGuestRelayServer(
+            sharedFabricDir = hostShareDir,
+            downloadCacheDir = cacheDir,
+            bindPort = 0,
+            clipboardProvider = { hostClip },
+            clipboardSetter = { text ->
+                receivedOnHost.add(text)
+                hostClip = text
+                true
+            }
+        )
+        try {
+            assertTrue(server.start())
+            val port = server.actualPort
+
+            // 1. Initial GET pulls live Android clipboard and bumps seq
+            val (get1Code, get1Body) = httpCall(port, "GET", "/api/clipboard")
+            assertEquals(200, get1Code)
+            val get1 = JSONObject(get1Body)
+            assertEquals("Hello from SM-S936U", get1.getString("text"))
+            val seq1 = get1.getLong("seq")
+            assertTrue(seq1 >= 1L)
+
+            // 2. Guest POSTs raw text/plain -> updates host callback & advances seq
+            val (postPlainCode, postPlainBody) = httpCall(
+                port, "POST", "/api/clipboard",
+                "Copied in Windows 11".toByteArray(StandardCharsets.UTF_8),
+                "text/plain; charset=utf-8"
+            )
+            assertEquals(200, postPlainCode)
+            val seq2 = JSONObject(postPlainBody).getLong("seq")
+            assertTrue(seq2 > seq1)
+            assertEquals("Copied in Windows 11", hostClip)
+            assertEquals(listOf("Copied in Windows 11"), receivedOnHost)
+
+            // 3. Guest POSTs JSON {"text": "..."} with Unicode
+            val jsonPayload = JSONObject().put("text", "Rural ERides \u2022 240Hz").toString()
+            val (postJsonCode, postJsonBody) = httpCall(
+                port, "POST", "/api/clipboard",
+                jsonPayload.toByteArray(StandardCharsets.UTF_8),
+                "application/json"
+            )
+            assertEquals(200, postJsonCode)
+            assertTrue(JSONObject(postJsonBody).getLong("seq") > seq2)
+            assertEquals("Rural ERides \u2022 240Hz", hostClip)
+
+            // 4. Oversized payload (>256 KiB) rejected with HTTP 413
+            val tooBig = ByteArray(260 * 1024) { 'A'.code.toByte() }
+            val (bigCode, _) = httpCall(port, "POST", "/api/clipboard", tooBig, "text/plain")
+            assertEquals(413, bigCode)
+        } finally {
+            server.stop()
+            tempRoot.deleteRecursively()
+        }
     }
 }
