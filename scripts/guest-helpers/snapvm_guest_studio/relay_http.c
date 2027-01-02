@@ -1,6 +1,14 @@
 #include "studio_common.h"
 #include <wincrypt.h>
 
+/* MinGW-w64 gates CALG_SHA_256 behind _WIN32_WINNT >= 0x0502; Studio targets 0x0501 (XP SP3+). */
+#ifndef CALG_SHA_256
+#define CALG_SHA_256 0x0000800c
+#endif
+#ifndef PROV_RSA_AES
+#define PROV_RSA_AES 24
+#endif
+
 static bool g_wsaStarted = false;
 
 bool Relay_InitWinsock(void) {
@@ -390,8 +398,7 @@ bool Relay_DownloadPackageVerified(const char *pkgId, const wchar_t *destPath,
     char expectedSha[80] = {0};
     ExtractHeaderValueCI(hbuf, sep, "X-SnapVM-SHA256", expectedSha, sizeof(expectedSha));
     if (outShaHex && outShaCap > 0 && expectedSha[0]) {
-        strncpy(outShaHex, expectedSha, outShaCap - 1);
-        outShaHex[outShaCap - 1] = 0;
+        snprintf(outShaHex, outShaCap, "%s", expectedSha);
     }
 
     wchar_t partPath[MAX_PATH];

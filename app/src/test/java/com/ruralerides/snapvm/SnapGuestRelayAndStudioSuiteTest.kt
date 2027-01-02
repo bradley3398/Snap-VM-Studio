@@ -420,7 +420,11 @@ class SnapGuestRelayAndStudioSuiteTest {
 
         val relayC = File(dir, "relay_http.c").readText()
         assertTrue(relayC.contains("X-SnapVM-SHA256"))
-        assertTrue(relayC.contains("CALG_SHA_256"))
+        assertTrue(relayC.contains("#ifndef CALG_SHA_256"))
+        assertTrue(relayC.contains("#define CALG_SHA_256 0x0000800c"))
+        assertTrue(relayC.contains("#ifndef PROV_RSA_AES"))
+        assertTrue(relayC.contains("#define PROV_RSA_AES 24"))
+        assertFalse(relayC.contains("strncpy("))
         assertTrue(relayC.contains("Json_ExtractBool(seg, \"cached\""))
         assertTrue(relayC.contains("\"targetOs\""))
         assertTrue(relayC.contains("\"installHint\""))
@@ -446,6 +450,7 @@ class SnapGuestRelayAndStudioSuiteTest {
         assertTrue(mainC.contains("L\"Unlocked\""))
 
         val pciC = File(dir, "pci_scanner.c").readText()
+        assertFalse(pciC.contains("strncpy("))
         assertTrue(pciC.contains("VEN_15AD&DEV_0405"))
         assertTrue(pciC.contains("VEN_1B36&DEV_0100"))
         assertTrue(pciC.contains("VEN_1AF4"))

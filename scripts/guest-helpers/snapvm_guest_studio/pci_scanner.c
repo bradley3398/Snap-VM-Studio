@@ -81,8 +81,7 @@ bool Pci_ResolveCatalogPkgId(const wchar_t *hwid, const GuestInfo *gi, char *out
     }
 
     if (!pkg) return false;
-    strncpy(outPkgId, pkg, outCap - 1);
-    outPkgId[outCap - 1] = 0;
+    snprintf(outPkgId, outCap, "%s", pkg);
     return true;
 }
 
@@ -280,7 +279,7 @@ bool Pci_AutoFixDeviceFromRelay(const PciDeviceEntry *dev, wchar_t *logOut, size
     if (!dev) return false;
     char pkgId[64] = {0};
     if (dev->catalogPkgId[0]) {
-        strncpy(pkgId, dev->catalogPkgId, sizeof(pkgId) - 1);
+        snprintf(pkgId, sizeof(pkgId), "%s", dev->catalogPkgId);
     } else if (!Pci_ResolveCatalogPkgId(dev->hardwareId, &g_app.guest, pkgId, sizeof(pkgId))) {
         if (logOut) _snwprintf(logOut, logCap - 1, L"No relay catalog driver mapped for %s", dev->hardwareId);
         return false;
@@ -375,8 +374,7 @@ int Pci_FixAllMissingWithSnapshot(wchar_t *logOut, size_t logCap) {
         if (Pci_AutoFixDeviceFromRelay(&list[i], line, 256)) {
             fixed++;
             if (doneCount < 16) {
-                strncpy(donePkgs[doneCount], list[i].catalogPkgId, 63);
-                donePkgs[doneCount][63] = 0;
+                snprintf(donePkgs[doneCount], sizeof(donePkgs[doneCount]), "%s", list[i].catalogPkgId);
                 doneCount++;
             }
         }
@@ -415,7 +413,7 @@ bool Pci_PrepVirtioBootAndZeroUhci(wchar_t *logOut, size_t logCap) {
         /* Download OS-matched VirtIO ISO via localhost relay and stage into C:\SnapVM_Drivers */
         char pkgId[64] = {0};
         Pci_ResolveCatalogPkgId(L"VEN_1AF4&DEV_1001", &g_app.guest, pkgId, sizeof(pkgId));
-        if (!pkgId[0]) strncpy(pkgId, "virtio_win_0_1_173_9", sizeof(pkgId) - 1);
+        if (!pkgId[0]) snprintf(pkgId, sizeof(pkgId), "%s", "virtio_win_0_1_173_9");
 
         CreateDirectoryW(L"C:\\SnapVM_Drivers", NULL);
         wchar_t wPkg[64] = {0};
