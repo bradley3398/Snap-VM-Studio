@@ -70,17 +70,26 @@ static void PaintDashboard(HWND hwnd, HDC hdc) {
     SetTextColor(mem, th->textPrimary);
     wchar_t hostText[512];
     if (hi.connected) {
+        wchar_t hzStr[24];
+        if (hi.targetRefreshHz == 0) {
+            wcsncpy(hzStr, L"Unlocked", 23);
+            hzStr[23] = 0;
+        } else {
+            int clampedHz = (hi.targetRefreshHz > 240) ? 240 : hi.targetRefreshHz;
+            _snwprintf(hzStr, 23, L"%dHz", clampedHz);
+            hzStr[23] = 0;
+        }
         _snwprintf(hostText, 511,
             L"Device:   %s (Android %s)\r\n"
             L"GPU:      %s\r\n"
-            L"Display:  %s  (%dx%d @ %dHz)\r\n"
+            L"Display:  %s  (%dx%d @ %s)\r\n"
             L"SoC Temp: %d\x00B0C    Battery: %d%% %s\r\n"
             L"Host RAM: %d / %d MB free  |  QMP: %s",
             hi.deviceModel[0] ? hi.deviceModel : L"Android",
             hi.androidVersion[0] ? hi.androidVersion : L"-",
             hi.gpuRenderer[0] ? hi.gpuRenderer : L"Vulkan/Turnip",
             hi.displayMode[0] ? hi.displayMode : L"QGE",
-            hi.viewportW, hi.viewportH, hi.targetRefreshHz,
+            hi.viewportW, hi.viewportH, hzStr,
             hi.socTempC, hi.batteryPct, hi.batteryCharging ? L"(Charging)" : L"",
             hi.hostRamFreeMb, hi.hostRamTotalMb,
             hi.qmpAvailable ? L"Ready" : L"Offline");
@@ -136,15 +145,22 @@ static void PaintDashboard(HWND hwnd, HDC hdc) {
     Theme_DrawCard(mem, &rcBench, L"Quick Actions & Live Direct3D 9 / VMVGA GPU Benchmark");
     SelectObject(mem, g_app.fontBody);
     SetTextColor(mem, th->textSecondary);
-    wchar_t benchStr[256];
+    wchar_t benchStr[384];
     if (brs.running) {
-        wcsncpy(benchStr, L"Benchmark running... measuring real Direct3D 9 HAL frame throughput...", 255);
+        wcsncpy(benchStr, L"Benchmark running... measuring Direct3D 9 HAL & TCG CPU throughput...", 383);
     } else if (brs.completed) {
-        _snwprintf(benchStr, 255,
-            L"Last Benchmark: %.1f FPS avg (Peak %.1f FPS, %.2f ms/frame)  |  Score: %d  |  Backend: %s",
-            brs.avgFps, brs.peakFps, brs.frameTimeMs, brs.score, brs.rendererName);
+        _snwprintf(benchStr, 383,
+            L"3D Bench: %.1f FPS avg (Peak %.1f, %.2f ms)  |  3D Score: %d  |  %s\r\n"
+            L"TCG Profile: %lu vCPU  |  AVX: %s  |  UHCI: %s  |  CPU Score: %d",
+            brs.avgFps, brs.peakFps, brs.frameTimeMs, brs.score, brs.rendererName,
+            (unsigned long)(brs.vcpuCount ? brs.vcpuCount : gi.cpuCores),
+            brs.hasAvx ? L"Yes" : L"No",
+            brs.hasUhci ? L"Present" : L"None",
+            brs.tcgCpuScore);
     } else {
-        wcsncpy(benchStr, L"Click 'Run GPU Benchmark' to test real VMVGA Direct3D 9 hardware acceleration.", 255);
+        _snwprintf(benchStr, 383,
+            L"Click 'Run GPU Bench' to measure VMVGA Direct3D 9 FPS & TCG CPU Score (%lu vCPU detected).",
+            (unsigned long)gi.cpuCores);
     }
     RECT rbt = { rcBench.left + 14, rcBench.top + 78, rcBench.right - 14, rcBench.bottom - 10 };
     DrawTextW(mem, benchStr, -1, &rbt, DT_LEFT | DT_WORDBREAK);

@@ -296,6 +296,19 @@ static bool CreateShellShortcut(const wchar_t *lnkPath, const wchar_t *targetExe
     return ok;
 }
 
+bool Drv_CreateDesktopShortcut(const wchar_t *name, const wchar_t *targetExe,
+                               const wchar_t *args, const wchar_t *desc) {
+    if (!name || !name[0] || !targetExe || !targetExe[0]) return false;
+    wchar_t dir[MAX_PATH] = {0};
+    wchar_t lnk[MAX_PATH] = {0};
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, 0, dir))) {
+        return false;
+    }
+    _snwprintf(lnk, MAX_PATH - 1, L"%s\\%s.lnk", dir, name);
+    lnk[MAX_PATH - 1] = 0;
+    return CreateShellShortcut(lnk, targetExe, args ? args : L"", desc ? desc : STUDIO_BRAND_CREATOR);
+}
+
 bool Drv_InstallShortcutsAndSendTo(wchar_t *logOut, size_t logCap) {
     wchar_t exePath[MAX_PATH] = {0};
     GetModuleFileNameW(NULL, exePath, MAX_PATH);
@@ -347,6 +360,220 @@ bool Drv_RunPnputilOnDir(const wchar_t *dirPath, wchar_t *logOut, size_t logCap)
     HINSTANCE r = ShellExecuteW(g_app.hwndMain, L"runas", L"cmd.exe", params, NULL, SW_SHOWNORMAL);
     bool ok = ((INT_PTR)r > 32);
     if (logOut) _snwprintf(logOut, logCap - 1, ok ? L"Invoked pnputil on %s" : L"pnputil launch failed", dirPath);
+    return ok;
+}
+
+static bool RunProcessWait(wchar_t *cmdLine, DWORD timeoutMs, DWORD *outExitCode) {
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    if (!CreateProcessW(NULL, cmdLine, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        return false;
+    }
+    DWORD waitRes = WaitForSingleObject(pi.hProcess, timeoutMs);
+    DWORD exitCode = 1;
+    if (waitRes == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (outExitCode) *outExitCode = exitCode;
+    return (waitRes == WAIT_OBJECT_0 && exitCode == 0);
+}
+
+static bool FileExistsW(const wchar_t *path) {
+    DWORD attr = GetFileAttributesW(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
+}
+
+static bool DirExistsW(const wchar_t *path) {
+    DWORD attr = GetFileAttributesW(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0);
+}
+
+static void EnsureDirTreeW(const wchar_t *path) {
+    if (!path || !path[0]) return;
+    wchar_t tmp[MAX_PATH];
+    wcsncpy(tmp, path, MAX_PATH - 1);
+    tmp[MAX_PATH - 1] = 0;
+    for (wchar_t *p = tmp; *p; p++) {
+        if (*p == L'\\' || *p == L'/') {
+            if (p > tmp && p[-1] != L':') {
+                wchar_t saved = *p;
+                *p = 0;
+                CreateDirectoryW(tmp, NULL);
+                *p = saved;
+            }
+        }
+    }
+    CreateDirectoryW(tmp, NULL);
+}
+
+bool Drv_ExtractArchiveToDir(const wchar_t *archivePath, const wchar_t *destDir, wchar_t *logOut, size_t logCap) {
+    if (!archivePath || !archivePath[0] || !destDir || !destDir[0]) return false;
+    EnsureDirTreeW(destDir);
+
+    wchar_t sysDir[MAX_PATH] = {0};
+    GetSystemDirectoryW(sysDir, MAX_PATH);
+    DWORD ec = 1;
+
+    /* 1. Try built-in Windows 10/11 tar.exe (handles .zip and .iso via libarchive) */
+    wchar_t tarExe[MAX_PATH];
+    _snwprintf(tarExe, MAX_PATH - 1, L"%s\\tar.exe", sysDir);
+    if (FileExistsW(tarExe)) {
+        wchar_t cmd[MAX_PATH * 3];
+        _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%s\" -xf \"%s\" -C \"%s\"", tarExe, archivePath, destDir);
+        cmd[MAX_PATH * 3 - 1] = 0;
+        if (RunProcessWait(cmd, 90000, &ec)) {
+            if (logOut) _snwprintf(logOut, logCap - 1, L"Extracted via tar.exe -> %s", destDir);
+            return true;
+        }
+    }
+
+    /* 2. Try installed 7-Zip (handles .7z, .zip, .iso, and self-extracting archives — zero bundled binaries) */
+    const wchar_t *sevenZCandidates[2] = {
+        L"C:\\Program Files\\7-Zip\\7z.exe",
+        L"C:\\Program Files (x86)\\7-Zip\\7z.exe"
+    };
+    for (int i = 0; i < 2; i++) {
+        if (FileExistsW(sevenZCandidates[i])) {
+            wchar_t cmd[MAX_PATH * 3];
+            _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%s\" x -y \"-o%s\" \"%s\"",
+                       sevenZCandidates[i], destDir, archivePath);
+            cmd[MAX_PATH * 3 - 1] = 0;
+            if (RunProcessWait(cmd, 90000, &ec)) {
+                if (logOut) _snwprintf(logOut, logCap - 1, L"Extracted via 7-Zip -> %s", destDir);
+                return true;
+            }
+        }
+    }
+
+    /* 3. Try PowerShell Expand-Archive for .zip on Windows 7/8/10/11 */
+    size_t alen = wcslen(archivePath);
+    if (alen > 4 && _wcsicmp(archivePath + alen - 4, L".zip") == 0) {
+        wchar_t psExe[MAX_PATH];
+        _snwprintf(psExe, MAX_PATH - 1, L"%s\\WindowsPowerShell\\v1.0\\powershell.exe", sysDir);
+        if (FileExistsW(psExe)) {
+            wchar_t cmd[MAX_PATH * 3];
+            _snwprintf(cmd, MAX_PATH * 3 - 1,
+                L"\"%s\" -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force\"",
+                psExe, archivePath, destDir);
+            cmd[MAX_PATH * 3 - 1] = 0;
+            if (RunProcessWait(cmd, 90000, &ec)) {
+                if (logOut) _snwprintf(logOut, logCap - 1, L"Extracted via Expand-Archive -> %s", destDir);
+                return true;
+            }
+        }
+    }
+
+    if (logOut) {
+        _snwprintf(logOut, logCap - 1,
+            L"Could not extract %s automatically (install 7-Zip from Software Store for .7z/.iso on XP/Win7).",
+            archivePath);
+    }
+    return false;
+}
+
+bool Drv_StagePackageDrivers(const char *pkgId, const wchar_t *archivePath, const wchar_t *osSubHint,
+                             wchar_t *outDir, size_t outDirCap, wchar_t *logOut, size_t logCap) {
+    if (!pkgId || !pkgId[0] || !archivePath || !archivePath[0]) return false;
+    wchar_t wPkg[80] = {0};
+    Utf8ToWide(pkgId, wPkg, 80);
+
+    wchar_t baseDir[MAX_PATH];
+    _snwprintf(baseDir, MAX_PATH - 1, L"C:\\SnapVM_Drivers\\%s", wPkg);
+    baseDir[MAX_PATH - 1] = 0;
+    EnsureDirTreeW(baseDir);
+
+    size_t alen = wcslen(archivePath);
+    bool isExe = (alen > 4 && _wcsicmp(archivePath + alen - 4, L".exe") == 0);
+    bool ok = false;
+
+    if (isExe) {
+        /* Copy installer into staging dir and launch elevated for user-approved installation */
+        const wchar_t *base = wcsrchr(archivePath, L'\\');
+        base = base ? (base + 1) : archivePath;
+        wchar_t stagedExe[MAX_PATH];
+        _snwprintf(stagedExe, MAX_PATH - 1, L"%s\\%s", baseDir, base);
+        CopyFileW(archivePath, stagedExe, FALSE);
+        HINSTANCE r = ShellExecuteW(g_app.hwndMain, L"runas", stagedExe, NULL, baseDir, SW_SHOWNORMAL);
+        ok = ((INT_PTR)r > 32);
+        if (logOut) {
+            _snwprintf(logOut, logCap - 1,
+                ok ? L"Staged & launched driver installer: %s" : L"Failed to launch driver installer: %s",
+                stagedExe);
+        }
+    } else {
+        ok = Drv_ExtractArchiveToDir(archivePath, baseDir, logOut, logCap);
+    }
+
+    if (outDir && outDirCap > 0) {
+        outDir[0] = 0;
+        if (osSubHint && osSubHint[0]) {
+            wchar_t sub[MAX_PATH];
+            _snwprintf(sub, MAX_PATH - 1, L"%s\\%s", baseDir, osSubHint);
+            if (DirExistsW(sub)) {
+                wcsncpy(outDir, sub, outDirCap - 1);
+                outDir[outDirCap - 1] = 0;
+                return ok;
+            }
+        }
+        /* Also check standard VMware/VirtIO OS-matched driver subfolders */
+        const wchar_t *candidates[6] = {
+            L"video_wddm", L"video_xpdm", L"w10\\amd64", L"w7\\amd64", L"w7\\x86", L"xp\\x86"
+        };
+        for (int i = 0; i < 6; i++) {
+            wchar_t probe[MAX_PATH];
+            _snwprintf(probe, MAX_PATH - 1, L"%s\\%s", baseDir, candidates[i]);
+            if (DirExistsW(probe)) {
+                wcsncpy(outDir, probe, outDirCap - 1);
+                outDir[outDirCap - 1] = 0;
+                return ok;
+            }
+        }
+        wcsncpy(outDir, baseDir, outDirCap - 1);
+        outDir[outDirCap - 1] = 0;
+    }
+    return ok;
+}
+
+bool Drv_EnsureServiceBootStart(const wchar_t *svcName, wchar_t *logOut, size_t logCap) {
+    if (!svcName || !svcName[0]) return false;
+    bool ok = false;
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (scm) {
+        SC_HANDLE svc = OpenServiceW(scm, svcName, SERVICE_CHANGE_CONFIG);
+        if (svc) {
+            if (ChangeServiceConfigW(svc, SERVICE_NO_CHANGE, SERVICE_BOOT_START,
+                                     SERVICE_NO_CHANGE, NULL, NULL, NULL, NULL, NULL, NULL, NULL)) {
+                ok = true;
+                if (logOut) _snwprintf(logOut, logCap - 1, L"Set %s service to SERVICE_BOOT_START (Start=0).", svcName);
+            }
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(scm);
+    }
+
+    if (!ok) {
+        /* Fallback via elevated reg.exe for Start=0 (anti-0x7B boot protection) */
+        wchar_t args[MAX_PATH];
+        _snwprintf(args, MAX_PATH - 1,
+            L"add \"HKLM\\SYSTEM\\CurrentControlSet\\Services\\%s\" /v Start /t REG_DWORD /d 0 /f",
+            svcName);
+        HINSTANCE r = ShellExecuteW(g_app.hwndMain, L"runas", L"reg.exe", args, NULL, SW_HIDE);
+        ok = ((INT_PTR)r > 32);
+        if (logOut) {
+            _snwprintf(logOut, logCap - 1,
+                ok ? L"Requested Start=0 for %s via elevated reg.exe." : L"Failed to update Start=0 for %s.",
+                svcName);
+        }
+    }
     return ok;
 }
 
@@ -474,3 +701,145 @@ bool Drv_AutoFitToAndroidViewport(wchar_t *logOut, size_t logCap) {
     }
     return Drv_ApplyCustomResolution(targetW, targetH, hz > 0 ? hz : 60, logOut, logCap);
 }
+
+static bool QueryDwmCompositionActive(bool *outActive) {
+    if (!outActive) return false;
+    *outActive = false;
+    HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+    if (!hDwm) return false;
+    bool queried = false;
+    typedef HRESULT (WINAPI *PFN_DwmIsCompositionEnabled)(BOOL *);
+    FARPROC fp = GetProcAddress(hDwm, "DwmIsCompositionEnabled");
+    if (fp) {
+        PFN_DwmIsCompositionEnabled fn = NULL;
+        memcpy(&fn, &fp, sizeof(fn));
+        BOOL en = FALSE;
+        if (SUCCEEDED(fn(&en))) {
+            *outActive = en ? true : false;
+            queried = true;
+        }
+    }
+    FreeLibrary(hDwm);
+    return queried;
+}
+
+bool Drv_ToggleAeroDwm(bool *outNowActive, wchar_t *logOut, size_t logCap) {
+    if (outNowActive) *outNowActive = g_app.guest.aeroDwmActive;
+    if (logOut && logCap > 0) logOut[0] = 0;
+
+    bool dwmActive = false;
+    QueryDwmCompositionActive(&dwmActive);
+
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!scm) {
+        if (logOut && logCap > 0) {
+            _snwprintf(logOut, logCap - 1, L"Could not open Service Control Manager (error %lu).", (unsigned long)GetLastError());
+            logOut[logCap - 1] = 0;
+        }
+        return false;
+    }
+
+    SC_HANDLE svcQuery = OpenServiceW(scm, L"UxSms", SERVICE_QUERY_STATUS);
+    if (!svcQuery) {
+        DWORD err = GetLastError();
+        CloseServiceHandle(scm);
+        if (err == ERROR_SERVICE_DOES_NOT_EXIST) {
+            if (outNowActive) *outNowActive = dwmActive;
+            if (logOut && logCap > 0) {
+                wcsncpy(logOut, L"Aero Glass (UxSms) toggle applies to Windows Vista / 7 only; DWM is always on in Windows 8/10/11.", logCap - 1);
+                logOut[logCap - 1] = 0;
+            }
+            return false;
+        }
+        if (logOut && logCap > 0) {
+            _snwprintf(logOut, logCap - 1, L"Could not query UxSms service (error %lu).", (unsigned long)err);
+            logOut[logCap - 1] = 0;
+        }
+        return false;
+    }
+
+    SERVICE_STATUS st;
+    memset(&st, 0, sizeof(st));
+    bool uxRunning = false;
+    if (QueryServiceStatus(svcQuery, &st)) {
+        uxRunning = (st.dwCurrentState == SERVICE_RUNNING || st.dwCurrentState == SERVICE_START_PENDING);
+    }
+    CloseServiceHandle(svcQuery);
+
+    bool currentlyActive = uxRunning || dwmActive;
+    bool wantEnable = !currentlyActive;
+    bool ok = false;
+    bool usedUac = false;
+
+    DWORD actionErr = 0;
+    DWORD desired = SERVICE_QUERY_STATUS | (wantEnable ? SERVICE_START : SERVICE_STOP);
+    SC_HANDLE svcCtrl = OpenServiceW(scm, L"UxSms", desired);
+    if (svcCtrl) {
+        if (wantEnable) {
+            if (StartServiceW(svcCtrl, 0, NULL)) {
+                ok = true;
+            } else {
+                actionErr = GetLastError();
+                ok = (actionErr == ERROR_SERVICE_ALREADY_RUNNING);
+            }
+        } else {
+            if (ControlService(svcCtrl, SERVICE_CONTROL_STOP, &st)) {
+                ok = true;
+            } else {
+                actionErr = GetLastError();
+                ok = (actionErr == ERROR_SERVICE_NOT_ACTIVE);
+            }
+        }
+        CloseServiceHandle(svcCtrl);
+    } else {
+        actionErr = GetLastError();
+        if (actionErr == ERROR_ACCESS_DENIED) {
+            HINSTANCE r = ShellExecuteW(
+                g_app.hwndMain,
+                L"runas",
+                L"sc.exe",
+                wantEnable ? L"start UxSms" : L"stop UxSms",
+                NULL,
+                SW_HIDE
+            );
+            ok = ((INT_PTR)r > 32);
+            if (!ok) actionErr = GetLastError();
+            usedUac = true;
+        }
+    }
+    CloseServiceHandle(scm);
+
+    if (ok && !usedUac) {
+        /* Brief settle wait so live status updates immediately without blocking UI */
+        Sleep(300);
+        bool afterDwm = false;
+        QueryDwmCompositionActive(&afterDwm);
+        dwmActive = afterDwm;
+    } else if (ok) {
+        dwmActive = wantEnable;
+    }
+
+    EnterCriticalSection(&g_app.lock);
+    g_app.guest.aeroDwmActive = ok ? (usedUac ? wantEnable : dwmActive) : currentlyActive;
+    bool finalActive = g_app.guest.aeroDwmActive;
+    LeaveCriticalSection(&g_app.lock);
+
+    if (outNowActive) *outNowActive = finalActive;
+    if (logOut && logCap > 0) {
+        if (ok) {
+            if (usedUac) {
+                _snwprintf(logOut, logCap - 1, L"Requested %s via UAC (sc.exe %s UxSms).",
+                           wantEnable ? L"Aero Glass" : L"Fast 2D Basic",
+                           wantEnable ? L"start" : L"stop");
+            } else {
+                _snwprintf(logOut, logCap - 1, L"Switched desktop mode to %s.",
+                           wantEnable ? L"Aero Glass (UxSms started)" : L"Fast 2D Basic (UxSms stopped for higher TCG FPS)");
+            }
+        } else {
+            _snwprintf(logOut, logCap - 1, L"Failed to toggle UxSms (error %lu). Try running as Administrator.", (unsigned long)actionErr);
+        }
+        logOut[logCap - 1] = 0;
+    }
+    return ok;
+}
+

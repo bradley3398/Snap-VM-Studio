@@ -20,6 +20,7 @@ static const int kFooterH  = 34;
 
 static int g_hoverTab = -1;
 static HANDLE g_telemetryThread = NULL;
+static DWORD g_lastThermalWarnTick = 0;
 
 static void LayoutMainChildren(HWND hwnd) {
     RECT rc;
@@ -92,6 +93,14 @@ static DWORD WINAPI TelemetryWorkerThread(LPVOID lpParam) {
         g_app.tempHistory[g_app.histPos] = ok ? info.socTempC : 0;
         g_app.histPos = (g_app.histPos + 1) % 60;
         LeaveCriticalSection(&g_app.lock);
+
+        if (ok && info.socTempC >= 79) {
+            DWORD now = GetTickCount();
+            if (g_lastThermalWarnTick == 0 || (now - g_lastThermalWarnTick) >= 60000u) {
+                g_lastThermalWarnTick = now;
+                Hud_ShowToast(L"Thermal warning: Host SoC >= 79\x00B0C (near 82\x00B0C limit)! Switch to Fast 2D Basic (Display tab) or trim RAM.");
+            }
+        }
 
         if (g_app.hwndMain && IsWindow(g_app.hwndMain)) {
             PostMessageW(g_app.hwndMain, WM_STUDIO_TELEMETRY, 0, 0);
@@ -320,11 +329,19 @@ static void PaintMainShell(HWND hwnd, HDC hdc) {
     SetTextColor(memDc, th->textSecondary);
     wchar_t foot[320];
     if (hostUp) {
+        wchar_t hzStr[24];
+        if (hz == 0) {
+            wcsncpy(hzStr, L"Unlocked", 23);
+            hzStr[23] = 0;
+        } else {
+            _snwprintf(hzStr, 23, L"%dHz", (hz > 240) ? 240 : hz);
+            hzStr[23] = 0;
+        }
         _snwprintf(foot, 319,
-            L"Host: %s  |  Path: %s  |  Viewport: %dx%d @ %dHz  |  Guest: %s  |  %s",
+            L"Host: %s  |  Path: %s  |  Viewport: %dx%d @ %s  |  Guest: %s  |  %s",
             devModel[0] ? devModel : L"Android",
             dispMode[0] ? dispMode : L"QGE",
-            vpW, vpH, hz,
+            vpW, vpH, hzStr,
             g_app.guest.osLabel,
             STUDIO_BRAND_CREATOR);
     } else {

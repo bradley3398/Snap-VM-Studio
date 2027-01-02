@@ -340,6 +340,14 @@ object AdaptiveRefreshRateHelper {
         return discrete.firstOrNull { it >= desired } ?: discrete.last()
     }
 
+    /**
+     * Resolves the highest supported physical panel refresh rate up to 240 Hz for Unlocked mode.
+     */
+    fun resolveMaxPanelRefreshHz(supportedRatesHz: List<Float>): Int {
+        val maxRate = supportedRatesHz.filter { it.isFinite() && it >= 24f }.maxOrNull() ?: return 120
+        return maxRate.toInt().coerceIn(30, 240)
+    }
+
     fun isDisplayArrSupported(display: Display?): Boolean {
         if (display == null) return false
         return if (Build.VERSION.SDK_INT >= 36) {

@@ -771,11 +771,11 @@ static void snapqge_on_host_readable(void *opaque)
         case SNAPQGE_MSG_SET_REFRESH: {
             int hz = pkt.a;
             if (hz < 15) hz = 15;
-            if (hz > 144) hz = 144;
+            if (hz > 240) hz = 240;
             int ms = 1000 / hz;
-            if (ms < 6) ms = 6;
+            if (ms < 4) ms = 4;
             g_qge_requested_refresh_ms = ms;
-            int effective_ms = (g_qge_3d_ahb_active && ms > 8) ? 8 : ms;
+            int effective_ms = (g_qge_3d_ahb_active && ms > 4) ? 4 : ms;
             g_qge_active_refresh_ms = effective_ms;
             qemu_console_listener_set_refresh(&g_qge_dcl, (uint64_t)effective_ms);
             fprintf(stderr, "[SNAPVM-QGE] refresh rate -> %dHz (%dms, dcl=%dms)\n", hz, ms, effective_ms);
@@ -1332,7 +1332,7 @@ static void snapqge_dpy_refresh(DisplayChangeListener *dcl)
     DisplaySurface *ds = snapqge_live_surface_locked(dcl);
     uint64_t now = snapqge_now_ns();
     if (g_qge_3d_ahb_active) {
-        int want_dcl_ms = (g_qge_requested_refresh_ms > 8) ? 8 : g_qge_requested_refresh_ms;
+        int want_dcl_ms = (g_qge_requested_refresh_ms > 4) ? 4 : g_qge_requested_refresh_ms;
         bool need_dcl_update = (g_qge_active_refresh_ms != want_dcl_ms);
         if (need_dcl_update) {
             g_qge_active_refresh_ms = want_dcl_ms;
@@ -1848,12 +1848,12 @@ void snapqge_auto_init(void)
     const char *hz_env = getenv("SNAPVM_QGE_REFRESH_HZ");
     if (hz_env != NULL && hz_env[0] != '\0') {
         int parsed = atoi(hz_env);
-        if (parsed >= 15 && parsed <= 144) {
+        if (parsed >= 15 && parsed <= 240) {
             hz = parsed;
         }
     }
     int ms = 1000 / hz;
-    if (ms < 6) ms = 6;
+    if (ms < 4) ms = 4;
     g_qge_requested_refresh_ms = ms;
     g_qge_active_refresh_ms = ms;
 

@@ -204,7 +204,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                 qgeChoreographerRunning = false
                 return
             }
-            val minIntervalNs = (1_000_000_000L / targetRefreshHz.coerceIn(30, 144).toLong())
+            val minIntervalNs = (1_000_000_000L / targetRefreshHz.coerceIn(30, 240).toLong())
             if (surfaceReady && qge.isConnected) {
                 val qgeState = qge.state.value
                 val fbW = qgeState.fbWidth
@@ -739,12 +739,13 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         arrEnabled: Boolean = arrSyncEnabled,
         pushToQge: Boolean = false
     ) {
-        val clamped = fpsHz.coerceIn(30, 144)
+        val clamped = fpsHz.coerceIn(30, 240)
         val changed = clamped != targetRefreshHz || arrEnabled != arrSyncEnabled
         if (!changed) return
         targetRefreshHz = clamped
         arrSyncEnabled = arrEnabled
         if (pushToQge) {
+            // Phase 4 Item 3a: snapvm_qge.c now supports 15..240 Hz (4 ms floor).
             attachedQgeClient?.setRefreshRate(clamped)
         }
         if (surfaceReady) {
@@ -785,7 +786,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     private fun applySurfaceFrameRate() {
-        val hzInt = targetRefreshHz.coerceIn(30, 144)
+        val hzInt = targetRefreshHz.coerceIn(30, 240)
         attachedQgeClient?.setDisplayFrameRateHint(hzInt, arrSyncEnabled)
         val surface = holder.surface ?: return
         if (!surface.isValid) return

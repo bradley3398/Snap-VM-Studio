@@ -264,6 +264,8 @@ class QemuProcessManager(
     val activeUsbController: StateFlow<String> = _activeUsbController.asStateFlow()
     private val _lastPreLaunchRamReclaim = MutableStateFlow<PreLaunchRamReclaimResult?>(null)
     val lastPreLaunchRamReclaim: StateFlow<PreLaunchRamReclaimResult?> = _lastPreLaunchRamReclaim.asStateFlow()
+    private val _qgePerfTelemetry = MutableStateFlow<QgePerfTelemetry?>(null)
+    val qgePerfTelemetry: StateFlow<QgePerfTelemetry?> = _qgePerfTelemetry.asStateFlow()
     private val _liveDisplayPathMode = MutableStateFlow(LiveDisplayPathMode.AUTO_AHB_TO_MEMFD)
     val liveDisplayPathMode: StateFlow<LiveDisplayPathMode> = _liveDisplayPathMode.asStateFlow()
     private val lastDnsOwnerSummaryMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1315,6 +1317,8 @@ class QemuProcessManager(
                 vmId = effectiveVm.id,
                 fallbackRefreshHz = effectiveVm.targetGuestRefreshRateHz
             )
+            _qgePerfTelemetry.value = null
+            _activeQgePerfTelemetry.value = null
             val reclaimResult = runCatching {
                 PreLaunchRamReclaimEngine.reclaimBeforeLaunch(
                     context = context,
@@ -2211,19 +2215,24 @@ class QemuProcessManager(
                 if (pid != null) {
                     launch(Dispatchers.IO) {
                         val minPinCores = (effectiveVm.cpuCores + 1).coerceIn(4, 8)
-                        val (fastCores, maskHex) = ProcTelemetryReader.readPerformanceCpuMask(minCoreCount = minPinCores)
-                        // Re-apply big-core CPU affinity & high thread priority immediately and as QEMU spawns MTTCG vCPU & IOThread workers
+                        val (fastCores, maskHex) = if (launchTunerConfig.primeCore2VcpuTurbo) {
+                            ProcTelemetryReader.readPrimeCoreCpuMask(maxPrimeCount = 2)
+                        } else {
+                            ProcTelemetryReader.readPerformanceCpuMask(minCoreCount = minPinCores)
+                        }
+                        val pinLabel = if (launchTunerConfig.primeCore2VcpuTurbo) "Prime-Turbo cores" else "Big/Prime cores"
+                        // Re-apply big-core / Prime CPU affinity & high thread priority immediately and as QEMU spawns MTTCG vCPU & IOThread workers
                         val delaysMs = listOf(0L, 120L, 600L, 2000L)
                         for ((stageIdx, waitMs) in delaysMs.withIndex()) {
                             kotlinx.coroutines.delay(waitMs)
                             if (currentProcess !== process) break
                             val boostedThreads = boostProcessThreadsPriority(pid)
-                            if (vm.pinPerformanceCores) {
+                            if (vm.pinPerformanceCores || launchTunerConfig.primeCore2VcpuTurbo) {
                                 val pinnedOk = pinProcessTreeToMask(pid, maskHex)
                                 if (stageIdx == 0 && pinnedOk) {
                                     appendLog(
                                         "SYSTEM",
-                                        "Native Speed Scheduler: Pinned PID $pid ($boostedThreads threads) to Big/Prime cores $fastCores (mask=$maskHex)"
+                                        "Native Speed Scheduler: Pinned PID $pid ($boostedThreads threads) to $pinLabel $fastCores (mask=$maskHex)"
                                     )
                                 }
                             }
@@ -2483,6 +2492,12 @@ class QemuProcessManager(
                                         _liveDisplayPathMode.value = LiveDisplayPathMode.AUTO_AHB_TO_MEMFD
                                     }
                                     val annotatedText = annotateWddmAhbSampleLine(text)
+                                    if (annotatedText.contains("[SNAPVM-PERF-QGE]")) {
+                                        parseQgePerfLine(annotatedText)?.let { parsed ->
+                                            _qgePerfTelemetry.value = parsed
+                                            _activeQgePerfTelemetry.value = parsed
+                                        }
+                                    }
                                     when {
                                         isBenignWarning -> {
                                             val tag = when {
@@ -3624,6 +3639,7 @@ class QemuProcessManager(
     private var thermalSchedulingJob: Job? = null
     @Volatile
     private var lastThermalThrottleAppliedMs: Long = 0L
+    private val loggedThermalDiagForPid = java.util.concurrent.atomic.AtomicInteger(-1)
 
     /**
      * Dynamically dials down live QEMU worker thread priority and migrates threads onto Little/Efficiency cores
@@ -3655,6 +3671,7 @@ class QemuProcessManager(
                             (if (pinnedEff) " & moved workers to efficiency cores $effCores ($effMask)" else "") +
                             detailSuffix
                     )
+                    maybeEmitThermalAudioDiag(pid, prioResult.protectedAudioCount)
                 } else {
                     val sinceThrottleMs = System.currentTimeMillis() - lastThermalThrottleAppliedMs
                     if (lastThermalThrottleAppliedMs > 0L && sinceThrottleMs < ThermalThrottleGovernor.MIN_THROTTLE_DWELL_MS) {
@@ -3681,8 +3698,20 @@ class QemuProcessManager(
                             "Thermal Cooled: restored normal scheduler priority on ${prioResult.updatedCount} threads (protectedAudio=${prioResult.protectedAudioCount})$detailSuffix"
                         )
                     }
+                    maybeEmitThermalAudioDiag(pid, prioResult.protectedAudioCount)
                 }
             }
+        }
+    }
+
+    private fun maybeEmitThermalAudioDiag(pid: Int, protectedAudioCount: Int) {
+        if (protectedAudioCount > 0) return
+        val prev = loggedThermalDiagForPid.get()
+        if (prev == pid) return
+        val taskDir = File("/proc/$pid/task")
+        val diagLine = buildUnmatchedAudioThreadDiag(taskDir, pid, maxNames = THERMAL_DIAG_MAX_NAMES) ?: return
+        if (loggedThermalDiagForPid.compareAndSet(prev, pid)) {
+            appendLog("THERMAL", diagLine)
         }
     }
 
@@ -4865,6 +4894,18 @@ class QemuProcessManager(
         KHRONOS_GENERIC_LOADER
     }
 
+    data class QgePerfTelemetry(
+        val fps: Float = 0f,
+        val guestGapAvgMs: Float = 0f,
+        val guestGapMaxMs: Float = 0f,
+        val dxvkPresentAvgMs: Float = 0f,
+        val dxvkPresentMaxMs: Float = 0f,
+        val ahbDrainSendAvgMs: Float = 0f,
+        val ahbDrainSendMaxMs: Float = 0f,
+        val windowSec: Float = 0f,
+        val rawLine: String = ""
+    )
+
     companion object {
         // Keep QEMU TCG/worker threads above normal background apps while strictly below
         // Android THREAD_PRIORITY_URGENT_DISPLAY (-8) and THREAD_PRIORITY_AUDIO (-16).
@@ -4879,17 +4920,65 @@ class QemuProcessManager(
         internal const val CONSOLE_LOG_MAX_PINNED = 240
         internal const val DNS_SUMMARY_THROTTLE_MS = 10_000L
 
-        internal val AUDIO_THREAD_COMM_KEYWORDS = listOf("aaudio", "audio", "snd", "hda", "pulse")
+        internal const val THERMAL_DIAG_MIN_THREADS = 10
+        internal const val THERMAL_DIAG_MAX_NAMES = 20
+        internal val AUDIO_THREAD_COMM_KEYWORDS = listOf("aaudio", "audio", "hda", "snd", "mixer", "pulse")
 
         internal data class ThreadPriorityResult(
             val updatedCount: Int,
             val protectedAudioCount: Int
         )
 
+        private val _activeQgePerfTelemetry = MutableStateFlow<QgePerfTelemetry?>(null)
+        val activeQgePerfTelemetry: StateFlow<QgePerfTelemetry?> = _activeQgePerfTelemetry.asStateFlow()
+
+        private val QGE_PERF_REGEX = Regex(
+            """\[SNAPVM-PERF-QGE\]\s+win=([0-9.]+)s\s+fps=([0-9.]+).*?guest_gap_ms=([0-9.]+)/([0-9.]+)\s+dxvk_present_ms=([0-9.]+)/([0-9.]+)\s+ahb_drain_send_ms=([0-9.]+)/([0-9.]+)"""
+        )
+
+        internal fun parseQgePerfLine(line: String): QgePerfTelemetry? {
+            val m = QGE_PERF_REGEX.find(line) ?: return null
+            return QgePerfTelemetry(
+                windowSec = m.groupValues[1].toFloatOrNull() ?: 0f,
+                fps = m.groupValues[2].toFloatOrNull() ?: 0f,
+                guestGapAvgMs = m.groupValues[3].toFloatOrNull() ?: 0f,
+                guestGapMaxMs = m.groupValues[4].toFloatOrNull() ?: 0f,
+                dxvkPresentAvgMs = m.groupValues[5].toFloatOrNull() ?: 0f,
+                dxvkPresentMaxMs = m.groupValues[6].toFloatOrNull() ?: 0f,
+                ahbDrainSendAvgMs = m.groupValues[7].toFloatOrNull() ?: 0f,
+                ahbDrainSendMaxMs = m.groupValues[8].toFloatOrNull() ?: 0f,
+                rawLine = line
+            )
+        }
+
         internal fun isAudioThreadComm(comm: String?): Boolean {
             val normalized = comm?.trim()?.lowercase(Locale.ROOT).orEmpty()
             if (normalized.isEmpty()) return false
             return AUDIO_THREAD_COMM_KEYWORDS.any { normalized.contains(it) }
+        }
+
+        /**
+         * Pure-JVM diagnostic summary of unique `/proc/<pid>/task/<tid>/comm` thread names when
+         * `protectedAudio == 0` across at least [minThreads] scanned threads (capped to [maxNames]).
+         */
+        internal fun buildUnmatchedAudioThreadDiag(
+            taskDir: File,
+            fallbackPid: Int,
+            minThreads: Int = THERMAL_DIAG_MIN_THREADS,
+            maxNames: Int = THERMAL_DIAG_MAX_NAMES
+        ): String? {
+            val tids = taskDir.listFiles()?.mapNotNull { it.name.toIntOrNull() }?.sorted() ?: return null
+            if (tids.size < minThreads) return null
+            val uniqueNames = linkedSetOf<String>()
+            for (tid in tids) {
+                val comm = runCatching { File(taskDir, "$tid/comm").readText().trim() }.getOrNull()
+                if (!comm.isNullOrEmpty()) {
+                    uniqueNames.add(comm)
+                }
+            }
+            val shown = uniqueNames.take(maxNames)
+            val truncatedSuffix = if (uniqueNames.size > maxNames) " (+${uniqueNames.size - maxNames} more)" else ""
+            return "[THERMAL-DIAG] PID $fallbackPid scanned=${tids.size} threads protectedAudio=0 uniqueComms=[${shown.joinToString(", ")}]$truncatedSuffix"
         }
 
         internal fun annotateWddmAhbSampleLine(line: String): String {

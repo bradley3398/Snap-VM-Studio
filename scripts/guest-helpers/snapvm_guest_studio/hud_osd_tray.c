@@ -124,6 +124,7 @@ static LRESULT CALLBACK OsdWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         bool hOk = g_app.host.connected;
         int temp = g_app.host.socTempC;
         int batt = g_app.host.batteryPct;
+        int thz  = g_app.host.targetRefreshHz;
         LeaveCriticalSection(&g_app.lock);
 
         SetBkMode(hdc, TRANSPARENT);
@@ -134,8 +135,16 @@ static LRESULT CALLBACK OsdWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 
         SelectObject(hdc, g_app.fontMono);
         SetTextColor(hdc, th->textPrimary);
-        wchar_t l1[128], l2[128];
-        _snwprintf(l1, 127, L"CPU %2d%%  RAM %2d%%  %dx%d@%dHz", cpu, ram, sw, sh, shz);
+        wchar_t hzBuf[24], l1[128], l2[128];
+        if ((hOk && thz == 0) || shz == 0) {
+            wcsncpy(hzBuf, L"Unlocked", 23);
+            hzBuf[23] = 0;
+        } else {
+            int showHz = (hOk && thz > 0 && thz <= 240) ? thz : ((shz > 0 && shz <= 240) ? shz : 60);
+            _snwprintf(hzBuf, 23, L"%dHz", showHz);
+            hzBuf[23] = 0;
+        }
+        _snwprintf(l1, 127, L"CPU %2d%%  RAM %2d%%  %dx%d@%s", cpu, ram, sw, sh, hzBuf);
         if (hOk) {
             _snwprintf(l2, 127, L"Android SoC %d\x00B0C  Batt %d%%  Relay OK", temp, batt);
         } else {

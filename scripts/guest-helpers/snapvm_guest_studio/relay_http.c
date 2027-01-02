@@ -1,4 +1,5 @@
 #include "studio_common.h"
+#include <wincrypt.h>
 
 static bool g_wsaStarted = false;
 
@@ -257,6 +258,211 @@ bool Relay_DownloadToFile(const char *path, const wchar_t *destPath,
     return writtenTotal > 0;
 }
 
+static bool ExtractHeaderValueCI(const char *headers, const char *hdrEnd, const char *name, char *out, size_t outCap) {
+    if (!headers || !hdrEnd || !name || !out || outCap == 0) return false;
+    out[0] = 0;
+    size_t nlen = strlen(name);
+    const char *p = headers;
+    while (p < hdrEnd) {
+        const char *lineEnd = strstr(p, "\r\n");
+        if (!lineEnd || lineEnd > hdrEnd) lineEnd = hdrEnd;
+        size_t llen = (size_t)(lineEnd - p);
+        if (llen > nlen + 1 && _strnicmp(p, name, nlen) == 0 && p[nlen] == ':') {
+            const char *val = p + nlen + 1;
+            while (val < lineEnd && (*val == ' ' || *val == '\t')) val++;
+            size_t vlen = (size_t)(lineEnd - val);
+            while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) vlen--;
+            if (vlen >= outCap) vlen = outCap - 1;
+            memcpy(out, val, vlen);
+            out[vlen] = 0;
+            return vlen > 0;
+        }
+        if (lineEnd == hdrEnd) break;
+        p = lineEnd + 2;
+    }
+    return false;
+}
+
+static bool ComputeFileSha256Hex(const wchar_t *path, char *outHex, size_t outCap) {
+    if (!path || !outHex || outCap < 65) return false;
+    outHex[0] = 0;
+
+    HCRYPTPROV hProv = 0;
+    HCRYPTHASH hHash = 0;
+    if (!CryptAcquireContextW(&hProv, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT)) {
+        return false; /* Graceful skip on legacy XP CSPs without SHA-256 */
+    }
+    if (!CryptCreateHash(hProv, CALG_SHA_256, 0, 0, &hHash)) {
+        CryptReleaseContext(hProv, 0);
+        return false;
+    }
+    HANDLE hf = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) {
+        CryptDestroyHash(hHash);
+        CryptReleaseContext(hProv, 0);
+        return false;
+    }
+    BYTE buf[32768];
+    DWORD rd = 0;
+    bool ok = true;
+    while (ReadFile(hf, buf, sizeof(buf), &rd, NULL) && rd > 0) {
+        if (!CryptHashData(hHash, buf, rd, 0)) {
+            ok = false;
+            break;
+        }
+    }
+    CloseHandle(hf);
+
+    if (ok) {
+        BYTE digest[32];
+        DWORD dlen = sizeof(digest);
+        if (CryptGetHashParam(hHash, HP_HASHVAL, digest, &dlen, 0) && dlen == 32) {
+            static const char hex[] = "0123456789abcdef";
+            for (DWORD i = 0; i < 32; i++) {
+                outHex[i * 2]     = hex[(digest[i] >> 4) & 0xF];
+                outHex[i * 2 + 1] = hex[digest[i] & 0xF];
+            }
+            outHex[64] = 0;
+        } else {
+            ok = false;
+        }
+    }
+    CryptDestroyHash(hHash);
+    CryptReleaseContext(hProv, 0);
+    return ok;
+}
+
+bool Relay_DownloadPackageVerified(const char *pkgId, const wchar_t *destPath,
+                                   void (*progressCb)(int64_t got, int64_t total, void *ctx), void *ctx,
+                                   int64_t *outBytes, bool *outShaOk, char *outShaHex, size_t outShaCap) {
+    if (outBytes) *outBytes = 0;
+    if (outShaOk) *outShaOk = true;
+    if (outShaHex && outShaCap > 0) outShaHex[0] = 0;
+    if (!pkgId || !pkgId[0] || !destPath || !destPath[0]) return false;
+
+    char encId[128] = {0};
+    char path[256] = {0};
+    UrlEncodeComponent(pkgId, encId, sizeof(encId));
+    _snprintf(path, sizeof(path) - 1, "/api/download?id=%s", encId);
+
+    SOCKET s = ConnectRelaySocket(30000);
+    if (s == INVALID_SOCKET) return false;
+
+    char hdr[1024];
+    int hlen = _snprintf(hdr, sizeof(hdr) - 1,
+        "GET %s HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\nUser-Agent: SnapVMGuestStudio/2.0\r\n\r\n",
+        path, STUDIO_RELAY_HOST, STUDIO_RELAY_PORT);
+    if (hlen <= 0 || !SendAll(s, hdr, (size_t)hlen)) {
+        closesocket(s);
+        return false;
+    }
+
+    char hbuf[8192];
+    size_t hgot = 0;
+    char *sep = NULL;
+    while (hgot < sizeof(hbuf) - 1) {
+        int n = recv(s, hbuf + hgot, (int)(sizeof(hbuf) - 1 - hgot), 0);
+        if (n <= 0) break;
+        hgot += (size_t)n;
+        hbuf[hgot] = 0;
+        sep = strstr(hbuf, "\r\n\r\n");
+        if (sep) break;
+    }
+    if (!sep) {
+        closesocket(s);
+        return false;
+    }
+
+    int status = 0;
+    char *sp = strchr(hbuf, ' ');
+    if (sp) status = atoi(sp + 1);
+    if (status < 200 || status >= 300) {
+        closesocket(s);
+        return false;
+    }
+
+    int64_t contentLen = -1;
+    char clVal[64] = {0};
+    if (ExtractHeaderValueCI(hbuf, sep, "Content-Length", clVal, sizeof(clVal))) {
+        contentLen = _atoi64(clVal);
+    }
+
+    char expectedSha[80] = {0};
+    ExtractHeaderValueCI(hbuf, sep, "X-SnapVM-SHA256", expectedSha, sizeof(expectedSha));
+    if (outShaHex && outShaCap > 0 && expectedSha[0]) {
+        strncpy(outShaHex, expectedSha, outShaCap - 1);
+        outShaHex[outShaCap - 1] = 0;
+    }
+
+    wchar_t partPath[MAX_PATH];
+    _snwprintf(partPath, MAX_PATH - 1, L"%s.part", destPath);
+    partPath[MAX_PATH - 1] = 0;
+
+    HANDLE hf = CreateFileW(partPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) {
+        closesocket(s);
+        return false;
+    }
+
+    size_t hdrBytes = (size_t)(sep - hbuf) + 4;
+    int64_t writtenTotal = 0;
+    bool writeOk = true;
+    if (hgot > hdrBytes) {
+        DWORD wr = 0;
+        if (!WriteFile(hf, hbuf + hdrBytes, (DWORD)(hgot - hdrBytes), &wr, NULL)) {
+            writeOk = false;
+        } else {
+            writtenTotal += wr;
+        }
+    }
+    if (progressCb) progressCb(writtenTotal, contentLen, ctx);
+
+    char chunk[32768];
+    while (writeOk) {
+        int n = recv(s, chunk, sizeof(chunk), 0);
+        if (n <= 0) break;
+        DWORD wr = 0;
+        if (!WriteFile(hf, chunk, (DWORD)n, &wr, NULL) || wr != (DWORD)n) {
+            writeOk = false;
+            break;
+        }
+        writtenTotal += wr;
+        if (progressCb) progressCb(writtenTotal, contentLen, ctx);
+    }
+
+    CloseHandle(hf);
+    closesocket(s);
+
+    if (!writeOk || writtenTotal <= 0) {
+        DeleteFileW(partPath);
+        return false;
+    }
+
+    /* Optional SHA-256 verification against X-SnapVM-SHA256 (skips gracefully on XP CSPs lacking SHA-256) */
+    if (strlen(expectedSha) == 64) {
+        char actualSha[80] = {0};
+        if (ComputeFileSha256Hex(partPath, actualSha, sizeof(actualSha))) {
+            bool match = (_stricmp(expectedSha, actualSha) == 0);
+            if (outShaOk) *outShaOk = match;
+            if (!match) {
+                DeleteFileW(partPath);
+                if (outBytes) *outBytes = 0;
+                return false;
+            }
+        }
+    }
+
+    if (!MoveFileExW(partPath, destPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(destPath);
+        if (!MoveFileW(partPath, destPath)) {
+            DeleteFileW(partPath);
+            return false;
+        }
+    }
+    if (outBytes) *outBytes = writtenTotal;
+    return true;
+}
+
 bool Relay_UploadFile(const char *path, const wchar_t *srcPath, const char *contentType, HttpResponse *outResp) {
     HANDLE hf = CreateFileW(srcPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hf == INVALID_HANDLE_VALUE) return false;
@@ -422,8 +628,11 @@ bool Relay_FetchCatalog(CatalogItem *items, int maxItems, int *outCount) {
             if (Json_ExtractString(seg, "versionLabel", tmp, sizeof(tmp))) Utf8ToWide(tmp, it->version, 48);
             if (Json_ExtractString(seg, "description", tmp, sizeof(tmp))) Utf8ToWide(tmp, it->summary, 192);
             if (Json_ExtractString(seg, "osMatch", tmp, sizeof(tmp))) Utf8ToWide(tmp, it->minOs, 32);
+            if (Json_ExtractString(seg, "targetOs", tmp, sizeof(tmp))) Utf8ToWide(tmp, it->targetOs, 24);
+            if (Json_ExtractString(seg, "installHint", tmp, sizeof(tmp))) Utf8ToWide(tmp, it->installHint, 24);
             if (Json_ExtractString(seg, "fileName", tmp, sizeof(tmp))) Utf8ToWide(tmp, it->fileName, 128);
             Json_ExtractInt64(seg, "cachedBytes", &it->sizeBytes);
+            Json_ExtractBool(seg, "cached", &it->cached);
             it->requiresAdmin = true;
             free(seg);
             if (it->id[0]) count++;

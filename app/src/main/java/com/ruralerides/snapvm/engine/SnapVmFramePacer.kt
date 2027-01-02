@@ -21,7 +21,8 @@ object SnapVmFramePacer {
     ) {
         BATTERY_30("30", "30 FPS (Cool)", 30, "Caps DXVK & X11 presentation to 30fps for maximum battery life"),
         SMOOTH_60("60", "60 FPS (Smooth)", 60, "Locks silky 60fps with Vulkan WSI mailbox low-latency pacing"),
-        ADAPTIVE("adaptive", "Adaptive", 60, "Runs 60fps normally and scales down to 30fps under thermal load");
+        ADAPTIVE("adaptive", "Adaptive", 60, "Runs 60fps normally and scales down to 30fps under thermal load"),
+        UNLOCKED("unlocked", "Unlocked (Max Hz)", 0, "Uncaps DXVK/VKD3D/X11 with immediate/low-latency presentation");
 
         companion object {
             fun fromId(raw: String?): PacerMode =
@@ -44,15 +45,26 @@ object SnapVmFramePacer {
             PacerMode.BATTERY_30 -> 30
             PacerMode.SMOOTH_60 -> 60
             PacerMode.ADAPTIVE -> if (batteryTempC >= 41.5f) 30 else 60
+            PacerMode.UNLOCKED -> 0
         }
     }
 
     fun buildEnvOverrides(mode: PacerMode, batteryTempC: Float = 34f): Map<String, String> {
         val fps = resolveEffectiveTargetFps(mode, batteryTempC)
-        return linkedMapOf(
-            "DXVK_FRAME_RATE" to fps.toString(),
-            "MESA_VK_WSI_PRESENT_MODE" to "mailbox",
-            "SNAPVM_TARGET_FPS" to fps.toString()
-        )
+        return if (mode == PacerMode.UNLOCKED) {
+            linkedMapOf(
+                "DXVK_FRAME_RATE" to "0",
+                "VKD3D_FRAME_RATE" to "0",
+                "MESA_VK_WSI_PRESENT_MODE" to "immediate",
+                "vblank_mode" to "0",
+                "SNAPVM_TARGET_FPS" to "0"
+            )
+        } else {
+            linkedMapOf(
+                "DXVK_FRAME_RATE" to fps.toString(),
+                "MESA_VK_WSI_PRESENT_MODE" to "mailbox",
+                "SNAPVM_TARGET_FPS" to fps.toString()
+            )
+        }
     }
 }

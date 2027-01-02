@@ -72,7 +72,11 @@ data class VmRuntimeTunerConfig(
     val bootSplashOptInEnabled: Boolean = false,
     val bootSplashVesaMode: String = "640x480",
     val splashFallbackStockBios: Boolean = false,
-    val splashFallbackReason: String? = null
+    val splashFallbackReason: String? = null,
+    // Opt-in TCG Hyper-FPS Lab (next launch; all OFF by default so vm_15 stays untouched)
+    val tcgLeanCpuNoAvx: Boolean = false,
+    val leanWindowsBusNoUhci: Boolean = false,
+    val primeCore2VcpuTurbo: Boolean = false
 ) {
     val hasActiveAutoHealQuirk: Boolean
         get() = autoHealAhbFallback || autoHealVncFallback || splashFallbackStockBios
@@ -210,7 +214,10 @@ object VmRuntimeTunerStore {
                 sp.getString("${p}boot_splash_vesa", null)
             ).key,
             splashFallbackStockBios = sp.getBoolean("${p}quirk_splash_stock_bios", false),
-            splashFallbackReason = sp.getString("${p}quirk_splash_stock_bios_reason", null)
+            splashFallbackReason = sp.getString("${p}quirk_splash_stock_bios_reason", null),
+            tcgLeanCpuNoAvx = sp.getBoolean("${p}tcg_lean_cpu_no_avx", false),
+            leanWindowsBusNoUhci = sp.getBoolean("${p}lean_win_bus_no_uhci", false),
+            primeCore2VcpuTurbo = sp.getBoolean("${p}prime_core_2vcpu_turbo", false)
         ).clamped()
     }
 
@@ -244,6 +251,9 @@ object VmRuntimeTunerStore {
             .putString("${p}boot_splash_vesa", SnapRealFirmwareEngine.BootSplashVesaMode.fromKey(c.bootSplashVesaMode).key)
             .putBoolean("${p}quirk_splash_stock_bios", c.splashFallbackStockBios)
             .putString("${p}quirk_splash_stock_bios_reason", c.splashFallbackReason)
+            .putBoolean("${p}tcg_lean_cpu_no_avx", c.tcgLeanCpuNoAvx)
+            .putBoolean("${p}lean_win_bus_no_uhci", c.leanWindowsBusNoUhci)
+            .putBoolean("${p}prime_core_2vcpu_turbo", c.primeCore2VcpuTurbo)
             .apply()
         return c
     }

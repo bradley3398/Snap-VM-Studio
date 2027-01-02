@@ -94,8 +94,13 @@ object WineV2SharpnessAndStorageEngine {
             env["FREETYPE_PROPERTIES"] = "truetype:interpreter-version=40 cff:no-stem-darkening=0"
         }
         if (caps.enableVsyncMailbox) {
-            env["vblank_mode"] = "3"
-            env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+            val alreadyUnlocked = env["vblank_mode"] == "0" ||
+                env["MESA_VK_WSI_PRESENT_MODE"].equals("immediate", ignoreCase = true) ||
+                env["DXVK_FRAME_RATE"] == "0"
+            if (!alreadyUnlocked) {
+                env.putIfAbsent("vblank_mode", "3")
+                env.putIfAbsent("MESA_VK_WSI_PRESENT_MODE", "mailbox")
+            }
         }
         if (caps.enableWineFastYield) {
             env["WINE_FAST_YIELD"] = "1"

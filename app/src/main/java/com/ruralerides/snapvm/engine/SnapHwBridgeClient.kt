@@ -200,7 +200,8 @@ object SnapHwBridgeProtocol {
  * gamepad packets into guests with bounded framing and explicit error reporting.
  */
 class SnapHwBridgeClient(
-    private val isPeerAlive: () -> Boolean = { true }
+    private val isPeerAlive: () -> Boolean = { true },
+    private val peerExitGraceMs: Long = GUEST_SHUTDOWN_GRACE_MS
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = AtomicBoolean(false)
@@ -281,8 +282,7 @@ class SnapHwBridgeClient(
                     }
                 } catch (eof: EOFException) {
                     if (running.get()) {
-                        val peerExited = !isPeerAlive()
-                        when (classifyIoFailure(eof, everConnected.get(), shuttingDown.get(), peerExited = peerExited)) {
+                        when (resolveDisconnectDisposition(eof, everConnected.get(), shuttingDown.get(), isPeerAlive, peerExitGraceMs)) {
                             HwBridgeIoDisposition.BENIGN_SHUTDOWN -> {
                                 val reason = if (shuttingDown.get()) "shutdown" else "QEMU exit"
                                 logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] peer closed cleanly during $reason (${eof.message})")
@@ -293,8 +293,7 @@ class SnapHwBridgeClient(
                     }
                 } catch (io: IOException) {
                     if (running.get()) {
-                        val peerExited = !isPeerAlive()
-                        when (classifyIoFailure(io, everConnected.get(), shuttingDown.get(), peerExited = peerExited)) {
+                        when (resolveDisconnectDisposition(io, everConnected.get(), shuttingDown.get(), isPeerAlive, peerExitGraceMs)) {
                             HwBridgeIoDisposition.BENIGN_SHUTDOWN -> {
                                 val reason = if (shuttingDown.get()) "shutdown" else "QEMU exit"
                                 logFn?.invoke("SYSTEM", "[SNAPVM-HWBRIDGE] disconnected cleanly during $reason (${io.message})")
@@ -345,6 +344,18 @@ class SnapHwBridgeClient(
     }
 
     companion object {
+        internal const val GUEST_SHUTDOWN_GRACE_MS = 450L
+
+        internal fun isPeerDisconnectThrowable(throwable: Throwable): Boolean {
+            val msg = throwable.message?.lowercase(Locale.ROOT).orEmpty()
+            return throwable is EOFException ||
+                msg.contains("econnreset") ||
+                msg.contains("connection reset") ||
+                msg.contains("broken pipe") ||
+                msg.contains("epipe") ||
+                msg.contains("eof")
+        }
+
         internal fun classifyIoFailure(
             throwable: Throwable,
             everConnected: Boolean,
@@ -355,19 +366,48 @@ class SnapHwBridgeClient(
                 return HwBridgeIoDisposition.BENIGN_SHUTDOWN
             }
             val msg = throwable.message?.lowercase(Locale.ROOT).orEmpty()
-            val isPeerDisconnect = throwable is EOFException ||
-                msg.contains("econnreset") ||
-                msg.contains("connection reset") ||
-                msg.contains("broken pipe") ||
-                msg.contains("epipe") ||
-                msg.contains("eof")
-            if (everConnected && peerExited && isPeerDisconnect) {
+            if (everConnected && peerExited && isPeerDisconnectThrowable(throwable)) {
                 return HwBridgeIoDisposition.BENIGN_SHUTDOWN
             }
             if (!everConnected && (msg.contains("enoent") || msg.contains("no such file or directory"))) {
                 return HwBridgeIoDisposition.BENIGN_STARTUP_WAIT
             }
             return HwBridgeIoDisposition.REAL_ERROR
+        }
+
+        /**
+         * Avoids logging spurious `[STDERR] hwbridge connect/io error` during a guest-initiated
+         * QEMU shutdown race (e.g. socket reset 389ms before `waitpid` exits) by waiting
+         * [graceMs] and re-checking [isPeerAlive] before classifying as [HwBridgeIoDisposition.REAL_ERROR].
+         */
+        internal suspend fun resolveDisconnectDisposition(
+            throwable: Throwable,
+            everConnected: Boolean,
+            isShuttingDown: Boolean,
+            isPeerAlive: () -> Boolean,
+            graceMs: Long = GUEST_SHUTDOWN_GRACE_MS
+        ): HwBridgeIoDisposition {
+            val initial = classifyIoFailure(
+                throwable = throwable,
+                everConnected = everConnected,
+                isShuttingDown = isShuttingDown,
+                peerExited = !isPeerAlive()
+            )
+            if (initial == HwBridgeIoDisposition.REAL_ERROR &&
+                everConnected &&
+                !isShuttingDown &&
+                isPeerDisconnectThrowable(throwable) &&
+                graceMs > 0L
+            ) {
+                delay(graceMs)
+                return classifyIoFailure(
+                    throwable = throwable,
+                    everConnected = true,
+                    isShuttingDown = isShuttingDown,
+                    peerExited = !isPeerAlive()
+                )
+            }
+            return initial
         }
     }
 

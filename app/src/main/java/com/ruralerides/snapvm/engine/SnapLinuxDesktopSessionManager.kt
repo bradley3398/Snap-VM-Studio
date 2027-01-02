@@ -1159,7 +1159,7 @@ object SnapLinuxDesktopSessionManager {
                 append("export XDG_CONFIG_DIRS=\"/etc/xdg\"\n")
                 append("export KWIN_COMPOSE=\"N\"\n")
                 append("export KWIN_X11_NO_SYNC_TO_VBLANK=\"1\"\n")
-                append("export KWIN_X11_REFRESH_RATE=\"60000\"\n")
+                append("export KWIN_X11_REFRESH_RATE=\"\${KWIN_X11_REFRESH_RATE:-0}\"\n")
                 if (config?.safeModeForced == true) {
                     append("export QMLSCENE_DEVICE=\"softwarecontext\"\n")
                     append("export QT_QUICK_BACKEND=\"software\"\n")

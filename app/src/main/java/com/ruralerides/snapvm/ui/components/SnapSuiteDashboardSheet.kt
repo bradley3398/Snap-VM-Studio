@@ -678,7 +678,7 @@ fun SnapSuiteDashboardSheet(
                                         fontFamily = FontFamily.Monospace
                                     )
                                     Text(
-                                        "Frame Pacer: ${pacerMode.label} → Target ${targetFps} FPS (1% Low shown live inside active X11/QEMU HUD)",
+                                        "Frame Pacer: ${pacerMode.label} → Target ${if (targetFps <= 0) "Unlocked" else "$targetFps FPS"} (1% Low shown live inside active X11/QEMU HUD)",
                                         color = Color(0xFF94A3B8), fontSize = 10.sp
                                     )
                                 }

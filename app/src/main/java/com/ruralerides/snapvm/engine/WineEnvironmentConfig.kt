@@ -1839,6 +1839,10 @@ data class WineContainerConfig(
         if (fpsLimit > 0) {
             env["DXVK_FRAME_RATE"] = fpsLimit.toString()
             env["MESA_VK_WSI_FRAME_RATE"] = fpsLimit.toString()
+        } else if (mesaVkWsiPresentMode.equals("immediate", ignoreCase = true)) {
+            env["DXVK_FRAME_RATE"] = "0"
+            env["VKD3D_FRAME_RATE"] = "0"
+            env["vblank_mode"] = "0"
         }
 
         // 5e. Productivity Workstation Suite (Shared Clipboard, Virtual PDF Printer, Window Mode, ClearType)

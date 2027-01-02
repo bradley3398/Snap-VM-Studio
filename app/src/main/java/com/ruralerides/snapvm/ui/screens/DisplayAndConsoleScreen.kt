@@ -39,10 +39,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -812,7 +814,7 @@ private fun DisplayConsoleBody(
     var showKioskUnlockDialog by remember { mutableStateOf(false) }
     var showDisplayView by remember { mutableStateOf(true) }
     var consoleSubTab by remember { mutableIntStateOf(0) }
-    var showProKeyboardToolbar by remember { mutableStateOf(!isImmersiveFullscreen) }
+    var showProKeyboardToolbar by remember { mutableStateOf(false) }
     var softKeyboardActive by remember { mutableStateOf(false) }
     var hudExpanded by remember { mutableStateOf(false) }
     var perfHudFullContainer by remember { mutableStateOf(false) }
@@ -1039,6 +1041,18 @@ private fun DisplayConsoleBody(
     val surfaceFocusRequester = remember { FocusRequester() }
     val imeFocusRequester = remember { FocusRequester() }
 
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+    val isImeVisible = imeBottomPx > 0
+    var wasImeVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isImeVisible) {
+        if (wasImeVisible && !isImeVisible) {
+            softKeyboardActive = false
+            showProKeyboardToolbar = false
+        }
+        wasImeVisible = isImeVisible
+    }
+
     LaunchedEffect(softKeyboardActive) {
         if (softKeyboardActive) {
             delay(60L)
@@ -1050,10 +1064,15 @@ private fun DisplayConsoleBody(
         }
     }
 
+    val hideSoftKeyboardAndToolbar: () -> Unit = {
+        softKeyboardActive = false
+        showProKeyboardToolbar = false
+        keyboardController?.hide()
+    }
+
     val toggleVmSoftKeyboard: () -> Unit = {
-        if (softKeyboardActive) {
-            softKeyboardActive = false
-            keyboardController?.hide()
+        if (softKeyboardActive || showProKeyboardToolbar) {
+            hideSoftKeyboardAndToolbar()
         } else {
             softKeyboardActive = true
             showProKeyboardToolbar = true
@@ -1329,6 +1348,8 @@ private fun DisplayConsoleBody(
                             showDisplayView = false
                         },
                         onOpenKioskUnlockDialog = { showKioskUnlockDialog = true },
+                        onOpenSnappyClick = { showSnappyDialog = true },
+                        onOpenLanDropClick = { showLanQrDialog = true },
                         onAutoFixAndRelaunch = onAutoFixAndRelaunch,
                         onClearVmErrors = onClearVmErrors,
                         onCopyLogs = onCopyLogs
@@ -1357,7 +1378,8 @@ private fun DisplayConsoleBody(
                         onOpenAddMacroDialog = { showAddMacroDialog = true },
                         onSendVncKeyWithModifiers = onSendVncKeyWithModifiers,
                         onSendVncPointer = onSendVncPointer,
-                        onSendCtrlAltDel = onSendCtrlAltDel
+                        onSendCtrlAltDel = onSendCtrlAltDel,
+                        onHideToolbar = hideSoftKeyboardAndToolbar
                     )
                 }
             } else {
@@ -1481,47 +1503,6 @@ private fun DisplayConsoleBody(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 10.dp, bottom = if (!isImmersiveFullscreen && showProKeyboardToolbar) 128.dp else 14.dp)
-        )
-
-        var quickPillExpanded by remember(activeVm?.id) { mutableStateOf(false) }
-        com.ruralerides.snapvm.ui.components.QuickPillDockOverlay(
-            expanded = quickPillExpanded,
-            onToggleExpanded = { quickPillExpanded = !quickPillExpanded },
-            primaryDeckLabel = "QMP Hotplug",
-            primaryDeckIsVmHotplug = true,
-            hudVisible = showPerfHud,
-            onOpenPrimaryDeck = { showInspectorDialog = true },
-            onOpenAiVoiceSheet = { showSnappyDialog = true },
-            onOpenLanDropSheet = { showLanQrDialog = true },
-            onToggleHud = {
-                val next = !showPerfHud
-                showPerfHud = next
-                onShowPerfHudDefaultChange(next)
-            },
-            onCycleScaling = onCycleScalingMode,
-            enabled = snappySettings.quickPillDockEnabled && !kioskModeLocked,
-            autoFadeEnabled = snappySettings.autoHideQuickPillEnabled,
-            aiOrbVisible = snappySettings.floatingBubbleEnabled,
-            onToggleAiOrbVisible = {
-                com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(dockContext) {
-                    it.copy(floatingBubbleEnabled = !it.floatingBubbleEnabled)
-                }
-            },
-            onHideDock = {
-                com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(dockContext) {
-                    it.copy(quickPillDockEnabled = false)
-                }
-            },
-            onShowDock = if (!kioskModeLocked) {
-                {
-                    com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(dockContext) {
-                        it.copy(quickPillDockEnabled = true)
-                    }
-                }
-            } else null,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = if (isImmersiveFullscreen) 8.dp else 4.dp)
         )
     }
 
@@ -2091,6 +2072,25 @@ private fun DisplayConsoleHeaderAndStatusCard(
                             border = snapVmFilterChipBorder(tokens, logsSelected),
                             shape = tokens.buttonShape(),
                             modifier = Modifier.testTag("tab_qemu_logcat")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = onOpenSnappyClick,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = Color(0xFF2DD4BF),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("AI Tools", maxLines = 1, softWrap = false) },
+                            colors = snapVmFilterChipColors(tokens),
+                            border = snapVmFilterChipBorder(tokens, false),
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier.testTag("tab_inline_ai_tools")
                         )
                     }
                     if (combinedRuntimeErrors.isNotEmpty() || showLiveErrorWindow) {
@@ -3628,6 +3628,8 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
     onEnterPipMode: () -> Unit,
     onSwitchToConsole: (Int) -> Unit,
     onOpenKioskUnlockDialog: () -> Unit,
+    onOpenSnappyClick: () -> Unit = {},
+    onOpenLanDropClick: () -> Unit = {},
     onAutoFixAndRelaunch: () -> Unit,
     onClearVmErrors: () -> Unit,
     onCopyLogs: () -> Unit
@@ -4035,6 +4037,52 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                                 onDismissRequest = { showHudToolsMenu = false }
                             ) {
                                 DropdownMenuItem(
+                                    text = { Text("Ask Snappy AI") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = Color(0xFF2DD4BF)
+                                        )
+                                    },
+                                    onClick = {
+                                        showHudToolsMenu = false
+                                        onHudExpandedChange(false)
+                                        onOpenSnappyClick()
+                                    },
+                                    modifier = Modifier.testTag("hud_snappy_ai_button")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("LAN & QR Share") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showHudToolsMenu = false
+                                        onHudExpandedChange(false)
+                                        onOpenLanDropClick()
+                                    },
+                                    modifier = Modifier.testTag("hud_lan_qr_button")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (showPerfHud) "Hide Perf HUD" else "Show Perf HUD") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Speed,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showHudToolsMenu = false
+                                        onShowPerfHudChange(!showPerfHud)
+                                    },
+                                    modifier = Modifier.testTag("hud_perf_hud_toggle_button")
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
                                     text = { Text("All VM Controls...") },
                                     onClick = { showHudToolsMenu = false; onOpenControlCenter() }
                                 )
@@ -4221,6 +4269,29 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
             .size(1.dp)
             .alpha(0f)
             .focusRequester(imeFocusRequester)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val code = keyEvent.nativeKeyEvent.keyCode
+                val keysym = when (code) {
+                    KeyEvent.KEYCODE_DEL,
+                    KeyEvent.KEYCODE_FORWARD_DEL,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_TAB,
+                    KeyEvent.KEYCODE_ESCAPE,
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_DOWN -> KeySymMap.fixedKeysym(code)
+                    else -> 0
+                }
+                if (keysym != 0) {
+                    onSendVncKeyWithModifiers(keysym, stickyCtrl, stickyAlt, stickyShift, stickySuper)
+                    true
+                } else {
+                    false
+                }
+            }
             .testTag("vm_live_soft_keyboard_proxy")
     )
 
@@ -4249,6 +4320,14 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                     .then(if (isImmersiveFullscreen && hudExpanded) Modifier.padding(top = 56.dp) else Modifier)
             }
         )
+        if (!perfHudFullContainer) {
+            com.ruralerides.snapvm.ui.components.QgePerfHudPill(
+                telemetryFlow = com.ruralerides.snapvm.engine.QemuProcessManager.activeQgePerfTelemetry,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (isImmersiveFullscreen && hudExpanded) 86.dp else 30.dp)
+            )
+        }
     }
 
     if (showGovernorHud) {
@@ -4398,7 +4477,8 @@ private fun DisplayConsoleProKeyboardToolbar(
     onOpenAddMacroDialog: () -> Unit,
     onSendVncKeyWithModifiers: (Int, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onSendVncPointer: (Int, Int, Int) -> Unit,
-    onSendCtrlAltDel: () -> Unit
+    onSendCtrlAltDel: () -> Unit,
+    onHideToolbar: () -> Unit = {}
 ) {
     val proKeyListState = rememberLazyListState()
     val fnKeyListState = rememberLazyListState()
@@ -4553,6 +4633,20 @@ private fun DisplayConsoleProKeyboardToolbar(
                 modifier = Modifier.size(48.dp)
             ) {
                 Icon(Icons.Default.ChevronRight, contentDescription = "Slide keyboard bar right", tint = tokens.primaryAccent, modifier = Modifier.size(16.dp))
+            }
+            IconButton(
+                onClick = onHideToolbar,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(48.dp)
+                    .testTag("hide_pro_keyboard_toolbar_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardHide,
+                    contentDescription = "Hide keyboard and special keys bar",
+                    tint = tokens.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
 

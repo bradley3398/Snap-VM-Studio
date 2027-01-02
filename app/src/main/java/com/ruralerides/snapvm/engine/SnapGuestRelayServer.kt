@@ -25,14 +25,19 @@ import java.net.URL
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
@@ -86,7 +91,9 @@ data class RelayCatalogPackage(
     val githubRepo: String? = null,
     val githubAssetPattern: String? = null,
     val directoryIndexUrl: String? = null,
-    val directoryFilePattern: String? = null
+    val directoryFilePattern: String? = null,
+    val targetOs: String = "all",
+    val installHint: String = "installer_exe"
 )
 
 interface RelaySnapshotBridge {
@@ -144,7 +151,13 @@ class SnapGuestRelayServer(
             acceptExecutor = Executors.newSingleThreadExecutor { r ->
                 Thread(r, "SnapGuestRelay-Accept").apply { isDaemon = true }
             }
-            workerExecutor = Executors.newFixedThreadPool(6) { r ->
+            workerExecutor = ThreadPoolExecutor(
+                2,
+                MAX_WORKER_THREADS,
+                30L,
+                TimeUnit.SECONDS,
+                ArrayBlockingQueue(MAX_WORKER_QUEUE_CAPACITY)
+            ) { r ->
                 Thread(r, "SnapGuestRelay-Worker").apply { isDaemon = true }
             }
             acceptExecutor?.execute { acceptLoop(sock) }
@@ -211,7 +224,20 @@ class SnapGuestRelayServer(
                     continue
                 }
                 client.soTimeout = CLIENT_SOCKET_TIMEOUT_MS
-                workerExecutor?.execute { handleClient(client) }
+                val exec = workerExecutor
+                if (exec == null) {
+                    runCatching { client.close() }
+                    continue
+                }
+                try {
+                    exec.execute { handleClient(client) }
+                } catch (_: RejectedExecutionException) {
+                    runCatching {
+                        val out = client.getOutputStream()
+                        writeJson(out, 503, "Service Unavailable", JSONObject().put("error", "Relay worker queue full"))
+                    }
+                    runCatching { client.close() }
+                }
             } catch (_: SocketTimeoutException) {
                 // Poll running flag
             } catch (_: Exception) {
@@ -344,18 +370,21 @@ class SnapGuestRelayServer(
     private fun handleCatalog(output: OutputStream) {
         val arr = JSONArray()
         for (pkg in OFFICIAL_CATALOG) {
-            val cachedFile = File(downloadCacheDir, pkg.fileName)
+            val cachedFile = resolveCachedFileForPackage(pkg)
+            val isCached = cachedFile != null && cachedFile.isFile && cachedFile.length() > 1024L
             arr.put(
                 JSONObject()
                     .put("id", pkg.id)
                     .put("title", pkg.title)
-                    .put("category", pkg.category)
+                    .put("category", pkg.category.lowercase(Locale.US))
+                    .put("targetOs", pkg.targetOs)
+                    .put("installHint", pkg.installHint)
                     .put("osMatch", pkg.osMatch)
                     .put("versionLabel", pkg.versionLabel)
                     .put("description", pkg.description)
                     .put("fileName", pkg.fileName)
-                    .put("cached", cachedFile.isFile && cachedFile.length() > 1024L)
-                    .put("cachedBytes", if (cachedFile.isFile) cachedFile.length() else 0L)
+                    .put("cached", isCached)
+                    .put("cachedBytes", if (isCached) cachedFile.length() else 0L)
             )
         }
         val json = JSONObject()
@@ -364,23 +393,46 @@ class SnapGuestRelayServer(
         writeJson(output, 200, "OK", json)
     }
 
+    private fun resolveCachedFileForPackage(pkg: RelayCatalogPackage): File? {
+        val cacheRoot = runCatching { downloadCacheDir.canonicalFile }.getOrNull() ?: return null
+        val direct = File(cacheRoot, pkg.fileName)
+        if (direct.isFile && direct.length() > 1024L) {
+            val canon = runCatching { direct.canonicalFile }.getOrNull()
+            if (canon != null && canon.path.startsWith(cacheRoot.path + File.separator)) return canon
+        }
+        return null
+    }
+
     private fun handleDownload(output: OutputStream, queryParams: Map<String, String>) {
+        // Strictly reject arbitrary URL parameters (open-proxy defense)
+        val rawUrlParam = queryParams["url"]?.trim().orEmpty()
+        if (rawUrlParam.isNotEmpty()) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "Arbitrary URL downloads are blocked; pass an official catalog id."))
+            return
+        }
         val pkgId = queryParams["id"]?.trim().orEmpty()
         val pkg = OFFICIAL_CATALOG_BY_ID[pkgId]
         if (pkg == null) {
-            writeJson(output, 404, "Not Found", JSONObject().put("error", "Package id not in official allowlist: $pkgId"))
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "Package id not in official allowlist: $pkgId"))
             return
         }
 
         val resolvedUrl = resolvePackageDownloadUrl(pkg)
         if (resolvedUrl == null || !isAllowedDownloadUrl(resolvedUrl)) {
-            writeJson(output, 502, "Bad Gateway", JSONObject().put("error", "Failed to resolve official HTTPS source for ${pkg.id}"))
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "Upstream URL blocked by official HTTPS host allowlist for ${pkg.id}"))
             return
         }
 
+        val cacheRoot = runCatching { downloadCacheDir.canonicalFile }.getOrNull() ?: run {
+            writeJson(output, 500, "Internal Server Error", JSONObject().put("error", "Download cache root unavailable"))
+            return
+        }
         val fileName = extractFileNameFromUrl(resolvedUrl, pkg.fileName)
-        val cachedFile = File(downloadCacheDir, fileName)
-        val tmpFile = File(downloadCacheDir, "$fileName.part.${System.currentTimeMillis()}")
+        val cachedFile = resolveConfinedCacheFile(cacheRoot, fileName) ?: run {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "Invalid resolved filename"))
+            return
+        }
+        val tmpFile = File(cacheRoot, "$fileName.part.${System.nanoTime()}")
 
         try {
             if (!cachedFile.isFile || cachedFile.length() < 1024L) {
@@ -391,8 +443,21 @@ class SnapGuestRelayServer(
                     writeJson(output, 502, "Bad Gateway", JSONObject().put("error", "Official HTTPS download failed for ${pkg.id}"))
                     return
                 }
-                if (cachedFile.exists()) runCatching { cachedFile.delete() }
-                if (!tmpFile.renameTo(cachedFile)) {
+                val moved = try {
+                    Files.move(
+                        tmpFile.toPath(),
+                        cachedFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                    true
+                } catch (_: Exception) {
+                    runCatching {
+                        Files.move(tmpFile.toPath(), cachedFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        true
+                    }.getOrDefault(false)
+                }
+                if (!moved) {
                     tmpFile.copyTo(cachedFile, overwrite = true)
                     runCatching { tmpFile.delete() }
                 }
@@ -452,7 +517,7 @@ class SnapGuestRelayServer(
             }
             try {
                 if (conn.responseCode !in 200..299) return@runCatching null
-                val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                val body = readBoundedUtf8(conn.inputStream, MAX_METADATA_RESPONSE_BYTES) ?: return@runCatching null
                 val assets = JSONObject(body).optJSONArray("assets") ?: return@runCatching null
                 for (i in 0 until assets.length()) {
                     val obj = assets.optJSONObject(i) ?: continue
@@ -479,7 +544,7 @@ class SnapGuestRelayServer(
             }
             try {
                 if (conn.responseCode !in 200..299) return@runCatching null
-                val html = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                val html = readBoundedUtf8(conn.inputStream, MAX_METADATA_RESPONSE_BYTES) ?: return@runCatching null
                 val matches = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                     .findAll(html)
                     .map { it.groupValues[1] }
@@ -493,6 +558,22 @@ class SnapGuestRelayServer(
                 conn.disconnect()
             }
         }.getOrNull()
+    }
+
+    private fun readBoundedUtf8(stream: InputStream, maxBytes: Int): String? {
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        stream.use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) return null
+                baos.write(buf, 0, n)
+            }
+        }
+        return baos.toString(StandardCharsets.UTF_8.name())
     }
 
     private fun downloadVerifiedHttpsFile(initialUrl: String, destFile: File): Boolean {
@@ -629,15 +710,47 @@ class SnapGuestRelayServer(
             return
         }
         target.parentFile?.mkdirs()
+        val tempFile = File(target.parentFile, ".${target.name}.part.${System.nanoTime()}")
         var remaining = contentLength
         val buf = ByteArray(64 * 1024)
-        FileOutputStream(target).use { fos ->
-            while (remaining > 0L) {
-                val toRead = minOf(buf.size.toLong(), remaining).toInt()
-                val n = input.read(buf, 0, toRead)
-                if (n <= 0) break
-                fos.write(buf, 0, n)
-                remaining -= n.toLong()
+        var writeComplete = false
+        try {
+            FileOutputStream(tempFile).use { fos ->
+                while (remaining > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val n = input.read(buf, 0, toRead)
+                    if (n <= 0) break
+                    fos.write(buf, 0, n)
+                    remaining -= n.toLong()
+                }
+                fos.flush()
+            }
+            if (remaining != 0L) {
+                writeJson(output, 400, "Bad Request", JSONObject().put("error", "Truncated upload stream"))
+                return
+            }
+            val moved = try {
+                Files.move(
+                    tempFile.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+                true
+            } catch (_: Exception) {
+                runCatching {
+                    Files.move(tempFile.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    true
+                }.getOrDefault(false)
+            }
+            if (!moved) {
+                writeJson(output, 500, "Internal Server Error", JSONObject().put("error", "Failed to finalize uploaded file"))
+                return
+            }
+            writeComplete = true
+        } finally {
+            if (!writeComplete && tempFile.exists()) {
+                runCatching { tempFile.delete() }
             }
         }
         writeJson(
@@ -854,6 +967,9 @@ class SnapGuestRelayServer(
         private const val UPSTREAM_CONNECT_TIMEOUT_MS = 15_000
         private const val UPSTREAM_READ_TIMEOUT_MS = 20_000
         private const val MAX_HEADER_LINE_BYTES = 4096
+        private const val MAX_WORKER_THREADS = 6
+        private const val MAX_WORKER_QUEUE_CAPACITY = 32
+        private const val MAX_METADATA_RESPONSE_BYTES = 2 * 1024 * 1024
         private const val MAX_EVENT_HISTORY = 128
         private const val MAX_REDIRECTS = 6
         private const val MAX_DOWNLOAD_BYTES = 800L * 1024L * 1024L
@@ -910,7 +1026,7 @@ class SnapGuestRelayServer(
             val prevThrottled = liveThermalThrottled
             liveSocTempC = socTempC
             liveThermalThrottled = isThrottled
-            liveTargetHz = targetHz.coerceIn(30, 144)
+            liveTargetHz = if (targetHz <= 0) 0 else targetHz.coerceIn(30, 240)
             if (isThrottled && !prevThrottled) {
                 activeRelay?.pushContinuityEvent(
                     type = "thermal_warning",
@@ -961,10 +1077,19 @@ class SnapGuestRelayServer(
             "aka.ms",
             "download.visualstudio.microsoft.com",
             "download.microsoft.com",
+            "download.sysinternals.com",
+            "www.spice-space.org",
             "download.videolan.org",
             "get.videolan.org",
             "nodejs.org"
         )
+
+        private fun resolveConfinedCacheFile(cacheRoot: File, rawFileName: String): File? {
+            if (rawFileName.isBlank() || rawFileName.contains('/') || rawFileName.contains('\\') || rawFileName.contains("..")) return null
+            val candidate = File(cacheRoot, rawFileName)
+            val canon = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+            return if (canon.path.startsWith(cacheRoot.path + File.separator)) canon else null
+        }
 
         fun isAllowedDownloadUrl(rawUrl: String): Boolean {
             val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
@@ -1071,196 +1196,517 @@ class SnapGuestRelayServer(
         }
 
         val OFFICIAL_CATALOG: List<RelayCatalogPackage> = listOf(
+            // ---------------- Official Drivers & VMVGA / VirtIO / QXL ----------------
             RelayCatalogPackage(
                 id = "vmware_tools_win7_x64",
                 title = "VMware Tools 11.0.6 (Signed Aero Glass WDDM 8.17.03)",
-                category = "Drivers",
+                category = "drivers",
                 osMatch = "Win7 / Vista x64",
                 versionLabel = "11.0.6",
-                description = "Official signed VMware SVGA 3D WDDM driver for Windows 7 SP1 Aero Glass on vmvga.vgpu=9.",
+                description = "Official signed VMware SVGA 3D WDDM driver for Windows 7 SP1 Aero Glass on vmvga.vgpu=9 (VEN_15AD&DEV_0405).",
                 fileName = "VMware-tools-11.0.6-15940789-x86_64.exe",
                 primaryUrl = "https://packages.vmware.com/tools/releases/11.0.6/windows/x64/VMware-tools-11.0.6-15940789-x86_64.exe",
                 fallbackUrl = "https://packages-prod.broadcom.com/tools/releases/11.0.6/windows/x64/VMware-tools-11.0.6-15940789-x86_64.exe",
                 directoryIndexUrl = "https://packages.vmware.com/tools/releases/11.0.6/windows/x64/",
-                directoryFilePattern = """VMware-tools-.*x86_64\.exe$"""
+                directoryFilePattern = """VMware-tools-.*x86_64\.exe$""",
+                targetOs = "win7",
+                installHint = "driver_exe"
             ),
             RelayCatalogPackage(
                 id = "vmware_tools_win7_x86",
                 title = "VMware Tools 11.0.6 (32-bit Windows 7 / Vista)",
-                category = "Drivers",
+                category = "drivers",
                 osMatch = "Win7 / Vista x86",
                 versionLabel = "11.0.6",
-                description = "Official 32-bit signed VMware SVGA 3D driver for x86 Windows 7 & Vista.",
+                description = "Official 32-bit signed VMware SVGA 3D driver for x86 Windows 7 & Vista (VEN_15AD&DEV_0405).",
                 fileName = "VMware-tools-11.0.6-15940789-i386.exe",
                 primaryUrl = "https://packages.vmware.com/tools/releases/11.0.6/windows/x86/VMware-tools-11.0.6-15940789-i386.exe",
-                fallbackUrl = "https://packages-prod.broadcom.com/tools/releases/11.0.6/windows/x86/VMware-tools-11.0.6-15940789-i386.exe"
+                fallbackUrl = "https://packages-prod.broadcom.com/tools/releases/11.0.6/windows/x86/VMware-tools-11.0.6-15940789-i386.exe",
+                targetOs = "win7",
+                installHint = "driver_exe"
             ),
             RelayCatalogPackage(
                 id = "vmware_tools_win10_x64",
                 title = "VMware Tools 12.x Latest (Windows 10 / 11 x64 WDDM 2.x)",
-                category = "Drivers",
+                category = "drivers",
                 osMatch = "Win10 / Win11 x64",
                 versionLabel = "12.5.0",
-                description = "Official latest VMware Tools with signed SVGA 3D WDDM driver for vmvga.vgpu=10.",
+                description = "Official latest VMware Tools with signed SVGA 3D WDDM driver for vmvga.vgpu=10 (VEN_15AD&DEV_0405).",
                 fileName = "VMware-tools-latest-x86_64.exe",
                 primaryUrl = "https://packages.vmware.com/tools/releases/latest/windows/x64/",
                 directoryIndexUrl = "https://packages.vmware.com/tools/releases/latest/windows/x64/",
-                directoryFilePattern = """VMware-tools-.*x86_64\.exe$"""
+                directoryFilePattern = """VMware-tools-.*x86_64\.exe$""",
+                targetOs = "win10_11",
+                installHint = "driver_exe"
             ),
             RelayCatalogPackage(
                 id = "vmware_tools_winxp_x64",
                 title = "VMware Tools 10.0.12 (Windows XP x64 Edition)",
-                category = "Drivers",
+                category = "drivers",
                 osMatch = "WinXP x64",
                 versionLabel = "10.0.12",
-                description = "Official last Windows XP x64 release with VMware SVGA II 3D acceleration driver.",
+                description = "Official last Windows XP x64 release with VMware SVGA II 3D acceleration driver (VEN_15AD&DEV_0405).",
                 fileName = "VMware-tools-10.0.12-4448491-x86_64.exe",
                 primaryUrl = "https://packages.vmware.com/tools/releases/10.0.12/windows/x64/VMware-tools-10.0.12-4448491-x86_64.exe",
                 directoryIndexUrl = "https://packages.vmware.com/tools/releases/10.0.12/windows/x64/",
-                directoryFilePattern = """VMware-tools-.*x86_64\.exe$"""
+                directoryFilePattern = """VMware-tools-.*x86_64\.exe$""",
+                targetOs = "xp",
+                installHint = "driver_exe"
             ),
             RelayCatalogPackage(
                 id = "vmware_tools_winxp_x86",
                 title = "VMware Tools 10.0.12 (Windows XP 32-bit)",
-                category = "Drivers",
+                category = "drivers",
                 osMatch = "WinXP x86",
                 versionLabel = "10.0.12",
-                description = "Official last Windows XP 32-bit release with VMware SVGA II display & mouse driver.",
+                description = "Official last Windows XP 32-bit release with VMware SVGA II display & mouse driver (VEN_15AD&DEV_0405).",
                 fileName = "VMware-tools-10.0.12-4448491-i386.exe",
                 primaryUrl = "https://packages.vmware.com/tools/releases/10.0.12/windows/x86/VMware-tools-10.0.12-4448491-i386.exe",
                 directoryIndexUrl = "https://packages.vmware.com/tools/releases/10.0.12/windows/x86/",
-                directoryFilePattern = """VMware-tools-.*i386\.exe$"""
+                directoryFilePattern = """VMware-tools-.*i386\.exe$""",
+                targetOs = "xp",
+                installHint = "driver_exe"
+            ),
+            RelayCatalogPackage(
+                id = "virtio_win_xp",
+                title = "Red Hat VirtIO-Win 0.1.96 ISO (XP / 2003 Signed)",
+                category = "drivers",
+                osMatch = "WinXP / 2003",
+                versionLabel = "0.1.96",
+                description = "Official archived signed VirtIO-Win ISO for Windows XP/2003 (VEN_1AF4 viostor, NetKVM, vioserial, Balloon).",
+                fileName = "virtio-win-0.1.96.iso",
+                primaryUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.96/virtio-win-0.1.96.iso",
+                targetOs = "xp",
+                installHint = "driver_iso"
+            ),
+            RelayCatalogPackage(
+                id = "virtio_win_0_1_173_9",
+                title = "Red Hat VirtIO-Win 0.1.173-9 (Win7 SP1 SHA-1 Signed)",
+                category = "drivers",
+                osMatch = "Win7 SP1 / Vista",
+                versionLabel = "0.1.173-9",
+                description = "Last SHA-1 signed Fedora VirtIO-Win ISO for stock Windows 7 SP1 (VEN_1AF4 viostor/NetKVM/vioserial/vioscsi/Balloon/viorng/vioinput).",
+                fileName = "virtio-win-0.1.173.iso",
+                primaryUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.173-9/virtio-win-0.1.173.iso",
+                targetOs = "win7",
+                installHint = "driver_iso"
+            ),
+            RelayCatalogPackage(
+                id = "virtio_win_stable_iso",
+                title = "Red Hat VirtIO-Win Stable Full ISO (Win8 / 10 / 11)",
+                category = "drivers",
+                osMatch = "Win8 / 10 / 11",
+                versionLabel = "Stable",
+                description = "Official Fedora VirtIO-Win full ISO for Win8/10/11 INF extraction (VEN_1AF4 viostor, NetKVM, vioserial, vioscsi, vioinput).",
+                fileName = "virtio-win.iso",
+                primaryUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso",
+                targetOs = "win10_11",
+                installHint = "driver_iso"
             ),
             RelayCatalogPackage(
                 id = "virtio_win_gt_x64",
                 title = "Red Hat VirtIO-Win Guest Tools x64 (Net/Blk/Serial/Balloon)",
-                category = "Drivers",
+                category = "drivers",
                 osMatch = "Win7 / 10 / 11 x64",
                 versionLabel = "Latest",
                 description = "Official Fedora / Red Hat signed VirtIO drivers installer for high-speed disk, NIC & hwbridge.",
                 fileName = "virtio-win-guest-tools.exe",
-                primaryUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win-guest-tools.exe"
+                primaryUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win-guest-tools.exe",
+                targetOs = "win10_11",
+                installHint = "driver_exe"
             ),
             RelayCatalogPackage(
                 id = "virtio_win_iso_stable",
-                title = "Red Hat VirtIO-Win Stable Drivers ISO",
-                category = "Drivers",
+                title = "Red Hat VirtIO-Win Stable Drivers ISO (Legacy Alias)",
+                category = "drivers",
                 osMatch = "All Windows",
                 versionLabel = "Stable",
                 description = "Full official Fedora VirtIO-Win driver CD image (viostor, NetKVM, vioserial, balloon).",
                 fileName = "virtio-win.iso",
-                primaryUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
+                primaryUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso",
+                targetOs = "all",
+                installHint = "driver_iso"
             ),
+            RelayCatalogPackage(
+                id = "drv_spice_guest_tools",
+                title = "SPICE Guest Tools Latest (QXL + VirtIO Win7–11)",
+                category = "drivers",
+                osMatch = "Win7 / 8 / 10 / 11",
+                versionLabel = "Latest",
+                description = "Official SPICE Guest Tools bundle including QXL display (VEN_1B36&DEV_0100) and VirtIO drivers.",
+                fileName = "spice-guest-tools-latest.exe",
+                primaryUrl = "https://www.spice-space.org/download/windows/spice-guest-tools/spice-guest-tools-latest.exe",
+                targetOs = "win7",
+                installHint = "driver_exe"
+            ),
+            RelayCatalogPackage(
+                id = "drv_qxl_wddm_dod",
+                title = "QXL-WDDM-DOD Standalone Display Driver (Win8/10/11)",
+                category = "drivers",
+                osMatch = "Win8 / 10 / 11",
+                versionLabel = "Latest",
+                description = "Official standalone WDDM-DOD display driver for QEMU qxl-vga (VEN_1B36&DEV_0100) without full SPICE suite.",
+                fileName = "qxl-wddm-dod-latest.zip",
+                primaryUrl = "https://www.spice-space.org/download/windows/qxl-wddm-dod/",
+                directoryIndexUrl = "https://www.spice-space.org/download/windows/qxl-wddm-dod/",
+                directoryFilePattern = """qxl-wddm-dod.*\.(zip|exe)$""",
+                targetOs = "win10_11",
+                installHint = "driver_zip"
+            ),
+            RelayCatalogPackage(
+                id = "drv_softgpu",
+                title = "SoftGPU Win9x SVGA / VESA / DirectX / Glide",
+                category = "drivers",
+                osMatch = "Win95 / 98 / ME",
+                versionLabel = "Latest",
+                description = "Official JHRobotics SoftGPU driver package adding SVGA, DirectX, and 3dfx Glide acceleration on Windows 9x.",
+                fileName = "softgpu.iso",
+                primaryUrl = "https://github.com/JHRobotics/softgpu/releases",
+                githubRepo = "JHRobotics/softgpu",
+                githubAssetPattern = """softgpu.*\.(iso|zip)$""",
+                targetOs = "win9x",
+                installHint = "driver_iso"
+            ),
+            RelayCatalogPackage(
+                id = "drv_mesa3d_x64",
+                title = "Mesa3D for Windows (x64 Software OpenGL / Vulkan)",
+                category = "drivers",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Official pal1000 Mesa3D dist-win x64 software rasterizer (LLVMpipe / SWR / Zink) for GPU-less OpenGL apps.",
+                fileName = "mesa3d-x64.7z",
+                primaryUrl = "https://github.com/pal1000/mesa-dist-win/releases",
+                githubRepo = "pal1000/mesa-dist-win",
+                githubAssetPattern = """mesa3d-.*-release-msvc\.7z$""",
+                targetOs = "win10_11",
+                installHint = "driver_zip"
+            ),
+            RelayCatalogPackage(
+                id = "drv_mesa3d_x86",
+                title = "Mesa3D for Windows (x86 32-bit OpenGL)",
+                category = "drivers",
+                osMatch = "Win7 / 10 / 11 x86",
+                versionLabel = "Latest",
+                description = "Official pal1000 Mesa3D dist-win 32-bit package for legacy x86 OpenGL applications & games.",
+                fileName = "mesa3d-x86.7z",
+                primaryUrl = "https://github.com/pal1000/mesa-dist-win/releases",
+                githubRepo = "pal1000/mesa-dist-win",
+                githubAssetPattern = """mesa3d-.*-release-mingw\.7z$""",
+                targetOs = "all",
+                installHint = "driver_zip"
+            ),
+
+            // ---------------- Official Runtimes ----------------
+            RelayCatalogPackage(
+                id = "runtime_directx_jun2010",
+                title = "Microsoft DirectX End-User Runtimes (June 2010)",
+                category = "runtimes",
+                osMatch = "WinXP - Win11",
+                versionLabel = "9.29.1974",
+                description = "Official Microsoft D3DX9, D3DX10, D3DX11, XInput 1.3, and XAudio2 redistributable for games & benchmarks.",
+                fileName = "directx_Jun2010_redist.exe",
+                primaryUrl = "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
+                targetOs = "all",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "vcredist_x64",
+                title = "Microsoft Visual C++ 2015–2022 Redistributable (x64)",
+                category = "runtimes",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Official Microsoft VC++ x64 runtime required by modern Windows apps & games.",
+                fileName = "VC_redist.x64.exe",
+                primaryUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe",
+                targetOs = "win7",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "vcredist_x86",
+                title = "Microsoft Visual C++ 2015–2022 Redistributable (x86)",
+                category = "runtimes",
+                osMatch = "Win7 / 10 / 11 x86",
+                versionLabel = "Latest",
+                description = "Official Microsoft VC++ 32-bit runtime for classic Win32 games & apps.",
+                fileName = "VC_redist.x86.exe",
+                primaryUrl = "https://aka.ms/vs/17/release/vc_redist.x86.exe",
+                targetOs = "all",
+                installHint = "installer_exe"
+            ),
+
+            // ---------------- Browsers ----------------
             RelayCatalogPackage(
                 id = "supermium_x64",
                 title = "Supermium Modern Chromium Browser (x64)",
-                category = "Browsers",
+                category = "browsers",
                 osMatch = "WinXP / 7 / 10 / 11",
                 versionLabel = "Latest",
                 description = "Modern Chromium with TLS 1.3, YouTube & modern web support for Windows XP through 11.",
                 fileName = "supermium_setup_x64.exe",
                 primaryUrl = "https://github.com/win32ss/supermium/releases",
                 githubRepo = "win32ss/supermium",
-                githubAssetPattern = """supermium.*64.*setup\.exe$"""
+                githubAssetPattern = """supermium.*64.*setup\.exe$""",
+                targetOs = "all",
+                installHint = "installer_exe"
             ),
             RelayCatalogPackage(
                 id = "supermium_x86",
                 title = "Supermium Modern Chromium Browser (32-bit x86)",
-                category = "Browsers",
+                category = "browsers",
                 osMatch = "WinXP / 7 x86",
                 versionLabel = "Latest",
                 description = "32-bit Supermium Chromium browser with full TLS 1.3 for legacy 32-bit Windows.",
                 fileName = "supermium_setup_x86.exe",
                 primaryUrl = "https://github.com/win32ss/supermium/releases",
                 githubRepo = "win32ss/supermium",
-                githubAssetPattern = """supermium.*32.*setup\.exe$"""
+                githubAssetPattern = """supermium.*32.*setup\.exe$""",
+                targetOs = "xp",
+                installHint = "installer_exe"
             ),
             RelayCatalogPackage(
                 id = "r3dfox_x64",
                 title = "r3dfox Modern Firefox Browser (x64)",
-                category = "Browsers",
+                category = "browsers",
                 osMatch = "WinVista / 7 / 10 / 11",
                 versionLabel = "Latest",
                 description = "Modern Firefox backport with Aero Glass look & fast WebGL for Windows Vista/7/10/11.",
                 fileName = "r3dfox_setup_x64.exe",
                 primaryUrl = "https://github.com/Eclipse-Community/r3dfox/releases",
                 githubRepo = "Eclipse-Community/r3dfox",
-                githubAssetPattern = """r3dfox.*win64.*installer\.exe$"""
+                githubAssetPattern = """r3dfox.*win64.*installer\.exe$""",
+                targetOs = "win7",
+                installHint = "installer_exe"
             ),
+
+            // ---------------- TCG-Friendly Utilities ----------------
             RelayCatalogPackage(
                 id = "legacy_update",
                 title = "Legacy Update (Windows Update + Root Certs Fixer)",
-                category = "System",
+                category = "utilities",
                 osMatch = "Win2000 / XP / Vista / 7",
                 versionLabel = "Latest",
                 description = "Restores Windows Update & modern SHA-2 / TLS root certificates on XP, Vista, and Windows 7.",
                 fileName = "LegacyUpdate-Setup.exe",
                 primaryUrl = "https://legacyupdate.net/download-installer",
                 githubRepo = "LegacyUpdate/LegacyUpdate",
-                githubAssetPattern = """LegacyUpdate.*\.exe$"""
+                githubAssetPattern = """LegacyUpdate.*\.exe$""",
+                targetOs = "win7",
+                installHint = "installer_exe"
             ),
             RelayCatalogPackage(
                 id = "7zip_x64",
                 title = "7-Zip File Archiver (x64)",
-                category = "Utilities",
+                category = "utilities",
                 osMatch = "WinXP - Win11 x64",
                 versionLabel = "24.09",
                 description = "Fast open-source archive manager supporting 7z, ZIP, ISO, CAB, TAR, and WIM.",
                 fileName = "7z2409-x64.exe",
-                primaryUrl = "https://www.7-zip.org/a/7z2409-x64.exe"
+                primaryUrl = "https://www.7-zip.org/a/7z2409-x64.exe",
+                targetOs = "all",
+                installHint = "installer_exe"
             ),
             RelayCatalogPackage(
                 id = "7zip_x86",
                 title = "7-Zip File Archiver (32-bit x86)",
-                category = "Utilities",
+                category = "utilities",
                 osMatch = "WinXP - Win11 x86",
                 versionLabel = "24.09",
                 description = "32-bit 7-Zip archive manager compatible with all Windows versions.",
                 fileName = "7z2409.exe",
-                primaryUrl = "https://www.7-zip.org/a/7z2409.exe"
-            ),
-            RelayCatalogPackage(
-                id = "vcredist_x64",
-                title = "Microsoft Visual C++ 2015–2022 Redistributable (x64)",
-                category = "Runtimes",
-                osMatch = "Win7 / 10 / 11 x64",
-                versionLabel = "Latest",
-                description = "Official Microsoft VC++ x64 runtime required by modern Windows apps & games.",
-                fileName = "VC_redist.x64.exe",
-                primaryUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
-            ),
-            RelayCatalogPackage(
-                id = "vcredist_x86",
-                title = "Microsoft Visual C++ 2015–2022 Redistributable (x86)",
-                category = "Runtimes",
-                osMatch = "Win7 / 10 / 11 x86",
-                versionLabel = "Latest",
-                description = "Official Microsoft VC++ 32-bit runtime for classic Win32 games & apps.",
-                fileName = "VC_redist.x86.exe",
-                primaryUrl = "https://aka.ms/vs/17/release/vc_redist.x86.exe"
+                primaryUrl = "https://www.7-zip.org/a/7z2409.exe",
+                targetOs = "all",
+                installHint = "installer_exe"
             ),
             RelayCatalogPackage(
                 id = "notepadpp_x64",
-                title = "Notepad++ Source & Config Editor (x64)",
-                category = "Utilities",
+                title = "Notepad++ Source & Config Editor (x64, Legacy Alias)",
+                category = "utilities",
                 osMatch = "Win7 / 10 / 11 x64",
                 versionLabel = "Latest",
                 description = "Lightweight native Win32 programmer's editor.",
                 fileName = "npp.Installer.x64.exe",
                 primaryUrl = "https://github.com/notepad-plus-plus/notepad-plus-plus/releases",
                 githubRepo = "notepad-plus-plus/notepad-plus-plus",
-                githubAssetPattern = """npp\..*Installer\.x64\.exe$"""
+                githubAssetPattern = """npp\..*Installer\.x64\.exe$""",
+                targetOs = "all",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "app_notepadpp_x64",
+                title = "Notepad++ (x64 Portable / Installer)",
+                category = "utilities",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Ultra-light native Win32 editor ideal for low-CPU TCG guest sessions.",
+                fileName = "npp.Installer.x64.exe",
+                primaryUrl = "https://github.com/notepad-plus-plus/notepad-plus-plus/releases",
+                githubRepo = "notepad-plus-plus/notepad-plus-plus",
+                githubAssetPattern = """npp\..*Installer\.x64\.exe$""",
+                targetOs = "win7",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "app_notepadpp_x86",
+                title = "Notepad++ (32-bit x86)",
+                category = "utilities",
+                osMatch = "WinXP / 7 / 10 / 11 x86",
+                versionLabel = "Latest",
+                description = "Lightweight 32-bit Notepad++ compatible with XP through Windows 11.",
+                fileName = "npp.Installer.exe",
+                primaryUrl = "https://github.com/notepad-plus-plus/notepad-plus-plus/releases",
+                githubRepo = "notepad-plus-plus/notepad-plus-plus",
+                githubAssetPattern = """npp\..*Installer\.exe$""",
+                targetOs = "xp",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "app_sumatrapdf_x64",
+                title = "SumatraPDF (x64 Portable)",
+                category = "utilities",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Tiny, instant-launch PDF/EPUB/XPS reader with zero background services.",
+                fileName = "SumatraPDF-64.zip",
+                primaryUrl = "https://github.com/sumatrapdfreader/sumatrapdf/releases",
+                githubRepo = "sumatrapdfreader/sumatrapdf",
+                githubAssetPattern = """SumatraPDF-.*-64\.zip$""",
+                targetOs = "win7",
+                installHint = "portable_zip"
+            ),
+            RelayCatalogPackage(
+                id = "app_sumatrapdf_x86",
+                title = "SumatraPDF (32-bit x86 Portable)",
+                category = "utilities",
+                osMatch = "WinXP / 7 / 10 x86",
+                versionLabel = "Latest",
+                description = "Lightweight 32-bit portable PDF reader for classic and modern Windows.",
+                fileName = "SumatraPDF-32.zip",
+                primaryUrl = "https://github.com/sumatrapdfreader/sumatrapdf/releases",
+                githubRepo = "sumatrapdfreader/sumatrapdf",
+                githubAssetPattern = """SumatraPDF-.*(?<!64)\.zip$""",
+                targetOs = "all",
+                installHint = "portable_zip"
+            ),
+            RelayCatalogPackage(
+                id = "app_openshell",
+                title = "Open-Shell Menu (Lightweight Classic Start Menu)",
+                category = "utilities",
+                osMatch = "Win8 / 10 / 11",
+                versionLabel = "Latest",
+                description = "Replaces heavy Win10/11 XAML Start Menu with a fast classic Win32 menu for huge TCG responsiveness gains.",
+                fileName = "OpenShellSetup.exe",
+                primaryUrl = "https://github.com/Open-Shell/Open-Shell-Menu/releases",
+                githubRepo = "Open-Shell/Open-Shell-Menu",
+                githubAssetPattern = """OpenShellSetup_.*\.exe$""",
+                targetOs = "win10_11",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "app_systeminformer",
+                title = "System Informer (Task Manager & Diagnostics)",
+                category = "utilities",
+                osMatch = "Win7 / 10 / 11",
+                versionLabel = "Latest",
+                description = "Open-source deep process, thread, GPU, and driver diagnostics tool (successor to Process Hacker).",
+                fileName = "systeminformer-setup.exe",
+                primaryUrl = "https://github.com/winsiderss/systeminformer/releases",
+                githubRepo = "winsiderss/systeminformer",
+                githubAssetPattern = """systeminformer-.*-setup\.exe$""",
+                targetOs = "win10_11",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "app_procexp",
+                title = "Microsoft Sysinternals Process Explorer (Portable)",
+                category = "utilities",
+                osMatch = "WinXP - Win11",
+                versionLabel = "Latest",
+                description = "Official Microsoft portable process & DLL inspector for spotting CPU/handle bottlenecks under TCG.",
+                fileName = "ProcessExplorer.zip",
+                primaryUrl = "https://download.sysinternals.com/files/ProcessExplorer.zip",
+                targetOs = "all",
+                installHint = "portable_zip"
+            ),
+            RelayCatalogPackage(
+                id = "app_autoruns",
+                title = "Microsoft Sysinternals Autoruns (Portable)",
+                category = "utilities",
+                osMatch = "WinXP - Win11",
+                versionLabel = "Latest",
+                description = "Official Microsoft startup manager for disabling bloat services to accelerate guest boot & FPS.",
+                fileName = "Autoruns.zip",
+                primaryUrl = "https://download.sysinternals.com/files/Autoruns.zip",
+                targetOs = "all",
+                installHint = "portable_zip"
+            ),
+
+            // ---------------- Media ----------------
+            RelayCatalogPackage(
+                id = "app_mpchc_x64",
+                title = "MPC-HC clsid2 (x64 Lightweight Media Player)",
+                category = "media",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Fast native Win32/DirectShow video & audio player with minimal TCG CPU overhead.",
+                fileName = "MPC-HC.x64.exe",
+                primaryUrl = "https://github.com/clsid2/mpc-hc/releases",
+                githubRepo = "clsid2/mpc-hc",
+                githubAssetPattern = """MPC-HC\..*\.x64\.exe$""",
+                targetOs = "win7",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "app_mpchc_x86",
+                title = "MPC-HC clsid2 (32-bit x86)",
+                category = "media",
+                osMatch = "Win7 / 10 / 11 x86",
+                versionLabel = "Latest",
+                description = "32-bit MPC-HC lightweight media player fork by clsid2.",
+                fileName = "MPC-HC.x86.exe",
+                primaryUrl = "https://github.com/clsid2/mpc-hc/releases",
+                githubRepo = "clsid2/mpc-hc",
+                githubAssetPattern = """MPC-HC\..*\.x86\.exe$""",
+                targetOs = "all",
+                installHint = "installer_exe"
             ),
             RelayCatalogPackage(
                 id = "vlc_x64",
-                title = "VLC Media Player (x64)",
-                category = "Media",
+                title = "VLC Media Player (x64, Legacy Alias)",
+                category = "media",
                 osMatch = "Win7 / 10 / 11 x64",
                 versionLabel = "3.0.21",
                 description = "Open-source universal audio & video player.",
                 fileName = "vlc-3.0.21-win64.exe",
                 primaryUrl = "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.exe",
-                fallbackUrl = "https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/vlc-3.0.21-win64.exe"
+                fallbackUrl = "https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/vlc-3.0.21-win64.exe",
+                targetOs = "all",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "app_vlc_x64",
+                title = "VLC Media Player Portable (x64)",
+                category = "media",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "3.0.21",
+                description = "Official VideoLAN VLC 3.0.21 64-bit portable ZIP archive.",
+                fileName = "vlc-3.0.21-win64.zip",
+                primaryUrl = "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.zip",
+                fallbackUrl = "https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/vlc-3.0.21-win64.zip",
+                targetOs = "win7",
+                installHint = "portable_zip"
+            ),
+            RelayCatalogPackage(
+                id = "app_vlc_x86",
+                title = "VLC Media Player Portable (32-bit x86)",
+                category = "media",
+                osMatch = "WinXP / 7 / 10 / 11 x86",
+                versionLabel = "3.0.21",
+                description = "Official VideoLAN VLC 3.0.21 32-bit portable ZIP archive.",
+                fileName = "vlc-3.0.21-win32.zip",
+                primaryUrl = "https://get.videolan.org/vlc/3.0.21/win32/vlc-3.0.21-win32.zip",
+                fallbackUrl = "https://download.videolan.org/pub/videolan/vlc/3.0.21/win32/vlc-3.0.21-win32.zip",
+                targetOs = "all",
+                installHint = "portable_zip"
             )
         )
 

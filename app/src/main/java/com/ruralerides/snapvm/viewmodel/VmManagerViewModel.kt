@@ -21,6 +21,8 @@ import com.ruralerides.snapvm.engine.DiskImageInfo
 import com.ruralerides.snapvm.engine.DiskImageParser
 import com.ruralerides.snapvm.engine.EngineBuildKitManager
 import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
+import com.ruralerides.snapvm.engine.GuestKeyBackend
+import com.ruralerides.snapvm.engine.GuestKeyboardRouter
 import com.ruralerides.snapvm.engine.HostBenchmarkResult
 import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.WineAppCompatShims
@@ -7290,17 +7292,44 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         return true
     }
 
+    private val inputKeyDiagLimiter = GuestKeyboardRouter.InputKeyDiagLimiter()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val guestKeyDispatchDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    private fun logInputKeyDiag(backend: GuestKeyBackend, detail: String) {
+        val sessionKey = "${processManager.activeVmId.value ?: -1}:${processManager.activePid.value ?: -1}"
+        val line = inputKeyDiagLimiter.formatIfAllowed(sessionKey, backend, detail) ?: return
+        processManager.appendLog("SYSTEM", line)
+    }
+
+    private fun isVncAttached(): Boolean =
+        vncClient.connectionState.value is com.ruralerides.snapvm.engine.VncConnectionState.Connected
+
+    private fun isQmpAvailable(): Boolean =
+        !processManager.activeQmpSocketPath.value.isNullOrBlank()
+
     fun sendVncKey(keysym: Int, down: Boolean) {
         if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS && wineProcessManager.isWineSessionActive()) {
             wineProcessManager.sendWineKeyEvent(keysym, down)
             return
         }
         val qgeClient = processManager.activeQgeDisplayClient.value
-        if (qgeClient != null && qgeClient.isConnected) {
-            qgeClient.sendKeyEvent(keysym, down)
-            return
+        val qgeConnected = qgeClient != null && qgeClient.isConnected
+        val vncConnected = isVncAttached()
+        val qmpAvailable = isQmpAvailable()
+        val backend = GuestKeyboardRouter.dispatchKeyEvent(
+            keysym = keysym,
+            down = down,
+            qgeConnected = qgeConnected,
+            vncConnected = vncConnected,
+            qmpAvailable = qmpAvailable,
+            sendQgeKey = { sym, isDown -> qgeClient?.sendKeyEvent(sym, isDown) },
+            sendVncKey = { sym, isDown -> vncClient.sendKeyEvent(sym, isDown) },
+            sendQmpKey = { qcodes -> processManager.sendKeyViaQmp(qcodes, holdTimeMs = 90) }
+        )
+        if (down && backend != GuestKeyBackend.NONE) {
+            logInputKeyDiag(backend, GuestKeyboardRouter.formatDiagDetailForKey(keysym, true))
         }
-        vncClient.sendKeyEvent(keysym, down)
     }
 
     fun sendVncKeyWithModifiers(
@@ -7311,7 +7340,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         superWin: Boolean
     ) {
         if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS && wineProcessManager.isWineSessionActive()) {
-            viewModelScope.launch(Dispatchers.IO) {
+            viewModelScope.launch(guestKeyDispatchDispatcher) {
                 if (ctrl) wineProcessManager.sendWineKeyEvent(0xFFE3, true)
                 if (alt) wineProcessManager.sendWineKeyEvent(0xFFE9, true)
                 if (shift) wineProcessManager.sendWineKeyEvent(0xFFE1, true)
@@ -7325,19 +7354,50 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         val qgeClient = processManager.activeQgeDisplayClient.value
-        if (qgeClient != null && qgeClient.isConnected) {
-            viewModelScope.launch(Dispatchers.IO) {
+        val qgeConnected = qgeClient != null && qgeClient.isConnected
+        val vncConnected = isVncAttached()
+        val qmpAvailable = isQmpAvailable()
+        val backend = GuestKeyboardRouter.selectBackend(qgeConnected, vncConnected, qmpAvailable)
+        val mods = buildString {
+            if (ctrl) append('C')
+            if (alt) append('A')
+            if (shift) append('S')
+            if (superWin) append('W')
+        }
+        if (backend != GuestKeyBackend.NONE) {
+            logInputKeyDiag(backend, GuestKeyboardRouter.formatDiagDetailForKey(keysym, true, mods))
+        }
+        if (backend == GuestKeyBackend.QGE && qgeClient != null) {
+            viewModelScope.launch(guestKeyDispatchDispatcher) {
                 if (ctrl) qgeClient.sendKeyEvent(0xFFE3, true)
                 if (alt) qgeClient.sendKeyEvent(0xFFE9, true)
                 if (shift) qgeClient.sendKeyEvent(0xFFE1, true)
                 if (superWin) qgeClient.sendKeyEvent(0xFFEB, true)
                 qgeClient.sendKeyEvent(keysym, true)
-                delay(90L)
+                delay(45L)
                 qgeClient.sendKeyEvent(keysym, false)
                 if (superWin) qgeClient.sendKeyEvent(0xFFEB, false)
                 if (shift) qgeClient.sendKeyEvent(0xFFE1, false)
                 if (alt) qgeClient.sendKeyEvent(0xFFE9, false)
                 if (ctrl) qgeClient.sendKeyEvent(0xFFE3, false)
+            }
+            return
+        }
+        if (backend == GuestKeyBackend.QMP) {
+            val combo = GuestKeyboardRouter.qcodeComboForKeysym(keysym, ctrl, alt, shift, superWin)
+            if (combo != null) {
+                processManager.sendKeyViaQmp(combo, holdTimeMs = 120)
+            }
+            if (!ctrl && !alt && !shift && !superWin && processManager.isWithinEarlyBootWindow()) {
+                val serialPayload = when (keysym) {
+                    0x0020 -> " "
+                    0xFF0D -> "\r"
+                    0xFF1B -> "\u001B"
+                    else -> ""
+                }
+                if (serialPayload.isNotEmpty()) {
+                    processManager.sendSerialText(serialPayload)
+                }
             }
             return
         }
@@ -7609,14 +7669,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendVncText(text: String) {
+        if (text.isEmpty()) return
         if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS && wineProcessManager.isWineSessionActive()) {
-            viewModelScope.launch(Dispatchers.IO) {
+            viewModelScope.launch(guestKeyDispatchDispatcher) {
                 for (ch in text) {
-                    val keysym = when (ch) {
-                        '\n', '\r' -> 0xFF0D
-                        '\t' -> 0xFF09
-                        else -> ch.code
-                    }
+                    val keysym = GuestKeyboardRouter.keysymForChar(ch)
                     wineProcessManager.sendWineKeyEvent(keysym, true)
                     delay(12L)
                     wineProcessManager.sendWineKeyEvent(keysym, false)
@@ -7624,8 +7681,38 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             }
             return
         }
-        ensureVncConnectedIfVmRunning()
-        vncClient.sendTextString(text)
+        val qgeClient = processManager.activeQgeDisplayClient.value
+        val qgeConnected = qgeClient != null && qgeClient.isConnected
+        val vncConnected = isVncAttached()
+        val qmpAvailable = isQmpAvailable()
+        val selected = GuestKeyboardRouter.selectBackend(qgeConnected, vncConnected, qmpAvailable)
+        if (selected != GuestKeyBackend.NONE) {
+            logInputKeyDiag(selected, GuestKeyboardRouter.formatDiagDetailForText(text))
+        }
+        when (selected) {
+            GuestKeyBackend.QGE -> {
+                if (qgeClient != null) {
+                    viewModelScope.launch(guestKeyDispatchDispatcher) {
+                        GuestKeyboardRouter.dispatchText(
+                            text = text,
+                            qgeConnected = true,
+                            vncConnected = vncConnected,
+                            qmpAvailable = qmpAvailable,
+                            sendQgeKey = { sym, isDown -> qgeClient.sendKeyEvent(sym, isDown) },
+                            sendVncText = { vncClient.sendTextString(it) },
+                            sendQmpText = { processManager.typeTextViaQmp(it) },
+                            sleepBetweenEvents = { Thread.sleep(8L) }
+                        )
+                    }
+                }
+            }
+            GuestKeyBackend.VNC -> vncClient.sendTextString(text)
+            GuestKeyBackend.QMP -> processManager.typeTextViaQmp(text)
+            GuestKeyBackend.NONE -> {
+                ensureVncConnectedIfVmRunning()
+                vncClient.sendTextString(text)
+            }
+        }
     }
 
     fun sendSerialText(text: String) {

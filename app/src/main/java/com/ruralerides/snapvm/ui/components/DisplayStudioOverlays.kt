@@ -65,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,13 +94,70 @@ import com.ruralerides.snapvm.engine.GuestSnapAndTextResult
 import com.ruralerides.snapvm.engine.HostBatterySnapshot
 import com.ruralerides.snapvm.engine.LanRemoteSessionState
 import com.ruralerides.snapvm.engine.ProcTelemetryReader
+import com.ruralerides.snapvm.engine.QemuProcessManager
 import com.ruralerides.snapvm.engine.WebcamBridgeState
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.snapVmPrimaryButtonColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
+import java.util.Locale
 import kotlin.math.roundToInt
+
+/**
+ * Isolated leaf HUD pill that observes live `[SNAPVM-PERF-QGE]` telemetry
+ * without triggering recomposition on `NativeDisplaySurfaceView`.
+ */
+@Composable
+fun QgePerfHudPill(
+    telemetryFlow: StateFlow<QemuProcessManager.QgePerfTelemetry?>,
+    modifier: Modifier = Modifier
+) {
+    val telemetry by telemetryFlow.collectAsState()
+    val sample = telemetry ?: return
+    val gpuMs = sample.dxvkPresentAvgMs + sample.ahbDrainSendAvgMs
+    val fpsColor = when {
+        sample.fps >= 45f -> Color(0xFF10B981)
+        sample.fps >= 20f -> Color(0xFFFBBF24)
+        else -> Color(0xFFFF6B6B)
+    }
+    Surface(
+        shape = RoundedCornerShape(99.dp),
+        color = Color(0xCC060A10),
+        border = BorderStroke(1.dp, Color(0x6600B4D8)),
+        modifier = modifier.testTag("qge_perf_hud_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = String.format(Locale.US, "QGE %.1f FPS", sample.fps),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = fpsColor,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = String.format(Locale.US, "Guest %.1fms", sample.guestGapAvgMs),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = Color(0xFF38BDF8),
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = String.format(Locale.US, "GPU %.1fms", gpuMs),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = Color(0xFFE2E8F0),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
 
 /**
  * Isolated lightweight Performance HUD polling QEMU process telemetry once per second

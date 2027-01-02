@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.DisplaySettings
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Button
@@ -614,6 +615,107 @@ fun LiveDisplayInputTunerDialog(
                                 )
                             }
                         }
+                    }
+
+                    // 2b. Opt-in TCG Hyper-FPS Lab (Next Launch) — all OFF by default so vm_15 stays safe
+                    TunerSectionCard(
+                        title = "TCG Hyper-FPS Lab (Next Launch)",
+                        icon = Icons.Default.Speed
+                    ) {
+                        Text(
+                            text = "Optional A/B performance flags for x86_64 Windows under TCG. All switches default OFF and apply on the next VM launch.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Lean TCG CPU (SSE4.1 / No AVX)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary
+                                )
+                                Text(
+                                    text = "Uses qemu64 + SSE4.2/POPCNT without slow software AVX/AVX2/FMA emulation.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = config.tcgLeanCpuNoAvx,
+                                onCheckedChange = { enabled ->
+                                    onUpdateConfig(config.copy(tcgLeanCpuNoAvx = enabled))
+                                },
+                                modifier = Modifier.testTag("live_tuner_tcg_lean_cpu_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Zero-Polling Bus (No UHCI / No 9P)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary
+                                )
+                                Text(
+                                    text = "Removes 1000 Hz USB 1.1 UHCI & unused virtio-9p/scsi; uses PS/2 + vmmouse (vmport=on) & AHCI cdrom ports.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = config.leanWindowsBusNoUhci,
+                                onCheckedChange = { enabled ->
+                                    onUpdateConfig(config.copy(leanWindowsBusNoUhci = enabled))
+                                },
+                                modifier = Modifier.testTag("live_tuner_lean_win_bus_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Prime-Core 2-vCPU Turbo Pinning",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary
+                                )
+                                Text(
+                                    text = "Runs -smp 2 pinned to your highest-clock Prime cores (halves MTTCG TLB sync overhead & heat).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = config.primeCore2VcpuTurbo,
+                                onCheckedChange = { enabled ->
+                                    onUpdateConfig(config.copy(primeCore2VcpuTurbo = enabled))
+                                },
+                                modifier = Modifier.testTag("live_tuner_prime_2vcpu_switch")
+                            )
+                        }
+                        Text(
+                            text = "Note: QXL + SnapQGE zero-copy mode requires rebuilding libqemu-system-x86_64-vmvga.so with SPICE/QXL (pending Phase 4 approval).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
                     }
 
                     // 3. Live Touch & Trackpad Feel Controls

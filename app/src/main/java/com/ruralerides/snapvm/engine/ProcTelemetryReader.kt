@@ -745,6 +745,61 @@ class ProcTelemetryReader(private val context: Context) {
         }
 
         /**
+         * Reads `/sys/devices/system/cpu/cpuN/cpufreq/cpuinfo_max_freq` to select the top-clock
+         * Prime cores (e.g., Snapdragon 8 Elite's 2 Prime Oryon cores) for 2-vCPU Turbo pinning,
+         * falling back cleanly to [readPerformanceCpuMask] if sysfs is restricted or uniform.
+         */
+        fun readPrimeCoreCpuMask(maxPrimeCount: Int = 2): Pair<List<Int>, String> {
+            val freqs = mutableListOf<Pair<Int, Long>>()
+            try {
+                val cpuDir = File("/sys/devices/system/cpu")
+                cpuDir.listFiles { f -> f.isDirectory && f.name.matches(Regex("cpu\\d+")) }?.forEach { coreDir ->
+                    val idx = coreDir.name.removePrefix("cpu").toIntOrNull() ?: return@forEach
+                    val maxFreqFile = File(coreDir, "cpufreq/cpuinfo_max_freq")
+                    val freqKhz = if (maxFreqFile.exists() && maxFreqFile.canRead()) {
+                        maxFreqFile.readText().trim().toLongOrNull() ?: 0L
+                    } else {
+                        0L
+                    }
+                    if (freqKhz > 0L) freqs.add(idx to freqKhz)
+                }
+            } catch (_: Exception) {
+            }
+            if (freqs.isEmpty()) {
+                return readPerformanceCpuMask(minCoreCount = maxPrimeCount.coerceAtLeast(1))
+            }
+            return selectPrimeCoreCpuMask(freqs, maxPrimeCount)
+        }
+
+        internal fun selectPrimeCoreCpuMask(
+            freqs: List<Pair<Int, Long>>,
+            maxPrimeCount: Int = 2
+        ): Pair<List<Int>, String> {
+            val positive = freqs.filter { it.second > 0L }
+            if (positive.isEmpty()) return selectPerformanceCpuMask(freqs, minCoreCount = maxPrimeCount.coerceAtLeast(1))
+            val target = maxPrimeCount.coerceIn(1, positive.size)
+            val maxFreq = positive.maxOf { it.second }
+            val topCluster = positive.filter { it.second == maxFreq }.sortedBy { it.first }
+            val picked = if (topCluster.size >= target) {
+                topCluster.take(target).map { it.first }
+            } else {
+                positive
+                    .sortedWith(compareByDescending<Pair<Int, Long>> { it.second }.thenBy { it.first })
+                    .take(target)
+                    .map { it.first }
+                    .sorted()
+            }
+            var bitmask = 0L
+            picked.forEach { idx ->
+                if (idx in 0..62) {
+                    bitmask = bitmask or (1L shl idx)
+                }
+            }
+            if (bitmask == 0L) bitmask = 1L
+            return picked to "0x${bitmask.toString(16)}"
+        }
+
+        /**
          * Returns the optimal vCPU count for software MTTCG on ARM64 SoCs:
          * capped at 4 cores (`2..4`) so an 8-core SoC reserves host cores for DXVK/Vulkan,
          * SnapQGE composition, AAudio, and Android SurfaceFlinger instead of starving them.

@@ -895,29 +895,35 @@ fun SnapVmStudioApp(
         }
         if (window != null && Build.VERSION.SDK_INT >= 35) {
             try {
-                window.isFrameRatePowerSavingsBalanced = arrSyncEnabled
+                window.isFrameRatePowerSavingsBalanced = arrSyncEnabled && vncTargetFps in 1..119
             } catch (_: Throwable) {
             }
         }
         if (window != null) {
             try {
                 val attrs = window.attributes
-                val desiredHz = vncTargetFps.toFloat().coerceIn(30f, 144f)
-                attrs.preferredRefreshRate = desiredHz
+                val unlockedMode = vncTargetFps <= 0
                 val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
                 val display = displayManager?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
                 val curMode = display?.mode
-                if (display != null && curMode != null) {
-                    val bestMode = display.supportedModes
-                        ?.filter {
-                            it.physicalWidth == curMode.physicalWidth &&
-                                it.physicalHeight == curMode.physicalHeight &&
-                                it.refreshRate <= desiredHz + 1f
-                        }
-                        ?.maxByOrNull { it.refreshRate }
-                    if (bestMode != null) {
-                        attrs.preferredDisplayModeId = bestMode.modeId
-                    }
+                val sameResModes = if (display != null && curMode != null) {
+                    display.supportedModes?.filter {
+                        it.physicalWidth == curMode.physicalWidth &&
+                            it.physicalHeight == curMode.physicalHeight
+                    } ?: emptyList()
+                } else {
+                    emptyList()
+                }
+                val maxPanelHz = com.ruralerides.snapvm.engine.AdaptiveRefreshRateHelper
+                    .resolveMaxPanelRefreshHz(sameResModes.map { it.refreshRate })
+                    .toFloat()
+                val desiredHz = if (unlockedMode) maxPanelHz else vncTargetFps.toFloat().coerceIn(30f, 240f)
+                attrs.preferredRefreshRate = desiredHz
+                val bestMode = sameResModes
+                    .filter { it.refreshRate <= desiredHz + 1f }
+                    .maxByOrNull { it.refreshRate }
+                if (bestMode != null) {
+                    attrs.preferredDisplayModeId = bestMode.modeId
                 }
                 window.attributes = attrs
             } catch (_: Throwable) {

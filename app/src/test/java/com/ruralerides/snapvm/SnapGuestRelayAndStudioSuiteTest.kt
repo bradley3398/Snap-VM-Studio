@@ -315,4 +315,169 @@ class SnapGuestRelayAndStudioSuiteTest {
             )
         }
     }
+
+    @Test
+    fun relayServer_expandedCatalogFieldsCachedFlagAndHttp403Guards() {
+        val tempRoot = Files.createTempDirectory("snapvm_relay_v2_test").toFile()
+        val hostShareDir = File(tempRoot, "hostshare").apply { mkdirs() }
+        val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+
+        // Pre-seed one cached file (> 1 KiB) to verify cached=true & cachedBytes
+        val seeded = File(cacheDir, "ProcessExplorer.zip")
+        seeded.writeBytes(ByteArray(2048) { 0x50 })
+
+        val server = SnapGuestRelayServer(
+            sharedFabricDir = hostShareDir,
+            downloadCacheDir = cacheDir,
+            bindPort = 0
+        )
+
+        try {
+            assertTrue(server.start())
+            val port = server.actualPort
+
+            // 1. Verify catalog size, required lowercase categories, targetOs, installHint, cached
+            val (catCode, catBody) = httpCall(port, "GET", "/api/catalog")
+            assertEquals(200, catCode)
+            val pkgs = JSONObject(catBody).getJSONArray("packages")
+            assertTrue("Expected >= 38 official packages, got ${pkgs.length()}", pkgs.length() >= 38)
+
+            val byId = mutableMapOf<String, JSONObject>()
+            val validCategories = setOf("drivers", "runtimes", "browsers", "utilities", "media")
+            for (i in 0 until pkgs.length()) {
+                val obj = pkgs.getJSONObject(i)
+                val id = obj.getString("id")
+                byId[id] = obj
+                val cat = obj.getString("category")
+                assertTrue("Category '$cat' for $id must be lowercase and valid", cat in validCategories)
+                assertTrue("Missing targetOs for $id", obj.getString("targetOs").isNotBlank())
+                assertTrue("Missing installHint for $id", obj.getString("installHint").isNotBlank())
+            }
+
+            val requiredIds = listOf(
+                "vmware_tools_winxp_x86", "vmware_tools_winxp_x64",
+                "vmware_tools_win7_x86", "vmware_tools_win7_x64", "vmware_tools_win10_x64",
+                "virtio_win_xp", "virtio_win_0_1_173_9", "virtio_win_stable_iso",
+                "drv_spice_guest_tools", "drv_qxl_wddm_dod", "drv_softgpu",
+                "drv_mesa3d_x64", "drv_mesa3d_x86",
+                "runtime_directx_jun2010", "vcredist_x64", "vcredist_x86",
+                "supermium_x64", "supermium_x86", "r3dfox_x64",
+                "app_notepadpp_x64", "app_notepadpp_x86",
+                "app_sumatrapdf_x64", "app_sumatrapdf_x86",
+                "app_openshell", "app_systeminformer", "app_procexp", "app_autoruns",
+                "app_mpchc_x64", "app_mpchc_x86", "app_vlc_x64", "app_vlc_x86"
+            )
+            for (reqId in requiredIds) {
+                assertTrue("Expected catalog package '$reqId'", byId.containsKey(reqId))
+            }
+
+            // Verify cached=true on pre-seeded ProcessExplorer.zip, false on uncached package
+            val procexp = byId.getValue("app_procexp")
+            assertTrue("Expected app_procexp cached=true", procexp.getBoolean("cached"))
+            assertEquals(2048L, procexp.getLong("cachedBytes"))
+            assertFalse("Expected app_autoruns cached=false", byId.getValue("app_autoruns").getBoolean("cached"))
+
+            // 2. Strict HTTP 403 guards on /api/download
+            val (unknownCode, _) = httpCall(port, "GET", "/api/download?id=not_in_allowlist")
+            assertEquals(403, unknownCode)
+
+            val (arbUrlCode, _) = httpCall(port, "GET", "/api/download?url=https://evil.example/payload.exe")
+            assertEquals(403, arbUrlCode)
+
+            val (httpUrlCode, _) = httpCall(port, "GET", "/api/download?url=http://packages.vmware.com/tools/foo.exe")
+            assertEquals(403, httpUrlCode)
+
+            // 3. HTTPS allowlist verification
+            assertTrue(SnapGuestRelayServer.isAllowedDownloadUrl("https://www.spice-space.org/download/windows/spice-guest-tools/spice-guest-tools-latest.exe"))
+            assertTrue(SnapGuestRelayServer.isAllowedDownloadUrl("https://download.sysinternals.com/files/ProcessExplorer.zip"))
+            assertTrue(SnapGuestRelayServer.isAllowedDownloadUrl("https://download.microsoft.com/download/8/4/A/directx_Jun2010_redist.exe"))
+            assertTrue(SnapGuestRelayServer.isAllowedDownloadUrl("https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.zip"))
+            assertTrue(SnapGuestRelayServer.isAllowedDownloadUrl("https://download.videolan.org/pub/videolan/vlc/3.0.21/win32/vlc-3.0.21-win32.zip"))
+            assertFalse(SnapGuestRelayServer.isAllowedDownloadUrl("http://download.sysinternals.com/files/ProcessExplorer.zip"))
+            assertFalse(SnapGuestRelayServer.isAllowedDownloadUrl("https://evil-github.com/org/repo/releases/app.exe"))
+        } finally {
+            server.stop()
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun guestStudioC11_contractsForHostSyncPciAutoFixAnti0x7bAndNiniteStore() {
+        val repoRoot = generateSequence(File(".").absoluteFile) { it.parentFile }
+            .firstOrNull { File(it, "scripts/guest-helpers/snapvm_guest_studio/studio_common.h").isFile }
+            ?: error("Could not locate repo root")
+        val dir = File(repoRoot, "scripts/guest-helpers/snapvm_guest_studio")
+
+        val commonH = File(dir, "studio_common.h").readText()
+        assertTrue(commonH.contains("#define MAX_CATALOG_ITEMS 64"))
+        assertTrue(commonH.contains("bool     isQxl;"))
+        assertTrue(commonH.contains("bool     isUhci;"))
+        assertTrue(commonH.contains("char     catalogPkgId[64];"))
+        assertTrue(commonH.contains("bool     cached;"))
+        assertTrue(commonH.contains("int      tcgCpuScore;"))
+        assertTrue(commonH.contains("Pci_PrepVirtioBootAndZeroUhci"))
+        assertTrue(commonH.contains("Relay_DownloadPackageVerified"))
+
+        val relayC = File(dir, "relay_http.c").readText()
+        assertTrue(relayC.contains("X-SnapVM-SHA256"))
+        assertTrue(relayC.contains("CALG_SHA_256"))
+        assertTrue(relayC.contains("Json_ExtractBool(seg, \"cached\""))
+        assertTrue(relayC.contains("\"targetOs\""))
+        assertTrue(relayC.contains("\"installHint\""))
+
+        val osdC = File(dir, "hud_osd_tray.c").readText()
+        assertTrue(osdC.contains("L\"Unlocked\""))
+        assertTrue(osdC.contains("240"))
+
+        val dashC = File(dir, "tab_dashboard.c").readText()
+        assertTrue(dashC.contains("L\"Unlocked\""))
+        assertTrue(dashC.contains("TCG Profile:"))
+        assertTrue(dashC.contains("brs.tcgCpuScore"))
+
+        val benchC = File(dir, "benchmark_d3d9.c").readText()
+        assertTrue(benchC.contains("GetSystemInfo"))
+        assertTrue(benchC.contains("__get_cpuid"))
+        assertTrue(benchC.contains("Pci_HasUhciController()"))
+        assertTrue(benchC.contains("MeasureTcgCpuScore"))
+
+        val mainC = File(dir, "main.c").readText()
+        assertTrue(mainC.contains("info.socTempC >= 79"))
+        assertTrue(mainC.contains("60000u"))
+        assertTrue(mainC.contains("L\"Unlocked\""))
+
+        val pciC = File(dir, "pci_scanner.c").readText()
+        assertTrue(pciC.contains("VEN_15AD&DEV_0405"))
+        assertTrue(pciC.contains("VEN_1B36&DEV_0100"))
+        assertTrue(pciC.contains("VEN_1AF4"))
+        assertTrue(pciC.contains("vmware_tools_winxp_x86"))
+        assertTrue(pciC.contains("vmware_tools_win7_x64"))
+        assertTrue(pciC.contains("vmware_tools_win10_x64"))
+        assertTrue(pciC.contains("drv_spice_guest_tools"))
+        assertTrue(pciC.contains("drv_qxl_wddm_dod"))
+        assertTrue(pciC.contains("virtio_win_xp"))
+        assertTrue(pciC.contains("virtio_win_0_1_173_9"))
+        assertTrue(pciC.contains("virtio_win_stable_iso"))
+        assertTrue(pciC.contains("pre_driver_autofix"))
+        assertTrue(pciC.contains("pnputil /enum-drivers"))
+        assertTrue(pciC.contains("Drv_EnsureServiceBootStart(L\"viostor\""))
+
+        val drvC = File(dir, "tab_drivers.c").readText()
+        assertTrue(drvC.contains("Auto-Fix Missing Driver"))
+        assertTrue(drvC.contains("Fix ALL Missing (Snapshot)"))
+        assertTrue(drvC.contains("Prep VirtIO / Zero-UHCI"))
+
+        val tunerC = File(dir, "tab_tuner.c").readText()
+        assertTrue(tunerC.contains("Prep VirtIO Boot & Zero-UHCI Drivers (Anti-0x7B Guard)"))
+        assertTrue(tunerC.contains("Pci_PrepVirtioBootAndZeroUhci"))
+
+        val storeC = File(dir, "tab_store.c").readText()
+        assertTrue(storeC.contains("LVS_EX_CHECKBOXES"))
+        assertTrue(storeC.contains("[Cached - Instant]"))
+        assertTrue(storeC.contains("StoreBatchWorker"))
+        assertTrue(storeC.contains("portable_zip"))
+        assertTrue(storeC.contains("C:\\\\SnapVM_Apps"))
+        assertTrue(storeC.contains("Drv_CreateDesktopShortcut"))
+        assertTrue(storeC.contains("L\"Media\""))
+        assertTrue(storeC.contains("L\"Runtimes\""))
+    }
 }

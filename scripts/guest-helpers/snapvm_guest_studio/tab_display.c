@@ -12,7 +12,8 @@
 #define IDC_DISP_EDIT_HZ    5412
 #define IDC_DISP_APPLY      5413
 #define IDC_DISP_ADD_UW     5414
-#define IDC_DISP_RESTORE    5415
+#define IDC_DISP_RESTORE     5415
+#define IDC_DISP_TOGGLE_AERO 5416
 #define IDC_DISP_WP0        5420
 #define IDC_DISP_WP1        5421
 #define IDC_DISP_WP2        5422
@@ -40,10 +41,10 @@ static void UpdateDisplayInfoText(HWND hwnd) {
     _snwprintf(buf, 511,
         L"Active Guest Display: %dx%d @ %dHz  |  Adapter: %s  |  Aero DWM: %s\r\n"
         L"Android Host Viewport: %dx%d @ %dHz  |  Display Path: %s\r\n"
-        L"Tip: For custom ultrawide modes on Windows 7 vm3dmp.sys, click 'Register Win7 Ultrawide' or use snapvm_res.exe.",
+        L"Tip: Toggle 'Aero Glass / Fast 2D' (UxSms) to boost Win7 TCG FPS, or use 'Register Win7 Ultrawide' for phone aspect ratios.",
         gi.screenW, gi.screenH, gi.screenHz,
         gi.gpuAdapter[0] ? gi.gpuAdapter : L"VMVGA",
-        gi.aeroDwmActive ? L"Enabled" : L"Disabled",
+        gi.aeroDwmActive ? L"Enabled (Glass)" : L"Disabled (Fast 2D Basic)",
         hi.viewportW, hi.viewportH, hi.targetRefreshHz,
         hi.displayMode[0] ? hi.displayMode : L"QGE");
     SetDlgItemTextW(hwnd, IDC_DISP_INFO, buf);
@@ -57,13 +58,16 @@ static LRESULT CALLBACK TabDisplayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 16, 16, 820, 74, hwnd, (HMENU)IDC_DISP_INFO, g_app.hInst, NULL);
             SendMessageW(hInfo, WM_SETFONT, (WPARAM)g_app.fontMono, TRUE);
 
-            HWND bAuto = CreateWindowW(L"BUTTON", L"Auto-Fit to Android Viewport",
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 16, 102, 230, 36, hwnd, (HMENU)IDC_DISP_AUTOFIT, g_app.hInst, NULL);
-            HWND bAdd = CreateWindowW(L"BUTTON", L"Register Win7 Ultrawide Modes",
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 256, 102, 220, 36, hwnd, (HMENU)IDC_DISP_ADD_UW, g_app.hInst, NULL);
-            HWND bRes = CreateWindowW(L"BUTTON", L"Restore Safe 1280x720",
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 486, 102, 180, 36, hwnd, (HMENU)IDC_DISP_RESTORE, g_app.hInst, NULL);
+            HWND bAuto = CreateWindowW(L"BUTTON", L"Auto-Fit Viewport",
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 16, 102, 206, 36, hwnd, (HMENU)IDC_DISP_AUTOFIT, g_app.hInst, NULL);
+            HWND bAero = CreateWindowW(L"BUTTON", L"Toggle Aero Glass / Fast 2D",
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 230, 102, 214, 36, hwnd, (HMENU)IDC_DISP_TOGGLE_AERO, g_app.hInst, NULL);
+            HWND bAdd = CreateWindowW(L"BUTTON", L"Register Win7 Ultrawide",
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 452, 102, 204, 36, hwnd, (HMENU)IDC_DISP_ADD_UW, g_app.hInst, NULL);
+            HWND bRes = CreateWindowW(L"BUTTON", L"Restore 1280x720",
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 664, 102, 172, 36, hwnd, (HMENU)IDC_DISP_RESTORE, g_app.hInst, NULL);
             SendMessageW(bAuto, WM_SETFONT, (WPARAM)g_app.fontBodyBold, TRUE);
+            SendMessageW(bAero, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
             SendMessageW(bAdd,  WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
             SendMessageW(bRes,  WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
 
@@ -125,6 +129,10 @@ static LRESULT CALLBACK TabDisplayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 Drv_FindAeroToolsIso(g_app.guest.aeroIsoDrive, 8);
                 const wchar_t *iso = g_app.guest.aeroIsoDrive[0] ? g_app.guest.aeroIsoDrive : g_app.guest.isoDrive;
                 Drv_RunIsoScript(iso, L"DISPLAY\\ADD_ULTRAWIDE_WIN7.CMD", true, logBuf, 256);
+                Hud_ShowToast(logBuf);
+            } else if (id == IDC_DISP_TOGGLE_AERO) {
+                bool nowActive = false;
+                Drv_ToggleAeroDwm(&nowActive, logBuf, 256);
                 Hud_ShowToast(logBuf);
             } else if (id == IDC_DISP_RESTORE) {
                 Drv_ApplyCustomResolution(1280, 720, 60, logBuf, 256);

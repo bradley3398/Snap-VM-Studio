@@ -3097,7 +3097,10 @@ object QemuCommandBuilder {
         bootSplashOptIn: Boolean = false,
         hostHardwareSummary: SnapRealFirmwareEngine.HostHardwareSplashSummary? = null,
         attachedUsbRedirDevices: List<AttachedUsbRedirDevice> = emptyList(),
-        forceStockBiosNoSplash: Boolean = false
+        forceStockBiosNoSplash: Boolean = false,
+        tcgLeanCpuNoAvx: Boolean = false,
+        leanWindowsBusNoUhci: Boolean = false,
+        primeCore2VcpuTurbo: Boolean = false
     ): List<String> {
         val selectedBinaryName = binaryFileNameForVm(
             vm = vm,
@@ -3496,21 +3499,40 @@ object QemuCommandBuilder {
         } else {
             ""
         }
-        val cpuArg = buildList {
-            add(resolvedBaseCpu)
-            val seenKeys = linkedSetOf<String>()
-            listOf(arm64FastFlag, x86ToArm64JitFlags, safeExtraCpuFlags, hyperVFlags)
-                .filter { it.isNotEmpty() }
-                .flatMap { it.split(",") }
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .forEach { token ->
-                    val key = token.substringBefore('=').lowercase()
-                    if (seenKeys.add(key)) {
-                        add(token)
+        val useLeanTcgCpu = tcgLeanCpuNoAvx && !useKvm && vm.architecture == ARCH_X86_64 &&
+            !isLegacyXpCompat && !isAcpiDisabled
+        val cpuArg = if (useLeanTcgCpu) {
+            buildList {
+                add("qemu64")
+                val leanFlags = "+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16,-avx,-avx2,-fma,l3-cache=on,migratable=off"
+                val seenKeys = linkedSetOf<String>()
+                listOf(leanFlags, hyperVFlags)
+                    .filter { it.isNotEmpty() }
+                    .flatMap { it.split(",") }
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .forEach { token ->
+                        val key = token.substringBefore('=').lowercase()
+                        if (seenKeys.add(key)) add(token)
                     }
-                }
-        }.joinToString(",")
+            }.joinToString(",")
+        } else {
+            buildList {
+                add(resolvedBaseCpu)
+                val seenKeys = linkedSetOf<String>()
+                listOf(arm64FastFlag, x86ToArm64JitFlags, safeExtraCpuFlags, hyperVFlags)
+                    .filter { it.isNotEmpty() }
+                    .flatMap { it.split(",") }
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .forEach { token ->
+                        val key = token.substringBefore('=').lowercase()
+                        if (seenKeys.add(key)) {
+                            add(token)
+                        }
+                    }
+            }.joinToString(",")
+        }
 
         // Resolve effective storage controller up front so legacy IDE on x86_64 selects i440FX (`pc`),
         // Windows 7/Vista Auto stays on `ich9-ahci` (preventing 0x0000007B), and ARM64 EDK2 never binds AHCI.
@@ -3538,12 +3560,15 @@ object QemuCommandBuilder {
             null
         }
         val allowVmport = !vm.customCliFlags.contains("i8042=off", ignoreCase = true)
+        val forceVmportForLeanWinBus = allowVmport && leanWindowsBusNoUhci &&
+            isX86Family && vm.osFamily.contains("Windows", ignoreCase = true) && !isWindowsArm64
         when {
             vm.architecture == ARCH_X86_64 && !useLegacyPcMachine -> {
                 val q35Opts = StringBuilder("q35")
                 if (vm.noHpetOnX86) q35Opts.append(",hpet=off")
                 if (isAcpiDisabled) q35Opts.append(",acpi=off")
                 if (allowVmport && vmvgaResolution != null && vmvgaResolution.emittedMachineSuffix.isNotEmpty()) q35Opts.append(vmvgaResolution.emittedMachineSuffix)
+                if (forceVmportForLeanWinBus && !q35Opts.toString().contains("vmport=")) q35Opts.append(",vmport=on")
                 if (usesMemfdBacking) q35Opts.append(",memory-backend=mem0")
                 args.add("-machine")
                 args.add(q35Opts.toString())
@@ -3563,6 +3588,7 @@ object QemuCommandBuilder {
                 if (vm.noHpetOnX86) pcOpts.append(",hpet=off")
                 if (isAcpiDisabled) pcOpts.append(",acpi=off")
                 if (allowVmport && vmvgaResolution != null && vmvgaResolution.emittedMachineSuffix.isNotEmpty()) pcOpts.append(vmvgaResolution.emittedMachineSuffix)
+                if (forceVmportForLeanWinBus && !pcOpts.toString().contains("vmport=")) pcOpts.append(",vmport=on")
                 if (usesMemfdBacking) pcOpts.append(",memory-backend=mem0")
                 args.add("-machine")
                 args.add(pcOpts.toString())
@@ -3634,7 +3660,8 @@ object QemuCommandBuilder {
         )
         args.addAll(snapFirmwareIdentityArgs)
 
-        val cores = resolveSafeVcpuCount(vm.cpuCores, useKvm, isAcpiDisabled)
+        val rawCores = resolveSafeVcpuCount(vm.cpuCores, useKvm, isAcpiDisabled)
+        val cores = if (primeCore2VcpuTurbo && !useKvm && isX86Family) 2 else rawCores
         args.add("-smp")
         if (isLegacyXpCompat || isAcpiDisabled) {
             // Keep XP / XP x64 / non-ACPI CPU topology flat and simple (no modern socket/die/hotplug topology)
@@ -3839,8 +3866,11 @@ object QemuCommandBuilder {
                     vm.vgaCard.lowercase().contains("vmware") || vm.vgaCard.equals("win7-aero-virgl", ignoreCase = true) ||
                     vm.vgaCard.equals(QemuNextGenGpuAndAeroEngine.CARD_VMVGA_AERO_DXVK, ignoreCase = true)
                 ))
+        val applyLeanWinBus = leanWindowsBusNoUhci && isX86Family &&
+            vm.osFamily.contains("Windows", ignoreCase = true) && !isWindowsArm64
         val effectiveUsbController = when {
             isMaxPerfMinimal -> "none"
+            applyLeanWinBus -> "none"
             isWindowsArm64 && vm.usbController == "none" && vm.fastRdpMode -> "none"
             isWindowsArm64 -> "qemu-xhci" // Windows 11 ARM64 uses in-box usbxhci.sys for USB CD-ROM + keyboard + mouse
             isLegacyWindowsX86 && (vm.usbController.equals("qemu-xhci", ignoreCase = true) || vm.usbController.isBlank()) -> "piix3-usb-uhci"
@@ -3887,7 +3917,11 @@ object QemuCommandBuilder {
         val usesScsi0ForAuxiliaryIso =
             (!vm.unattendedIsoPath.isNullOrBlank() && usbBusName == null && !(isX86Family && preStorageCtrl == "ide") && preStorageCtrl != "ahci") ||
                 (!vm.cloudInitIsoPath.isNullOrBlank() && !(isWindowsArm64 && usbBusName != null) && !(isX86Family && preStorageCtrl == "ide") && preStorageCtrl != "ahci")
-        val needsVirtioScsiController = !suppressLegacyVirtioClutter || preStorageCtrl == "virtio-scsi" || usesScsi0ForAuxiliaryIso
+        val needsVirtioScsiController = if (applyLeanWinBus) {
+            preStorageCtrl == "virtio-scsi" || usesScsi0ForAuxiliaryIso
+        } else {
+            !suppressLegacyVirtioClutter || preStorageCtrl == "virtio-scsi" || usesScsi0ForAuxiliaryIso
+        }
         if (needsVirtioScsiController) {
             args.add("-device")
             val scsiBuilder = StringBuilder("virtio-scsi-pci,id=scsi0")
@@ -4198,10 +4232,19 @@ object QemuCommandBuilder {
         // Secondary Extracted Custom Driver ISO (`cdrom1`, QMP device id=`scsi_cdrom1`)
         // Mounted alongside `cdrom0` (OS install ISO / SnapDrivers.iso) with NO bootindex so the
         // OS installer or HDD remains the boot target while Windows sees both discs simultaneously.
-        if (effectiveCustomDriverIso != null) {
-            val safeCustomIso = escapeQemuOpt(effectiveCustomDriverIso)
+        // Emit an empty tray on AHCI (non-ARM64) and Windows IDE VMs so live QMP swaps of
+        // SnapDrivers.iso / VirtIO ISO / Custom Driver ISO never fail with "Device 'cdrom1' not found".
+        val emitCdrom1Tray = effectiveCustomDriverIso != null ||
+            (hasAhci0Controller && !isWindowsArm64) ||
+            (isX86Family && effectiveStorageCtrl == "ide" && isWindowsOsFamily)
+        if (emitCdrom1Tray) {
             args.add("-drive")
-            args.add("file=$safeCustomIso,if=none,id=cdrom1,media=cdrom,readonly=on,file.locking=off,cache=unsafe,aio=threads")
+            if (effectiveCustomDriverIso != null) {
+                val safeCustomIso = escapeQemuOpt(effectiveCustomDriverIso)
+                args.add("file=$safeCustomIso,if=none,id=cdrom1,media=cdrom,readonly=on,file.locking=off,cache=unsafe,aio=threads")
+            } else {
+                args.add("media=cdrom,if=none,id=cdrom1")
+            }
             args.add("-device")
             when {
                 hasAhci0Controller ->
@@ -4224,7 +4267,7 @@ object QemuCommandBuilder {
             if (usbBusName != null) {
                 args.add("usb-storage,bus=$usbBusName,drive=unattend_cd0,removable=on")
             } else if (hasAhci0Controller) {
-                args.add("ide-cd,drive=unattend_cd0,bus=ahci0.${if (effectiveCustomDriverIso != null) "3" else "2"}")
+                args.add("ide-cd,drive=unattend_cd0,bus=ahci0.${if (emitCdrom1Tray) "3" else "2"}")
             } else if (isX86Family && effectiveStorageCtrl == "ide") {
                 args.add("ide-cd,drive=unattend_cd0")
             } else {
@@ -4239,7 +4282,7 @@ object QemuCommandBuilder {
             if (isWindowsArm64 && usbBusName != null) {
                 args.add("usb-storage,bus=$usbBusName,drive=cidata0,removable=on")
             } else if (hasAhci0Controller) {
-                args.add("ide-cd,drive=cidata0,bus=ahci0.${if (effectiveCustomDriverIso != null) "4" else "3"}")
+                args.add("ide-cd,drive=cidata0,bus=ahci0.${if (emitCdrom1Tray) "4" else "3"}")
             } else if (isX86Family && effectiveStorageCtrl == "ide") {
                 args.add("ide-cd,drive=cidata0")
             } else {
@@ -4706,7 +4749,7 @@ object QemuCommandBuilder {
                 "/storage/emulated/0/Download/SnapVM_Share"
             else -> null
         }
-        if (!effectiveSharePath.isNullOrBlank() && vm.sharedFolderMode.equals("virtio-9p", ignoreCase = true)) {
+        if (!effectiveSharePath.isNullOrBlank() && vm.sharedFolderMode.equals("virtio-9p", ignoreCase = true) && !applyLeanWinBus) {
             args.add("-fsdev")
             args.add("local,id=fsdev0,path=${escapeQemuOpt(effectiveSharePath)},security_model=mapped-xattr")
             args.add("-device")
@@ -4901,6 +4944,7 @@ object QemuCommandBuilder {
             vm.primaryImageName.lowercase().let { it.contains("win") || it.contains("windows") }
         val effectiveHidMode = when {
             isMaxPerfMinimal && usbBusName == null -> "VIRTIO_ONLY"
+            applyLeanWinBus -> "PS2_LEGACY" // Zero-polling PS/2 + VMware vmmouse (vmport=on)
             isWindowsGuest && usbBusName != null -> "USB_TABLET_KBD"
             usbBusName == null && vm.hidDeviceMode in setOf("USB_TABLET_KBD", "USB_MOUSE_KBD") ->
                 "VIRTIO_ONLY"

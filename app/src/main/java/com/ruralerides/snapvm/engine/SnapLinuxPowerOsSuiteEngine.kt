@@ -1725,8 +1725,8 @@ object SnapLinuxPowerOsSuiteEngine {
                 export BOX64_DYNAREC=1
                 export BOX86_DYNAREC=1
                 export MANGOHUD=1
-                export vblank_mode=3
-                export MESA_VK_WSI_PRESENT_MODE=mailbox
+                export vblank_mode="${'$'}{vblank_mode:-0}"
+                export MESA_VK_WSI_PRESENT_MODE="${'$'}{MESA_VK_WSI_PRESENT_MODE:-immediate}"
                 if [ ${'$'}# -eq 0 ]; then
                   echo "Usage: snap-gamemode <command> [args...]"
                   exit 0

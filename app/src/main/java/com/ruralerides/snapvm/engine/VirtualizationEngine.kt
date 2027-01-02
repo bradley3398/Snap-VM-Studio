@@ -1057,7 +1057,10 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             bootSplashOptIn = tunerConfig.bootSplashOptInEnabled,
             hostHardwareSummary = hostHardwareSummary,
             forceStockBiosNoSplash = tunerConfig.splashFallbackStockBios,
-            attachedUsbRedirDevices = attachedUsbRedirDevices
+            attachedUsbRedirDevices = attachedUsbRedirDevices,
+            tcgLeanCpuNoAvx = tunerConfig.tcgLeanCpuNoAvx,
+            leanWindowsBusNoUhci = tunerConfig.leanWindowsBusNoUhci,
+            primeCore2VcpuTurbo = tunerConfig.primeCore2VcpuTurbo
         )
         val extraQemuEnv = linkedMapOf<String, String>()
         if (args.any { it.contains("virtio-gpu-gl") || it.contains("virtio-gpu-rutabaga") }) {

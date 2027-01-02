@@ -123,13 +123,13 @@ object SnapLinuxSteamAndGamingEngine {
             export MESA_GLES_VERSION_OVERRIDE=3.2
             export TU_DEBUG=noconform
             export ZINK_DESCRIPTORS=lazy
-            export vblank_mode=3
-            export MESA_VK_WSI_PRESENT_MODE=mailbox
+            export vblank_mode="${'$'}{vblank_mode:-0}"
+            export MESA_VK_WSI_PRESENT_MODE="${'$'}{MESA_VK_WSI_PRESENT_MODE:-immediate}"
             """.trimIndent()
         } else {
             """
             # Non-Adreno GPU: preserve system Vulkan / VirGL / llvmpipe (never force Turnip)
-            export vblank_mode=3
+            export vblank_mode="${'$'}{vblank_mode:-0}"
             """.trimIndent()
         }
 

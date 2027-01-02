@@ -181,11 +181,14 @@ typedef struct PciDeviceEntry {
     bool     hasProblem;
     bool     isVmvga;
     bool     isVirtio;
+    bool     isQxl;
+    bool     isUhci;
     wchar_t  suggestedInfRel[128];
+    char     catalogPkgId[64];
 } PciDeviceEntry;
 
 /* Software store catalog entry */
-#define MAX_CATALOG_ITEMS 32
+#define MAX_CATALOG_ITEMS 64
 typedef struct CatalogItem {
     char     id[64];
     wchar_t  name[128];
@@ -193,8 +196,12 @@ typedef struct CatalogItem {
     wchar_t  version[48];
     wchar_t  summary[192];
     wchar_t  minOs[32];
+    wchar_t  targetOs[24];
+    wchar_t  installHint[24];
     wchar_t  fileName[128];
     int64_t  sizeBytes;
+    bool     cached;
+    bool     checked;
     bool     requiresAdmin;
 } CatalogItem;
 
@@ -249,6 +256,10 @@ typedef struct BenchmarkResult {
     double   frameTimeMs;
     DWORD    framesRendered;
     DWORD    durationMs;
+    DWORD    vcpuCount;
+    bool     hasAvx;
+    bool     hasUhci;
+    int      tcgCpuScore;
 } BenchmarkResult;
 
 /* Auto-Sync folder status */
@@ -334,6 +345,9 @@ bool Relay_Request(const char *method, const char *path, const void *reqBody, si
 bool Relay_DownloadToFile(const char *path, const wchar_t *destPath,
                           void (*progressCb)(int64_t got, int64_t total, void *ctx), void *ctx,
                           int64_t *outBytes);
+bool Relay_DownloadPackageVerified(const char *pkgId, const wchar_t *destPath,
+                                   void (*progressCb)(int64_t got, int64_t total, void *ctx), void *ctx,
+                                   int64_t *outBytes, bool *outShaOk, char *outShaHex, size_t outShaCap);
 bool Relay_UploadFile(const char *path, const wchar_t *srcPath, const char *contentType,
                       HttpResponse *outResp);
 bool Relay_FetchHostInfo(HostInfo *outInfo);
@@ -353,8 +367,13 @@ void UrlEncodeComponent(const char *src, char *dst, size_t dstCap);
 
 /* ---------------- pci_scanner.c ---------------- */
 int  Pci_ScanAll(PciDeviceEntry *outList, int maxItems, int *outProblemCount);
+bool Pci_HasUhciController(void);
+bool Pci_ResolveCatalogPkgId(const wchar_t *hwid, const GuestInfo *gi, char *outPkgId, size_t outCap);
 bool Pci_InstallInfForDevice(const PciDeviceEntry *dev, const wchar_t *isoRoot, wchar_t *logOut, size_t logCap);
 int  Pci_AutoHealAllYellowBangs(const wchar_t *isoRoot, wchar_t *logOut, size_t logCap);
+bool Pci_AutoFixDeviceFromRelay(const PciDeviceEntry *dev, wchar_t *logOut, size_t logCap);
+int  Pci_FixAllMissingWithSnapshot(wchar_t *logOut, size_t logCap);
+bool Pci_PrepVirtioBootAndZeroUhci(wchar_t *logOut, size_t logCap);
 
 /* ---------------- drv_engine.c ---------------- */
 void Drv_DetectGuestInfo(GuestInfo *info);
@@ -362,12 +381,17 @@ void Drv_SampleCpuRam(GuestInfo *info);
 bool Drv_FindSnapDriversIso(wchar_t *outDrive, size_t cap);
 bool Drv_FindAeroToolsIso(wchar_t *outDrive, size_t cap);
 bool Drv_InstallOemBranding(wchar_t *logOut, size_t logCap);
+bool Drv_CreateDesktopShortcut(const wchar_t *name, const wchar_t *targetExe, const wchar_t *args, const wchar_t *desc);
 bool Drv_InstallShortcutsAndSendTo(wchar_t *logOut, size_t logCap);
 bool Drv_RunIsoScript(const wchar_t *driveRoot, const wchar_t *relScript, bool elevate, wchar_t *logOut, size_t logCap);
 bool Drv_RunPnputilOnDir(const wchar_t *dirPath, wchar_t *logOut, size_t logCap);
+bool Drv_ExtractArchiveToDir(const wchar_t *archivePath, const wchar_t *destDir, wchar_t *logOut, size_t logCap);
+bool Drv_StagePackageDrivers(const char *pkgId, const wchar_t *archivePath, const wchar_t *osSubHint, wchar_t *outDir, size_t outDirCap, wchar_t *logOut, size_t logCap);
+bool Drv_EnsureServiceBootStart(const wchar_t *svcName, wchar_t *logOut, size_t logCap);
 bool Drv_CaptureScreenToBmp(const wchar_t *bmpPath);
 bool Drv_ApplyCustomResolution(int width, int height, int hz, wchar_t *logOut, size_t logCap);
 bool Drv_AutoFitToAndroidViewport(wchar_t *logOut, size_t logCap);
+bool Drv_ToggleAeroDwm(bool *outNowActive, wchar_t *logOut, size_t logCap);
 
 /* ---------------- benchmark_d3d9.c ---------------- */
 void Bench_StartAsync(HWND notifyHwnd, int durationSec);

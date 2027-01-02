@@ -61,7 +61,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build-phase2/bundle
-          key: snapvm-phase2-bundle-v11.2.0-full3-${{ env.QEMU_TAG }}-${{ env.DXVK_TAG }}-${{ env.DXVK_WSI_MODE }}-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-${{ hashFiles('scripts/phase2/**', '!scripts/phase2/build_snapbios_seabios.sh', 'app/src/main/cpp/**') }}
+          key: snapvm-phase2-bundle-v11.2.0-full4-phase4-d3d11ahb-240hz-${{ env.QEMU_TAG }}-${{ env.DXVK_TAG }}-${{ env.DXVK_WSI_MODE }}-ndk${{ env.ANDROID_NDK_VERSION }}-api${{ env.ANDROID_API_LEVEL }}-${{ hashFiles('scripts/phase2/**', '!scripts/phase2/build_snapbios_seabios.sh', 'app/src/main/cpp/**') }}
 
       - name: Install host cross-build & ELF audit dependencies
         run: |

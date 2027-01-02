@@ -664,22 +664,23 @@ class SnapQgeDisplayClient(
     }
 
     fun setRefreshRate(hz: Int) {
-        val normalized = normalizeRefreshRateHz(hz)
-        _state.value = _state.value.copy(targetRefreshHz = normalized)
+        val qgePacketHz = if (hz > 120) hz.coerceIn(30, 240) else normalizeRefreshRateHz(hz)
+        val stateHz = normalizeRefreshRateHz(hz)
+        _state.value = _state.value.copy(targetRefreshHz = if (hz > 120) qgePacketHz else stateHz)
         if (isConnected) {
             withNativeHandle(false) { handle ->
-                runCatching { NativeDisplayJniBridge.nativeQgeSetRefreshRate(handle, normalized) }.getOrDefault(false)
+                runCatching { NativeDisplayJniBridge.nativeQgeSetRefreshRate(handle, qgePacketHz) }.getOrDefault(false)
             }
         }
     }
 
     /**
-     * Propagates the active Android display frame-rate hint (`30..144 Hz`) directly onto
+     * Propagates the active Android display frame-rate hint (`30..240 Hz`) directly onto
      * the child `"SnapQGE"` and `"SnapQGE-Cursor"` `ASurfaceControl` layers so Samsung LTPO
-     * panels stay locked to smooth 60/120 Hz pacing.
+     * panels stay locked to smooth 60/120/240 Hz pacing.
      */
     fun setDisplayFrameRateHint(hz: Int, seamlessOnly: Boolean = true) {
-        val clamped = hz.coerceIn(30, 144)
+        val clamped = hz.coerceIn(30, 240)
         withNativeHandle(Unit) { handle ->
             runCatching {
                 NativeDisplayJniBridge.nativeQgeSetDisplayFrameRateHint(handle, clamped, seamlessOnly)

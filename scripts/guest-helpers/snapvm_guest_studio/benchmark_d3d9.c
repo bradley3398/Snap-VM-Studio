@@ -1,4 +1,43 @@
 #include "studio_common.h"
+#if defined(__i386__) || defined(__x86_64__)
+#include <cpuid.h>
+#endif
+
+static bool DetectAvxSupport(void) {
+#if defined(__i386__) || defined(__x86_64__)
+    unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
+        bool hasOsxsave = (ecx & (1u << 27)) != 0;
+        bool hasAvxBit  = (ecx & (1u << 28)) != 0;
+        return hasOsxsave && hasAvxBit;
+    }
+#endif
+    return false;
+}
+
+static int MeasureTcgCpuScore(void) {
+    LARGE_INTEGER freq, t0, t1;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t0);
+
+    volatile unsigned long acc = 0x13579BDFul;
+    volatile double f = 1.00013;
+    unsigned long iters = 0;
+    for (;;) {
+        for (int k = 0; k < 2048; k++) {
+            acc = (acc * 1103515245ul + 12345ul) ^ (acc >> 13);
+            f = f * 1.000003 + 0.000007;
+            if (f > 1000.0) f *= 0.001;
+        }
+        iters++;
+        QueryPerformanceCounter(&t1);
+        double ms = ((double)(t1.QuadPart - t0.QuadPart) * 1000.0) / (double)freq.QuadPart;
+        if (ms >= 250.0) break;
+    }
+    (void)acc;
+    (void)f;
+    return (int)(iters * 4UL);
+}
 
 /* Minimal COM vtable declarations for d3d9.dll dynamic loading (zero external SDK required) */
 typedef struct D3D9_PRESENT_PARAMETERS {
@@ -212,6 +251,13 @@ static DWORD WINAPI BenchmarkWorker(LPVOID lpParam) {
     if (hD3d9) FreeLibrary(hD3d9);
     if (hwnd) DestroyWindow(hwnd);
 
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    res.vcpuCount = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
+    res.hasAvx = DetectAvxSupport();
+    res.hasUhci = Pci_HasUhciController();
+    res.tcgCpuScore = MeasureTcgCpuScore();
+
     res.running = false;
     res.completed = true;
     res.framesRendered = frames;
@@ -225,9 +271,10 @@ static DWORD WINAPI BenchmarkWorker(LPVOID lpParam) {
     g_app.bench = res;
     LeaveCriticalSection(&g_app.lock);
 
-    wchar_t toast[160];
-    _snwprintf(toast, 159, L"Benchmark complete: %.1f FPS avg (Score %d, %s)",
-               res.avgFps, res.score, res.usedD3d9 ? L"D3D9 HAL" : L"GDI");
+    wchar_t toast[192];
+    _snwprintf(toast, 191, L"Bench: %.1f FPS (3D %d) | CPU %d | %lu vCPU AVX:%s",
+               res.avgFps, res.score, res.tcgCpuScore,
+               (unsigned long)res.vcpuCount, res.hasAvx ? L"Yes" : L"No");
     Hud_ShowToast(toast);
     if (notify && IsWindow(notify)) {
         PostMessageW(notify, WM_STUDIO_BENCH_DONE, 0, 0);
