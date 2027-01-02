@@ -64,6 +64,11 @@ android {
     buildConfigField("String", "SNAPPY_API_KEY", "\"${resolveSnappySecret("SNAPPY_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_API_KEY")}\"")
     buildConfigField("String", "SNAPPY_API_KEY_BACKUP", "\"${resolveSnappySecret("GEMINI_API_KEY", "SNAPPY_API_KEY_BACKUP", "GEMINI_API_KEY_BACKUP", "GOOGLE_API_KEY")}\"")
     buildConfigField("String", "SNAPPY_API_KEY_TERTIARY", "\"${resolveSnappySecret("GOOGLE_API_KEY", "SNAPPY_API_KEY_TERTIARY", "GEMINI_API_KEY_TERTIARY")}\"")
+    val snapAiRawKey = System.getenv("GEMINI_API_KEY")?.trim().orEmpty()
+    val snapAiMaskedHex = if (snapAiRawKey.isNotEmpty()) {
+      snapAiRawKey.toByteArray(Charsets.UTF_8).joinToString("") { b -> "%02x".format((b.toInt() and 0xFF) xor 0x5A) }
+    } else ""
+    buildConfigField("String", "SNAPAI_GEMINI_MASKED", "\"$snapAiMaskedHex\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

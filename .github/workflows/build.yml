@@ -459,9 +459,10 @@ jobs:
           echo   [4] Rollback Windows Display Settings     (DISPLAY\ROLLBACK_DISPLAY_WIN.CMD)
           echo   [5] Launch HWBridge Python Agent          (HWBRIDGE\snapvm_hwbridge_win.py)
           echo   [6] Open Helper Guide                     (README_HELPERS.TXT)
+          echo   [7] Launch SnapVM Guest Studio (Auto Detect ^& Install Drivers)
           echo   [0] Exit
           echo.
-          set /p CHOICE=Select an option [0-6]: 
+          set /p CHOICE=Select an option [0-7]: 
           if "%CHOICE%"=="1" (
               call "%ROOT%AERO\SETUP_AERO.CMD"
               pause
@@ -495,9 +496,38 @@ jobs:
               notepad "%ROOT%README_HELPERS.TXT"
               goto MENU
           )
+          if "%CHOICE%"=="7" (
+              set "STUDIO_EXE="
+              if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
+                  if exist "%ROOT%SnapVMStudio.exe" set "STUDIO_EXE=%ROOT%SnapVMStudio.exe"
+                  if not defined STUDIO_EXE if exist "%ROOT%DISPLAY\SnapVMStudio.exe" set "STUDIO_EXE=%ROOT%DISPLAY\SnapVMStudio.exe"
+              )
+              if not defined STUDIO_EXE if defined PROCESSOR_ARCHITEW6432 (
+                  if exist "%ROOT%SnapVMStudio.exe" set "STUDIO_EXE=%ROOT%SnapVMStudio.exe"
+                  if not defined STUDIO_EXE if exist "%ROOT%DISPLAY\SnapVMStudio.exe" set "STUDIO_EXE=%ROOT%DISPLAY\SnapVMStudio.exe"
+              )
+              if not defined STUDIO_EXE if exist "%ROOT%SnapVMStudio_x86.exe" set "STUDIO_EXE=%ROOT%SnapVMStudio_x86.exe"
+              if not defined STUDIO_EXE if exist "%ROOT%DISPLAY\SnapVMStudio_x86.exe" set "STUDIO_EXE=%ROOT%DISPLAY\SnapVMStudio_x86.exe"
+              if not defined STUDIO_EXE if exist "%ROOT%SnapVMStudio.exe" set "STUDIO_EXE=%ROOT%SnapVMStudio.exe"
+              if defined STUDIO_EXE (
+                  start "" "%STUDIO_EXE%"
+              ) else (
+                  echo SnapVMStudio.exe / SnapVMStudio_x86.exe not found on this ISO.
+                  pause
+              )
+              goto MENU
+          )
           if "%CHOICE%"=="0" exit /b 0
           goto MENU
           EOF
+
+          if [[ -d "scripts/guest-helpers/iso_extras" ]]; then
+            mkdir -p "${STAGE}/TOOLS" "${STAGE}/LINUX"
+            cp -rvf scripts/guest-helpers/iso_extras/TOOLS/* "${STAGE}/TOOLS/"
+            cp -rvf scripts/guest-helpers/iso_extras/LINUX/* "${STAGE}/LINUX/"
+            cp -vf scripts/guest-helpers/iso_extras/README_SNAPDRIVERS.TXT "${STAGE}/README_SNAPDRIVERS.TXT"
+            chmod +x "${STAGE}/LINUX/install_snapvm_guest.sh" || true
+          fi
 
           xorriso -as mkisofs \
             -V "SNAPDRIVERS" \
@@ -523,7 +553,9 @@ jobs:
           assert b"README_HELPERS.TXT" in iso, "SnapDrivers.iso missing README_HELPERS.TXT"
           assert b"HWBRIDGE" in iso, "SnapDrivers.iso missing HWBRIDGE directory"
           assert b"DISPLAY" in iso, "SnapDrivers.iso missing DISPLAY directory"
-          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes, HWBRIDGE + DISPLAY + START_HERE.CMD + AERO\\SETUP_AERO.CMD present)")
+          assert b"TOOLS" in iso, "SnapDrivers.iso missing TOOLS directory"
+          assert b"LINUX" in iso, "SnapDrivers.iso missing LINUX directory"
+          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes, HWBRIDGE + DISPLAY + TOOLS + LINUX + START_HERE.CMD + AERO\\SETUP_AERO.CMD present)")
           PY
 
       - name: Upload verified Phase 2 native bundle artifact
@@ -721,11 +753,11 @@ jobs:
           if ! python3 - "${ISO_PATH}" <<'PY'
           import sys
           iso = open(sys.argv[1], "rb").read()
-          ok = (b"snapvm_res.exe" in iso and b"SnapVMStudio.exe" in iso and b"SnapVMStudio_x86.exe" in iso and b"autorun.inf" in iso and b"ADD_ULTRAWIDE_WIN7.CMD" in iso)
+          ok = (b"snapvm_res.exe" in iso and b"SnapVMStudio.exe" in iso and b"SnapVMStudio_x86.exe" in iso and b"autorun.inf" in iso and b"ADD_ULTRAWIDE_WIN7.CMD" in iso and b"TOOLS" in iso and b"LINUX" in iso)
           sys.exit(0 if ok else 1)
           PY
           then
-            echo "Injecting SnapVMStudio.exe, SnapVMStudio_x86.exe, autorun.inf & DISPLAY helpers into cached SnapDrivers.iso..."
+            echo "Injecting SnapVMStudio.exe, SnapVMStudio_x86.exe, autorun.inf, DISPLAY & iso_extras into cached SnapDrivers.iso..."
             ISO_TMP="${ISO_PATH}.updated.iso"
             rm -f "${ISO_TMP}"
             xorriso -indev "${ISO_PATH}" -outdev "${ISO_TMP}" \
@@ -735,6 +767,9 @@ jobs:
               -map "${DISPLAY_ASSETS}/autorun.inf" /autorun.inf \
               -update_r "${DISPLAY_ASSETS}" /DISPLAY \
               -map scripts/guest-helpers/snapvm_res.c /DISPLAY/snapvm_res.c \
+              -update_r scripts/guest-helpers/iso_extras/TOOLS /TOOLS \
+              -update_r scripts/guest-helpers/iso_extras/LINUX /LINUX \
+              -map scripts/guest-helpers/iso_extras/README_SNAPDRIVERS.TXT /README_SNAPDRIVERS.TXT \
               -commit
             mv -f "${ISO_TMP}" "${ISO_PATH}"
           fi
@@ -883,6 +918,7 @@ jobs:
       - name: Run Gradle verification gates & JVM unit tests
         env:
           SNAPVM_CI_PHASE2_STRICT: "true"
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
@@ -1017,6 +1053,7 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ env.STORE_PASSWORD_ACTIVE }}
           KEY_PASSWORD: ${{ env.KEY_PASSWORD_ACTIVE }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
@@ -1027,6 +1064,7 @@ jobs:
       - name: Build installable Debug & AndroidTest APKs (when release signing secrets are not configured)
         if: steps.signing.outputs.enabled != 'true'
         env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}

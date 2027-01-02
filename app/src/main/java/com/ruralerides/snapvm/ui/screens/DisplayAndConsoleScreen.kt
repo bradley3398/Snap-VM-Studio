@@ -6567,13 +6567,20 @@ internal fun IsolatedVmDisplayCanvas(
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                 when (event) {
                     androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
-                    androidx.lifecycle.Lifecycle.Event.ON_STOP -> targetView.onViewerPaused()
-                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> targetView.onViewerResumed()
+                    androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                        com.ruralerides.snapvm.service.SnapVmKeyCaptureAccessibilityService.setVmConsoleFocused(false)
+                        targetView.onViewerPaused()
+                    }
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                        com.ruralerides.snapvm.service.SnapVmKeyCaptureAccessibilityService.setVmConsoleFocused(true)
+                        targetView.onViewerResumed()
+                    }
                     else -> Unit
                 }
             }
             viewerLifecycleOwner.lifecycle.addObserver(observer)
             onDispose {
+                com.ruralerides.snapvm.service.SnapVmKeyCaptureAccessibilityService.setVmConsoleFocused(false)
                 viewerLifecycleOwner.lifecycle.removeObserver(observer)
             }
         }

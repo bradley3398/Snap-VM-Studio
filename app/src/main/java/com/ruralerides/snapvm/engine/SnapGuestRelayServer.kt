@@ -63,7 +63,11 @@ data class RelayHostInfoSnapshot(
     val targetHz: Int = 60,
     val vmId: Int = 0,
     val vmName: String = "SnapVM Guest",
-    val appVersion: String = safeBuildString("1.0") { BuildConfig.VERSION_NAME }
+    val appVersion: String = safeBuildString("1.0") { BuildConfig.VERSION_NAME },
+    val directStorageReady: Boolean = false,
+    val keyCaptureEnabled: Boolean = false,
+    val shizukuReady: Boolean = false,
+    val updateAvailable: Boolean = false
 )
 
 data class RelayContinuityEvent(
@@ -120,6 +124,11 @@ class SnapGuestRelayServer(
     private val openUrlHandler: (String) -> Boolean = { false },
     private val clipboardProvider: (() -> String?)? = null,
     private val clipboardSetter: ((String) -> Boolean)? = null,
+    val snapLinkBridge: SnapLinkBridge = SnapLinkBridge(),
+    val snapAiEngine: SnapAiEngine = SnapAiEngine(),
+    private val printHandler: ((String, ByteArray) -> SnapPrintBridge.ValidationResult)? = null,
+    private val sensorBridge: SnapSensorBridge? = null,
+    val appLauncherBridge: SnapAndroidAppLauncherBridge = SnapAndroidAppLauncherBridge(prefs = snapLinkBridge.prefs),
     private val logCallback: (String, String) -> Unit = { _, _ -> }
 ) {
     private val running = AtomicBoolean(false)
@@ -304,6 +313,38 @@ class SnapGuestRelayServer(
                 method == "GET" && path == "/api/vm/snapshots" -> handleVmSnapshotsList(output)
                 method == "POST" && path == "/api/vm/snapshot" -> handleVmSnapshotCreate(input, output, queryParams, contentLength)
                 method == "DELETE" && path == "/api/vm/snapshot" -> handleVmSnapshotDelete(output, queryParams)
+                // M2: SnapLink (strictly OFF-by-default -> HTTP 403 {"error":"disabled_by_user"})
+                method == "GET" && path == "/api/phone/call-state" -> handlePhoneCallState(output)
+                method == "POST" && path == "/api/phone/call/action" -> handlePhoneCallAction(input, output, contentLength)
+                method == "GET" && path == "/api/phone/call-log" -> handlePhoneCallLog(output, queryParams)
+                method == "GET" && path == "/api/phone/contacts" -> handlePhoneContacts(output, queryParams)
+                method == "GET" && path == "/api/phone/notifications" -> handlePhoneNotifications(output)
+                method == "POST" && path == "/api/phone/notifications/reply" -> handlePhoneNotificationReply(input, output, contentLength)
+                method == "POST" && path == "/api/phone/notifications/dismiss" -> handlePhoneNotificationDismiss(input, output, contentLength)
+                method == "GET" && path == "/api/phone/sms/threads" -> handlePhoneSmsThreads(output)
+                method == "GET" && path == "/api/phone/sms/messages" -> handlePhoneSmsMessages(output, queryParams)
+                method == "GET" && path == "/api/phone/mms/part" -> handlePhoneMmsPart(output, queryParams)
+                method == "POST" && path == "/api/phone/sms/send" -> handlePhoneSmsSend(input, output, contentLength)
+                method == "GET" && path == "/api/phone/otp" -> handlePhoneOtpGet(output)
+                method == "POST" && path == "/api/phone/otp/consume" -> handlePhoneOtpConsume(output)
+                method == "POST" && path == "/api/phone/print" -> handlePhonePrint(input, output, queryParams, contentLength)
+                method == "POST" && path == "/api/phone/gallery/save" -> handlePhoneGallerySave(input, output, queryParams, contentLength)
+                method == "POST" && path == "/api/phone/media" -> handlePhoneMediaRemote(input, output, contentLength)
+                method == "POST" && path == "/api/phone/notify" -> handlePhoneReverseNotify(input, output, contentLength)
+                method == "GET" && path == "/api/phone/sensors" -> handlePhoneSensors(output)
+                method == "GET" && path == "/api/phone/location" -> handlePhoneLocation(output)
+                method == "GET" && path == "/api/phone/apps" -> handlePhoneAppsList(output, queryParams)
+                method == "POST" && path == "/api/phone/apps/launch" -> handlePhoneAppsLaunch(input, output, contentLength)
+                method == "GET" && path == "/api/clipboard/image" -> handleClipboardImageGet(output)
+                (method == "POST" || method == "PUT") && path == "/api/clipboard/image" -> handleClipboardImagePut(input, output, headers, contentLength)
+                // M3: SnapAI (strict 127.0.0.1, payload caps, never returns API key)
+                method == "GET" && path == "/api/ai/status" -> handleAiStatus(output)
+                method == "POST" && path == "/api/ai/chat" -> handleAiChat(input, output, contentLength)
+                method == "POST" && path == "/api/ai/vision" -> handleAiVision(input, output, contentLength)
+                method == "POST" && path == "/api/ai/clipboard" -> handleAiClipboard(input, output, contentLength)
+                method == "POST" && path == "/api/ai/diagnose" -> handleAiDiagnose(input, output, contentLength)
+                method == "POST" && path == "/api/ai/reply-suggest" -> handleAiReplySuggest(input, output, contentLength)
+                method == "POST" && path == "/api/ai/speak" -> handleAiSpeak(input, output, contentLength)
                 else -> writeJson(output, 404, "Not Found", JSONObject().put("error", "Unknown endpoint: $path"))
             }
             output.flush()
@@ -345,6 +386,13 @@ class SnapGuestRelayServer(
             .put("vmName", snap.vmName)
             .put("appVersion", snap.appVersion)
             .put("relayPort", actualPort)
+            .put("telephonyAvailable", snapLinkBridge.getCallState().telephonyAvailable)
+            .put("ambientLux", sensorBridge?.readSensors()?.second?.lux?.toDouble() ?: -1.0)
+            .put("aiTier", snapAiEngine.status().activeTier)
+            .put("directStorageReady", snap.directStorageReady)
+            .put("keyCaptureEnabled", snap.keyCaptureEnabled)
+            .put("shizukuReady", snap.shizukuReady)
+            .put("updateAvailable", snap.updateAvailable)
             .put("brand", "SnapVM Studio")
             .put("author", "Created by Bradley Callison \u2022 Rural ERides")
             .put("timestampMs", System.currentTimeMillis())
@@ -885,6 +933,548 @@ class SnapGuestRelayServer(
         )
     }
 
+    // ==================== M2: SnapLink Handlers ====================
+
+    private fun readBoundedJson(input: InputStream, output: OutputStream, contentLength: Long, maxBytes: Int): JSONObject? {
+        if (contentLength > maxBytes.toLong()) {
+            writeJson(output, 413, "Payload Too Large", JSONObject().put("error", "payload_too_large"))
+            return null
+        }
+        val bytes = if (contentLength > 0L) readExactBytes(input, contentLength.toInt()) else ByteArray(0)
+        if (bytes == null) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "truncated_payload"))
+            return null
+        }
+        val raw = bytes.toString(StandardCharsets.UTF_8).ifBlank { "{}" }
+        return runCatching { JSONObject(raw) }.getOrElse {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "invalid_json"))
+            null
+        }
+    }
+
+    private fun handlePhoneCallState(output: OutputStream) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.CALLS)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val st = snapLinkBridge.getCallState()
+        writeJson(
+            output, 200, "OK",
+            JSONObject()
+                .put("telephonyAvailable", st.telephonyAvailable)
+                .put("state", st.state)
+                .put("number", st.number)
+                .put("muted", st.muted)
+                .put("audioRoute", st.audioRoute)
+                .put("qemuAudioDucked", st.qemuAudioDucked)
+                .put("complianceMode", st.complianceMode)
+        )
+    }
+
+    private fun handlePhoneCallAction(input: InputStream, output: OutputStream, contentLength: Long) {
+        val body = readBoundedJson(input, output, contentLength, 8192) ?: return
+        val (code, msg) = snapLinkBridge.handleCallAction(
+            action = body.optString("action", ""),
+            number = body.optString("number", ""),
+            speaker = body.optBoolean("speaker", false)
+        )
+        writeJson(output, code, if (code == 200) "OK" else "Error", JSONObject().put(if (code == 200) "status" else "error", msg))
+    }
+
+    private fun handlePhoneCallLog(output: OutputStream, queryParams: Map<String, String>) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.CALLS)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val filter = queryParams["filter"].orEmpty().ifBlank { "all" }
+        val limit = queryParams["limit"]?.toIntOrNull()?.coerceIn(1, 100) ?: 40
+        val (code, entries) = snapLinkBridge.queryCallLog(filter, limit)
+        if (code != 200) {
+            writeJson(output, code, "Error", JSONObject().put("error", if (code == 403) "permission_denied_read_call_log" else "call_log_failed"))
+            return
+        }
+        val arr = JSONArray()
+        for (e in entries) {
+            arr.put(
+                JSONObject()
+                    .put("id", e.id)
+                    .put("number", e.number)
+                    .put("name", e.name)
+                    .put("type", e.type)
+                    .put("dateMs", e.dateMs)
+                    .put("durationSec", e.durationSec)
+            )
+        }
+        writeJson(
+            output, 200, "OK",
+            JSONObject()
+                .put("filter", filter)
+                .put("entries", arr)
+                .put("complianceMode", "github_sideload_full_native")
+        )
+    }
+
+    private fun handlePhoneContacts(output: OutputStream, queryParams: Map<String, String>) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.SMS_CONTACTS)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val list = snapLinkBridge.searchContacts(queryParams["q"].orEmpty())
+        val arr = JSONArray()
+        for (c in list) {
+            arr.put(JSONObject().put("id", c.id).put("name", c.name).put("phone", c.phone).put("note", c.note))
+        }
+        writeJson(output, 200, "OK", JSONObject().put("contacts", arr))
+    }
+
+    private fun handlePhoneNotifications(output: OutputStream) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.NOTIFICATIONS_OTP)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val arr = JSONArray()
+        for (n in snapLinkBridge.listNotifications()) {
+            arr.put(
+                JSONObject()
+                    .put("id", n.id)
+                    .put("appName", n.appName)
+                    .put("title", n.title)
+                    .put("text", n.text)
+                    .put("timestampMs", n.timestampMs)
+                    .put("canReply", n.canReply)
+            )
+        }
+        writeJson(output, 200, "OK", JSONObject().put("notifications", arr))
+    }
+
+    private fun handlePhoneNotificationReply(input: InputStream, output: OutputStream, contentLength: Long) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.NOTIFICATIONS_OTP)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val body = readBoundedJson(input, output, contentLength, 8192) ?: return
+        val notifId = body.optString("id", "")
+        val replyText = body.optString("text", "")
+        val (code, msg) = snapLinkBridge.replyNotification(notifId, replyText)
+        writeJson(output, code, if (code == 200) "OK" else "Error", JSONObject().put("ok", code == 200).put(if (code == 200) "mode" else "error", msg))
+    }
+
+    private fun handlePhoneNotificationDismiss(input: InputStream, output: OutputStream, contentLength: Long) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.NOTIFICATIONS_OTP)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val body = readBoundedJson(input, output, contentLength, 4096) ?: return
+        val removed = snapLinkBridge.dismissNotification(body.optString("id", ""))
+        writeJson(output, 200, "OK", JSONObject().put("ok", removed))
+    }
+
+    private fun handlePhoneSmsThreads(output: OutputStream) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.SMS_CONTACTS)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val (code, threads) = snapLinkBridge.querySmsThreads()
+        if (code != 200) {
+            writeJson(output, code, "Error", JSONObject().put("error", if (code == 403) "permission_denied_read_sms" else "sms_threads_failed"))
+            return
+        }
+        val arr = JSONArray()
+        for (t in threads) {
+            arr.put(
+                JSONObject()
+                    .put("threadId", t.threadId)
+                    .put("address", t.address)
+                    .put("preview", t.preview)
+                    .put("timestampMs", t.timestampMs)
+                    .put("unread", t.unread)
+            )
+        }
+        writeJson(output, 200, "OK", JSONObject().put("threads", arr).put("complianceMode", "github_sideload_full_native"))
+    }
+
+    private fun handlePhoneSmsMessages(output: OutputStream, queryParams: Map<String, String>) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.SMS_CONTACTS)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val address = queryParams["address"].orEmpty()
+        val limit = queryParams["limit"]?.toIntOrNull()?.coerceIn(1, 100) ?: 50
+        val (code, messages) = snapLinkBridge.querySmsMessages(address, limit)
+        if (code != 200) {
+            val err = when (code) {
+                400 -> "missing_address"
+                403 -> "permission_denied_read_sms"
+                else -> "sms_messages_failed"
+            }
+            writeJson(output, code, "Error", JSONObject().put("error", err))
+            return
+        }
+        val arr = JSONArray()
+        for (m in messages) {
+            arr.put(
+                JSONObject()
+                    .put("id", m.id)
+                    .put("address", m.address)
+                    .put("body", m.body)
+                    .put("direction", m.direction)
+                    .put("timestampMs", m.timestampMs)
+            )
+        }
+        writeJson(
+            output, 200, "OK",
+            JSONObject()
+                .put("address", address)
+                .put("messages", arr)
+                .put("complianceMode", "github_sideload_full_native")
+        )
+    }
+
+    private fun handlePhoneMmsPart(output: OutputStream, queryParams: Map<String, String>) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.SMS_CONTACTS)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val id = queryParams["id"]
+        if (!SnapLinkBridge.isValidNumericMmsId(id)) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "invalid_mms_id"))
+            return
+        }
+        val (code, part) = snapLinkBridge.readMmsImagePart(id!!)
+        if (code != 200 || part == null) {
+            val err = when (code) {
+                403 -> "permission_denied_read_sms"
+                413 -> "mms_part_too_large"
+                415 -> "unsupported_mms_mime"
+                else -> "mms_part_not_found"
+            }
+            writeJson(output, code, "Error", JSONObject().put("error", err))
+            return
+        }
+        writeBytesResponse(output, 200, "OK", part.mimeType, part.bytes)
+    }
+
+    private fun handlePhoneSmsSend(input: InputStream, output: OutputStream, contentLength: Long) {
+        val body = readBoundedJson(input, output, contentLength, 8192) ?: return
+        val (code, msg) = snapLinkBridge.sendSms(body.optString("address", ""), body.optString("body", ""))
+        writeJson(output, code, if (code == 200) "OK" else "Error", JSONObject().put(if (code == 200) "status" else "error", msg))
+    }
+
+    private fun handlePhoneAppsList(output: OutputStream, queryParams: Map<String, String>) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.ANDROID_APP_LAUNCHER)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val (code, apps) = appLauncherBridge.listLaunchableApps(queryParams["q"].orEmpty())
+        if (code != 200) {
+            writeJson(output, code, "Error", JSONObject().put("error", "apps_query_failed"))
+            return
+        }
+        val arr = JSONArray()
+        for (a in apps) {
+            arr.put(JSONObject().put("label", a.label).put("packageName", a.packageName))
+        }
+        writeJson(output, 200, "OK", JSONObject().put("apps", arr))
+    }
+
+    private fun handlePhoneAppsLaunch(input: InputStream, output: OutputStream, contentLength: Long) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.ANDROID_APP_LAUNCHER)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val body = readBoundedJson(input, output, contentLength, 4096) ?: return
+        val pkg = body.optString("packageName", "")
+        val (code, msg) = appLauncherBridge.launchApp(pkg)
+        writeJson(output, code, if (code == 200) "OK" else "Error", JSONObject().put(if (code == 200) "status" else "error", msg))
+    }
+
+    private fun handlePhoneOtpGet(output: OutputStream) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.NOTIFICATIONS_OTP)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val otp = snapLinkBridge.otpExtractor.peekActive()
+        if (otp == null) {
+            writeJson(output, 200, "OK", JSONObject().put("available", false))
+        } else {
+            writeJson(
+                output, 200, "OK",
+                JSONObject()
+                    .put("available", true)
+                    .put("code", otp.code)
+                    .put("sourceApp", otp.sourceApp)
+                    .put("expiresAtMs", otp.expiresAtMs)
+            )
+        }
+    }
+
+    private fun handlePhoneOtpConsume(output: OutputStream) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.NOTIFICATIONS_OTP)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val otp = snapLinkBridge.otpExtractor.consume()
+        writeJson(
+            output, 200, "OK",
+            JSONObject()
+                .put("available", otp != null)
+                .put("code", otp?.code.orEmpty())
+        )
+    }
+
+    private fun handlePhonePrint(
+        input: InputStream,
+        output: OutputStream,
+        queryParams: Map<String, String>,
+        contentLength: Long
+    ) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.PRINT_BRIDGE)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val name = queryParams["name"].orEmpty().ifBlank { "SnapVM_Print.pdf" }
+        val check = SnapPrintBridge.validateJob(name, contentLength.toInt())
+        if (!check.ok) {
+            writeJson(output, check.httpCode, "Error", JSONObject().put("error", check.reason))
+            return
+        }
+        val bytes = readExactBytes(input, contentLength.toInt())
+        if (bytes == null) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "truncated_print_payload"))
+            return
+        }
+        val res = printHandler?.invoke(name, bytes) ?: SnapPrintBridge.ValidationResult(true, 200, "queued")
+        writeJson(output, res.httpCode, if (res.ok) "OK" else "Error", JSONObject().put(if (res.ok) "status" else "error", res.reason))
+    }
+
+    private fun handlePhoneGallerySave(
+        input: InputStream,
+        output: OutputStream,
+        queryParams: Map<String, String>,
+        contentLength: Long
+    ) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.PHOTOS_CAMERA)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        if (contentLength > SnapLinkBridge.MAX_GALLERY_BYTES.toLong()) {
+            writeJson(output, 413, "Payload Too Large", JSONObject().put("error", "image_too_large"))
+            return
+        }
+        val bytes = readExactBytes(input, contentLength.toInt())
+        if (bytes == null) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "truncated_image"))
+            return
+        }
+        val name = queryParams["name"].orEmpty().ifBlank { "snapvm_${System.currentTimeMillis()}.bmp" }
+        val (code, msg) = snapLinkBridge.saveImageToGallery(bytes, name, queryParams["mime"].orEmpty().ifBlank { "image/bmp" })
+        writeJson(output, code, if (code == 200) "OK" else "Error", JSONObject().put(if (code == 200) "saved" else "error", msg))
+    }
+
+    private fun handlePhoneMediaRemote(input: InputStream, output: OutputStream, contentLength: Long) {
+        val body = readBoundedJson(input, output, contentLength, 2048) ?: return
+        val (code, msg) = snapLinkBridge.handleMediaRemote(body.optString("command", ""))
+        writeJson(output, code, if (code == 200) "OK" else "Error", JSONObject().put(if (code == 200) "status" else "error", msg))
+    }
+
+    private fun handlePhoneReverseNotify(input: InputStream, output: OutputStream, contentLength: Long) {
+        val body = readBoundedJson(input, output, contentLength, 4096) ?: return
+        val title = body.optString("title", "SnapVM Guest").take(80)
+        val message = body.optString("message", "").take(240)
+        pushContinuityEvent("guest_notify", title, message)
+        writeJson(output, 200, "OK", JSONObject().put("ok", true))
+    }
+
+    private fun handlePhoneSensors(output: OutputStream) {
+        val sb = sensorBridge
+        if (sb == null) {
+            if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.SENSORS)) {
+                writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            } else {
+                writeJson(output, 200, "OK", JSONObject().put("hasLightSensor", false).put("lux", -1.0))
+            }
+            return
+        }
+        val (code, snap) = sb.readSensors()
+        if (code != 200 || snap == null) {
+            writeJson(output, code, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        writeJson(
+            output, 200, "OK",
+            JSONObject()
+                .put("hasLightSensor", snap.hasLightSensor)
+                .put("lux", snap.lux.toDouble())
+                .put("accelX", snap.accelX.toDouble())
+                .put("accelY", snap.accelY.toDouble())
+                .put("accelZ", snap.accelZ.toDouble())
+        )
+    }
+
+    private fun handlePhoneLocation(output: OutputStream) {
+        val sb = sensorBridge
+        if (sb == null) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        val (code, loc) = sb.readForegroundLocation()
+        if (code != 200 || loc == null) {
+            writeJson(output, code, "Error", JSONObject().put("error", if (code == 403) "disabled_by_user" else "location_unavailable"))
+            return
+        }
+        writeJson(
+            output, 200, "OK",
+            JSONObject()
+                .put("latitude", loc.latitude)
+                .put("longitude", loc.longitude)
+                .put("accuracyM", loc.accuracyM.toDouble())
+                .put("timestampMs", loc.timestampMs)
+        )
+    }
+
+    private fun handleClipboardImageGet(output: OutputStream) {
+        val (code, payload) = snapLinkBridge.getImageClipboard()
+        if (code != 200) {
+            writeJson(output, code, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        if (payload == null) {
+            writeJson(output, 204, "No Content", JSONObject().put("available", false))
+            return
+        }
+        val header = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: ${payload.mimeType}\r\n" +
+            "Content-Length: ${payload.bytes.size}\r\n" +
+            "X-SnapVM-Clip-Seq: ${payload.seq}\r\n" +
+            "X-SnapVM-FNV1A: ${payload.fnv1aHash}\r\n" +
+            "Connection: close\r\n\r\n"
+        output.write(header.toByteArray(StandardCharsets.US_ASCII))
+        output.write(payload.bytes)
+    }
+
+    private fun handleClipboardImagePut(
+        input: InputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        contentLength: Long
+    ) {
+        if (!snapLinkBridge.prefs.isEnabled(SnapLinkFeature.IMAGE_CLIPBOARD)) {
+            writeJson(output, 403, "Forbidden", JSONObject().put("error", "disabled_by_user"))
+            return
+        }
+        if (contentLength > SnapLinkBridge.MAX_IMAGE_CLIPBOARD_BYTES.toLong()) {
+            writeJson(output, 413, "Payload Too Large", JSONObject().put("error", "image_clip_exceeds_8mb"))
+            return
+        }
+        val bytes = readExactBytes(input, contentLength.toInt())
+        if (bytes == null) {
+            writeJson(output, 400, "Bad Request", JSONObject().put("error", "truncated_image"))
+            return
+        }
+        val mime = headers["content-type"].orEmpty().ifBlank { "image/png" }
+        val (code, payload) = snapLinkBridge.setImageClipboard(bytes, mime)
+        if (code != 200 || payload == null) {
+            writeJson(output, code, "Error", JSONObject().put("error", "image_clip_rejected"))
+            return
+        }
+        writeJson(output, 200, "OK", JSONObject().put("ok", true).put("seq", payload.seq).put("hash", payload.fnv1aHash))
+    }
+
+    // ==================== M3: SnapAI Handlers ====================
+
+    private fun handleAiStatus(output: OutputStream) {
+        val st = snapAiEngine.status()
+        writeJson(
+            output, 200, "OK",
+            JSONObject()
+                .put("activeTier", st.activeTier)
+                .put("providerName", st.providerName)
+                .put("modelName", st.modelName)
+                .put("builtInGeminiConfigured", st.builtInGeminiConfigured)
+                .put("visionSupported", st.visionSupported)
+                .put("offlineReady", st.offlineReady)
+        )
+    }
+
+    private fun handleAiChat(input: InputStream, output: OutputStream, contentLength: Long) {
+        val body = readBoundedJson(input, output, contentLength, SnapAiEngine.MAX_TEXT_BYTES) ?: return
+        val res = snapAiEngine.chat(
+            persona = body.optString("persona", "general"),
+            prompt = body.optString("prompt", ""),
+            contextText = body.optString("context", "")
+        )
+        writeJson(
+            output, 200, "OK",
+            JSONObject()
+                .put("reply", res.reply)
+                .put("provider", res.provider)
+                .put("latencyMs", res.latencyMs)
+                .put("suggestedCommand", res.suggestedCommand)
+                .put("commandRisk", res.commandRisk)
+        )
+    }
+
+    private fun handleAiVision(input: InputStream, output: OutputStream, contentLength: Long) {
+        val maxJsonBytes = (SnapAiEngine.MAX_VISION_IMAGE_BYTES * 4) / 3 + 4096
+        val body = readBoundedJson(input, output, contentLength, maxJsonBytes) ?: return
+        val res = snapAiEngine.vision(
+            prompt = body.optString("prompt", ""),
+            imageBase64 = body.optString("imageBase64", ""),
+            mimeType = body.optString("mimeType", "image/jpeg")
+        )
+        writeJson(
+            output, 200, "OK",
+            JSONObject()
+                .put("reply", res.reply)
+                .put("provider", res.provider)
+                .put("latencyMs", res.latencyMs)
+                .put("suggestedCommand", res.suggestedCommand)
+                .put("commandRisk", res.commandRisk)
+        )
+    }
+
+    private fun handleAiClipboard(input: InputStream, output: OutputStream, contentLength: Long) {
+        val body = readBoundedJson(input, output, contentLength, SnapAiEngine.MAX_TEXT_BYTES) ?: return
+        val res = snapAiEngine.clipboardAction(
+            action = body.optString("action", "summarize"),
+            text = body.optString("text", ""),
+            targetLang = body.optString("targetLang", "English")
+        )
+        writeJson(output, 200, "OK", JSONObject().put("reply", res.reply).put("provider", res.provider).put("latencyMs", res.latencyMs))
+    }
+
+    private fun handleAiDiagnose(input: InputStream, output: OutputStream, contentLength: Long) {
+        val body = readBoundedJson(input, output, contentLength, SnapAiEngine.MAX_TEXT_BYTES) ?: return
+        val res = snapAiEngine.diagnose(body.optString("kind", "bsod"), body.optString("payload", ""))
+        writeJson(
+            output, 200, "OK",
+            JSONObject()
+                .put("reply", res.reply)
+                .put("provider", res.provider)
+                .put("latencyMs", res.latencyMs)
+                .put("suggestedCommand", res.suggestedCommand)
+                .put("commandRisk", res.commandRisk)
+        )
+    }
+
+    private fun handleAiReplySuggest(input: InputStream, output: OutputStream, contentLength: Long) {
+        val body = readBoundedJson(input, output, contentLength, 8192) ?: return
+        val replies = snapAiEngine.suggestReplies(
+            sender = body.optString("sender", "Contact"),
+            message = body.optString("message", ""),
+            appName = body.optString("appName", "")
+        )
+        val arr = JSONArray()
+        replies.forEach { arr.put(it) }
+        writeJson(output, 200, "OK", JSONObject().put("replies", arr))
+    }
+
+    private fun handleAiSpeak(input: InputStream, output: OutputStream, contentLength: Long) {
+        val body = readBoundedJson(input, output, contentLength, 4096) ?: return
+        val ok = snapAiEngine.speak(body.optString("text", ""))
+        writeJson(output, 200, "OK", JSONObject().put("ok", ok))
+    }
+
     private fun truncateUtf8(input: String, maxBytes: Int): String {
         val bytes = input.toByteArray(StandardCharsets.UTF_8)
         if (bytes.size <= maxBytes) return input
@@ -1077,6 +1667,27 @@ class SnapGuestRelayServer(
         output.flush()
     }
 
+    private fun writeBytesResponse(
+        output: OutputStream,
+        status: Int,
+        reason: String,
+        contentType: String,
+        bytes: ByteArray
+    ) {
+        val safeMime = contentType.replace(Regex("[\\r\\n]"), "").ifBlank { "application/octet-stream" }
+        val header = StringBuilder()
+            .append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
+            .append("Content-Type: ").append(safeMime).append("\r\n")
+            .append("Content-Length: ").append(bytes.size).append("\r\n")
+            .append("Cache-Control: no-store\r\n")
+            .append("X-Content-Type-Options: nosniff\r\n")
+            .append("Connection: close\r\n\r\n")
+            .toString()
+        output.write(header.toByteArray(StandardCharsets.US_ASCII))
+        output.write(bytes)
+        output.flush()
+    }
+
     companion object {
         const val DEFAULT_PORT = 18745
         private const val CLIENT_SOCKET_TIMEOUT_MS = 30_000
@@ -1198,7 +1809,12 @@ class SnapGuestRelayServer(
             "www.spice-space.org",
             "download.videolan.org",
             "get.videolan.org",
-            "nodejs.org"
+            "nodejs.org",
+            "www.voidtools.com",
+            "download.bleachbit.org",
+            "download.geany.org",
+            "downloads.scummvm.org",
+            "prdownloads.sourceforge.net"
         )
 
         private fun resolveConfinedCacheFile(cacheRoot: File, rawFileName: String): File? {
@@ -1824,6 +2440,150 @@ class SnapGuestRelayServer(
                 fallbackUrl = "https://download.videolan.org/pub/videolan/vlc/3.0.21/win32/vlc-3.0.21-win32.zip",
                 targetOs = "all",
                 installHint = "portable_zip"
+            ),
+            RelayCatalogPackage(
+                id = "everything_x64",
+                title = "Everything Instant File Search (x64)",
+                category = "utilities",
+                osMatch = "WinXP / 7 / 10 / 11 x64",
+                versionLabel = "1.4.1",
+                description = "Voidtools ultra-fast NTFS filename search engine.",
+                fileName = "Everything-1.4.1.1026.x64-Setup.exe",
+                primaryUrl = "https://www.voidtools.com/Everything-1.4.1.1026.x64-Setup.exe",
+                targetOs = "all",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "everything_x86",
+                title = "Everything Instant File Search (x86)",
+                category = "utilities",
+                osMatch = "WinXP / 7 / 10 / 11 x86",
+                versionLabel = "1.4.1",
+                description = "Voidtools ultra-fast NTFS filename search engine (32-bit).",
+                fileName = "Everything-1.4.1.1026.x86-Setup.exe",
+                primaryUrl = "https://www.voidtools.com/Everything-1.4.1.1026.x86-Setup.exe",
+                targetOs = "all",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "sharex",
+                title = "ShareX Screenshot & Capture",
+                category = "utilities",
+                osMatch = "Win7 / 10 / 11",
+                versionLabel = "Latest",
+                description = "Open-source screen capture, GIF recorder, and OCR tool.",
+                fileName = "ShareX-setup.exe",
+                primaryUrl = "https://github.com/ShareX/ShareX/releases/latest",
+                githubRepo = "ShareX/ShareX",
+                githubAssetPattern = """ShareX-.*-setup\.exe$""",
+                targetOs = "win7",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "bleachbit_portable",
+                title = "BleachBit Portable Cleaner",
+                category = "utilities",
+                osMatch = "Win7 / 10 / 11",
+                versionLabel = "4.6.2",
+                description = "Open-source disk cleaner & privacy scrubber (portable ZIP).",
+                fileName = "BleachBit-4.6.2-portable.zip",
+                primaryUrl = "https://download.bleachbit.org/BleachBit-4.6.2-portable.zip",
+                targetOs = "win7",
+                installHint = "portable_zip"
+            ),
+            RelayCatalogPackage(
+                id = "powertoys_x64",
+                title = "Microsoft PowerToys (x64)",
+                category = "utilities",
+                osMatch = "Win10 / 11 x64",
+                versionLabel = "Latest",
+                description = "FancyZones, PowerToys Run, Color Picker & window utilities.",
+                fileName = "PowerToysUserSetup-x64.exe",
+                primaryUrl = "https://github.com/microsoft/PowerToys/releases/latest",
+                githubRepo = "microsoft/PowerToys",
+                githubAssetPattern = """PowerToysUserSetup-.*-x64\.exe$""",
+                targetOs = "win10",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "geany_x64",
+                title = "Geany Fast Code IDE (x64)",
+                category = "utilities",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "2.0",
+                description = "Lightweight GTK IDE ideal for C, Python, and TCG VMs.",
+                fileName = "geany-2.0_setup.exe",
+                primaryUrl = "https://download.geany.org/geany-2.0_setup.exe",
+                targetOs = "win7",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "git_windows_x64",
+                title = "Git for Windows (x64)",
+                category = "utilities",
+                osMatch = "Win10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Official Git CLI, Git Bash, and credential helper.",
+                fileName = "Git-64-bit.exe",
+                primaryUrl = "https://github.com/git-for-windows/git/releases/latest",
+                githubRepo = "git-for-windows/git",
+                githubAssetPattern = """Git-.*-64-bit\.exe$""",
+                targetOs = "win10",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "dosbox_x_x64",
+                title = "DOSBox-X Retro PC Emulator (x64)",
+                category = "utilities",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Enhanced DOS & Windows 3.1/9x emulator (portable ZIP).",
+                fileName = "dosbox-x-win64.zip",
+                primaryUrl = "https://github.com/joncampbell123/dosbox-x/releases/latest",
+                githubRepo = "joncampbell123/dosbox-x",
+                githubAssetPattern = """dosbox-x-vsbuild-win64-.*\.zip$""",
+                targetOs = "win7",
+                installHint = "portable_zip"
+            ),
+            RelayCatalogPackage(
+                id = "scummvm_x64",
+                title = "ScummVM Classic Adventure Engine (x64)",
+                category = "utilities",
+                osMatch = "Win7 / 10 / 11 x64",
+                versionLabel = "2.9.0",
+                description = "Runs classic graphic adventures & RPGs cleanly.",
+                fileName = "scummvm-2.9.0-win32-x86_64.zip",
+                primaryUrl = "https://downloads.scummvm.org/frs/scummvm/2.9.0/scummvm-2.9.0-win32-x86_64.zip",
+                targetOs = "win7",
+                installHint = "portable_zip"
+            ),
+            RelayCatalogPackage(
+                id = "supermium_150_x64",
+                title = "Supermium Modern Browser (x64)",
+                category = "browsers",
+                osMatch = "WinXP / Vista / 7 / 10 / 11 x64",
+                versionLabel = "Latest",
+                description = "Modern Chromium fork supporting legacy Windows through Win11.",
+                fileName = "supermium_64_setup.exe",
+                primaryUrl = "https://github.com/win32ss/supermium/releases/latest",
+                githubRepo = "win32ss/supermium",
+                githubAssetPattern = """supermium_.*_64_setup\.exe$""",
+                targetOs = "all",
+                installHint = "installer_exe"
+            ),
+            RelayCatalogPackage(
+                id = "supermium_150_x86",
+                title = "Supermium Modern Browser (x86)",
+                category = "browsers",
+                osMatch = "WinXP / Vista / 7 / 10 / 11 x86",
+                versionLabel = "Latest",
+                description = "32-bit modern Chromium fork for XP/Vista/7.",
+                fileName = "supermium_32_setup.exe",
+                primaryUrl = "https://github.com/win32ss/supermium/releases/latest",
+                githubRepo = "win32ss/supermium",
+                githubAssetPattern = """supermium_.*_32_setup\.exe$""",
+                targetOs = "all",
+                installHint = "installer_exe"
             )
         )
 

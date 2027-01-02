@@ -4327,7 +4327,15 @@ class QemuProcessManager(
                     displayPath = pathLabel,
                     targetHz = SnapGuestRelayServer.liveTargetHz,
                     vmId = vm.id,
-                    vmName = vm.name
+                    vmName = vm.name,
+                    directStorageReady = SnapDirectStorageManager.isDirectStorageGranted(context),
+                    keyCaptureEnabled = SnapLinkPrefs.create(context).isEnabled(SnapLinkFeature.SYSTEM_KEY_CAPTURE) &&
+                        com.ruralerides.snapvm.service.SnapVmKeyCaptureAccessibilityService.isServiceConnected(),
+                    shizukuReady = runCatching {
+                        val st = SnapShizukuSupercharger.detectStatus(context)
+                        st.running && st.authorized
+                    }.getOrDefault(false),
+                    updateAvailable = SnapGitHubSelfUpdater.lastUpdateAvailable
                 )
             },
             snapshotBridgeProvider = {
@@ -4368,18 +4376,98 @@ class QemuProcessManager(
                     true
                 }.getOrDefault(false)
             },
+            snapLinkBridge = run {
+                val slPrefs = SnapLinkPrefs.create(context)
+                var duckedByCall = false
+                var mutedBeforeCall = false
+                SnapLinkBridge(
+                    context = context,
+                    prefs = slPrefs,
+                    onAudioDuckChanged = { ducked ->
+                        if (ducked && !duckedByCall) {
+                            mutedBeforeCall = audioBridge.isMuted.value
+                            duckedByCall = true
+                            setAudioMuted(true)
+                        } else if (!ducked && duckedByCall) {
+                            duckedByCall = false
+                            setAudioMuted(mutedBeforeCall)
+                        }
+                    }
+                )
+            },
+            appLauncherBridge = SnapAndroidAppLauncherBridge(context, SnapLinkPrefs.create(context)),
             logCallback = { level, msg -> appendLog(level, msg) }
         )
         if (relay.start()) {
             guestRelayServer = relay
             SnapGuestRelayServer.setActiveRelay(relay)
+            relay.snapLinkBridge.registerAsActive()
+            relay.snapLinkBridge.registerPhoneStateListener()
+            com.ruralerides.snapvm.service.SnapVmKeyCaptureAccessibilityService.setComboDispatcher { combo, isDown ->
+                val qge = _activeQgeDisplayClient.value
+                val qmp = _activeQmpSocketPath.value
+                if (qge == null && qmp == null) return@setComboDispatcher false
+                com.ruralerides.snapvm.service.SnapVmKeyCaptureAccessibilityService.forwardComboViaRouter(
+                    combo = combo,
+                    isDown = isDown,
+                    qgeConnected = qge != null,
+                    vncConnected = false,
+                    qmpAvailable = qmp != null,
+                    sendQgeKey = { sym, d -> qge?.sendKeyEvent(sym, d) },
+                    sendVncKey = { _, _ -> },
+                    sendQmpCombo = { keys ->
+                        if (qmp != null) {
+                            kotlinx.coroutines.runBlocking {
+                                qmpClient.sendKeys(qmp, keys)
+                            }
+                        }
+                    }
+                )
+                true
+            }
+            com.ruralerides.snapvm.service.SnapFloatingOverlayService.activeVmLabel = vm.name
+            com.ruralerides.snapvm.service.SnapFloatingOverlayService.onQuickAction = { act ->
+                when (act) {
+                    "mute_toggle" -> toggleAudioMute()
+                    "snapshot" -> {
+                        val qmp = _activeQmpSocketPath.value
+                        if (qmp != null) {
+                            scope.launch { qmpClient.saveSnapshot(qmp, "hud_${System.currentTimeMillis() / 1000}") }
+                        }
+                    }
+                    "macro_alt_tab" -> {
+                        val qge = _activeQgeDisplayClient.value
+                        qge?.sendKeyEvent(0xFFE9, true)
+                        qge?.sendKeyEvent(0xFF09, true)
+                        qge?.sendKeyEvent(0xFF09, false)
+                        qge?.sendKeyEvent(0xFFE9, false)
+                    }
+                    "macro_cad" -> {
+                        val qge = _activeQgeDisplayClient.value
+                        qge?.sendKeyEvent(0xFFE3, true)
+                        qge?.sendKeyEvent(0xFFE9, true)
+                        qge?.sendKeyEvent(0xFFFF, true)
+                        qge?.sendKeyEvent(0xFFFF, false)
+                        qge?.sendKeyEvent(0xFFE9, false)
+                        qge?.sendKeyEvent(0xFFE3, false)
+                    }
+                }
+            }
+            if (SnapLinkPrefs.create(context).isEnabled(SnapLinkFeature.FLOATING_HUD)) {
+                com.ruralerides.snapvm.service.SnapFloatingOverlayService.start(context)
+            }
         }
     }
 
     private fun stopGuestRelayServer() {
         val current = guestRelayServer
         guestRelayServer = null
+        com.ruralerides.snapvm.service.SnapVmKeyCaptureAccessibilityService.setComboDispatcher(null)
+        com.ruralerides.snapvm.service.SnapFloatingOverlayService.onQuickAction = null
+        com.ruralerides.snapvm.service.SnapFloatingOverlayService.stop(context)
         if (current != null) {
+            runCatching { current.snapLinkBridge.unregisterPhoneStateListener() }
+            runCatching { current.snapLinkBridge.unregisterIfActive() }
             SnapGuestRelayServer.setActiveRelay(null)
             runCatching { current.stop() }
         }

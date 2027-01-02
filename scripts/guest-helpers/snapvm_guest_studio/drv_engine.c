@@ -356,11 +356,61 @@ bool Drv_RunIsoScript(const wchar_t *driveRoot, const wchar_t *relScript, bool e
 
 bool Drv_RunPnputilOnDir(const wchar_t *dirPath, wchar_t *logOut, size_t logCap) {
     wchar_t params[MAX_PATH + 64];
-    _snwprintf(params, MAX_PATH + 63, L"/c pnputil -i -a \"%s\\*.inf\"", dirPath);
-    HINSTANCE r = ShellExecuteW(g_app.hwndMain, L"runas", L"cmd.exe", params, NULL, SW_SHOWNORMAL);
+    if (g_app.guest.osMajor >= 10) {
+        _snwprintf(params, MAX_PATH + 63, L"/c pnputil /add-driver \"%s\\*.inf\" /install", dirPath);
+    } else {
+        _snwprintf(params, MAX_PATH + 63, L"/c pnputil -i -a \"%s\\*.inf\"", dirPath);
+    }
+    HINSTANCE r = ShellExecuteW(g_app.hwndMain, L"runas", L"cmd.exe", params, NULL, SW_HIDE);
     bool ok = ((INT_PTR)r > 32);
     if (logOut) _snwprintf(logOut, logCap - 1, ok ? L"Invoked pnputil on %s" : L"pnputil launch failed", dirPath);
     return ok;
+}
+
+static void AppendLogLineW(wchar_t *buf, size_t cap, const wchar_t *line) {
+    if (!buf || cap == 0 || !line || !line[0]) return;
+    size_t cur = wcslen(buf);
+    size_t add = wcslen(line);
+    if (cur + add + 3 < cap) {
+        wcscat(buf, line);
+        wcscat(buf, L"\r\n");
+    }
+}
+
+static void InstallInfsRecursive(const wchar_t *dir, int depth, int *outInstalled, int *outFailed) {
+    if (depth > 5 || !dir || !dir[0]) return;
+    wchar_t pat[MAX_PATH];
+    _snwprintf(pat, MAX_PATH - 1, L"%s\\*", dir);
+    pat[MAX_PATH - 1] = 0;
+
+    WIN32_FIND_DATAW fd;
+    HANDLE hf = FindFirstFileW(pat, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        wchar_t full[MAX_PATH];
+        _snwprintf(full, MAX_PATH - 1, L"%s\\%s", dir, fd.cFileName);
+        full[MAX_PATH - 1] = 0;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            InstallInfsRecursive(full, depth + 1, outInstalled, outFailed);
+        } else {
+            size_t len = wcslen(fd.cFileName);
+            if (len > 4 && _wcsicmp(fd.cFileName + len - 4, L".inf") == 0) {
+                wchar_t destInf[MAX_PATH] = {0};
+                if (SetupCopyOEMInfW(full, dir, SPOST_PATH, 0, destInf, MAX_PATH, NULL, NULL)) {
+                    if (outInstalled) (*outInstalled)++;
+                } else {
+                    if (outFailed) (*outFailed)++;
+                }
+            }
+        }
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+}
+
+bool Drv_OpenDeviceManager(void) {
+    HINSTANCE r = ShellExecuteW(g_app.hwndMain, L"open", L"devmgmt.msc", NULL, NULL, SW_SHOWNORMAL);
+    return ((INT_PTR)r > 32);
 }
 
 static bool RunProcessWait(wchar_t *cmdLine, DWORD timeoutMs, DWORD *outExitCode) {
@@ -524,11 +574,13 @@ bool Drv_StagePackageDrivers(const char *pkgId, const wchar_t *archivePath, cons
                 return ok;
             }
         }
-        /* Also check standard VMware/VirtIO OS-matched driver subfolders */
-        const wchar_t *candidates[6] = {
-            L"video_wddm", L"video_xpdm", L"w10\\amd64", L"w7\\amd64", L"w7\\x86", L"xp\\x86"
+        /* Check standard VMware / VirtIO / QXL OS-matched driver subfolders */
+        const wchar_t *candidates[12] = {
+            L"w11\\amd64", L"w10\\amd64", L"w8.1\\amd64", L"w7\\amd64",
+            L"w7\\x86", L"xp\\x86", L"video_wddm", L"video_xpdm",
+            L"NetKVM", L"viostor", L"vioscsi", L"vioserial"
         };
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 12; i++) {
             wchar_t probe[MAX_PATH];
             _snwprintf(probe, MAX_PATH - 1, L"%s\\%s", baseDir, candidates[i]);
             if (DirExistsW(probe)) {
@@ -541,6 +593,132 @@ bool Drv_StagePackageDrivers(const char *pkgId, const wchar_t *archivePath, cons
         outDir[outDirCap - 1] = 0;
     }
     return ok;
+}
+
+bool Drv_InstallAllInfsInTree(const wchar_t *rootDir, int *outInstalled, int *outFailed, wchar_t *logOut, size_t logCap) {
+    if (outInstalled) *outInstalled = 0;
+    if (outFailed) *outFailed = 0;
+    if (!rootDir || !rootDir[0] || !DirExistsW(rootDir)) {
+        if (logOut) _snwprintf(logOut, logCap - 1, L"Driver directory not found: %s", rootDir ? rootDir : L"(null)");
+        return false;
+    }
+
+    int installed = 0;
+    int failed = 0;
+    bool pnpOk = false;
+    wchar_t sysDir[MAX_PATH] = {0};
+    GetSystemDirectoryW(sysDir, MAX_PATH);
+    wchar_t pnpExe[MAX_PATH] = {0};
+    _snwprintf(pnpExe, MAX_PATH - 1, L"%s\\pnputil.exe", sysDir);
+
+    /* Fast path on Windows 10/11: pnputil /add-driver /subdirs /install */
+    if (g_app.guest.osMajor >= 10 && FileExistsW(pnpExe)) {
+        wchar_t cmd[MAX_PATH * 2];
+        _snwprintf(cmd, MAX_PATH * 2 - 1, L"\"%s\" /add-driver \"%s\\*.inf\" /subdirs /install", pnpExe, rootDir);
+        cmd[MAX_PATH * 2 - 1] = 0;
+        DWORD ec = 1;
+        pnpOk = RunProcessWait(cmd, 120000, &ec);
+        if (pnpOk || ec == 259 || ec == 3010) {
+            /* 3010 = ERROR_SUCCESS_REBOOT_REQUIRED */
+            pnpOk = true;
+            installed++;
+        }
+    }
+
+    /* Always stage OEM INFs via SetupCopyOEMInfW (works XP through Win11 even without pnputil) */
+    InstallInfsRecursive(rootDir, 0, &installed, &failed);
+
+    if (outInstalled) *outInstalled = installed;
+    if (outFailed) *outFailed = failed;
+    if (logOut && logCap > 0) {
+        _snwprintf(logOut, logCap - 1,
+            L"Installed %d INF package(s) from %s%s (skipped/failed: %d).",
+            installed, rootDir, pnpOk ? L" [pnputil /subdirs OK]" : L"", failed);
+        logOut[logCap - 1] = 0;
+    }
+    return (pnpOk || installed > 0);
+}
+
+bool Drv_InstallRecommendedRuntimes(void (*progressCb)(int64_t got, int64_t total, void *ctx), void *ctx,
+                                    void (*statusCb)(const wchar_t *msg, void *ctx),
+                                    wchar_t *logOut, size_t logCap) {
+    if (logOut && logCap > 0) logOut[0] = 0;
+    CreateDirectoryW(L"C:\\SnapVM_Drivers", NULL);
+    CreateDirectoryW(L"C:\\SnapVM_Drivers\\Runtimes", NULL);
+
+    const char *vcPkg = g_app.guest.is64BitOs ? "vcredist_x64" : "vcredist_x86";
+    const char *pkgs[2] = { vcPkg, "runtime_directx_jun2010" };
+    const wchar_t *labels[2] = {
+        g_app.guest.is64BitOs ? L"Visual C++ 2015-2022 Redist (x64)" : L"Visual C++ 2015-2022 Redist (x86)",
+        L"DirectX End-User Runtime (June 2010)"
+    };
+
+    int okCount = 0;
+    for (int i = 0; i < 2; i++) {
+        wchar_t msg[256];
+        _snwprintf(msg, 255, L"[Runtime %d/2] Downloading %s...", i + 1, labels[i]);
+        msg[255] = 0;
+        if (statusCb) statusCb(msg, ctx);
+
+        wchar_t wPkg[64] = {0};
+        Utf8ToWide(pkgs[i], wPkg, 64);
+        wchar_t dest[MAX_PATH];
+        _snwprintf(dest, MAX_PATH - 1, L"C:\\SnapVM_Drivers\\Runtimes\\%s.exe", wPkg);
+        dest[MAX_PATH - 1] = 0;
+
+        int64_t gotBytes = 0;
+        bool shaOk = true;
+        char shaHex[80] = {0};
+        if (!Relay_DownloadPackageVerified(pkgs[i], dest, progressCb, ctx, &gotBytes, &shaOk, shaHex, sizeof(shaHex))) {
+            wchar_t errLine[256];
+            _snwprintf(errLine, 255, L"[FAIL] %s: %s",
+                labels[i], shaOk ? L"download failed (relay offline?)" : L"SHA-256 mismatch");
+            errLine[255] = 0;
+            AppendLogLineW(logOut, logCap, errLine);
+            continue;
+        }
+
+        bool launched = false;
+        if (i == 0) {
+            HINSTANCE r = ShellExecuteW(g_app.hwndMain, L"runas", dest,
+                L"/install /passive /norestart", L"C:\\SnapVM_Drivers\\Runtimes", SW_SHOWNORMAL);
+            launched = ((INT_PTR)r > 32);
+        } else {
+            CreateDirectoryW(L"C:\\SnapVM_Drivers\\Runtimes\\DX_Jun2010", NULL);
+            SHELLEXECUTEINFOW sei;
+            memset(&sei, 0, sizeof(sei));
+            sei.cbSize = sizeof(sei);
+            sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+            sei.hwnd = g_app.hwndMain;
+            sei.lpVerb = L"runas";
+            sei.lpFile = dest;
+            sei.lpParameters = L"/Q /T:C:\\SnapVM_Drivers\\Runtimes\\DX_Jun2010";
+            sei.lpDirectory = L"C:\\SnapVM_Drivers\\Runtimes";
+            sei.nShow = SW_SHOWNORMAL;
+            if (ShellExecuteExW(&sei)) {
+                launched = true;
+                if (sei.hProcess) {
+                    WaitForSingleObject(sei.hProcess, 60000);
+                    CloseHandle(sei.hProcess);
+                }
+                const wchar_t *dxSetup = L"C:\\SnapVM_Drivers\\Runtimes\\DX_Jun2010\\DXSETUP.exe";
+                if (FileExistsW(dxSetup)) {
+                    if (statusCb) statusCb(L"[Runtime 2/2] Running DXSETUP.exe /silent...", ctx);
+                    HINSTANCE dr = ShellExecuteW(g_app.hwndMain, L"runas", dxSetup,
+                        L"/silent", L"C:\\SnapVM_Drivers\\Runtimes\\DX_Jun2010", SW_SHOWNORMAL);
+                    launched = ((INT_PTR)dr > 32);
+                }
+            }
+        }
+        if (launched) okCount++;
+        wchar_t line[256];
+        _snwprintf(line, 255, L"[%s] %s (%I64d KB) -> %s",
+            launched ? L"OK" : L"WARN", labels[i], (long long)(gotBytes / 1024),
+            launched ? (i == 1 ? L"extracted & DXSETUP launched" : L"installer launched") : L"saved, launch manually as Admin");
+        line[255] = 0;
+        AppendLogLineW(logOut, logCap, line);
+    }
+    return okCount > 0;
 }
 
 bool Drv_EnsureServiceBootStart(const wchar_t *svcName, wchar_t *logOut, size_t logCap) {

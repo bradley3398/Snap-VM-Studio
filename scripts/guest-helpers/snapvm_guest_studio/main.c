@@ -11,7 +11,10 @@ static const wchar_t *kTabLabels[TAB_COUNT] = {
     L"  Host Share",
     L"  Hardware Bridge",
     L"  VM Snapshots",
-    L"  About & Brand"
+    L"  About & Brand",
+    L"  Phone Link",
+    L"  SnapAI Studio",
+    L"  SnapCare Diag"
 };
 
 static const int kSidebarW = 224;
@@ -69,11 +72,86 @@ void Studio_SwitchTab(int tabIdx) {
             case TAB_HWBRIDGE:  TabHwBridge_OnShow(active);  break;
             case TAB_SNAPSHOTS: TabSnapshots_OnShow(active); break;
             case TAB_ABOUT:     TabAbout_OnShow(active);     break;
+            case TAB_PHONELINK: TabPhoneLink_OnShow(active); break;
+            case TAB_AI:        TabAi_OnShow(active);        break;
+            case TAB_DIAG:      TabDiag_OnShow(active);      break;
             default: break;
         }
     }
     if (g_app.hwndMain) {
         InvalidateRect(g_app.hwndMain, NULL, FALSE);
+    }
+}
+
+void Studio_AskAiWithPrompt(const wchar_t *promptText, const wchar_t *contextText) {
+    if (!g_app.hwndMain) return;
+    ShowWindow(g_app.hwndMain, SW_RESTORE);
+    SetForegroundWindow(g_app.hwndMain);
+    Studio_SwitchTab(TAB_AI);
+    if (g_app.hwndTabs[TAB_AI]) {
+        TabAi_SetPromptAndRun(g_app.hwndTabs[TAB_AI], promptText, contextText, true);
+    }
+}
+
+void Studio_PushClipboardVault(const wchar_t *text) {
+    if (!text || !text[0]) return;
+    EnterCriticalSection(&g_app.lock);
+    if (g_app.clipVaultCount > 0 && wcsncmp(g_app.clipVault[0], text, 511) == 0) {
+        LeaveCriticalSection(&g_app.lock);
+        return;
+    }
+    int maxMove = (g_app.clipVaultCount < CLIP_VAULT_SLOTS) ? g_app.clipVaultCount : (CLIP_VAULT_SLOTS - 1);
+    for (int i = maxMove; i > 0; i--) {
+        memcpy(g_app.clipVault[i], g_app.clipVault[i - 1], sizeof(g_app.clipVault[0]));
+    }
+    size_t len = wcslen(text);
+    if (len > 511) len = 511;
+    memcpy(g_app.clipVault[0], text, len * sizeof(wchar_t));
+    g_app.clipVault[0][len] = 0;
+    if (g_app.clipVaultCount < CLIP_VAULT_SLOTS) g_app.clipVaultCount++;
+    LeaveCriticalSection(&g_app.lock);
+}
+
+void Studio_ShowClipboardVault(void) {
+    if (!g_app.hwndMain) return;
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return;
+    EnterCriticalSection(&g_app.lock);
+    int cnt = g_app.clipVaultCount;
+    for (int i = 0; i < cnt; i++) {
+        wchar_t lbl[64];
+        size_t n = wcslen(g_app.clipVault[i]);
+        if (n > 44) n = 44;
+        _snwprintf(lbl, 63, L"%d. ", i + 1);
+        size_t p = wcslen(lbl);
+        for (size_t k = 0; k < n && p + 4 < 63; k++) {
+            wchar_t c = g_app.clipVault[i][k];
+            lbl[p++] = (c == L'\r' || c == L'\n' || c == L'\t') ? L' ' : c;
+        }
+        lbl[p] = 0;
+        AppendMenuW(hMenu, MF_STRING, (UINT_PTR)(4500 + i), lbl);
+    }
+    LeaveCriticalSection(&g_app.lock);
+    if (cnt == 0) {
+        AppendMenuW(hMenu, MF_STRING | MF_GRAYED, 0, L"(Clipboard Vault empty)");
+    }
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(g_app.hwndMain);
+    int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_app.hwndMain, NULL);
+    DestroyMenu(hMenu);
+    if (cmd >= 4500 && cmd < 4500 + CLIP_VAULT_SLOTS) {
+        int idx = cmd - 4500;
+        wchar_t picked[512] = {0};
+        EnterCriticalSection(&g_app.lock);
+        if (idx < g_app.clipVaultCount) memcpy(picked, g_app.clipVault[idx], sizeof(picked));
+        LeaveCriticalSection(&g_app.lock);
+        if (picked[0]) {
+            char utf8[1024] = {0};
+            WideToUtf8(picked, utf8, sizeof(utf8));
+            Studio_SetGuestClipboardUtf8(utf8);
+            Hud_ShowToast(L"Restored item from Clipboard Vault!");
+        }
     }
 }
 
@@ -196,6 +274,9 @@ static void SyncClipboardTick(void) {
         uint64_t prevHash = g_app.lastGuestClipHash;
         LeaveCriticalSection(&g_app.lock);
         if (gHash != prevHash) {
+            wchar_t wClip[512] = {0};
+            Utf8ToWide(guestBuf, wClip, 512);
+            Studio_PushClipboardVault(wClip);
             int64_t newSeq = 0;
             if (Relay_SetClipboard(guestBuf, &newSeq)) {
                 EnterCriticalSection(&g_app.lock);
@@ -360,8 +441,8 @@ static RECT GetTabRect(int idx) {
     RECT r;
     r.left   = 12;
     r.right  = kSidebarW - 12;
-    r.top    = 108 + idx * 42;
-    r.bottom = r.top + 36;
+    r.top    = 96 + idx * 36;
+    r.bottom = r.top + 31;
     return r;
 }
 
@@ -567,12 +648,17 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             g_app.hwndTabs[TAB_HWBRIDGE]  = TabHwBridge_Create(hwnd);
             g_app.hwndTabs[TAB_SNAPSHOTS] = TabSnapshots_Create(hwnd);
             g_app.hwndTabs[TAB_ABOUT]     = TabAbout_Create(hwnd);
+            g_app.hwndTabs[TAB_PHONELINK] = TabPhoneLink_Create(hwnd);
+            g_app.hwndTabs[TAB_AI]        = TabAi_Create(hwnd);
+            g_app.hwndTabs[TAB_DIAG]      = TabDiag_Create(hwnd);
 
             LayoutMainChildren(hwnd);
             Studio_SwitchTab(TAB_DASHBOARD);
 
             RegisterHotKey(hwnd, HOTKEY_TOGGLE_OSD, MOD_CONTROL | MOD_ALT, 'O');
             RegisterHotKey(hwnd, HOTKEY_SPOTLIGHT,  MOD_CONTROL | MOD_ALT, 'S');
+            RegisterHotKey(hwnd, HOTKEY_SNAPAI,     MOD_CONTROL | MOD_ALT, 'A');
+            RegisterHotKey(hwnd, HOTKEY_CLIPVAULT,  MOD_CONTROL | MOD_ALT, 'V');
             SetTimer(hwnd, TIMER_TOAST_DISMISS, 400, NULL);
             Hud_InitTray(hwnd);
             Theme_ApplyDwmBackdrop(hwnd);
@@ -641,6 +727,12 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 Hud_ToggleOsd(!g_app.osdVisible);
             } else if (wParam == HOTKEY_SPOTLIGHT) {
                 Hud_ToggleSpotlight();
+            } else if (wParam == HOTKEY_SNAPAI) {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+                Studio_SwitchTab(TAB_AI);
+            } else if (wParam == HOTKEY_CLIPVAULT) {
+                Studio_ShowClipboardVault();
             }
             return 0;
         case WM_COMMAND: {
@@ -729,6 +821,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             InterlockedExchange(&g_app.shuttingDown, 1);
             UnregisterHotKey(hwnd, HOTKEY_TOGGLE_OSD);
             UnregisterHotKey(hwnd, HOTKEY_SPOTLIGHT);
+            UnregisterHotKey(hwnd, HOTKEY_SNAPAI);
+            UnregisterHotKey(hwnd, HOTKEY_CLIPVAULT);
             Hud_ToggleOsd(false);
             Hud_RemoveTray(hwnd);
             FolderSync_Stop();
@@ -773,6 +867,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     int argc = 0;
     LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     wchar_t uploadTarget[MAX_PATH] = {0};
+    wchar_t printTarget[MAX_PATH] = {0};
+    wchar_t galleryTarget[MAX_PATH] = {0};
+    wchar_t aiAskPrompt[1024] = {0};
+    wchar_t aiFilePath[MAX_PATH] = {0};
     if (argv) {
         for (int i = 1; i < argc; i++) {
             if (_wcsicmp(argv[i], L"--minimized") == 0) {
@@ -783,9 +881,34 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
                 g_app.osdVisible = true;
             } else if (_wcsicmp(argv[i], L"--upload") == 0 && i + 1 < argc) {
                 wcsncpy(uploadTarget, argv[++i], MAX_PATH - 1);
+            } else if (_wcsicmp(argv[i], L"--print") == 0 && i + 1 < argc) {
+                wcsncpy(printTarget, argv[++i], MAX_PATH - 1);
+            } else if (_wcsicmp(argv[i], L"--gallery") == 0 && i + 1 < argc) {
+                wcsncpy(galleryTarget, argv[++i], MAX_PATH - 1);
+            } else if (_wcsicmp(argv[i], L"--ai-ask") == 0 && i + 1 < argc) {
+                wcsncpy(aiAskPrompt, argv[++i], 1023);
+            } else if (_wcsicmp(argv[i], L"--ai-file") == 0 && i + 1 < argc) {
+                wcsncpy(aiFilePath, argv[++i], MAX_PATH - 1);
             }
         }
         LocalFree(argv);
+    }
+
+    if (printTarget[0]) {
+        wchar_t msg[256] = {0};
+        bool ok = Relay_PhonePrintFile(printTarget, msg, 256);
+        Relay_CleanupWinsock();
+        OleUninitialize();
+        DeleteCriticalSection(&g_app.lock);
+        return ok ? 0 : 1;
+    }
+    if (galleryTarget[0]) {
+        wchar_t msg[256] = {0};
+        bool ok = Relay_PhoneGallerySave(galleryTarget, "image/bmp", msg, 256);
+        Relay_CleanupWinsock();
+        OleUninitialize();
+        DeleteCriticalSection(&g_app.lock);
+        return ok ? 0 : 1;
     }
 
     /* Fast headless CLI mode for Send-To --upload */
@@ -871,6 +994,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
 
     if (g_app.osdVisible) {
         Hud_ToggleOsd(true);
+    }
+
+    if (aiAskPrompt[0]) {
+        Studio_AskAiWithPrompt(aiAskPrompt, L"");
+    } else if (aiFilePath[0]) {
+        wchar_t ctx[1024] = {0};
+        HANDLE hf = CreateFileW(aiFilePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hf != INVALID_HANDLE_VALUE) {
+            char raw[2048] = {0};
+            DWORD rd = 0;
+            ReadFile(hf, raw, 2047, &rd, NULL);
+            CloseHandle(hf);
+            Utf8ToWide(raw, ctx, 1024);
+        }
+        Studio_AskAiWithPrompt(L"Explain this file and highlight any errors or useful tips:", ctx);
     }
 
     g_telemetryThread = CreateThread(NULL, 0, TelemetryWorkerThread, NULL, 0, NULL);

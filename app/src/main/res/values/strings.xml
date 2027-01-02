@@ -9,4 +9,5 @@
     <string name="snapos_hud_pill_desc">SnapOS live telemetry and quick actions HUD</string>
     <string name="snapos_rural_erides_channel">Rural Erides YouTube</string>
     <string name="attribution_snapvm_audio">Guest VM &amp; Container Audio</string>
+    <string name="snapvm_key_capture_a11y_desc">Captures physical Alt+Tab, Windows/Meta, and Ctrl+Alt+Del keys ONLY while a SnapVM console is foreground-focused. Never reads screen content or passwords.</string>
 </resources>

@@ -6,6 +6,8 @@
 #define IDC_DASH_WALLPAPER   5104
 #define IDC_DASH_SCREENSHOT  5105
 #define IDC_DASH_OEM         5106
+#define IDC_DASH_UFO         5107
+#define IDC_DASH_AI          5108
 
 static void PaintDashboard(HWND hwnd, HDC hdc) {
     RECT rc;
@@ -84,7 +86,8 @@ static void PaintDashboard(HWND hwnd, HDC hdc) {
             L"GPU:      %s\r\n"
             L"Display:  %s  (%dx%d @ %s)\r\n"
             L"SoC Temp: %d\x00B0C    Battery: %d%% %s\r\n"
-            L"Host RAM: %d / %d MB free  |  QMP: %s",
+            L"Host RAM: %d / %d MB free  |  QMP: %s\r\n"
+            L"Power:    DirectStorage=%s  KeyCap=%s  Shizuku=%s  Upd=%s",
             hi.deviceModel[0] ? hi.deviceModel : L"Android",
             hi.androidVersion[0] ? hi.androidVersion : L"-",
             hi.gpuRenderer[0] ? hi.gpuRenderer : L"Vulkan/Turnip",
@@ -92,7 +95,11 @@ static void PaintDashboard(HWND hwnd, HDC hdc) {
             hi.viewportW, hi.viewportH, hzStr,
             hi.socTempC, hi.batteryPct, hi.batteryCharging ? L"(Charging)" : L"",
             hi.hostRamFreeMb, hi.hostRamTotalMb,
-            hi.qmpAvailable ? L"Ready" : L"Offline");
+            hi.qmpAvailable ? L"Ready" : L"Offline",
+            hi.directStorageReady ? L"ON" : L"SAF",
+            hi.keyCaptureEnabled ? L"ON" : L"OFF",
+            hi.shizukuReady ? L"ON" : L"OFF",
+            hi.updateAvailable ? L"YES" : L"NO");
     } else {
         wcsncpy(hostText,
             L"Status: Waiting for SnapVM Android Relay (10.0.2.2:18745)\r\n"
@@ -150,13 +157,15 @@ static void PaintDashboard(HWND hwnd, HDC hdc) {
         wcsncpy(benchStr, L"Benchmark running... measuring Direct3D 9 HAL & TCG CPU throughput...", 383);
     } else if (brs.completed) {
         _snwprintf(benchStr, 383,
-            L"3D Bench: %.1f FPS avg (Peak %.1f, %.2f ms)  |  3D Score: %d  |  %s\r\n"
-            L"TCG Profile: %lu vCPU  |  AVX: %s  |  UHCI: %s  |  CPU Score: %d",
-            brs.avgFps, brs.peakFps, brs.frameTimeMs, brs.score, brs.rendererName,
+            L"SnapScore: %.1f/9.9 (Prev %.1f) | 3D: %.1f FPS (1%% Low %.1f, Peak %.1f) | %s\r\n"
+            L"2D: %d | CPU: %d | Storage: %d | RAM/Relay: %d (%.1f ms) | TCG Profile: %d (%lu vCPU AVX:%s UHCI:%s)",
+            brs.snapScoreComposite, brs.prevSnapScore,
+            brs.avgFps, brs.low1PctFps, brs.peakFps, brs.rendererName,
+            brs.score2d, brs.scoreCpu, brs.scoreStorage, brs.scoreRamBridge, brs.bridgePingMs,
+            brs.tcgCpuScore,
             (unsigned long)(brs.vcpuCount ? brs.vcpuCount : gi.cpuCores),
             brs.hasAvx ? L"Yes" : L"No",
-            brs.hasUhci ? L"Present" : L"None",
-            brs.tcgCpuScore);
+            brs.hasUhci ? L"Yes" : L"No");
     } else {
         _snwprintf(benchStr, 383,
             L"Click 'Run GPU Bench' to measure VMVGA Direct3D 9 FPS & TCG CPU Score (%lu vCPU detected).",
@@ -177,12 +186,14 @@ static void LayoutDashboard(HWND hwnd) {
     GetClientRect(hwnd, &rc);
     int y = 472;
     int x = 30;
-    int bw = 132;
-    int ids[6] = { IDC_DASH_AUTOFIT, IDC_DASH_HEAL, IDC_DASH_BENCH, IDC_DASH_WALLPAPER, IDC_DASH_SCREENSHOT, IDC_DASH_OEM };
-    for (int i = 0; i < 6; i++) {
+    int bw = (rc.right - 60 - 7 * 6) / 8;
+    if (bw < 84) bw = 84;
+    if (bw > 116) bw = 116;
+    int ids[8] = { IDC_DASH_AUTOFIT, IDC_DASH_HEAL, IDC_DASH_BENCH, IDC_DASH_UFO, IDC_DASH_WALLPAPER, IDC_DASH_SCREENSHOT, IDC_DASH_OEM, IDC_DASH_AI };
+    for (int i = 0; i < 8; i++) {
         HWND b = GetDlgItem(hwnd, ids[i]);
         if (b) {
-            MoveWindow(b, x + i * (bw + 8), y, bw, 32, TRUE);
+            MoveWindow(b, x + i * (bw + 6), y, bw, 32, TRUE);
         }
     }
 }
@@ -190,14 +201,14 @@ static void LayoutDashboard(HWND hwnd) {
 static LRESULT CALLBACK TabDashboardProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE: {
-            const wchar_t *labels[6] = {
-                L"Auto-Fit Display", L"Auto-Heal Drivers", L"Run GPU Bench",
-                L"Apply Wallpaper", L"Send Screenshot", L"Install OEM Brand"
+            const wchar_t *labels[8] = {
+                L"Auto-Fit", L"Drivers", L"SnapMark Pro", L"UFO 240Hz",
+                L"Wallpaper", L"Screenshot", L"OEM Brand", L"Ask SnapAI"
             };
-            int ids[6] = { IDC_DASH_AUTOFIT, IDC_DASH_HEAL, IDC_DASH_BENCH, IDC_DASH_WALLPAPER, IDC_DASH_SCREENSHOT, IDC_DASH_OEM };
-            for (int i = 0; i < 6; i++) {
+            int ids[8] = { IDC_DASH_AUTOFIT, IDC_DASH_HEAL, IDC_DASH_BENCH, IDC_DASH_UFO, IDC_DASH_WALLPAPER, IDC_DASH_SCREENSHOT, IDC_DASH_OEM, IDC_DASH_AI };
+            for (int i = 0; i < 8; i++) {
                 HWND b = CreateWindowW(L"BUTTON", labels[i], WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                    0, 0, 120, 32, hwnd, (HMENU)(INT_PTR)ids[i], g_app.hInst, NULL);
+                    0, 0, 100, 32, hwnd, (HMENU)(INT_PTR)ids[i], g_app.hInst, NULL);
                 SendMessageW(b, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
             }
             LayoutDashboard(hwnd);
@@ -227,6 +238,16 @@ static LRESULT CALLBACK TabDashboardProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             } else if (id == IDC_DASH_BENCH) {
                 Bench_StartAsync(g_app.hwndMain, 4);
                 InvalidateRect(hwnd, NULL, FALSE);
+            } else if (id == IDC_DASH_UFO) {
+                Bench_OpenUfoTestWindow(hwnd);
+            } else if (id == IDC_DASH_AI) {
+                wchar_t ctx[256] = {0};
+                if (g_app.bench.completed) {
+                    _snwprintf(ctx, 255, L"SnapScore %.1f/9.9 | 3D %.1f FPS | 2D %d | CPU %d | Storage %d | RAM %d",
+                               g_app.bench.snapScoreComposite, g_app.bench.avgFps, g_app.bench.score2d,
+                               g_app.bench.scoreCpu, g_app.bench.scoreStorage, g_app.bench.scoreRamBridge);
+                }
+                Studio_AskAiWithPrompt(L"Analyze my SnapMark Pro benchmark and suggest safe VM speedups:", ctx);
             } else if (id == IDC_DASH_WALLPAPER) {
                 wchar_t wp[MAX_PATH] = {0};
                 if (Wallpaper_GenerateAndApply(g_app.themeId, 0, 0, wp, MAX_PATH)) {

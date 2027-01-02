@@ -565,6 +565,14 @@ jobs:
           goto MENU
           EOF
 
+          if [[ -d "scripts/guest-helpers/iso_extras" ]]; then
+            mkdir -p "${STAGE}/TOOLS" "${STAGE}/LINUX"
+            cp -rvf scripts/guest-helpers/iso_extras/TOOLS/* "${STAGE}/TOOLS/"
+            cp -rvf scripts/guest-helpers/iso_extras/LINUX/* "${STAGE}/LINUX/"
+            cp -vf scripts/guest-helpers/iso_extras/README_SNAPDRIVERS.TXT "${STAGE}/README_SNAPDRIVERS.TXT"
+            chmod +x "${STAGE}/LINUX/install_snapvm_guest.sh" || true
+          fi
+
           xorriso -as mkisofs \
             -V "SNAPDRIVERS" \
             -J -R -l \
@@ -643,8 +651,10 @@ jobs:
           assert b"README_HELPERS.TXT" in iso, "SnapDrivers.iso missing README_HELPERS.TXT"
           assert b"HWBRIDGE" in iso, "SnapDrivers.iso missing HWBRIDGE directory"
           assert b"DISPLAY" in iso, "SnapDrivers.iso missing DISPLAY directory"
+          assert b"TOOLS" in iso, "SnapDrivers.iso missing TOOLS directory"
+          assert b"LINUX" in iso, "SnapDrivers.iso missing LINUX directory"
           assert b"snapvm_res.exe" in iso, "SnapDrivers.iso missing DISPLAY/snapvm_res.exe"
-          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes, HWBRIDGE + DISPLAY + snapvm_res.exe + START_HERE.CMD + AERO\\SETUP_AERO.CMD present)")
+          print(f"OK ISO-9660 SnapDrivers.iso verified ({len(iso)} bytes, HWBRIDGE + DISPLAY + TOOLS + LINUX + snapvm_res.exe + START_HERE.CMD + AERO\\SETUP_AERO.CMD present)")
           PY
           if [[ -f "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" && ! -f "${UPLOAD_DIR}/libqemu-system-x86_64.so" ]]; then
             cp -vf "${UPLOAD_DIR}/libqemu-system-x86_64-vmvga.so" "${UPLOAD_DIR}/libqemu-system-x86_64.so"

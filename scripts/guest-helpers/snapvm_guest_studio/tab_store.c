@@ -8,8 +8,20 @@
 #define IDC_STORE_STATUS     5306
 #define IDC_STORE_SEARCH     5307
 #define IDC_STORE_CAT_BASE   5320 /* 6 pills: All | Drivers | Runtimes | Browsers | Utilities | Media */
+#define IDC_STORE_PACK_BASE  5330 /* 5 starter packs */
 
 #define WM_STORE_BATCH_STATUS (WM_APP + 142)
+
+static const wchar_t *kStarterPackNames[5] = {
+    L"Pack: Daily", L"Pack: Gaming", L"Pack: Admin", L"Pack: Dev", L"Pack: Retro"
+};
+static const char *kStarterPackIds[5][6] = {
+    { "7zip_x64", "notepadpp_x64", "sumatrapdf_x64", "vlc_x64", "everything_x64", NULL },
+    { "dx_june2010", "vcredist_x64", "dosbox_x_x64", "scummvm_x64", "7zip_x64", NULL },
+    { "everything_x64", "bleachbit_portable", "sharex", "notepadpp_x64", "powertoys_x64", NULL },
+    { "git_windows_x64", "geany_x64", "notepadpp_x64", "everything_x64", "7zip_x64", NULL },
+    { "supermium_150_x64", "dosbox_x_x64", "scummvm_x64", "sumatrapdf_x64", "vlc_x64", NULL }
+};
 
 static const wchar_t *kStoreCats[6] = {
     L"All", L"Drivers", L"Runtimes", L"Browsers", L"Utilities", L"Media"
@@ -235,6 +247,11 @@ static DWORD WINAPI StoreBatchWorker(LPVOID lpParam) {
     _snwprintf(doneMsg, 255, L"Batch complete: %d of %d package(s) processed.", okCount, job->count);
     PostStoreStatus(job->hwndTab, doneMsg);
     Hud_ShowToast(doneMsg);
+    {
+        char utf8Done[256] = {0};
+        WideToUtf8(doneMsg, utf8Done, sizeof(utf8Done));
+        Relay_PhoneNotify("SnapVM Store", utf8Done);
+    }
     PostMessageW(job->hwndTab, WM_STUDIO_STORE_PROG, 0, -1);
     InterlockedExchange(&g_storeBusy, 0);
     free(job);
@@ -265,12 +282,17 @@ static void LayoutStore(HWND hwnd) {
     int searchW = (w - searchX - 16 > 120) ? (w - searchX - 16) : 120;
     MoveWindow(GetDlgItem(hwnd, IDC_STORE_SEARCH), searchX, 16, searchW, 26, TRUE);
 
-    /* Row 2: Category filter pills */
+    /* Row 2: Category filter pills + Starter Packs */
     int px = 16;
-    int pillW[6] = { 62, 86, 92, 92, 92, 76 };
+    int pillW[6] = { 52, 68, 74, 74, 74, 62 };
     for (int i = 0; i < 6; i++) {
         MoveWindow(GetDlgItem(hwnd, IDC_STORE_CAT_BASE + i), px, 50, pillW[i], 26, TRUE);
-        px += pillW[i] + 6;
+        px += pillW[i] + 4;
+    }
+    px += 6;
+    for (int i = 0; i < 5; i++) {
+        MoveWindow(GetDlgItem(hwnd, IDC_STORE_PACK_BASE + i), px, 50, 86, 26, TRUE);
+        px += 90;
     }
 
     MoveWindow(GetDlgItem(hwnd, IDC_STORE_LIST),   16, 84, w - 32, h - 158, TRUE);
@@ -302,6 +324,12 @@ static LRESULT CALLBACK TabStoreProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
                     0, 0, 80, 26, hwnd, (HMENU)(INT_PTR)(IDC_STORE_CAT_BASE + i), g_app.hInst, NULL);
                 SendMessageW(bp, WM_SETFONT, (WPARAM)(i == 0 ? g_app.fontBodyBold : g_app.fontSmall), TRUE);
+            }
+            for (int i = 0; i < 5; i++) {
+                HWND bk = CreateWindowW(L"BUTTON", kStarterPackNames[i],
+                    WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                    0, 0, 86, 26, hwnd, (HMENU)(INT_PTR)(IDC_STORE_PACK_BASE + i), g_app.hInst, NULL);
+                SendMessageW(bk, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
             }
 
             HWND hLv = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
@@ -377,6 +405,24 @@ static LRESULT CALLBACK TabStoreProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                         (WPARAM)(i == g_activeCat ? g_app.fontBodyBold : g_app.fontSmall), TRUE);
                 }
                 RebuildStoreListView(hwnd);
+            } else if (id >= IDC_STORE_PACK_BASE && id < IDC_STORE_PACK_BASE + 5) {
+                int pIdx = id - IDC_STORE_PACK_BASE;
+                int matched = 0;
+                for (int i = 0; i < g_catalogCount; i++) {
+                    g_catalog[i].checked = false;
+                    for (int k = 0; kStarterPackIds[pIdx][k] != NULL; k++) {
+                        if (_stricmp(g_catalog[i].id, kStarterPackIds[pIdx][k]) == 0) {
+                            g_catalog[i].checked = true;
+                            matched++;
+                            break;
+                        }
+                    }
+                }
+                g_activeCat = 0;
+                RebuildStoreListView(hwnd);
+                wchar_t msg[128];
+                _snwprintf(msg, 127, L"%s selected (%d packages checked). Click 'Install Selected'!", kStarterPackNames[pIdx], matched);
+                SetDlgItemTextW(hwnd, IDC_STORE_STATUS, msg);
             } else if (id == IDC_STORE_REFRESH) {
                 RefreshCatalog(hwnd);
             } else if (id == IDC_STORE_INSTALL) {

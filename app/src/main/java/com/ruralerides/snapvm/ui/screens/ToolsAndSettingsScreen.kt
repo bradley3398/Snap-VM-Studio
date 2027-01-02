@@ -2454,6 +2454,9 @@ private fun SettingsSectionContent(
                 item(key = "snapvm_v79_resource_focus") {
                     com.ruralerides.snapvm.ui.components.SnapResourceFocusCard()
                 }
+                item(key = "snapvm_github_unleashed_power_suite") {
+                    com.ruralerides.snapvm.ui.components.GitHubUnleashedSettingsCard()
+                }
             }
             if (!showUpdates && !showAdvancedModeCard && !showHypervisors && !showBootCard && !showAppearance &&
                 !showGpu && !showEngineSpeed && !showDisplay && !showInput &&

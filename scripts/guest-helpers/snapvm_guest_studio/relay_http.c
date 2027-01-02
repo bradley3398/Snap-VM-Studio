@@ -582,6 +582,17 @@ bool Relay_FetchHostInfo(HostInfo *outInfo) {
         if (Json_ExtractInt64(r.body, "targetHz", &iv)) outInfo->targetRefreshHz = (int)iv;
         if (Json_ExtractInt64(r.body, "hostAvailableRamMb", &iv)) outInfo->hostRamFreeMb = (int)iv;
         if (Json_ExtractInt64(r.body, "hostTotalRamMb", &iv)) outInfo->hostRamTotalMb = (int)iv;
+        if (Json_ExtractBool(r.body, "telephonyAvailable", &bv)) outInfo->telephonyAvailable = bv;
+        if (Json_ExtractString(r.body, "aiTier", tmp, sizeof(tmp))) Utf8ToWide(tmp, outInfo->aiTier, 64);
+        if (Json_ExtractBool(r.body, "directStorageReady", &bv)) outInfo->directStorageReady = bv;
+        if (Json_ExtractBool(r.body, "keyCaptureEnabled", &bv)) outInfo->keyCaptureEnabled = bv;
+        if (Json_ExtractBool(r.body, "shizukuReady", &bv)) outInfo->shizukuReady = bv;
+        if (Json_ExtractBool(r.body, "updateAvailable", &bv)) outInfo->updateAvailable = bv;
+        {
+            const char *luxPos = FindJsonKey(r.body, "ambientLux");
+            if (luxPos) outInfo->ambientLux = atof(luxPos);
+            else outInfo->ambientLux = -1.0;
+        }
         outInfo->qmpAvailable = true;
         outInfo->hostShareReady = true;
     }
@@ -831,6 +842,503 @@ bool Relay_SetClipboard(const char *utf8Text, int64_t *outSeq) {
             *outSeq = seq;
         }
     }
+    Http_Free(&r);
+    return good;
+}
+
+/* ==================== M5: JSON Escape + SnapLink & SnapAI Helpers ==================== */
+
+void Json_EscapeAppend(const char *src, char *dst, size_t dstCap) {
+    if (!dst || dstCap == 0) return;
+    size_t j = strlen(dst);
+    if (!src) return;
+    for (size_t i = 0; src[i] && j + 6 < dstCap; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"') { dst[j++] = '\\'; dst[j++] = '"'; }
+        else if (c == '\\') { dst[j++] = '\\'; dst[j++] = '\\'; }
+        else if (c == '\n') { dst[j++] = '\\'; dst[j++] = 'n'; }
+        else if (c == '\r') { dst[j++] = '\\'; dst[j++] = 'r'; }
+        else if (c == '\t') { dst[j++] = '\\'; dst[j++] = 't'; }
+        else if (c < 0x20) {
+            _snprintf(dst + j, dstCap - j, "\\u%04x", (unsigned int)c);
+            j += 6;
+        } else {
+            dst[j++] = (char)c;
+        }
+    }
+    if (j >= dstCap) j = dstCap - 1;
+    dst[j] = 0;
+}
+
+static bool ExtractAiReply(const HttpResponse *r, bool reqOk, AiReplyInfo *outReply) {
+    if (!outReply) return false;
+    memset(outReply, 0, sizeof(*outReply));
+    if (!reqOk || !r || r->statusCode < 200 || r->statusCode >= 300 || !r->body) {
+        _snwprintf(outReply->reply, 4095, L"SnapAI relay unavailable (HTTP %d). Check Android relay.", r ? r->statusCode : 0);
+        _snwprintf(outReply->provider, 63, L"offline");
+        return false;
+    }
+    char *tmp = (char *)calloc(1, 16384);
+    if (!tmp) return false;
+    if (Json_ExtractString(r->body, "reply", tmp, 16384)) Utf8ToWide(tmp, outReply->reply, 4096);
+    if (Json_ExtractString(r->body, "provider", tmp, 256)) Utf8ToWide(tmp, outReply->provider, 64);
+    if (Json_ExtractString(r->body, "suggestedCommand", tmp, 2048)) Utf8ToWide(tmp, outReply->suggestedCommand, 512);
+    if (Json_ExtractString(r->body, "commandRisk", tmp, 64)) Utf8ToWide(tmp, outReply->commandRisk, 24);
+    Json_ExtractInt64(r->body, "latencyMs", &outReply->latencyMs);
+    free(tmp);
+    outReply->ok = true;
+    return true;
+}
+
+bool Relay_PhoneCallState(PhoneCallState *outState, int *outHttpCode) {
+    if (outHttpCode) *outHttpCode = 0;
+    if (!outState) return false;
+    memset(outState, 0, sizeof(*outState));
+    HttpResponse r;
+    if (!Relay_Request("GET", "/api/phone/call-state", NULL, 0, NULL, &r, 3000)) return false;
+    if (outHttpCode) *outHttpCode = r.statusCode;
+    bool ok = (r.statusCode == 200 && r.body);
+    if (ok) {
+        char tmp[128];
+        outState->enabled = true;
+        Json_ExtractBool(r.body, "telephonyAvailable", &outState->telephonyAvailable);
+        Json_ExtractBool(r.body, "muted", &outState->muted);
+        Json_ExtractBool(r.body, "qemuAudioDucked", &outState->qemuAudioDucked);
+        if (Json_ExtractString(r.body, "state", tmp, sizeof(tmp))) Utf8ToWide(tmp, outState->state, 32);
+        if (Json_ExtractString(r.body, "number", tmp, sizeof(tmp))) Utf8ToWide(tmp, outState->number, 64);
+        if (Json_ExtractString(r.body, "audioRoute", tmp, sizeof(tmp))) Utf8ToWide(tmp, outState->audioRoute, 32);
+        if (Json_ExtractString(r.body, "complianceMode", tmp, sizeof(tmp))) Utf8ToWide(tmp, outState->complianceMode, 64);
+    }
+    Http_Free(&r);
+    return ok;
+}
+
+bool Relay_PhoneCallAction(const char *action, const char *number, bool speaker, wchar_t *outMsg, size_t outMsgCap) {
+    char body[512];
+    body[0] = 0;
+    snprintf(body, sizeof(body), "{\"action\":\"");
+    Json_EscapeAppend(action ? action : "", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\",\"number\":\"");
+    Json_EscapeAppend(number ? number : "", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\",\"speaker\":%s}", speaker ? "true" : "false");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/phone/call/action", body, strlen(body), "application/json", &r, 5000);
+    if (outMsg && outMsgCap > 0) {
+        char m[256] = {0};
+        if (r.body && (Json_ExtractString(r.body, "status", m, sizeof(m)) || Json_ExtractString(r.body, "error", m, sizeof(m)))) {
+            Utf8ToWide(m, outMsg, outMsgCap);
+        } else {
+            _snwprintf(outMsg, outMsgCap - 1, ok ? L"HTTP %d" : L"Relay offline", r.statusCode);
+        }
+    }
+    bool good = (ok && r.statusCode >= 200 && r.statusCode < 300);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_PhoneListApps(const char *query, PhoneAppItem *items, int maxItems, int *outCount, int *outHttpCode) {
+    if (outCount) *outCount = 0;
+    if (outHttpCode) *outHttpCode = 0;
+    if (!items || maxItems <= 0) return false;
+    char encQ[160] = {0};
+    char path[256];
+    if (query && query[0]) {
+        UrlEncodeComponent(query, encQ, sizeof(encQ));
+        snprintf(path, sizeof(path), "/api/phone/apps?q=%s", encQ);
+    } else {
+        snprintf(path, sizeof(path), "/api/phone/apps");
+    }
+    HttpResponse r;
+    if (!Relay_Request("GET", path, NULL, 0, NULL, &r, 4000)) return false;
+    if (outHttpCode) *outHttpCode = r.statusCode;
+    if (r.statusCode != 200 || !r.body) {
+        Http_Free(&r);
+        return false;
+    }
+    int count = 0;
+    const char *p = strstr(r.body, "\"apps\"");
+    if (p) p = strchr(p, '[');
+    while (p && count < maxItems) {
+        const char *obj = strchr(p, '{');
+        if (!obj) break;
+        const char *endObj = FindMatchingBrace(obj);
+        if (!endObj) break;
+        size_t segLen = (size_t)(endObj - obj + 1);
+        char *seg = (char *)malloc(segLen + 1);
+        if (!seg) break;
+        memcpy(seg, obj, segLen);
+        seg[segLen] = 0;
+        char labelBuf[192] = {0};
+        char pkgBuf[160] = {0};
+        if (Json_ExtractString(seg, "packageName", pkgBuf, sizeof(pkgBuf)) && pkgBuf[0]) {
+            Json_ExtractString(seg, "label", labelBuf, sizeof(labelBuf));
+            memset(&items[count], 0, sizeof(items[count]));
+            Utf8ToWide(labelBuf[0] ? labelBuf : pkgBuf, items[count].label, 96);
+            snprintf(items[count].packageName, sizeof(items[count].packageName), "%s", pkgBuf);
+            count++;
+        }
+        free(seg);
+        p = endObj + 1;
+    }
+    if (outCount) *outCount = count;
+    Http_Free(&r);
+    return true;
+}
+
+bool Relay_PhoneLaunchApp(const char *packageName, wchar_t *outMsg, size_t outMsgCap, int *outHttpCode) {
+    if (outHttpCode) *outHttpCode = 0;
+    char body[320];
+    snprintf(body, sizeof(body), "{\"packageName\":\"");
+    Json_EscapeAppend(packageName ? packageName : "", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\"}");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/phone/apps/launch", body, strlen(body), "application/json", &r, 5000);
+    if (outHttpCode) *outHttpCode = r.statusCode;
+    if (outMsg && outMsgCap > 0) {
+        if (r.statusCode == 403) {
+            _snwprintf(outMsg, outMsgCap - 1, L"Enable Android App Launcher in SnapVM Settings");
+            outMsg[outMsgCap - 1] = 0;
+        } else {
+            char m[192] = {0};
+            if (r.body && (Json_ExtractString(r.body, "status", m, sizeof(m)) || Json_ExtractString(r.body, "error", m, sizeof(m)))) {
+                Utf8ToWide(m, outMsg, outMsgCap);
+            } else {
+                _snwprintf(outMsg, outMsgCap - 1, ok ? L"HTTP %d" : L"Relay offline", r.statusCode);
+                outMsg[outMsgCap - 1] = 0;
+            }
+        }
+    }
+    bool good = (ok && r.statusCode >= 200 && r.statusCode < 300);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_PhoneGetNotifications(PhoneNotifItem *items, int maxItems, int *outCount, int *outHttpCode) {
+    if (outCount) *outCount = 0;
+    if (outHttpCode) *outHttpCode = 0;
+    HttpResponse r;
+    if (!Relay_Request("GET", "/api/phone/notifications", NULL, 0, NULL, &r, 4000)) return false;
+    if (outHttpCode) *outHttpCode = r.statusCode;
+    if (r.statusCode != 200 || !r.body) { Http_Free(&r); return false; }
+    const char *arr = strstr(r.body, "\"notifications\"");
+    int count = 0;
+    if (arr) {
+        const char *p = strchr(arr, '[');
+        while (p && count < maxItems) {
+            const char *ob = strchr(p, '{');
+            if (!ob) break;
+            const char *cb = FindMatchingBrace(ob);
+            if (!cb) break;
+            size_t segLen = (size_t)(cb - ob) + 1;
+            char *seg = (char *)malloc(segLen + 1);
+            if (!seg) break;
+            memcpy(seg, ob, segLen);
+            seg[segLen] = 0;
+            PhoneNotifItem *it = &items[count];
+            memset(it, 0, sizeof(*it));
+            char tmp[512];
+            if (Json_ExtractString(seg, "id", tmp, sizeof(tmp))) Utf8ToWide(tmp, it->id, 64);
+            if (Json_ExtractString(seg, "appName", tmp, sizeof(tmp))) Utf8ToWide(tmp, it->appName, 64);
+            if (Json_ExtractString(seg, "title", tmp, sizeof(tmp))) Utf8ToWide(tmp, it->title, 128);
+            if (Json_ExtractString(seg, "text", tmp, sizeof(tmp))) Utf8ToWide(tmp, it->text, 256);
+            Json_ExtractInt64(seg, "timestampMs", &it->timestampMs);
+            Json_ExtractBool(seg, "canReply", &it->canReply);
+            free(seg);
+            count++;
+            p = cb + 1;
+        }
+    }
+    Http_Free(&r);
+    if (outCount) *outCount = count;
+    return true;
+}
+
+bool Relay_PhoneSmsIntent(const char *address, const char *bodyText, wchar_t *outMsg, size_t outMsgCap) {
+    char body[2048];
+    body[0] = 0;
+    snprintf(body, sizeof(body), "{\"address\":\"");
+    Json_EscapeAppend(address ? address : "", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\",\"body\":\"");
+    Json_EscapeAppend(bodyText ? bodyText : "", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\"}");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/phone/sms/send", body, strlen(body), "application/json", &r, 5000);
+    if (outMsg && outMsgCap > 0) {
+        char m[256] = {0};
+        if (r.body && (Json_ExtractString(r.body, "status", m, sizeof(m)) || Json_ExtractString(r.body, "error", m, sizeof(m)))) {
+            Utf8ToWide(m, outMsg, outMsgCap);
+        } else {
+            _snwprintf(outMsg, outMsgCap - 1, ok ? L"HTTP %d" : L"Relay offline", r.statusCode);
+        }
+    }
+    bool good = (ok && r.statusCode >= 200 && r.statusCode < 300);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_PhoneGetOtp(PhoneOtpInfo *outOtp, int *outHttpCode) {
+    if (outHttpCode) *outHttpCode = 0;
+    if (!outOtp) return false;
+    memset(outOtp, 0, sizeof(*outOtp));
+    HttpResponse r;
+    if (!Relay_Request("GET", "/api/phone/otp", NULL, 0, NULL, &r, 3000)) return false;
+    if (outHttpCode) *outHttpCode = r.statusCode;
+    bool ok = (r.statusCode == 200 && r.body);
+    if (ok) {
+        char tmp[128];
+        outOtp->enabled = true;
+        Json_ExtractBool(r.body, "available", &outOtp->available);
+        if (Json_ExtractString(r.body, "code", tmp, sizeof(tmp))) Utf8ToWide(tmp, outOtp->code, 24);
+        if (Json_ExtractString(r.body, "sourceApp", tmp, sizeof(tmp))) Utf8ToWide(tmp, outOtp->sourceApp, 64);
+        Json_ExtractInt64(r.body, "expiresAtMs", &outOtp->expiresAtMs);
+    }
+    Http_Free(&r);
+    return ok;
+}
+
+bool Relay_PhoneConsumeOtp(wchar_t *outCode, size_t outCodeCap) {
+    if (outCode && outCodeCap > 0) outCode[0] = 0;
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/phone/otp/consume", "{}", 2, "application/json", &r, 4000);
+    bool good = (ok && r.statusCode == 200 && r.body);
+    if (good && outCode && outCodeCap > 0) {
+        char tmp[64] = {0};
+        if (Json_ExtractString(r.body, "code", tmp, sizeof(tmp)) && tmp[0]) {
+            Utf8ToWide(tmp, outCode, outCodeCap);
+        } else {
+            good = false;
+        }
+    }
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_PhoneMedia(const char *command, wchar_t *outMsg, size_t outMsgCap) {
+    char body[256];
+    body[0] = 0;
+    snprintf(body, sizeof(body), "{\"command\":\"");
+    Json_EscapeAppend(command ? command : "play_pause", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\"}");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/phone/media", body, strlen(body), "application/json", &r, 4000);
+    if (outMsg && outMsgCap > 0) {
+        char m[128] = {0};
+        if (r.body && (Json_ExtractString(r.body, "status", m, sizeof(m)) || Json_ExtractString(r.body, "error", m, sizeof(m)))) {
+            Utf8ToWide(m, outMsg, outMsgCap);
+        } else {
+            _snwprintf(outMsg, outMsgCap - 1, ok ? L"HTTP %d" : L"Relay offline", r.statusCode);
+        }
+    }
+    bool good = (ok && r.statusCode >= 200 && r.statusCode < 300);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_PhoneNotify(const char *title, const char *message) {
+    char body[768];
+    body[0] = 0;
+    snprintf(body, sizeof(body), "{\"title\":\"");
+    Json_EscapeAppend(title ? title : "SnapVM Guest", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\",\"message\":\"");
+    Json_EscapeAppend(message ? message : "", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\"}");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/phone/notify", body, strlen(body), "application/json", &r, 4000);
+    bool good = (ok && r.statusCode >= 200 && r.statusCode < 300);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_PhonePrintFile(const wchar_t *srcPath, wchar_t *outMsg, size_t outMsgCap) {
+    if (!srcPath || !srcPath[0]) return false;
+    const wchar_t *base = wcsrchr(srcPath, L'\\');
+    if (!base) base = wcsrchr(srcPath, L'/');
+    base = base ? (base + 1) : srcPath;
+    char utf8[256] = {0}, enc[512] = {0}, path[640] = {0};
+    WideToUtf8(base, utf8, sizeof(utf8));
+    UrlEncodeComponent(utf8, enc, sizeof(enc));
+    _snprintf(path, sizeof(path) - 1, "/api/phone/print?name=%s", enc);
+    HttpResponse r;
+    memset(&r, 0, sizeof(r));
+    bool ok = Relay_UploadFile(path, srcPath, "application/octet-stream", &r);
+    if (outMsg && outMsgCap > 0) {
+        char m[192] = {0};
+        if (r.body && (Json_ExtractString(r.body, "status", m, sizeof(m)) || Json_ExtractString(r.body, "error", m, sizeof(m)))) {
+            Utf8ToWide(m, outMsg, outMsgCap);
+        } else {
+            _snwprintf(outMsg, outMsgCap - 1, ok ? L"Print HTTP %d" : L"Relay offline", r.statusCode);
+        }
+    }
+    bool good = (ok && r.statusCode >= 200 && r.statusCode < 300);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_PhoneGallerySave(const wchar_t *srcPath, const char *mime, wchar_t *outMsg, size_t outMsgCap) {
+    if (!srcPath || !srcPath[0]) return false;
+    const wchar_t *base = wcsrchr(srcPath, L'\\');
+    if (!base) base = wcsrchr(srcPath, L'/');
+    base = base ? (base + 1) : srcPath;
+    char utf8[256] = {0}, enc[512] = {0}, encMime[128] = {0}, path[768] = {0};
+    WideToUtf8(base, utf8, sizeof(utf8));
+    UrlEncodeComponent(utf8, enc, sizeof(enc));
+    UrlEncodeComponent(mime ? mime : "image/bmp", encMime, sizeof(encMime));
+    _snprintf(path, sizeof(path) - 1, "/api/phone/gallery/save?name=%s&mime=%s", enc, encMime);
+    HttpResponse r;
+    memset(&r, 0, sizeof(r));
+    bool ok = Relay_UploadFile(path, srcPath, mime ? mime : "image/bmp", &r);
+    if (outMsg && outMsgCap > 0) {
+        char m[192] = {0};
+        if (r.body && (Json_ExtractString(r.body, "saved", m, sizeof(m)) || Json_ExtractString(r.body, "error", m, sizeof(m)))) {
+            Utf8ToWide(m, outMsg, outMsgCap);
+        } else {
+            _snwprintf(outMsg, outMsgCap - 1, ok ? L"Gallery HTTP %d" : L"Relay offline", r.statusCode);
+        }
+    }
+    bool good = (ok && r.statusCode >= 200 && r.statusCode < 300);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_AiStatus(AiStatusInfo *outStatus) {
+    if (!outStatus) return false;
+    memset(outStatus, 0, sizeof(*outStatus));
+    HttpResponse r;
+    if (!Relay_Request("GET", "/api/ai/status", NULL, 0, NULL, &r, 3000)) return false;
+    bool ok = (r.statusCode == 200 && r.body);
+    if (ok) {
+        char tmp[160];
+        if (Json_ExtractString(r.body, "activeTier", tmp, sizeof(tmp))) Utf8ToWide(tmp, outStatus->activeTier, 64);
+        if (Json_ExtractString(r.body, "providerName", tmp, sizeof(tmp))) Utf8ToWide(tmp, outStatus->providerName, 64);
+        if (Json_ExtractString(r.body, "modelName", tmp, sizeof(tmp))) Utf8ToWide(tmp, outStatus->modelName, 96);
+        Json_ExtractBool(r.body, "builtInGeminiConfigured", &outStatus->builtInGeminiConfigured);
+        Json_ExtractBool(r.body, "visionSupported", &outStatus->visionSupported);
+        Json_ExtractBool(r.body, "offlineReady", &outStatus->offlineReady);
+    }
+    Http_Free(&r);
+    return ok;
+}
+
+bool Relay_AiChat(const char *persona, const char *prompt, const char *contextUtf8, AiReplyInfo *outReply) {
+    char *body = (char *)calloc(1, 32768);
+    if (!body) return false;
+    snprintf(body, 32768, "{\"persona\":\"");
+    Json_EscapeAppend(persona ? persona : "general", body, 32768);
+    snprintf(body + strlen(body), 32768 - strlen(body), "\",\"prompt\":\"");
+    Json_EscapeAppend(prompt ? prompt : "", body, 32768);
+    snprintf(body + strlen(body), 32768 - strlen(body), "\",\"context\":\"");
+    Json_EscapeAppend(contextUtf8 ? contextUtf8 : "", body, 32768);
+    snprintf(body + strlen(body), 32768 - strlen(body), "\"}");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/ai/chat", body, strlen(body), "application/json", &r, 35000);
+    free(body);
+    bool good = ExtractAiReply(&r, ok, outReply);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_AiVision(const char *prompt, const char *imageBase64, const char *mimeType, AiReplyInfo *outReply) {
+    size_t b64Len = imageBase64 ? strlen(imageBase64) : 0;
+    size_t cap = b64Len + 4096;
+    if (cap > 6 * 1024 * 1024) return false;
+    char *body = (char *)calloc(1, cap);
+    if (!body) return false;
+    snprintf(body, cap, "{\"prompt\":\"");
+    Json_EscapeAppend(prompt ? prompt : "Inspect this Windows VM screen for errors or driver issues.", body, cap);
+    snprintf(body + strlen(body), cap - strlen(body), "\",\"mimeType\":\"");
+    Json_EscapeAppend(mimeType ? mimeType : "image/bmp", body, cap);
+    snprintf(body + strlen(body), cap - strlen(body), "\",\"imageBase64\":\"%s\"}", imageBase64 ? imageBase64 : "");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/ai/vision", body, strlen(body), "application/json", &r, 45000);
+    free(body);
+    bool good = ExtractAiReply(&r, ok, outReply);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_AiClipboard(const char *action, const char *textUtf8, const char *targetLang, AiReplyInfo *outReply) {
+    char *body = (char *)calloc(1, 32768);
+    if (!body) return false;
+    snprintf(body, 32768, "{\"action\":\"");
+    Json_EscapeAppend(action ? action : "summarize", body, 32768);
+    snprintf(body + strlen(body), 32768 - strlen(body), "\",\"targetLang\":\"");
+    Json_EscapeAppend(targetLang ? targetLang : "English", body, 32768);
+    snprintf(body + strlen(body), 32768 - strlen(body), "\",\"text\":\"");
+    Json_EscapeAppend(textUtf8 ? textUtf8 : "", body, 32768);
+    snprintf(body + strlen(body), 32768 - strlen(body), "\"}");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/ai/clipboard", body, strlen(body), "application/json", &r, 35000);
+    free(body);
+    bool good = ExtractAiReply(&r, ok, outReply);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_AiDiagnose(const char *kind, const char *payloadUtf8, AiReplyInfo *outReply) {
+    char *body = (char *)calloc(1, 32768);
+    if (!body) return false;
+    snprintf(body, 32768, "{\"kind\":\"");
+    Json_EscapeAppend(kind ? kind : "bsod", body, 32768);
+    snprintf(body + strlen(body), 32768 - strlen(body), "\",\"payload\":\"");
+    Json_EscapeAppend(payloadUtf8 ? payloadUtf8 : "", body, 32768);
+    snprintf(body + strlen(body), 32768 - strlen(body), "\"}");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/ai/diagnose", body, strlen(body), "application/json", &r, 35000);
+    free(body);
+    bool good = ExtractAiReply(&r, ok, outReply);
+    Http_Free(&r);
+    return good;
+}
+
+bool Relay_AiReplySuggest(const char *sender, const char *message, const char *appName, wchar_t outReplies[3][192], int *outCount) {
+    if (outCount) *outCount = 0;
+    char body[2048];
+    body[0] = 0;
+    snprintf(body, sizeof(body), "{\"sender\":\"");
+    Json_EscapeAppend(sender ? sender : "Contact", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\",\"message\":\"");
+    Json_EscapeAppend(message ? message : "", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\",\"appName\":\"");
+    Json_EscapeAppend(appName ? appName : "", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\"}");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/ai/reply-suggest", body, strlen(body), "application/json", &r, 20000);
+    int n = 0;
+    if (ok && r.statusCode == 200 && r.body) {
+        const char *arr = strstr(r.body, "\"replies\"");
+        const char *p = arr ? strchr(arr, '[') : NULL;
+        if (p) p++;
+        while (p && n < 3) {
+            while (*p == ' ' || *p == ',' || *p == '\r' || *p == '\n' || *p == '\t') p++;
+            if (*p != '"') break;
+            p++;
+            char tmp[512];
+            size_t j = 0;
+            while (*p && *p != '"' && j + 1 < sizeof(tmp)) {
+                if (*p == '\\' && p[1]) { p++; tmp[j++] = *p; }
+                else tmp[j++] = *p;
+                p++;
+            }
+            tmp[j] = 0;
+            if (*p == '"') p++;
+            Utf8ToWide(tmp, outReplies[n], 192);
+            n++;
+        }
+    }
+    Http_Free(&r);
+    if (outCount) *outCount = n;
+    return n > 0;
+}
+
+bool Relay_AiSpeak(const char *textUtf8) {
+    char body[4096];
+    body[0] = 0;
+    snprintf(body, sizeof(body), "{\"text\":\"");
+    Json_EscapeAppend(textUtf8 ? textUtf8 : "", body, sizeof(body));
+    snprintf(body + strlen(body), sizeof(body) - strlen(body), "\"}");
+    HttpResponse r;
+    bool ok = Relay_Request("POST", "/api/ai/speak", body, strlen(body), "application/json", &r, 10000);
+    bool good = (ok && r.statusCode >= 200 && r.statusCode < 300);
     Http_Free(&r);
     return good;
 }

@@ -55,7 +55,10 @@ enum StudioTabIndex {
     TAB_HWBRIDGE  = 6,
     TAB_SNAPSHOTS = 7,
     TAB_ABOUT     = 8,
-    TAB_COUNT     = 9
+    TAB_PHONELINK = 9,
+    TAB_AI        = 10,
+    TAB_DIAG      = 11,
+    TAB_COUNT     = 12
 };
 
 /* Live themes */
@@ -81,6 +84,8 @@ enum StudioThemeId {
 /* Global Hotkeys */
 #define HOTKEY_TOGGLE_OSD       1001
 #define HOTKEY_SPOTLIGHT        1002
+#define HOTKEY_SNAPAI           1003
+#define HOTKEY_CLIPVAULT        1004
 
 /* Main shell timers */
 #define TIMER_TELEMETRY_POLL    2001
@@ -142,6 +147,13 @@ typedef struct HostInfo {
     int      hostRamTotalMb;
     bool     qmpAvailable;
     bool     hostShareReady;
+    bool     telephonyAvailable;
+    double   ambientLux;
+    wchar_t  aiTier[64];
+    bool     directStorageReady;
+    bool     keyCaptureEnabled;
+    bool     shizukuReady;
+    bool     updateAvailable;
     DWORD    lastOkTick;
 } HostInfo;
 
@@ -169,20 +181,26 @@ typedef struct GuestInfo {
     wchar_t  aeroIsoDrive[8];
 } GuestInfo;
 
-/* PCI device entry for Drivers & Auto-Healer */
-#define MAX_PCI_DEVICES 96
+/* Hardware device entry for Drivers & Auto-Healer */
+#define MAX_PCI_DEVICES 128
 typedef struct PciDeviceEntry {
     wchar_t  description[128];
     wchar_t  hardwareId[160];
     wchar_t  instanceId[200];
     wchar_t  driverKey[128];
     wchar_t  serviceName[64];
+    wchar_t  deviceClass[32];
+    wchar_t  busType[16];
     DWORD    problemCode;
     bool     hasProblem;
     bool     isVmvga;
     bool     isVirtio;
     bool     isQxl;
     bool     isUhci;
+    bool     isDisplay;
+    bool     isNetwork;
+    bool     isStorage;
+    bool     isAudio;
     wchar_t  suggestedInfRel[128];
     char     catalogPkgId[64];
 } PciDeviceEntry;
@@ -260,7 +278,73 @@ typedef struct BenchmarkResult {
     bool     hasAvx;
     bool     hasUhci;
     int      tcgCpuScore;
+    int      score2d;
+    int      scoreCpu;
+    int      scoreStorage;
+    int      scoreRamBridge;
+    double   low1PctFps;
+    double   snapScoreComposite;
+    double   prevSnapScore;
+    double   bridgePingMs;
 } BenchmarkResult;
+
+/* SnapLink phone continuity structs */
+typedef struct PhoneCallState {
+    bool     enabled;
+    bool     telephonyAvailable;
+    wchar_t  state[32];
+    wchar_t  number[64];
+    bool     muted;
+    wchar_t  audioRoute[32];
+    bool     qemuAudioDucked;
+    wchar_t  complianceMode[64];
+} PhoneCallState;
+
+#define MAX_PHONE_NOTIFS 32
+typedef struct PhoneNotifItem {
+    wchar_t  id[64];
+    wchar_t  appName[64];
+    wchar_t  title[128];
+    wchar_t  text[256];
+    int64_t  timestampMs;
+    bool     canReply;
+} PhoneNotifItem;
+
+typedef struct PhoneOtpInfo {
+    bool     enabled;
+    bool     available;
+    wchar_t  code[24];
+    wchar_t  sourceApp[64];
+    int64_t  expiresAtMs;
+} PhoneOtpInfo;
+
+#define MAX_PHONE_APPS 60
+typedef struct PhoneAppItem {
+    wchar_t  label[96];
+    char     packageName[160];
+} PhoneAppItem;
+
+/* SnapAI structs */
+typedef struct AiStatusInfo {
+    wchar_t  activeTier[64];
+    wchar_t  providerName[64];
+    wchar_t  modelName[96];
+    bool     builtInGeminiConfigured;
+    bool     visionSupported;
+    bool     offlineReady;
+} AiStatusInfo;
+
+typedef struct AiReplyInfo {
+    bool     ok;
+    wchar_t  reply[4096];
+    wchar_t  provider[64];
+    int64_t  latencyMs;
+    wchar_t  suggestedCommand[512];
+    wchar_t  commandRisk[24];
+} AiReplyInfo;
+
+/* Clipboard Vault slot */
+#define CLIP_VAULT_SLOTS 10
 
 /* Auto-Sync folder status */
 typedef struct FolderSyncState {
@@ -320,6 +404,8 @@ typedef struct StudioApp {
     int            ramHistory[60];
     int            tempHistory[60];
     int            histPos;
+    wchar_t        clipVault[CLIP_VAULT_SLOTS][512];
+    int            clipVaultCount;
     CRITICAL_SECTION lock;
     volatile LONG  shuttingDown;
 } StudioApp;
@@ -364,6 +450,26 @@ bool Relay_CreateSnapshot(const char *label, wchar_t *outMsg, size_t outMsgCap);
 bool Relay_DeleteSnapshot(const char *label, wchar_t *outMsg, size_t outMsgCap);
 bool Relay_GetClipboard(char *outUtf8, size_t outCap, int64_t *outSeq);
 bool Relay_SetClipboard(const char *utf8Text, int64_t *outSeq);
+bool Relay_PhoneCallState(PhoneCallState *outState, int *outHttpCode);
+bool Relay_PhoneCallAction(const char *action, const char *number, bool speaker, wchar_t *outMsg, size_t outMsgCap);
+bool Relay_PhoneGetNotifications(PhoneNotifItem *items, int maxItems, int *outCount, int *outHttpCode);
+bool Relay_PhoneSmsIntent(const char *address, const char *body, wchar_t *outMsg, size_t outMsgCap);
+bool Relay_PhoneGetOtp(PhoneOtpInfo *outOtp, int *outHttpCode);
+bool Relay_PhoneConsumeOtp(wchar_t *outCode, size_t outCodeCap);
+bool Relay_PhoneMedia(const char *command, wchar_t *outMsg, size_t outMsgCap);
+bool Relay_PhoneNotify(const char *title, const char *message);
+bool Relay_PhonePrintFile(const wchar_t *srcPath, wchar_t *outMsg, size_t outMsgCap);
+bool Relay_PhoneGallerySave(const wchar_t *srcPath, const char *mime, wchar_t *outMsg, size_t outMsgCap);
+bool Relay_PhoneListApps(const char *query, PhoneAppItem *items, int maxItems, int *outCount, int *outHttpCode);
+bool Relay_PhoneLaunchApp(const char *packageName, wchar_t *outMsg, size_t outMsgCap, int *outHttpCode);
+bool Relay_AiStatus(AiStatusInfo *outStatus);
+bool Relay_AiChat(const char *persona, const char *prompt, const char *contextUtf8, AiReplyInfo *outReply);
+bool Relay_AiVision(const char *prompt, const char *imageBase64, const char *mimeType, AiReplyInfo *outReply);
+bool Relay_AiClipboard(const char *action, const char *textUtf8, const char *targetLang, AiReplyInfo *outReply);
+bool Relay_AiDiagnose(const char *kind, const char *payloadUtf8, AiReplyInfo *outReply);
+bool Relay_AiReplySuggest(const char *sender, const char *message, const char *appName, wchar_t outReplies[3][192], int *outCount);
+bool Relay_AiSpeak(const char *textUtf8);
+void Json_EscapeAppend(const char *src, char *dst, size_t dstCap);
 bool Json_ExtractString(const char *json, const char *key, char *out, size_t outCap);
 bool Json_ExtractInt64(const char *json, const char *key, int64_t *outVal);
 bool Json_ExtractBool(const char *json, const char *key, bool *outVal);
@@ -373,13 +479,22 @@ void UrlEncodeComponent(const char *src, char *dst, size_t dstCap);
 
 /* ---------------- pci_scanner.c ---------------- */
 int  Pci_ScanAll(PciDeviceEntry *outList, int maxItems, int *outProblemCount);
+int  Pci_ScanAllHardware(PciDeviceEntry *outList, int maxItems, int *outProblemCount);
 bool Pci_HasUhciController(void);
 bool Pci_ResolveCatalogPkgId(const wchar_t *hwid, const GuestInfo *gi, char *outPkgId, size_t outCap);
 bool Pci_InstallInfForDevice(const PciDeviceEntry *dev, const wchar_t *isoRoot, wchar_t *logOut, size_t logCap);
 int  Pci_AutoHealAllYellowBangs(const wchar_t *isoRoot, wchar_t *logOut, size_t logCap);
 bool Pci_AutoFixDeviceFromRelay(const PciDeviceEntry *dev, wchar_t *logOut, size_t logCap);
+bool Pci_AutoFixDeviceWithProgress(const PciDeviceEntry *dev,
+                                   void (*progressCb)(int64_t got, int64_t total, void *ctx), void *ctx,
+                                   wchar_t *logOut, size_t logCap);
 int  Pci_FixAllMissingWithSnapshot(wchar_t *logOut, size_t logCap);
+int  Pci_OneClickDetectAndInstallAll(bool createSnapshot, bool installRuntimes,
+                                     void (*progressCb)(int64_t got, int64_t total, void *ctx), void *ctx,
+                                     void (*statusCb)(const wchar_t *msg, void *ctx),
+                                     wchar_t *logOut, size_t logCap);
 bool Pci_PrepVirtioBootAndZeroUhci(wchar_t *logOut, size_t logCap);
+bool Pci_ExportHardwareReport(wchar_t *outPath, size_t outCap, wchar_t *logOut, size_t logCap);
 
 /* ---------------- drv_engine.c ---------------- */
 void Drv_DetectGuestInfo(GuestInfo *info);
@@ -391,8 +506,13 @@ bool Drv_CreateDesktopShortcut(const wchar_t *name, const wchar_t *targetExe, co
 bool Drv_InstallShortcutsAndSendTo(wchar_t *logOut, size_t logCap);
 bool Drv_RunIsoScript(const wchar_t *driveRoot, const wchar_t *relScript, bool elevate, wchar_t *logOut, size_t logCap);
 bool Drv_RunPnputilOnDir(const wchar_t *dirPath, wchar_t *logOut, size_t logCap);
+bool Drv_InstallAllInfsInTree(const wchar_t *rootDir, int *outInstalled, int *outFailed, wchar_t *logOut, size_t logCap);
 bool Drv_ExtractArchiveToDir(const wchar_t *archivePath, const wchar_t *destDir, wchar_t *logOut, size_t logCap);
 bool Drv_StagePackageDrivers(const char *pkgId, const wchar_t *archivePath, const wchar_t *osSubHint, wchar_t *outDir, size_t outDirCap, wchar_t *logOut, size_t logCap);
+bool Drv_InstallRecommendedRuntimes(void (*progressCb)(int64_t got, int64_t total, void *ctx), void *ctx,
+                                    void (*statusCb)(const wchar_t *msg, void *ctx),
+                                    wchar_t *logOut, size_t logCap);
+bool Drv_OpenDeviceManager(void);
 bool Drv_EnsureServiceBootStart(const wchar_t *svcName, wchar_t *logOut, size_t logCap);
 bool Drv_CaptureScreenToBmp(const wchar_t *bmpPath);
 bool Drv_ApplyCustomResolution(int width, int height, int hz, wchar_t *logOut, size_t logCap);
@@ -402,6 +522,7 @@ bool Drv_ToggleAeroDwm(bool *outNowActive, wchar_t *logOut, size_t logCap);
 /* ---------------- benchmark_d3d9.c ---------------- */
 void Bench_StartAsync(HWND notifyHwnd, int durationSec);
 void Bench_GetResult(BenchmarkResult *outRes);
+void Bench_OpenUfoTestWindow(HWND parent);
 
 /* ---------------- wallpaper_gen.c ---------------- */
 bool Wallpaper_GenerateAndApply(int styleIdx, int width, int height, wchar_t *outPath, size_t outPathCap);
@@ -431,6 +552,9 @@ bool Studio_GetGuestClipboardUtf8(char *outUtf8, size_t outCap);
 bool Studio_SetGuestClipboardUtf8(const char *utf8Text);
 bool Studio_PushClipboardToAndroid(bool showToast);
 bool Studio_PullClipboardFromAndroid(bool showToast);
+void Studio_AskAiWithPrompt(const wchar_t *promptText, const wchar_t *contextText);
+void Studio_ShowClipboardVault(void);
+void Studio_PushClipboardVault(const wchar_t *text);
 
 /* ---------------- 9 Tab modules ---------------- */
 HWND TabDashboard_Create(HWND parent);
@@ -466,5 +590,16 @@ void TabSnapshots_Refresh(HWND hwnd);
 
 HWND TabAbout_Create(HWND parent);
 void TabAbout_OnShow(HWND hwnd);
+
+HWND TabPhoneLink_Create(HWND parent);
+void TabPhoneLink_OnShow(HWND hwnd);
+void TabPhoneLink_Refresh(HWND hwnd);
+
+HWND TabAi_Create(HWND parent);
+void TabAi_OnShow(HWND hwnd);
+void TabAi_SetPromptAndRun(HWND hwnd, const wchar_t *prompt, const wchar_t *context, bool autoRun);
+
+HWND TabDiag_Create(HWND parent);
+void TabDiag_OnShow(HWND hwnd);
 
 #endif /* SNAPVM_STUDIO_COMMON_H */

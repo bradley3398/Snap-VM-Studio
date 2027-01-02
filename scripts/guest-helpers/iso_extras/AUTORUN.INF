@@ -1,0 +1,8 @@
+[autorun]
+label=SnapDrivers
+open=START_HERE.CMD
+icon=SnapVMStudio.exe,0
+shell\studio=Launch SnapVM Guest Studio
+shell\studio\command=START_HERE.CMD
+shell\aero=Run Aero Glass Setup
+shell\aero\command=AERO\SETUP_AERO.CMD

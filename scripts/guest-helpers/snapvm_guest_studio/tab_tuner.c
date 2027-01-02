@@ -9,6 +9,9 @@
 #define IDC_TUNE_TIMECORR   5507
 #define IDC_TUNE_NOSLEEP    5508
 #define IDC_TUNE_ANTI7B     5509
+#define IDC_TUNE_TURBO      5510
+#define IDC_TUNE_RESTORE    5511
+#define IDC_TUNE_STARTUP    5512
 #define IDC_TUNE_LOG        5520
 #define WM_TUNE_PREP_DONE   (WM_APP + 141)
 
@@ -80,21 +83,31 @@ static LRESULT CALLBACK TabTunerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             HWND bAnti = CreateWindowW(L"BUTTON",
                 L"Prep VirtIO Boot & Zero-UHCI Drivers (Anti-0x7B Guard)",
                 WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                16, 212, 664, 36, hwnd, (HMENU)IDC_TUNE_ANTI7B, g_app.hInst, NULL);
+                16, 212, 664, 34, hwnd, (HMENU)IDC_TUNE_ANTI7B, g_app.hInst, NULL);
             SendMessageW(bAnti, WM_SETFONT, (WPARAM)g_app.fontBodyBold, TRUE);
+
+            HWND bTurbo = CreateWindowW(L"BUTTON", L"Make Windows Fly (Snapshot+Turbo)", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                16, 252, 236, 32, hwnd, (HMENU)IDC_TUNE_TURBO, g_app.hInst, NULL);
+            HWND bRestore = CreateWindowW(L"BUTTON", L"Restore Defaults (Undo)", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                260, 252, 200, 32, hwnd, (HMENU)IDC_TUNE_RESTORE, g_app.hInst, NULL);
+            HWND bStart = CreateWindowW(L"BUTTON", L"Audit Startup Apps", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                468, 252, 212, 32, hwnd, (HMENU)IDC_TUNE_STARTUP, g_app.hInst, NULL);
+            SendMessageW(bTurbo, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
+            SendMessageW(bRestore, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
+            SendMessageW(bStart, WM_SETFONT, (WPARAM)g_app.fontSmall, TRUE);
 
             HWND hLog = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT",
                 L"SnapVM Windows Guest Tuner Ready (XP / Vista / 7 / 8 / 10 / 11).\r\n"
                 L"Each tweak applies real Windows registry or powercfg commands.\r\n",
                 WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
-                16, 260, 780, 260, hwnd, (HMENU)IDC_TUNE_LOG, g_app.hInst, NULL);
+                16, 294, 780, 226, hwnd, (HMENU)IDC_TUNE_LOG, g_app.hInst, NULL);
             SendMessageW(hLog, WM_SETFONT, (WPARAM)g_app.fontMono, TRUE);
             return 0;
         }
         case WM_SIZE: {
             RECT rc;
             GetClientRect(hwnd, &rc);
-            MoveWindow(GetDlgItem(hwnd, IDC_TUNE_LOG), 16, 260, (rc.right - rc.left) - 32, (rc.bottom - rc.top) - 276, TRUE);
+            MoveWindow(GetDlgItem(hwnd, IDC_TUNE_LOG), 16, 294, (rc.right - rc.left) - 32, (rc.bottom - rc.top) - 310, TRUE);
             return 0;
         }
         case WM_ERASEBKGND: {
@@ -152,6 +165,41 @@ static LRESULT CALLBACK TabTunerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 } else {
                     Hud_ShowToast(L"VirtIO Anti-0x7B prep is already running.");
                 }
+            } else if (id == IDC_TUNE_TURBO) {
+                wchar_t snapMsg[192] = {0};
+                Relay_CreateSnapshot("pre_turbo_wizard", snapMsg, 192);
+                AppendTunerLog(hwnd, snapMsg[0] ? snapMsg : L"[INFO] Snapshot skipped (relay offline).");
+                RunCmdQuiet(L"/c powercfg -setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c & powercfg -h off & powercfg -change -standby-timeout-ac 0", true);
+                SetRegDword(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects", L"VisualFXSetting", 2);
+                SetRegDword(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"MenuShowDelay", 0);
+                AppendTunerLog(hwnd, L"[OK] Make Windows Fly applied (High Perf, Hibernate Off, Fast Menus).");
+            } else if (id == IDC_TUNE_RESTORE) {
+                RunCmdQuiet(L"/c powercfg -setactive 381b4222-f694-41f0-9685-ff5bb260df2e", true);
+                SetRegDword(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VisualEffects", L"VisualFXSetting", 0);
+                SetRegDword(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"MenuShowDelay", 400);
+                AppendTunerLog(hwnd, L"[OK] Restored Balanced power plan and default Windows visual settings.");
+            } else if (id == IDC_TUNE_STARTUP) {
+                AppendTunerLog(hwnd, L"--- Startup Apps (HKCU / HKLM Run) ---");
+                HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+                const wchar_t *rnames[2] = { L"HKCU", L"HKLM" };
+                int found = 0;
+                for (int r = 0; r < 2; r++) {
+                    HKEY hk = NULL;
+                    if (RegOpenKeyExW(roots[r], L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+                        DWORD idx = 0;
+                        wchar_t vname[160], vdata[320];
+                        for (;;) {
+                            DWORD nlen = 159, dlen = sizeof(vdata) - 2, vtype = 0;
+                            if (RegEnumValueW(hk, idx++, vname, &nlen, NULL, &vtype, (LPBYTE)vdata, &dlen) != ERROR_SUCCESS) break;
+                            wchar_t line[520];
+                            _snwprintf(line, 519, L"  [%s] %s = %s", rnames[r], vname, vdata);
+                            AppendTunerLog(hwnd, line);
+                            found++;
+                        }
+                        RegCloseKey(hk);
+                    }
+                }
+                if (found == 0) AppendTunerLog(hwnd, L"  (No Run entries found.)");
             }
             Hud_ShowToast(L"Tuner action executed.");
             return 0;
