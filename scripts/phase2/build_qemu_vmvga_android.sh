@@ -1934,7 +1934,7 @@ bool vmsvga3d_dxvk_present_surface_ahb(VMSVGA3DDxvk *dxvk, VMSVGA3DDxvkSurface *
         snapvm_dxvk_ahb_has_d3d11_swapchain()) {
         /* Single-swapchain mutual exclusion: tear down any active D3D11 DXGI swapchain first */
         if (snapvm_dxvk_ahb_has_d3d11_swapchain()) {
-            snapvm_dxvk_d3d11_ahb_swapchain_release_locked(snapvm_d3d11_ahb_sc.owner, false);
+            snapvm_dxvk_d3d11_ahb_swapchain_release_locked(NULL, false);
         }
         /* CRITICAL: release IDirect3DSwapChain9 BEFORE recreating AImageReader/ANativeWindow */
         snapvm_dxvk_ahb_swapchain_release_locked(snapvm_ahb_sc.owner, false);

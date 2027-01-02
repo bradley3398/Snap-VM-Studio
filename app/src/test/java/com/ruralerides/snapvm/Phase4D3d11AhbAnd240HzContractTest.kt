@@ -66,7 +66,13 @@ class Phase4D3d11AhbAnd240HzContractTest {
         // Strict single-swapchain mutual exclusion (D3D9 <-> D3D11) and WSI resize/reset teardown
         assertTrue(
             "D3D9 path must tear down any active D3D11 DXGI swapchain before recreating its swapchain",
-            src.contains("snapvm_dxvk_d3d11_ahb_swapchain_release_locked(snapvm_d3d11_ahb_sc.owner, false);")
+            src.contains("snapvm_dxvk_d3d11_ahb_swapchain_release_locked(NULL, false);")
+        )
+        val d3d11DeclIdx = src.indexOf("static SnapVmD3D11AhbSwapchainState snapvm_d3d11_ahb_sc = { 0 };")
+        val d3d11FirstUseIdx = src.indexOf("snapvm_d3d11_ahb_sc.")
+        assertTrue(
+            "snapvm_d3d11_ahb_sc must be declared before any field access (prevents Clang undeclared-identifier CI failure)",
+            d3d11DeclIdx > 0 && d3d11FirstUseIdx > d3d11DeclIdx
         )
         assertTrue(
             "D3D11 path must tear down any active D3D9 swapchain before calling DXGI CreateSwapChain",
